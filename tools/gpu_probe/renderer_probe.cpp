@@ -65,13 +65,13 @@ int main() {
   try {
     TempDirectory temp;
     const auto assets = temp.path / "assets";
-    std::filesystem::create_directories(assets / "shared" / "shaders");
-    { std::ofstream out(assets / "shared" / "shaders" / "craft_sprite.yaml");
+    std::filesystem::create_directories(assets / "shared" / "shaders" / "craft");
+    { std::ofstream out(assets / "shared" / "shaders" / "craft" / "sprite.yaml");
       out << "shader: shader:craft/sprite\nproperties:\n"
              "  albedo: {stage: fragment, type: texture_2d}\n"
              "  origin_viewport: {stage: vertex, type: float4, auto: sprite.projected_origin_viewport}\n"
              "  xy_axis: {stage: vertex, type: float4, auto: sprite.projected_xy_axis}\n"; }
-    { std::ofstream out(assets / "shared" / "shaders" / "craft_lit_sprite.yaml");
+    { std::ofstream out(assets / "shared" / "shaders" / "craft" / "lit_sprite.yaml");
       out << "shader: shader:craft/lit_sprite\nproperties:\n"
              "  albedo: {stage: fragment, type: texture_2d}\n"
              "  normal_map: {stage: fragment, type: texture_2d}\n"

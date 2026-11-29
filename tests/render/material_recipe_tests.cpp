@@ -116,7 +116,7 @@ TEST_CASE("A missing material recipe reports its asset path") {
     static_cast<void>(load_craft_sprite_recipe(flop::config::AssetResolver(temp.path / "assets")));
     FAIL("Expected a missing recipe error");
   } catch (const std::exception &error) {
-    CHECK(std::string(error.what()).find("craft_sprite.yaml") != std::string::npos);
+    CHECK(std::string(error.what()).find("craft/sprite.yaml") != std::string::npos);
   }
 }
 

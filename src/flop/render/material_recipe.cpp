@@ -92,13 +92,13 @@ LoadedMaterialRecipe decode_material_recipe(const config::ConfigView &document) 
 }
 
 LoadedMaterialRecipe load_craft_sprite_recipe(const config::AssetResolver &resolver) {
-  const config::AssetPath path("assets/shared/shaders/craft_sprite.yaml");
+  const config::AssetPath path("assets/shared/shaders/craft/sprite.yaml");
   const auto yaml = config::detail::read_config(resolver, path);
   return decode_material_recipe(config::ConfigView(yaml, path.address()));
 }
 
 LoadedMaterialRecipe load_craft_lit_sprite_recipe(const config::AssetResolver &resolver) {
-  const config::AssetPath path("assets/shared/shaders/craft_lit_sprite.yaml");
+  const config::AssetPath path("assets/shared/shaders/craft/lit_sprite.yaml");
   const auto yaml = config::detail::read_config(resolver, path);
   return decode_material_recipe(config::ConfigView(yaml, path.address()));
 }

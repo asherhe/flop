@@ -193,12 +193,12 @@ Renderer::Renderer(SDL_Window *window, const config::AssetResolver &resolver) : 
     {
       const auto loaded_recipe = load_craft_sprite_recipe(resolver);
       if (loaded_recipe.shader != craft_sprite_recipe.shader)
-        throw std::runtime_error("assets/shared/shaders/craft_sprite.yaml: unexpected shader ID");
+        throw std::runtime_error("assets/shared/shaders/craft/sprite.yaml: unexpected shader ID");
       const auto recipe = loaded_recipe.view();
       try {
         craft_pipeline_ = create_pipeline(device_, window_, loaded_recipe.shader.c_str(), true, &craft_bindings_, &recipe, nullptr, SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT);
       } catch (const std::exception &error) {
-        throw std::runtime_error(std::string("assets/shared/shaders/craft_sprite.yaml: ") + error.what());
+        throw std::runtime_error(std::string("assets/shared/shaders/craft/sprite.yaml: ") + error.what());
       }
       SDL_GPUSamplerCreateInfo sampler{};
       sampler.min_filter = SDL_GPU_FILTER_NEAREST;
