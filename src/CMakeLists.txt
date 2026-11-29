@@ -52,7 +52,7 @@ if(FLOP_BUILD_GAME)
 
     # copy assets alongside executable
     add_custom_target(flop_assets
-        COMMAND "${CMAKE_COMMAND}" -E copy_directory
+        COMMAND "${CMAKE_COMMAND}" -E copy_directory_if_different
             "${FLOP_ASSETS_DIR}"
             "$<TARGET_FILE_DIR:flop>/assets"
         COMMENT "Copying runtime assets"
