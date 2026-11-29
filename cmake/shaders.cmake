@@ -1,24 +1,3 @@
-if(BUILD_TESTING)
-  set(shader_test_dir "${PROJECT_SOURCE_DIR}/tests/render")
-  add_test(NAME shader_reflection_fixtures
-    COMMAND "${CMAKE_COMMAND}" "-DDXC=${dxc}" "-DREFLECT=$<TARGET_FILE:flop_spirv_reflect>"
-      "-DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}" "-DFIXTURE_DIR=${shader_test_dir}/fixtures"
-      "-DEMBED=${CMAKE_CURRENT_LIST_DIR}/embed_shaders.cmake"
-      "-DTEST_DXIL=$<BOOL:$<TARGET_EXISTS:flop_dxil_reflect>>"
-      -P "${shader_test_dir}/reflection_test.cmake")
-  set_tests_properties(shader_reflection_fixtures PROPERTIES LABELS "app;shader")
-  if(TARGET flop_dxil_reflect)
-    add_test(NAME dxil_reflection_fixture
-      COMMAND "${CMAKE_COMMAND}" "-DDXC=${dxc}" "-DREFLECT=$<TARGET_FILE:flop_dxil_reflect>"
-        "-DSPIRV_REFLECT=$<TARGET_FILE:flop_spirv_reflect>"
-        "-DCOMPARE=${CMAKE_CURRENT_LIST_DIR}/compare_shader_reflection.cmake"
-        "-DEMBED=${CMAKE_CURRENT_LIST_DIR}/embed_shaders.cmake"
-        "-DDXCOMPILER=${dxcompiler}"
-        "-DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}" "-DFIXTURE_DIR=${shader_test_dir}/fixtures"
-        -P "${shader_test_dir}/dxil_reflection_test.cmake")
-    set_tests_properties(dxil_reflection_fixture PROPERTIES LABELS "app;shader")
-  endif()
-endif()
 set(shader_dir "${CMAKE_CURRENT_BINARY_DIR}/shaders")
 set(shader_source_dir "${FLOP_BUILD_ASSETS_DIR}/shaders")
 file(MAKE_DIRECTORY "${shader_dir}")
@@ -74,7 +53,7 @@ function(flop_add_shader)
     if(NOT entry MATCHES "^[A-Za-z_][A-Za-z0-9_]*$")
       message(FATAL_ERROR "Invalid ${stage} entry point '${entry}' for shader '${SHADER_ID}'")
     endif()
-    set(reflection "${shader_dir}/${shader_stem}.${stage}.reflection.json")
+    set(spirv_reflection "${shader_dir}/${shader_stem}.${stage}.spirv.reflection.json")
     if(TARGET flop_dxil_reflect)
       set(dxil_reflection "${shader_dir}/${shader_stem}.${stage}.dxil.reflection.json")
     else()
@@ -87,15 +66,15 @@ function(flop_add_shader)
       flop_compile_shader("${shader_source}" "${output}" "${profile}" "${entry}" "${format}" ${shader_includes})
       set_property(GLOBAL APPEND PROPERTY FLOP_SHADER_OUTPUTS "${output}")
       set_property(GLOBAL APPEND_STRING PROPERTY FLOP_SHADER_MANIFEST
-        "${SHADER_ID}|${stage}|${format}|${entry}|${output}|${reflection}|${SHADER_RESOURCE_FREE}|${dxil_reflection}\n")
+        "${SHADER_ID}|${stage}|${format}|${entry}|${output}|${spirv_reflection}|${SHADER_RESOURCE_FREE}|${dxil_reflection}\n")
     endforeach()
     set(spirv_file "${shader_dir}/${shader_stem}.${stage}.spirv")
-    add_custom_command(OUTPUT "${reflection}"
+    add_custom_command(OUTPUT "${spirv_reflection}"
       COMMAND "${CMAKE_COMMAND}" "-DREFLECT=$<TARGET_FILE:flop_spirv_reflect>"
-        "-DSHADER=${spirv_file}" "-DOUTPUT=${reflection}" "-DID=${SHADER_ID}"
-        "-DSTAGE=${stage}" "-DENTRY=${entry}" -P "${shader_script_dir}/reflect_shader.cmake"
-      DEPENDS "${spirv_file}" flop_spirv_reflect "${shader_script_dir}/reflect_shader.cmake" VERBATIM)
-    set_property(GLOBAL APPEND PROPERTY FLOP_SHADER_OUTPUTS "${reflection}")
+        "-DSHADER=${spirv_file}" "-DOUTPUT=${spirv_reflection}" "-DID=${SHADER_ID}"
+        "-DSTAGE=${stage}" "-DENTRY=${entry}" -P "${shader_script_dir}/reflect_spirv.cmake"
+      DEPENDS "${spirv_file}" flop_spirv_reflect "${shader_script_dir}/reflect_spirv.cmake" VERBATIM)
+    set_property(GLOBAL APPEND PROPERTY FLOP_SHADER_OUTPUTS "${spirv_reflection}")
     if(TARGET flop_dxil_reflect)
       set(dxil_file "${shader_dir}/${shader_stem}.${stage}.dxil")
       add_custom_command(OUTPUT "${dxil_reflection}"
@@ -105,13 +84,12 @@ function(flop_add_shader)
           "-DSTAGE=${stage}" -P "${shader_script_dir}/reflect_dxil.cmake"
         DEPENDS "${dxil_file}" "${dxcompiler}" flop_dxil_reflect "${shader_script_dir}/reflect_dxil.cmake" VERBATIM)
       set(comparison "${shader_dir}/${shader_stem}.${stage}.validated")
+      set(compare_script "${shader_script_dir}/compare_shader_reflection.cmake")
       add_custom_command(OUTPUT "${comparison}"
-        COMMAND "${CMAKE_COMMAND}" "-DSPIRV=${reflection}" "-DDXIL=${dxil_reflection}"
-          "-DCOMPARE=${shader_script_dir}/compare_shader_reflection.cmake"
+        COMMAND "${CMAKE_COMMAND}" "-DSPIRV=${spirv_reflection}" "-DDXIL=${dxil_reflection}"
           "-DOUTPUT=${comparison}" "-DID=${SHADER_ID}" "-DSTAGE=${stage}"
-          -P "${shader_script_dir}/validate_shader.cmake"
-        DEPENDS "${reflection}" "${dxil_reflection}" "${shader_script_dir}/compare_shader_reflection.cmake"
-          "${shader_script_dir}/validate_shader.cmake" VERBATIM)
+          -P "${compare_script}"
+        DEPENDS "${spirv_reflection}" "${dxil_reflection}" "${compare_script}" VERBATIM)
       set_property(GLOBAL APPEND PROPERTY FLOP_SHADER_OUTPUTS "${dxil_reflection}" "${comparison}")
     endif()
   endforeach()
@@ -132,11 +110,4 @@ function(flop_embed_shaders target)
     DEPENDS ${shader_outputs} "${shader_manifest}" "${embed_script}" VERBATIM)
   add_library(${target} STATIC "${shader_source}")
   target_include_directories(${target} PRIVATE "${PROJECT_SOURCE_DIR}/src")
-  if(BUILD_TESTING)
-    add_test(NAME craft_shader_package
-      COMMAND "${CMAKE_COMMAND}" "-DINPUT=${shader_manifest}"
-        "-DEXPECT_DXIL=$<BOOL:$<TARGET_EXISTS:flop_dxil_reflect>>"
-        -P "${shader_test_dir}/package_test.cmake")
-    set_tests_properties(craft_shader_package PROPERTIES LABELS "app;shader")
-  endif()
 endfunction()

@@ -4,7 +4,7 @@ execute_process(COMMAND "${DXC}" -T ps_6_0 -E fragment
 if(NOT result EQUAL 0)
   message(FATAL_ERROR "DXIL compilation failed: ${error}")
 endif()
-execute_process(COMMAND "${REFLECT}" "${DXCOMPILER}" "${OUTPUT_DIR}/dxil-reflection-fixture.dxil"
+execute_process(COMMAND "${DXIL_REFLECT}" "${DXCOMPILER}" "${OUTPUT_DIR}/dxil-reflection-fixture.dxil"
   RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
 if(NOT result EQUAL 0)
   message(FATAL_ERROR "DXIL reflection failed: ${error}")
@@ -71,13 +71,17 @@ if(DEFINED COMPARE AND DEFINED SPIRV_REFLECT)
   endif()
   string(JSON bad SET "${output}" uniform_buffers 0 members 0 offset 4)
   file(WRITE "${OUTPUT_DIR}/compare-dxil.json" "${bad}")
+  set(rejected_stamp "${OUTPUT_DIR}/rejected-comparison.validated")
+  file(REMOVE "${rejected_stamp}")
   execute_process(COMMAND "${CMAKE_COMMAND}" "-DSPIRV=${OUTPUT_DIR}/compare-spv.json"
-    "-DDXIL=${OUTPUT_DIR}/compare-dxil.json" -P "${COMPARE}" RESULT_VARIABLE result ERROR_VARIABLE error)
-  if(result EQUAL 0 OR NOT error MATCHES "offset differs")
+    "-DDXIL=${OUTPUT_DIR}/compare-dxil.json" "-DID=shader:fixture" "-DSTAGE=fragment"
+    "-DOUTPUT=${rejected_stamp}" -P "${COMPARE}" RESULT_VARIABLE result ERROR_VARIABLE error)
+  if(result EQUAL 0 OR EXISTS "${rejected_stamp}" OR NOT error MATCHES "offset differs"
+      OR NOT error MATCHES "shader:fixture.*stage 'fragment'")
     message(FATAL_ERROR "Mismatched layouts were not rejected: ${error}")
   endif()
 endif()
-execute_process(COMMAND "${REFLECT}" "${DXCOMPILER}" "${FIXTURE_DIR}/reflection.hlsl"
+execute_process(COMMAND "${DXIL_REFLECT}" "${DXCOMPILER}" "${FIXTURE_DIR}/reflection.hlsl"
   RESULT_VARIABLE result ERROR_VARIABLE error)
 if(result EQUAL 0 OR NOT error MATCHES "cannot reflect DXIL")
   message(FATAL_ERROR "Invalid DXIL was not rejected: ${error}")

@@ -55,3 +55,7 @@ target_include_directories(flop_app_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(flop_app_tests PRIVATE
     FLOP_TEST_ASSET_ROOT="${FLOP_ASSETS_DIR}")
 catch_discover_tests(flop_app_tests PROPERTIES LABELS app)
+
+if(TARGET flop_shader_package)
+    add_subdirectory(render)
+endif()
