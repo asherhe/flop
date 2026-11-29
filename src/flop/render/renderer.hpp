@@ -6,7 +6,7 @@
 #include <cstdint>
 #endif
 #include "flop/render/material_recipe.hpp"
-#include "flop/render/shaders/registry.hpp"
+#include "flop/render/shader/registry.hpp"
 #include "flop/config/asset_path.hpp"
 
 struct SDL_GPUDevice;
@@ -25,7 +25,7 @@ class TextureCache;
 // outlive this object. Construction and presentation report failures by exception.
 class Renderer {
 public:
-  Renderer(SDL_Window *window, const config::AssetResolver &resolver, shaders::ShaderRegistry shader_registry);
+  Renderer(SDL_Window *window, const config::AssetResolver &resolver, shader::ShaderRegistry shader_registry);
   Renderer(const Renderer &) = delete;
   Renderer &operator=(const Renderer &) = delete;
   ~Renderer();
@@ -68,7 +68,7 @@ private:
   CraftSpriteBindings craft_bindings_{};
   CraftLitSpriteBindings lit_bindings_{};
   config::AssetResolver resolver_;
-  shaders::ShaderRegistry shader_registry_;
+  shader::ShaderRegistry shader_registry_;
   std::unique_ptr<TextureCache> textures_;
 #ifdef FLOP_RENDER_TESTING
   bool capture_{};

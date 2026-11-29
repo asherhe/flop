@@ -20,8 +20,8 @@
 #include "flop/platform/input_mapper.hpp"
 #include "flop/platform/sdl_platform.hpp"
 #include "flop/render/renderer.hpp"
-#include "flop/render/shaders/registry.hpp"
-#include "flop/render/shaders/shader_embed.hpp"
+#include "flop/render/shader/registry.hpp"
+#include "flop/render/shader/shader_embed.hpp"
 #include "flop/view/frame.hpp"
 #include "flop/view/particle_scene.hpp"
 #include "flop/world/control_manager.hpp"
@@ -82,9 +82,9 @@ int App::run(int argc, char **argv) {
     (void)univ_controls.apply_commands();
   }
 
-  std::optional<render::shaders::ShaderRegistry> shader_registry;
+  std::optional<render::shader::ShaderRegistry> shader_registry;
   try {
-    shader_registry.emplace(render::shaders::embedded_manifest());
+    shader_registry.emplace(render::shader::embedded_manifest());
   } catch (const std::exception &error) {
     std::fprintf(stderr, "flop: shader registry setup failed: %s\n", error.what());
     return 1;

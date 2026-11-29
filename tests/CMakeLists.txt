@@ -34,7 +34,7 @@ catch_discover_tests(flop_core_tests PROPERTIES LABELS core)
 
 add_executable(flop_app_tests
     "${PROJECT_SOURCE_DIR}/src/flop/render/material_recipe.cpp"
-    "${PROJECT_SOURCE_DIR}/src/flop/render/shaders/registry.cpp"
+    "${PROJECT_SOURCE_DIR}/src/flop/render/shader/registry.cpp"
     app/game_scene_tests.cpp
     app/frame_tests.cpp
     app/particle_tests.cpp

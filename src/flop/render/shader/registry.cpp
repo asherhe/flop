@@ -1,9 +1,9 @@
-#include "flop/render/shaders/registry.hpp"
+#include "flop/render/shader/registry.hpp"
 
 #include <stdexcept>
 #include <utility>
 
-namespace flop::render::shaders {
+namespace flop::render::shader {
 
 ShaderRegistry::ShaderRegistry(std::span<const Entry> entries) {
   std::map<std::string_view, Shader::Stages> grouped;
@@ -50,4 +50,4 @@ const Shader &ShaderRegistry::find(std::string_view id) const {
   return shaders_.at(id);
 }
 
-} // namespace flop::render::shaders
+} // namespace flop::render::shader

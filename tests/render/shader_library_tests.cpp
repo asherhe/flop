@@ -2,10 +2,10 @@
 
 #include <stdexcept>
 
-#include "flop/render/shaders/registry.hpp"
+#include "flop/render/shader/registry.hpp"
 
 namespace {
-using namespace flop::render::shaders;
+using namespace flop::render::shader;
 constexpr unsigned char vertex_bytes[] = {1, 2};
 constexpr unsigned char fragment_bytes[] = {3};
 constexpr Entry mock_manifest[] = {

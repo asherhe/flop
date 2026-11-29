@@ -3,10 +3,10 @@
 #include <map>
 #include <string_view>
 
-#include "flop/render/shaders/shader.hpp"
-#include "flop/render/shaders/shader_embed.hpp"
+#include "flop/render/shader/shader.hpp"
+#include "flop/render/shader/shader_embed.hpp"
 
-namespace flop::render::shaders {
+namespace flop::render::shader {
 
 class ShaderRegistry {
 public:
@@ -19,4 +19,4 @@ private:
   std::map<std::string_view, Shader> shaders_;
 };
 
-} // namespace flop::render::shaders
+} // namespace flop::render::shader

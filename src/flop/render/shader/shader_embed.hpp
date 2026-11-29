@@ -3,7 +3,7 @@
 #include <span>
 #include <string_view>
 
-namespace flop::render::shaders {
+namespace flop::render::shader {
 
 struct Entry {
   std::string_view id, stage, format, entrypoint;

@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-#include "flop/render/shaders/shader.hpp"
+#include "flop/render/shader/shader.hpp"
 
 namespace flop::config { class ConfigView; class AssetResolver; }
 
@@ -110,8 +110,8 @@ struct CraftSpriteBindings {
 };
 
 CraftSpriteBindings resolve_craft_sprite_bindings(const MaterialRecipe &recipe,
-                                                  const shaders::ShaderStage &vertex,
-                                                  const shaders::ShaderStage &fragment);
+                                                  const shader::ShaderStage &vertex,
+                                                  const shader::ShaderStage &fragment);
 
 struct CraftLitSpriteBindings {
   CraftSpriteBindings geometry;
@@ -121,6 +121,6 @@ struct CraftLitSpriteBindings {
 };
 
 CraftLitSpriteBindings resolve_craft_lit_sprite_bindings(const MaterialRecipe &recipe,
-    const shaders::ShaderStage &vertex, const shaders::ShaderStage &fragment);
+    const shader::ShaderStage &vertex, const shader::ShaderStage &fragment);
 
 } // namespace flop::render

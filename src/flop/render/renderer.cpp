@@ -12,7 +12,7 @@
 #include <SDL3/SDL.h>
 
 #include "flop/render/material_recipe.hpp"
-#include "flop/render/shaders/shader_embed.hpp"
+#include "flop/render/shader/shader_embed.hpp"
 #include "flop/render/texture_cache.hpp"
 #include "flop/view/frame.hpp"
 
@@ -58,7 +58,7 @@ std::runtime_error failure(const char *operation) {
 SDL_GPUGraphicsPipeline *create_pipeline(
     SDL_GPUDevice *device,
     SDL_Window *window,
-    const shaders::Shader &shader,
+    const shader::Shader &program,
     bool blend,
     CraftSpriteBindings *bindings = nullptr,
     const MaterialRecipe *recipe = nullptr,
@@ -74,9 +74,9 @@ SDL_GPUGraphicsPipeline *create_pipeline(
         "no packaged shader format supported by the GPU device"
     );
   }
-  const auto format = spirv ? shaders::ShaderFormat::spirv : shaders::ShaderFormat::dxil;
-  const auto &vertex_entry = shader.stage(shaders::Stage::vertex, format);
-  const auto &fragment_entry = shader.stage(shaders::Stage::fragment, format);
+  const auto format = spirv ? shader::ShaderFormat::spirv : shader::ShaderFormat::dxil;
+  const auto &vertex_entry = program.stage(shader::Stage::vertex, format);
+  const auto &fragment_entry = program.stage(shader::Stage::fragment, format);
   const std::string id{vertex_entry.id};
   if (bindings)
     *bindings = resolve_craft_sprite_bindings(*recipe, vertex_entry, fragment_entry);
@@ -152,22 +152,22 @@ SDL_GPUGraphicsPipeline *create_pipeline(
 } // namespace
 
 Renderer::Renderer(
-    SDL_Window *window, const config::AssetResolver &resolver, shaders::ShaderRegistry shader_registry
+    SDL_Window *window, const config::AssetResolver &resolver, shader::ShaderRegistry shader_registry
 ) : window_(window), resolver_(resolver), shader_registry_(std::move(shader_registry)) {
   SDL_GPUShaderFormat formats = SDL_GPU_SHADERFORMAT_INVALID;
   const auto &craft_shader = shader_registry_.find(craft_sprite_recipe.shader);
-  const auto has_stages = [&](shaders::ShaderFormat format) {
+  const auto has_stages = [&](shader::ShaderFormat format) {
     try {
-      craft_shader.stage(shaders::Stage::vertex, format);
-      craft_shader.stage(shaders::Stage::fragment, format);
+      craft_shader.stage(shader::Stage::vertex, format);
+      craft_shader.stage(shader::Stage::fragment, format);
       return true;
     } catch (const std::out_of_range &) {
       return false;
     }
   };
-  if (has_stages(shaders::ShaderFormat::spirv))
+  if (has_stages(shader::ShaderFormat::spirv))
     formats |= SDL_GPU_SHADERFORMAT_SPIRV;
-  if (has_stages(shaders::ShaderFormat::dxil))
+  if (has_stages(shader::ShaderFormat::dxil))
     formats |= SDL_GPU_SHADERFORMAT_DXIL;
   if (formats == SDL_GPU_SHADERFORMAT_INVALID) {
     throw std::runtime_error(

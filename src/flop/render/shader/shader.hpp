@@ -6,7 +6,7 @@
 #include <string_view>
 #include <utility>
 
-namespace flop::render::shaders {
+namespace flop::render::shader {
 
 enum class Stage : std::uint8_t { vertex, fragment };
 enum class ShaderFormat : std::uint8_t { spirv, dxil };
@@ -35,4 +35,4 @@ private:
   Stages stages_;
 };
 
-} // namespace flop::render::shaders
+} // namespace flop::render::shader

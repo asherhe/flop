@@ -5,10 +5,10 @@
 #include <catch2/catch_test_macros.hpp>
 #include <yaml-cpp/yaml.h>
 
-#include "flop/render/shaders/shader_embed.hpp"
+#include "flop/render/shader/shader_embed.hpp"
 
 TEST_CASE("The linked shader package contains reflected craft sprite variants") {
-  using namespace flop::render::shaders;
+  using namespace flop::render::shader;
   const auto manifest = embedded_manifest();
   constexpr std::string_view shader_id = "shader:craft/sprite";
 
