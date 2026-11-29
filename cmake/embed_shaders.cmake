@@ -1,5 +1,5 @@
 file(STRINGS "${INPUT}" records)
-file(WRITE "${OUTPUT}" "#include \"flop/render/shader_library.hpp\"\n\nnamespace flop::render::shaders {\nnamespace {\n")
+file(WRITE "${OUTPUT}" "#include \"flop/render/shaders/shader_embed.hpp\"\n\nnamespace flop::render::shaders {\nnamespace {\n")
 set(entries "")
 set(index 0)
 foreach(record IN LISTS records)
