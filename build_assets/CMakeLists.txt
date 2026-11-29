@@ -17,4 +17,5 @@ add_subdirectory(shaders)
 
 add_library(flop_shader_assets INTERFACE)
 target_include_directories(flop_shader_assets INTERFACE "${shader_dir}")
-add_dependencies(flop_shader_assets flop_shader_package flop_smaa_lookup)
+target_link_libraries(flop_shader_assets INTERFACE flop_shader_package)
+add_dependencies(flop_shader_assets flop_smaa_lookup)

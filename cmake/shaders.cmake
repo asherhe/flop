@@ -125,12 +125,13 @@ function(flop_embed_shaders target)
   endif()
   set(shader_manifest "${shader_dir}/manifest.txt")
   file(CONFIGURE OUTPUT "${shader_manifest}" CONTENT "${shader_manifest_content}" @ONLY)
-  set(shader_header "${shader_dir}/embedded.hpp")
+  set(shader_source "${shader_dir}/embedded.cpp")
   set(embed_script "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/embed_shaders.cmake")
-  add_custom_command(OUTPUT "${shader_header}"
-    COMMAND "${CMAKE_COMMAND}" "-DOUTPUT=${shader_header}" "-DINPUT=${shader_manifest}" -P "${embed_script}"
+  add_custom_command(OUTPUT "${shader_source}"
+    COMMAND "${CMAKE_COMMAND}" "-DOUTPUT=${shader_source}" "-DINPUT=${shader_manifest}" -P "${embed_script}"
     DEPENDS ${shader_outputs} "${shader_manifest}" "${embed_script}" VERBATIM)
-  add_custom_target(${target} DEPENDS "${shader_header}")
+  add_library(${target} STATIC "${shader_source}")
+  target_include_directories(${target} PRIVATE "${PROJECT_SOURCE_DIR}/src")
   if(BUILD_TESTING)
     add_test(NAME craft_shader_package
       COMMAND "${CMAKE_COMMAND}" "-DINPUT=${shader_manifest}"
