@@ -65,16 +65,19 @@ plugins:
     life:
       # gradient for particle color over its lifetime
       color:
-        color_keys:
+        color:
           0.00: "#FFFBBC"
           0.37: "#FFBE5F"
           0.66: "#A64D46"
           0.87: "#677A8F"
-        alpha_keys:
-          0.00: 0.00
-          0.10: 1.00
+        alpha:
+          0.00: 1.00
           0.81: 1.00
           1.00: 0.00
+        intensity:
+          0.00: 3.00
+          0.70: 2.50
+          1.00: 1.00
 
       size:
         0.00: 0.00

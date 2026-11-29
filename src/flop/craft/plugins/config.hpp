@@ -97,6 +97,7 @@ struct ParticleConfig {
   // as srgb
   KeyCurve<Color> color;
   KeyCurve<double> alpha;
+  KeyCurve<double> intensity;
   KeyCurve<double, SmoothInterpolation> size;
 };
 

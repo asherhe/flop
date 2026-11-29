@@ -100,7 +100,8 @@ void ParticleScene::append_draw_data(FrameDrawData &frame) const {
     const double t = std::clamp(particle.age_sec / particle.lifetime_sec, 0.0, 1.0);
     const double size = particle.start_size_meters * config.size.evaluate(t);
     const double alpha = config.alpha.evaluate(t);
-    const auto color = srgb_to_linear(config.color.evaluate(t));
+    const double intensity = config.intensity.evaluate(t);
+    const auto color = srgb_to_linear(config.color.evaluate(t)) * intensity;
     const auto relative = particle.position_meters - frame.camera.pan_meters;
     frame.particles.push_back(
         {{static_cast<float>(
@@ -113,8 +114,8 @@ void ParticleScene::append_draw_data(FrameDrawData &frame) const {
          {static_cast<float>(color.r),
           static_cast<float>(color.g),
           static_cast<float>(color.b),
-          static_cast<float>(alpha)},
-         static_cast<float>(particle.angle_rad)}
+          static_cast<float>(alpha),},
+         static_cast<float>(particle.angle_rad),}
     );
   }
 }
