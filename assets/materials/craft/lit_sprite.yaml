@@ -1,0 +1,13 @@
+shader: shader:craft/lit_sprite
+blend: alpha
+resources:
+  textures:
+    albedo:
+      solid: [1.0, 1.0, 1.0, 1.0]
+      color_space: srgb
+    normal:
+      solid: [0.5, 0.5, 1.0, 1.0]
+      color_space: linear
+    emission:
+      solid: [0.0, 0.0, 0.0, 0.0]
+      color_space: linear

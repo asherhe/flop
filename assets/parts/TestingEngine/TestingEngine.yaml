@@ -12,13 +12,18 @@ attachment_nodes:
 
 plugins:
   SpritePlugin:
-    sprite: assets/parts/TestingEngine/TestingEngine.png
     size_meters: { x: 2.0, y: 1.5 }
     pivot: { x: 0.5, y: 0.5 }
     material:
-      shader: shader:craft/lit_sprite
-      properties:
-        normal_map: assets/parts/TestingEngine/TestingEngine-Normal.png
+      id: material:craft/lit_sprite
+      resources:
+        textures:
+          albedo:
+            path: assets/parts/TestingEngine/albedo.png
+            color_space: srgb
+          normal_map:
+            path: assets/parts/TestingEngine/normal.png
+            color_space: linear
   EnginePlugin:
     # isp: 316 # s
     isp: 1000 # ridiculously good isp for testing

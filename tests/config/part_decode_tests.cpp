@@ -53,7 +53,7 @@ TEST_CASE("Shipped part types decode dry mass and attachment nodes") {
   );
   REQUIRE(sprite != pod.plugins.end());
   const auto &sprite_config = std::get<flop::craft::plugin::SpriteConfig>(sprite->values);
-  CHECK(sprite_config.sprite == "assets/parts/TestingCommandPod/TestingCommandPod.png");
+  CHECK(sprite_config.sprite == "assets/parts/TestingCommandPod/albedo.png");
   CHECK(sprite_config.size_meters.x == 2.0);
   CHECK(sprite_config.size_meters.y == 2.0);
   CHECK(sprite_config.pivot.x == 0.5);
@@ -61,7 +61,7 @@ TEST_CASE("Shipped part types decode dry mass and attachment nodes") {
   CHECK(sprite_config.material.shader == "shader:craft/lit_sprite");
   CHECK(
       sprite_config.material.emission_map ==
-      "assets/parts/TestingCommandPod/TestingCommandPod-Light.png"
+      "assets/parts/TestingCommandPod/emission.png"
   );
   const auto light =
       std::ranges::find(pod.plugins, "LightPlugin", &flop::craft::plugin::PartPluginConfig::name);

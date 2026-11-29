@@ -1,0 +1,11 @@
+shader: shader:particle
+# additive over background
+blend:
+  color:
+    src: src_alpha
+    dest: one
+    op: add
+  alpha:
+    src: zero
+    dest: one
+    op: add
