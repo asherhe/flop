@@ -1,15 +1,34 @@
 #include "flop/render/shaders/registry.hpp"
 
+#include <stdexcept>
+#include <utility>
+
 namespace flop::render::shaders {
 
 ShaderRegistry::ShaderRegistry(std::span<Entry> entries) {
+  std::map<std::string_view, Shader::Stages> grouped;
   for (const Entry &entry : entries) {
-    ShaderKey key{entry.id, entry.stage, entry.format};
-    shaders_[key] = {
+    Stage stage;
+    if (entry.stage == "vertex")
+      stage = Stage::vertex;
+    else if (entry.stage == "fragment")
+      stage = Stage::fragment;
+    else
+      throw std::invalid_argument("unknown shader stage");
+
+    ShaderFormat format;
+    if (entry.format == "spirv")
+      format = ShaderFormat::spirv;
+    else if (entry.format == "dxil")
+      format = ShaderFormat::dxil;
+    else
+      throw std::invalid_argument("unknown shader format");
+
+    grouped[entry.id].insert_or_assign({stage, format}, ShaderStage{
         entry.id,
-        entry.stage,
-        entry.format,
         entry.entrypoint,
+        stage,
+        format,
         entry.code,
         entry.size,
         entry.samplers,
@@ -17,16 +36,18 @@ ShaderRegistry::ShaderRegistry(std::span<Entry> entries) {
         entry.storage_buffers,
         entry.uniform_buffers,
         entry.reflection_json,
-    };
+    });
   }
+  for (auto &[id, stages] : grouped)
+    shaders_.emplace(id, Shader{std::move(stages)});
 }
 
-bool ShaderRegistry::contains(ShaderKey key) const {
-  return shaders_.contains(key);
+bool ShaderRegistry::contains(std::string_view id) const {
+  return shaders_.contains(id);
 }
 
-const Shader &ShaderRegistry::find(ShaderKey key) const {
-  return shaders_.at(key);
+const Shader &ShaderRegistry::find(std::string_view id) const {
+  return shaders_.at(id);
 }
 
 } // namespace flop::render::shaders
