@@ -74,18 +74,18 @@ properties:
   planet_shine_color: {stage: fragment, type: float4, auto: planet_shine.color}
 )");
   const auto recipe = decode_material_recipe(flop::config::ConfigView(yaml, "fixture.yaml"));
-  shaders::Entry vertex{"shader:craft/lit_sprite", "vertex", "spirv", "vertex", nullptr, 0, 0, 0, 0, 1,
+  shaders::ShaderStage vertex{"shader:craft/lit_sprite", "vertex", shaders::Stage::vertex, shaders::ShaderFormat::spirv, nullptr, 0, 0, 0, 0, 1,
     R"({"stage":"vertex","uniform_buffers":[{"binding":0,"size":32,"members":[{"name":"origin_viewport","type":"float","components":4,"offset":0,"size":16},{"name":"xy_axis","type":"float","components":4,"offset":16,"size":16}]}]})"};
-  shaders::Entry fragment{"shader:craft/lit_sprite", "fragment", "spirv", "fragment", nullptr, 0, 4, 0, 0, 1,
+  shaders::ShaderStage fragment{"shader:craft/lit_sprite", "fragment", shaders::Stage::fragment, shaders::ShaderFormat::spirv, nullptr, 0, 4, 0, 0, 1,
     R"({"stage":"fragment","textures":[{"name":"albedo","binding":0},{"name":"normal_map","binding":1},{"name":"emission_map","binding":2},{"name":"local_light","binding":3}],"uniform_buffers":[{"binding":0,"size":64,"members":[{"name":"sun_direction","type":"float","components":4,"offset":0,"size":16},{"name":"sun_color","type":"float","components":4,"offset":16,"size":16},{"name":"planet_shine_direction_and_spread","type":"float","components":4,"offset":32,"size":16},{"name":"planet_shine_color","type":"float","components":4,"offset":48,"size":16}]}]})"};
   const auto bindings = resolve_craft_lit_sprite_bindings(recipe.view(), vertex, fragment);
   CHECK(bindings.normal_slot == 1);
   CHECK(bindings.emission_slot == 2);
   CHECK(bindings.local_light_slot == 3);
   CHECK(bindings.color_offset == 16);
-  vertex.format = "dxil";
+  vertex.format = shaders::ShaderFormat::dxil;
   vertex.reflection_json = R"({"stage":"vertex","resources":[{"name":"Geometry","type":"uniform_buffer","binding":0}],"uniform_buffers":[{"name":"Geometry","size":32,"members":[{"name":"origin_viewport","type":"float","components":4,"offset":0,"size":16},{"name":"xy_axis","type":"float","components":4,"offset":16,"size":16}]}]})";
-  fragment.format = "dxil";
+  fragment.format = shaders::ShaderFormat::dxil;
   fragment.reflection_json = R"({"stage":"fragment","resources":[{"name":"albedo","type":"texture","binding":0},{"name":"normal_map","type":"texture","binding":1},{"name":"emission_map","type":"texture","binding":2},{"name":"local_light","type":"texture","binding":3},{"name":"Light","type":"uniform_buffer","binding":1}],"uniform_buffers":[{"name":"Light","size":64,"members":[{"name":"sun_direction","type":"float","components":4,"offset":0,"size":16},{"name":"sun_color","type":"float","components":4,"offset":16,"size":16},{"name":"planet_shine_direction_and_spread","type":"float","components":4,"offset":32,"size":16},{"name":"planet_shine_color","type":"float","components":4,"offset":48,"size":16}]}]})";
   const auto dxil = resolve_craft_lit_sprite_bindings(recipe.view(), vertex, fragment);
   CHECK(dxil.light_uniform_slot == 1);
@@ -123,8 +123,8 @@ TEST_CASE("A missing material recipe reports its asset path") {
 TEST_CASE("Craft recipe resolves reflected bindings and rejects incompatible inputs") {
   const char *vertex_json = R"({"stage":"vertex","uniform_buffers":[{"binding":2,"size":32,"members":[{"name":"origin_viewport","type":"float","components":4,"offset":0,"size":16},{"name":"xy_axis","type":"float","components":4,"offset":16,"size":16}]}]})";
   const char *fragment_json = R"({"stage":"fragment","textures":[{"name":"albedo","binding":3}]})";
-  shaders::Entry vertex{"shader:craft/sprite", "vertex", "spirv", "vertex", nullptr, 0, 0, 0, 0, 1, vertex_json};
-  shaders::Entry fragment{"shader:craft/sprite", "fragment", "spirv", "fragment", nullptr, 0, 1, 0, 0, 0, fragment_json};
+  shaders::ShaderStage vertex{"shader:craft/sprite", "vertex", shaders::Stage::vertex, shaders::ShaderFormat::spirv, nullptr, 0, 0, 0, 0, 1, vertex_json};
+  shaders::ShaderStage fragment{"shader:craft/sprite", "fragment", shaders::Stage::fragment, shaders::ShaderFormat::spirv, nullptr, 0, 1, 0, 0, 0, fragment_json};
   const auto bindings = resolve_craft_sprite_bindings(craft_sprite_recipe, vertex, fragment);
   CHECK(bindings.uniform_slot == 2);
   CHECK(bindings.texture_slot == 3);
@@ -132,7 +132,7 @@ TEST_CASE("Craft recipe resolves reflected bindings and rejects incompatible inp
   wrong_shader.id = "other/shader";
   CHECK_THROWS_AS(resolve_craft_sprite_bindings(craft_sprite_recipe, vertex, wrong_shader), std::runtime_error);
   auto wrong_format = fragment;
-  wrong_format.format = "dxil";
+  wrong_format.format = shaders::ShaderFormat::dxil;
   CHECK_THROWS_AS(resolve_craft_sprite_bindings(craft_sprite_recipe, vertex, wrong_format), std::runtime_error);
   auto bad_inputs = craft_sprite_inputs;
   bad_inputs[1].auto_input = AutoInput::sprite_projected_xy_axis;
@@ -146,9 +146,9 @@ TEST_CASE("Craft recipe resolves reflected bindings and rejects incompatible inp
 }
 
 TEST_CASE("Craft recipe resolves DXIL resource bindings") {
-  shaders::Entry vertex{"shader:craft/sprite", "vertex", "dxil", "vertex", nullptr, 0, 0, 0, 0, 1,
+  shaders::ShaderStage vertex{"shader:craft/sprite", "vertex", shaders::Stage::vertex, shaders::ShaderFormat::dxil, nullptr, 0, 0, 0, 0, 1,
     R"({"stage":"vertex","resources":[{"name":"SpriteGeometry","type":"uniform_buffer","binding":0}],"uniform_buffers":[{"name":"SpriteGeometry","size":32,"members":[{"name":"origin_viewport","type":"float","components":4,"offset":0,"size":16},{"name":"xy_axis","type":"float","components":4,"offset":16,"size":16}]}]})"};
-  shaders::Entry fragment{"shader:craft/sprite", "fragment", "dxil", "fragment", nullptr, 0, 1, 0, 0, 0,
+  shaders::ShaderStage fragment{"shader:craft/sprite", "fragment", shaders::Stage::fragment, shaders::ShaderFormat::dxil, nullptr, 0, 1, 0, 0, 0,
     R"({"stage":"fragment","resources":[{"name":"albedo_sampler","type":"sampler","binding":0},{"name":"albedo","type":"texture","binding":0}]})"};
   const auto bindings = resolve_craft_sprite_bindings(craft_sprite_recipe, vertex, fragment);
   CHECK(bindings.uniform_slot == 0);

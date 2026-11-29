@@ -5,7 +5,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <yaml-cpp/yaml.h>
 
-#include "flop/render/shader_library.hpp"
+#include "flop/render/shaders/shader_embed.hpp"
 
 TEST_CASE("The linked shader package contains reflected craft sprite variants") {
   using namespace flop::render::shaders;
@@ -22,7 +22,9 @@ TEST_CASE("The linked shader package contains reflected craft sprite variants") 
       REQUIRE(count == (expected ? 1 : 0));
       if (!expected) continue;
 
-      const auto &entry = find(manifest, shader_id, stage, format);
+      const auto &entry = *std::ranges::find_if(manifest, [&](const Entry &candidate) {
+        return candidate.id == shader_id && candidate.stage == stage && candidate.format == format;
+      });
       CHECK(entry.code != nullptr);
       CHECK(entry.size > 0);
       const auto reflection = YAML::Load(std::string(entry.reflection_json));

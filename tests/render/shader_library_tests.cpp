@@ -1,8 +1,8 @@
 #include <catch2/catch_test_macros.hpp>
 
-#include <string>
+#include <stdexcept>
 
-#include "flop/render/shader_library.hpp"
+#include "flop/render/shaders/registry.hpp"
 
 namespace {
 using namespace flop::render::shaders;
@@ -17,23 +17,17 @@ constexpr Entry mock_manifest[] = {
 } // namespace
 
 TEST_CASE("Shader library selects entries by ID, stage, and format") {
-  REQUIRE(contains(mock_manifest, "mock.program", "vertex", "spirv"));
-  REQUIRE_FALSE(contains(mock_manifest, "mock.program", "vertex", "dxil"));
-  const auto &entry = find(mock_manifest, "mock.program", "fragment", "dxil");
+  ShaderRegistry registry{mock_manifest};
+  REQUIRE(registry.contains("mock.program"));
+  REQUIRE_FALSE(registry.contains("missing.program"));
+  const auto &shader = registry.find("mock.program");
+  CHECK_THROWS_AS(shader.stage(Stage::vertex, ShaderFormat::dxil), std::out_of_range);
+  const auto &entry = shader.stage(Stage::fragment, ShaderFormat::dxil);
   REQUIRE(entry.code == fragment_bytes);
   REQUIRE(entry.entrypoint == "fragment");
 }
 
-TEST_CASE("Shader library reports the formats available for a missing variant") {
-  try {
-    (void)find(mock_manifest, "mock.program", "fragment", "metal");
-    FAIL("Expected missing shader variant");
-  } catch (const std::runtime_error &error) {
-    const std::string message = error.what();
-    REQUIRE(message.find("mock.program") != std::string::npos);
-    REQUIRE(message.find("fragment") != std::string::npos);
-    REQUIRE(message.find("metal") != std::string::npos);
-    REQUIRE(message.find("spirv") != std::string::npos);
-    REQUIRE(message.find("dxil") != std::string::npos);
-  }
+TEST_CASE("Shader library reports a missing shader") {
+  ShaderRegistry registry{mock_manifest};
+  CHECK_THROWS_AS(registry.find("missing.program"), std::out_of_range);
 }
