@@ -5,7 +5,7 @@
 
 namespace flop::render::shaders {
 
-ShaderRegistry::ShaderRegistry(std::span<Entry> entries) {
+ShaderRegistry::ShaderRegistry(std::span<const Entry> entries) {
   std::map<std::string_view, Shader::Stages> grouped;
   for (const Entry &entry : entries) {
     Stage stage;

@@ -10,7 +10,7 @@ namespace flop::render::shaders {
 
 class ShaderRegistry {
 public:
-  ShaderRegistry(std::span<Entry> entries);
+  ShaderRegistry(std::span<const Entry> entries);
 
   bool contains(std::string_view id) const;
   const Shader &find(std::string_view id) const;

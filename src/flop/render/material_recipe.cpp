@@ -106,14 +106,14 @@ LoadedMaterialRecipe load_craft_lit_sprite_recipe(const config::AssetResolver &r
 namespace {
 struct ReflectedStage {
   YAML::Node data;
-  std::string_view format;
+  shaders::ShaderFormat format;
 
   unsigned texture(std::string_view name) const {
-    const auto items = format == "dxil" ? data["resources"] : data["textures"];
+    const auto items = format == shaders::ShaderFormat::dxil ? data["resources"] : data["textures"];
     unsigned count = 0, slot = 0;
     for (const auto &item : items) {
       if (item["name"].as<std::string>() == name &&
-          (format != "dxil" || item["type"].as<std::string>() == "texture")) {
+          (format != shaders::ShaderFormat::dxil || item["type"].as<std::string>() == "texture")) {
         slot = item["binding"].as<unsigned>();
         ++count;
       }
@@ -131,7 +131,7 @@ struct ReflectedStage {
   }
 
   unsigned buffer_slot(const YAML::Node &buffer) const {
-    if (format == "spirv")
+    if (format == shaders::ShaderFormat::spirv)
       return buffer["binding"].as<unsigned>();
     unsigned count = 0, slot = 0;
     for (const auto &item : data["resources"]) {
@@ -173,14 +173,15 @@ struct ResolvedInputs {
 
 ResolvedInputs resolve_inputs(
     const MaterialRecipe &recipe,
-    const shaders::Entry &vertex,
-    const shaders::Entry &fragment,
+    const shaders::ShaderStage &vertex,
+    const shaders::ShaderStage &fragment,
     bool lit
 ) {
   try {
-    if (vertex.id != recipe.shader || fragment.id != recipe.shader || vertex.stage != "vertex" ||
-        fragment.stage != "fragment" || vertex.format != fragment.format ||
-        (vertex.format != "spirv" && vertex.format != "dxil"))
+    if (vertex.id != recipe.shader || fragment.id != recipe.shader ||
+        vertex.stage != shaders::Stage::vertex || fragment.stage != shaders::Stage::fragment ||
+        vertex.format != fragment.format ||
+        (vertex.format != shaders::ShaderFormat::spirv && vertex.format != shaders::ShaderFormat::dxil))
       throw std::runtime_error("incompatible shader variants");
     if (recipe.inputs.size() != (lit ? 10u : 3u))
       throw std::runtime_error("unexpected recipe input count");
@@ -272,7 +273,9 @@ ResolvedInputs resolve_inputs(
   } catch (const std::exception &error) {
     throw std::runtime_error(
         (recipe.source.empty() ? std::string{} : std::string(recipe.source) + ": ") +
-        "material '" + std::string(recipe.shader) + "' (" + std::string(vertex.format) +
+        "material '" + std::string(recipe.shader) + "' (" +
+        (vertex.format == shaders::ShaderFormat::spirv ? "spirv" :
+         vertex.format == shaders::ShaderFormat::dxil ? "dxil" : "unknown") +
         "): " + error.what()
     );
   }
@@ -280,13 +283,13 @@ ResolvedInputs resolve_inputs(
 } // namespace
 
 CraftSpriteBindings resolve_craft_sprite_bindings(
-    const MaterialRecipe &recipe, const shaders::Entry &vertex, const shaders::Entry &fragment
+    const MaterialRecipe &recipe, const shaders::ShaderStage &vertex, const shaders::ShaderStage &fragment
 ) {
   return resolve_inputs(recipe, vertex, fragment, false).geometry;
 }
 
 CraftLitSpriteBindings resolve_craft_lit_sprite_bindings(
-    const MaterialRecipe &recipe, const shaders::Entry &vertex, const shaders::Entry &fragment
+    const MaterialRecipe &recipe, const shaders::ShaderStage &vertex, const shaders::ShaderStage &fragment
 ) {
   if (recipe.shader != "shader:craft/lit_sprite")
     throw std::runtime_error("unexpected lit sprite shader");

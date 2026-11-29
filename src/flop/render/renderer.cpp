@@ -6,12 +6,13 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <SDL3/SDL.h>
 
 #include "flop/render/material_recipe.hpp"
-#include "flop/render/shader_library.hpp"
+#include "flop/render/shaders/shader_embed.hpp"
 #include "flop/render/texture_cache.hpp"
 #include "flop/view/frame.hpp"
 
@@ -57,7 +58,7 @@ std::runtime_error failure(const char *operation) {
 SDL_GPUGraphicsPipeline *create_pipeline(
     SDL_GPUDevice *device,
     SDL_Window *window,
-    const char *id,
+    const shaders::Shader &shader,
     bool blend,
     CraftSpriteBindings *bindings = nullptr,
     const MaterialRecipe *recipe = nullptr,
@@ -65,23 +66,18 @@ SDL_GPUGraphicsPipeline *create_pipeline(
     SDL_GPUTextureFormat target_format = SDL_GPU_TEXTUREFORMAT_INVALID,
     bool additive = false
 ) {
-  const auto manifest = shaders::embedded_manifest();
   const auto formats = SDL_GetGPUShaderFormats(device);
-  const bool spirv = (formats & SDL_GPU_SHADERFORMAT_SPIRV) != 0 &&
-                     shaders::contains(manifest, id, "vertex", "spirv") &&
-                     shaders::contains(manifest, id, "fragment", "spirv");
-  const bool dxil = (formats & SDL_GPU_SHADERFORMAT_DXIL) != 0 &&
-                    shaders::contains(manifest, id, "vertex", "dxil") &&
-                    shaders::contains(manifest, id, "fragment", "dxil");
+  const bool spirv = (formats & SDL_GPU_SHADERFORMAT_SPIRV) != 0;
+  const bool dxil = (formats & SDL_GPU_SHADERFORMAT_DXIL) != 0;
   if (!spirv && !dxil) {
     throw std::runtime_error(
-        std::string(id) + ": no complete packaged shader variant supported by the GPU device; "
-                          "rebuild with a supported shader format"
+        "no packaged shader format supported by the GPU device"
     );
   }
-  const auto format = spirv ? "spirv" : "dxil";
-  const auto &vertex_entry = shaders::find(manifest, id, "vertex", format);
-  const auto &fragment_entry = shaders::find(manifest, id, "fragment", format);
+  const auto format = spirv ? shaders::ShaderFormat::spirv : shaders::ShaderFormat::dxil;
+  const auto &vertex_entry = shader.stage(shaders::Stage::vertex, format);
+  const auto &fragment_entry = shader.stage(shaders::Stage::fragment, format);
+  const std::string id{vertex_entry.id};
   if (bindings)
     *bindings = resolve_craft_sprite_bindings(*recipe, vertex_entry, fragment_entry);
   if (lit_bindings)
@@ -155,15 +151,23 @@ SDL_GPUGraphicsPipeline *create_pipeline(
 }
 } // namespace
 
-Renderer::Renderer(SDL_Window *window, const config::AssetResolver &resolver) :
-    window_(window), resolver_(resolver) {
-  const auto manifest = shaders::embedded_manifest();
+Renderer::Renderer(
+    SDL_Window *window, const config::AssetResolver &resolver, shaders::ShaderRegistry shader_registry
+) : window_(window), resolver_(resolver), shader_registry_(std::move(shader_registry)) {
   SDL_GPUShaderFormat formats = SDL_GPU_SHADERFORMAT_INVALID;
-  if (shaders::contains(manifest, craft_sprite_recipe.shader, "vertex", "spirv") &&
-      shaders::contains(manifest, craft_sprite_recipe.shader, "fragment", "spirv"))
+  const auto &craft_shader = shader_registry_.find(craft_sprite_recipe.shader);
+  const auto has_stages = [&](shaders::ShaderFormat format) {
+    try {
+      craft_shader.stage(shaders::Stage::vertex, format);
+      craft_shader.stage(shaders::Stage::fragment, format);
+      return true;
+    } catch (const std::out_of_range &) {
+      return false;
+    }
+  };
+  if (has_stages(shaders::ShaderFormat::spirv))
     formats |= SDL_GPU_SHADERFORMAT_SPIRV;
-  if (shaders::contains(manifest, craft_sprite_recipe.shader, "vertex", "dxil") &&
-      shaders::contains(manifest, craft_sprite_recipe.shader, "fragment", "dxil"))
+  if (has_stages(shaders::ShaderFormat::dxil))
     formats |= SDL_GPU_SHADERFORMAT_DXIL;
   if (formats == SDL_GPU_SHADERFORMAT_INVALID) {
     throw std::runtime_error(
@@ -199,18 +203,18 @@ Renderer::Renderer(SDL_Window *window, const config::AssetResolver &resolver) :
     particle_pipeline_ = create_pipeline(
         device_,
         window_,
-        "shader:particle",
+        shader_registry_.find("shader:particle"),
         true,
         nullptr,
         nullptr,
         nullptr,
         SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT
     );
-    post_composite_pipeline_ = create_pipeline(device_, window_, "shader:post/composite", false);
+    post_composite_pipeline_ = create_pipeline(device_, window_, shader_registry_.find("shader:post/composite"), false);
     sanitize_pipeline_ = create_pipeline(
         device_,
         window_,
-        "shader:post/sanitize",
+        shader_registry_.find("shader:post/sanitize"),
         false,
         nullptr,
         nullptr,
@@ -220,7 +224,7 @@ Renderer::Renderer(SDL_Window *window, const config::AssetResolver &resolver) :
     bloom_pipeline_ = create_pipeline(
         device_,
         window_,
-        "shader:post/bloom",
+        shader_registry_.find("shader:post/bloom"),
         false,
         nullptr,
         nullptr,
@@ -230,7 +234,7 @@ Renderer::Renderer(SDL_Window *window, const config::AssetResolver &resolver) :
     smaa_edge_pipeline_ = create_pipeline(
         device_,
         window_,
-        "shader:post/smaa/edge",
+        shader_registry_.find("shader:post/smaa/edge"),
         false,
         nullptr,
         nullptr,
@@ -240,7 +244,7 @@ Renderer::Renderer(SDL_Window *window, const config::AssetResolver &resolver) :
     smaa_weights_pipeline_ = create_pipeline(
         device_,
         window_,
-        "shader:post/smaa/weights",
+        shader_registry_.find("shader:post/smaa/weights"),
         false,
         nullptr,
         nullptr,
@@ -250,7 +254,7 @@ Renderer::Renderer(SDL_Window *window, const config::AssetResolver &resolver) :
     smaa_blend_pipeline_ = create_pipeline(
         device_,
         window_,
-        "shader:post/smaa/blend",
+        shader_registry_.find("shader:post/smaa/blend"),
         false,
         nullptr,
         nullptr,
@@ -260,7 +264,7 @@ Renderer::Renderer(SDL_Window *window, const config::AssetResolver &resolver) :
     point_light_pipeline_ = create_pipeline(
         device_,
         window_,
-        "shader:point_light",
+        shader_registry_.find("shader:point_light"),
         false,
         nullptr,
         nullptr,
@@ -271,7 +275,7 @@ Renderer::Renderer(SDL_Window *window, const config::AssetResolver &resolver) :
     normal_pipeline_ = create_pipeline(
         device_,
         window_,
-        "shader:craft/normal",
+        shader_registry_.find("shader:craft/normal"),
         true,
         nullptr,
         nullptr,
@@ -287,7 +291,7 @@ Renderer::Renderer(SDL_Window *window, const config::AssetResolver &resolver) :
         craft_pipeline_ = create_pipeline(
             device_,
             window_,
-            loaded_recipe.shader.c_str(),
+            shader_registry_.find(loaded_recipe.shader),
             true,
             &craft_bindings_,
             &recipe,
@@ -425,7 +429,7 @@ void Renderer::present(const view::FrameDrawData &frame) {
       lit_pipeline_ = create_pipeline(
           device_,
           window_,
-          "shader:craft/lit_sprite",
+          shader_registry_.find("shader:craft/lit_sprite"),
           true,
           nullptr,
           &recipe,
