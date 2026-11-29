@@ -175,13 +175,15 @@ TEST_CASE("Particle plugin decodes ranges and rejects invalid overrides at their
           "line_pos: {x: 0, y: -1}\nline_width: 1\nline_angle: 180\nspread_angle: 30\n"
           "lifetime: [0.2, 0.3]\nrate: [300, 500]\n"
           "start: {size: [0.1, 0.4], speed: [20, 30]}\n"
-          "life: {color: {color_keys: {0: '#ffffff'}, alpha_keys: {0: 0, 1: 1}}, size: {0: 1}}\n"),
+          "life: {color: {color: {0: '#ffffff'}, alpha: {0: 0, 1: 1}, intensity: {0: 2}}, size: {0: 1}}\n"),
           "part.yaml", "plugins.ParticlePlugin"));
   const auto &config = std::get<flop::craft::plugin::ParticleConfig>(particle.values);
   CHECK(config.rate_per_sec[0] == 300);
   CHECK(config.line_angle_rad == Catch::Approx(std::acos(-1.0)));
   CHECK(config.start_speed_m_per_s[1] == 30);
   CHECK(config.color.evaluate(0).r == 1.0);
+  CHECK(config.alpha.evaluate(1) == 1.0);
+  CHECK(config.intensity.evaluate(0) == 2.0);
   CHECK_THROWS_WITH(flop::config::apply_part_plugin_fields(particle,
       ConfigView(YAML::Load("lifetime: [0, 1]"), "save.yaml", "plugins.ParticlePlugin")),
       ContainsSubstring("[plugins.ParticlePlugin.lifetime]"));
@@ -189,9 +191,9 @@ TEST_CASE("Particle plugin decodes ranges and rejects invalid overrides at their
       ConfigView(YAML::Load("spread_angle: -1"), "save.yaml", "plugins.ParticlePlugin")),
       ContainsSubstring("[plugins.ParticlePlugin.spread_angle]"));
   CHECK_THROWS_WITH(flop::config::apply_part_plugin_fields(particle,
-      ConfigView(YAML::Load("life: {color: {color_keys: {0: '#GG0000'}, alpha_keys: {0: 1}}, size: {0: 1}}"),
+      ConfigView(YAML::Load("life: {color: {color: {0: '#GG0000'}, alpha: {0: 1}, intensity: {0: 2}}, size: {0: 1}}"),
                  "save.yaml", "plugins.ParticlePlugin")),
-      ContainsSubstring("[plugins.ParticlePlugin.life.color.color_keys.0]"));
+      ContainsSubstring("[plugins.ParticlePlugin.life.color.color.0]"));
 }
 
 TEST_CASE("Sprite materials reject unsupported shaders and properties") {
