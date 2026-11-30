@@ -43,7 +43,7 @@ struct ShaderTexture {
   ColorSpace color_space;
 };
 
-// Resource descriptions keyed by reflected name.
+// resource descriptions keyed by reflected name
 struct ShaderResources {
   std::map<std::string, ShaderCBuffer> cbuffers;
   std::map<std::string, ShaderTexture> textures;

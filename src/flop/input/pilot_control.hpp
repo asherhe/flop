@@ -4,7 +4,7 @@
 
 namespace flop::input {
 
-// keyboard throttle rate (fraction per second).
+// keyboard throttle rate (fraction per second)
 constexpr double THROTTLE_RATE = 0.3;
 
 struct PilotActions {

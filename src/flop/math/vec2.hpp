@@ -9,7 +9,7 @@ struct Vec2d {
   double x{};
   double y{};
 
-  // exact component-wise equality, not a tolerant compare; use approx where rounding is a concern.
+  // exact component-wise equality, not a tolerant compare; use approx where rounding is a concern
   friend constexpr bool operator==(Vec2d, Vec2d) = default;
 
   // tolerant component-wise compare. each component passes when

@@ -15,7 +15,7 @@
 
 namespace flop::view {
 
-// coordinates are metres relative to the focus; zoom is drawable pixels per metre.
+// coordinates are metres relative to the focus; zoom is drawable pixels per metre
 using Focus = std::variant<std::string, world::CraftId>;
 class ParticleScene;
 struct FrameBuildContext {
@@ -31,7 +31,7 @@ struct CameraState {
   int viewport_width{1280};
   int viewport_height{720};
 
-  // Pan input uses logical pixels; the viewport uses drawable pixels.
+  // pan input uses logical pixels; the viewport uses drawable pixels
   void update(
       const platform::CameraInput &input,
       int logical_width,
@@ -40,7 +40,7 @@ struct CameraState {
       int pixel_height
   );
 
-  // collect all presentation data from the world and optional particle scene.
+  // collect all presentation data from the world and optional particle scene
   [[nodiscard]] FrameDrawData build_frame(const FrameBuildContext &context) const;
 };
 enum class ViewMode : std::uint8_t { flight, map, minimap };

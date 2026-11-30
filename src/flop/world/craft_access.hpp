@@ -7,7 +7,7 @@ class Craft;
 }
 
 namespace flop::world {
-// Narrow access to world-owned craft for external control operations.
+// narrow access to world-owned craft for external control operations
 class CraftAccess {
 public:
   virtual ~CraftAccess() = default;

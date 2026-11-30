@@ -20,12 +20,12 @@ public:
 
   [[nodiscard]] SDL_Window *window() const noexcept { return window_; }
 
-  // poll the next pending event, or return false when the queue is empty.
+  // poll the next pending event, or return false when the queue is empty
   bool poll_event(SDL_Event &event);
 
-  // the window's drawable size in pixels (may exceed logical size on high DPI).
+  // the window's drawable size in pixels (may exceed logical size on high DPI)
   void drawable_size(int &width, int &height) const;
-  // the window's logical size, the coordinate space SDL reports input in.
+  // the window's logical size, the coordinate space SDL reports input in
   void logical_size(int &width, int &height) const;
 
 private:

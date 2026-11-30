@@ -1,4 +1,4 @@
-// World stepping and explicit control handoff.
+// world stepping and explicit control handoff
 
 #include <cmath>
 #include <limits>
@@ -10,8 +10,8 @@
 #include "flop/app/warp_policy.hpp"
 #include "flop/craft/config.hpp"
 #include "flop/craft/craft.hpp"
-#include "flop/craft/plugins/plugins.hpp"
 #include "flop/craft/plugins/config.hpp"
+#include "flop/craft/plugins/plugins.hpp"
 #include "flop/craft/plugins/resource.hpp"
 #include "flop/craft/resource_type_config.hpp"
 #include "flop/world/control_manager.hpp"
@@ -44,7 +44,7 @@ std::vector<ResourceTypeConfig> resource_types() {
 }
 
 // a pod with a command plugin, and an engine that carries its own propellant so
-// a powered step burns fuel without needing crossfeed attachments.
+// a powered step burns fuel without needing crossfeed attachments
 std::vector<PartTypeConfig> craft_types() {
   return {
       {"Pod", "Pod", 400, true, {}},
@@ -110,21 +110,21 @@ TEST_CASE("The pilot throttle is written to the craft before the step and burns 
   controls.submit(ControlManager::SelectCraft{id});
   (void)controls.apply_commands();
 
-  // an absolute throttle of 0.6 from the pilot sample.
+  // an absolute throttle of 0.6 from the pilot sample
   const double throttle = 0.6;
   controls.set_pilot_sample(PilotSample{throttle, 0.0});
 
   const double fuel_before = tank_fuel(universe.craft(id));
 
-  // one step at 20x warp: the simulation duration is 0.4 s.
+  // one step at 20x warp: the simulation duration is 0.4 s
   controls.apply_pilot_sample();
   universe.tick(0.4);
 
   CHECK(universe.craft(id).control().throttle() == Approx(throttle));
-  // UT advanced by the simulation duration.
+  // UT advanced by the simulation duration
   CHECK(universe.ut_sec() == Approx(0.4));
   // the engine burned fuel over the step at the throttle written before it:
-  // units = dt * thrust * throttle / (isp * g0).
+  // units = dt * thrust * throttle / (isp * g0)
   const double expected_burn = 0.4 * 980.0 * throttle / (100.0 * 9.8);
   CHECK(tank_fuel(universe.craft(id)) == Approx(fuel_before - expected_burn));
   CHECK(expected_burn > 0.0);
@@ -143,7 +143,7 @@ TEST_CASE("Held pilot input only reaches the active craft") {
   universe.tick(0.02);
 
   CHECK(universe.craft(first).control().throttle() == Approx(0.5));
-  // the unselected craft received no held input.
+  // the unselected craft received no held input
   CHECK(universe.craft(second).control().throttle() == 0.0);
 }
 
@@ -168,11 +168,11 @@ TEST_CASE("The warp ceiling drops to the powered limit when a craft is burning")
   ControlManager &controls = universe.controls();
   const CraftId id = universe.add_craft(burn_craft(), craft_types());
 
-  // no craft powered yet: no ceiling.
+  // no craft powered yet: no ceiling
   CHECK(universe.any_craft_powered() == false);
   CHECK(std::isinf(flop::app::warp_ceiling(universe)));
 
-  // open the throttle on the craft.
+  // open the throttle on the craft
   controls.submit(ControlManager::SelectCraft{id});
   controls.submit(ControlManager::SetThrottle{0.5});
   (void)controls.apply_commands();

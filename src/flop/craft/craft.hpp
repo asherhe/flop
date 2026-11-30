@@ -38,7 +38,7 @@ public:
   [[nodiscard]] std::span<Part> mutable_parts() noexcept override { return parts_; }
   [[nodiscard]] const Part &part(std::string_view id) const;
   // mutable access to an installed part, for feeding pilot input into a part's
-  // plugins (e.g. a command pod's throttle/steering).
+  // plugins (e.g. a command pod's throttle/steering)
   [[nodiscard]] Part &part(std::string_view id);
 
   // the installed part with the given id, or nullptr if this craft has none.
@@ -71,10 +71,10 @@ public:
   // displayed frame neither rebuilds the step cache nor mutates the craft.
   [[nodiscard]] orbit::StateVectors state_at(double ut) const;
 
-  // frame the craft's orbit is currently expressed in.
+  // frame the craft's orbit is currently expressed in
   [[nodiscard]] orbit::FrameId frame_id() const noexcept { return orbit_state_.frame_id; }
 
-  // replace the owned prediction only after the requested interval is covered.
+  // replace the owned prediction only after the requested interval is covered
   void predict_patches(const orbit::RefFrameManager &frames, double begin_ut, double end_ut);
 
 private:

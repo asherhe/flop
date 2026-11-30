@@ -26,7 +26,7 @@ CraftConfig decode(std::string source) {
   return ConfigDecoder<CraftConfig>::decode(ConfigView(YAML::Load(source), "assets/craft.yaml"));
 }
 
-// a template: no orbit block, since a template has no world position.
+// a template: no orbit block, since a template has no world position
 const std::string TEMPLATE_YAML =
     "name: Test\n"
     "rotation: {angle: 0.4, momentum: -5}\n"
@@ -34,7 +34,7 @@ const std::string TEMPLATE_YAML =
     "  - {type: Pod, id: pod_1, name: Pod, transform: {pos: {x: 0, y: 0}, rot: 0}, "
     "attachments: [], plugins: {}}\n";
 
-// an instance: a template plus a cartesian orbit seed.
+// an instance: a template plus a cartesian orbit seed
 const std::string INSTANCE_YAML =
     "name: Test\n"
     "orbit: {parent: Hamswell, pos: {x: 100, y: -200}, vel: {x: 3, y: 4}, t0: 4}\n"
@@ -98,24 +98,33 @@ TEST_CASE("Missing craft texture identifies the override file and key") {
     fs::path path;
     TempDirectory() {
       do {
-        path = fs::temp_directory_path() / ("flop-texture-test-" + std::to_string(std::random_device{}()));
+        path = fs::temp_directory_path() /
+               ("flop-texture-test-" + std::to_string(std::random_device{}()));
       } while (!fs::create_directory(path));
     }
-    ~TempDirectory() { std::error_code error; fs::remove_all(path, error); }
+    ~TempDirectory() {
+      std::error_code error;
+      fs::remove_all(path, error);
+    }
   } temp;
   fs::create_directory(temp.path / "assets");
-  { std::ofstream file(temp.path / "assets" / "present.png"); file << "fixture"; }
+  {
+    std::ofstream file(temp.path / "assets" / "present.png");
+    file << "fixture";
+  }
   std::string override_yaml = "sprite: assets/missing.png";
   std::string expected_key = "parts[0].plugins.SpritePlugin.sprite";
   std::string missing = "missing.png";
   SECTION("missing sprite") {}
   SECTION("missing normal map") {
-    override_yaml = "sprite: assets/present.png\n        material: {shader: shader:craft/sprite, properties: {normal_map: assets/missing_normal.png}}";
+    override_yaml = "sprite: assets/present.png\n        material: {shader: shader:craft/sprite, "
+                    "properties: {normal_map: assets/missing_normal.png}}";
     expected_key = "parts[0].plugins.SpritePlugin.material.properties.normal_map";
     missing = "missing_normal.png";
   }
   SECTION("missing emission map") {
-    override_yaml = "sprite: assets/present.png\n        material: {shader: shader:craft/sprite, properties: {emission_map: assets/missing_emission.png}}";
+    override_yaml = "sprite: assets/present.png\n        material: {shader: shader:craft/sprite, "
+                    "properties: {emission_map: assets/missing_emission.png}}";
     expected_key = "parts[0].plugins.SpritePlugin.material.properties.emission_map";
     missing = "missing_emission.png";
   }
@@ -125,20 +134,23 @@ TEST_CASE("Missing craft texture identifies the override file and key") {
             "  - type: Pod\n    id: pod\n    name: Pod\n"
             "    transform: {pos: {x: 0, y: 0}, rot: 0}\n"
             "    attachments: []\n    plugins:\n"
-            "      SpritePlugin:\n        " << override_yaml << "\n";
+            "      SpritePlugin:\n        "
+         << override_yaml << "\n";
   }
   const auto part_yaml = YAML::Load(
       "name: Pod\nmass: 1\ncrossfeed: true\nattachment_nodes: []\nplugins:\n"
       "  SpritePlugin:\n    sprite: assets/original.png\n"
       "    size_meters: {x: 1, y: 1}\n    pivot: {x: 0.5, y: 0.5}\n"
-      "    material: {shader: shader:craft/sprite}\n");
-  auto part = ConfigDecoder<flop::craft::PartTypeConfig>::decode(
-      ConfigView(part_yaml, "assets/part.yaml"));
+      "    material: {shader: shader:craft/sprite}\n"
+  );
+  auto part =
+      ConfigDecoder<flop::craft::PartTypeConfig>::decode(ConfigView(part_yaml, "assets/part.yaml"));
   part.type_id = "Pod";
   const std::array types{part};
   try {
     static_cast<void>(flop::config::load_craft_config(
-        AssetResolver(temp.path / "assets"), AssetPath("assets/craft.yaml"), types));
+        AssetResolver(temp.path / "assets"), AssetPath("assets/craft.yaml"), types
+    ));
     FAIL("Expected a missing texture error");
   } catch (const flop::config::ConfigError &error) {
     CHECK(error.address() == "assets/craft.yaml");

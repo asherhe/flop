@@ -43,13 +43,15 @@ TEST_CASE("Hamswell decodes its surface textures, atmosphere, and planet shine")
 
   const auto &surface = visual.surface_material.properties;
   CHECK(surface.at("_MainTex").value == "assets/celestialbodies/Hamswell/Hamswell.png");
-  CHECK(surface.at("_SpecularTex").value == "assets/celestialbodies/Hamswell/Hamswell-Specular.png");
+  CHECK(
+      surface.at("_SpecularTex").value == "assets/celestialbodies/Hamswell/Hamswell-Specular.png"
+  );
   CHECK(surface.at("_NormalMap").value == "assets/celestialbodies/Hamswell/Hamswell-Normal.png");
   CHECK(surface.at("_LightTex").value == "assets/celestialbodies/Hamswell/Hamswell-Lights.png");
   CHECK(surface.at("_HasAtmosphere").type == "Integer");
 
   REQUIRE(visual.atmosphere.has_value());
-  // authored in kilometres, retained in metres.
+  // authored in kilometres, retained in metres
   CHECK(visual.atmosphere->height_meters == Approx(80000.0));
   CHECK(visual.atmosphere->scale_height_meters == Approx(5000.0));
   CHECK(visual.atmosphere->sea_level_pressure_atm == Approx(1.0));
@@ -65,7 +67,8 @@ TEST_CASE("Hamswell decodes its surface textures, atmosphere, and planet shine")
 }
 
 TEST_CASE("Hex colors decode to srgb and convert to linear explicitly") {
-  const auto color = ConfigDecoder<flop::Color>::decode(ConfigView(YAML::Load("'#808000'"), "fixture.yaml"));
+  const auto color =
+      ConfigDecoder<flop::Color>::decode(ConfigView(YAML::Load("'#808000'"), "fixture.yaml"));
   CHECK(color.r == Approx(128.0 / 255.0));
   CHECK(color.g == Approx(color.r));
   CHECK(color.b == 0);
@@ -81,7 +84,10 @@ TEST_CASE("Hex colors decode to srgb and convert to linear explicitly") {
   CHECK(translucent.b == color.b);
   CHECK(translucent.a == Approx(160.0 / 255.0));
   CHECK(translucent.srgb_to_linear().a == translucent.a);
-  CHECK_THROWS_AS(ConfigDecoder<flop::Color>::decode(ConfigView(YAML::Load("'#zz0011'"), "fixture.yaml")), flop::config::ConfigError);
+  CHECK_THROWS_AS(
+      ConfigDecoder<flop::Color>::decode(ConfigView(YAML::Load("'#zz0011'"), "fixture.yaml")),
+      flop::config::ConfigError
+  );
   CHECK_THROWS_AS(
       ConfigDecoder<flop::Color>::decode(ConfigView(YAML::Load("'#808000Az'"), "fixture.yaml")),
       flop::config::ConfigError
@@ -90,9 +96,8 @@ TEST_CASE("Hex colors decode to srgb and convert to linear explicitly") {
 
 TEST_CASE("The Sun decodes a surface material but no atmosphere") {
   const AssetResolver resolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT));
-  const auto visual = load_config<BodyVisualConfig>(
-      resolver, AssetPath("assets/celestialbodies/Sun/Sun.yaml")
-  );
+  const auto visual =
+      load_config<BodyVisualConfig>(resolver, AssetPath("assets/celestialbodies/Sun/Sun.yaml"));
 
   CHECK(visual.name == "Sun");
   CHECK(visual.color == "#EDDC4F");
@@ -113,8 +118,5 @@ TEST_CASE("A truthy non-mapping atmosphere is rejected at its field") {
 }
 
 TEST_CASE("A missing required visual field reports its path") {
-  CHECK_THROWS_WITH(
-      decode("name: Bad\natmosphere: false\n"),
-      ContainsSubstring("[color]")
-  );
+  CHECK_THROWS_WITH(decode("name: Bad\natmosphere: false\n"), ContainsSubstring("[color]"));
 }

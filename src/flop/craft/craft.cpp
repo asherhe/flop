@@ -37,8 +37,7 @@ Craft::Craft(
       {{orbit_state_, orbit_config.epoch_sec, orbit_config.epoch_sec}}, orbit_config.epoch_sec
   };
 
-  if (config.parts.empty())
-    throw std::invalid_argument("Craft requires at least one part");
+  if (config.parts.empty()) throw std::invalid_argument("Craft requires at least one part");
 
   for (auto type = part_types.begin(); type != part_types.end(); ++type) {
     if (type->type_id.empty() || type->name.empty() || !positive_finite(type->mass_kg) ||
@@ -104,28 +103,26 @@ Craft::Craft(
   }
 
   // built once parts_ is fully validated: each part builds its own runtime
-  // plugin objects from its authored plugin configuration, bound to its index.
+  // plugin objects from its authored plugin configuration, bound to its index
   for (std::size_t index = 0; index < parts_.size(); ++index) {
     parts_[index].install_plugins(context.resources(), index);
   }
 
   // resource state reads the installed container plugins and the shared
-  // resource registry.
+  // resource registry
   resources_ = CraftResources(parts_, context);
   newtonian_ = CraftNewtonian(config.initial_attitude);
 }
 
 const Part &Craft::part(std::string_view id) const {
   const auto found = std::ranges::find(parts_, id, &Part::id);
-  if (found == parts_.end())
-    throw std::invalid_argument("Unknown craft part: " + std::string(id));
+  if (found == parts_.end()) throw std::invalid_argument("Unknown craft part: " + std::string(id));
   return *found;
 }
 
 Part &Craft::part(std::string_view id) {
   const auto found = std::ranges::find(parts_, id, &Part::id);
-  if (found == parts_.end())
-    throw std::invalid_argument("Unknown craft part: " + std::string(id));
+  if (found == parts_.end()) throw std::invalid_argument("Unknown craft part: " + std::string(id));
   return *found;
 }
 
@@ -164,7 +161,7 @@ orbit::StateVectors Craft::state_at(double ut) const {
 void Craft::reseed_orbit(double now_ut, const orbit::StateVectors &state) {
   orbit_state_ = {now_ut, state, orbit_state_.frame_id};
   // the cached propagator was built from the previous seed; drop it so the next
-  // propagate rebuilds from the new one.
+  // propagate rebuilds from the new one
   propagator_.reset();
 }
 
@@ -177,7 +174,7 @@ void Craft::step(double now_ut, double dt_sec) {
   }
 
   // control-phase plugins (the command pod) write steering before actuation-phase
-  // plugins read it, regardless of the order parts were installed in.
+  // plugins read it, regardless of the order parts were installed in
   for (auto &part : parts_) {
     part.step_phase(*this, dt_sec, plugin::TickPhase::control);
   }

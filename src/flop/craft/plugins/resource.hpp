@@ -15,7 +15,7 @@ namespace flop::craft::plugin {
 
 struct ResourceConfig;
 
-// mutable runtime quantity of one resource type inside one container.
+// mutable runtime quantity of one resource type inside one container
 struct ResourceSlot {
   std::string resource_id;
   double amount_units;
@@ -36,7 +36,7 @@ public:
   [[nodiscard]] std::span<const ResourceSlot> slots() const noexcept { return slots_; }
 
   // the slot for a resource within this container, or nullptr if this container
-  // does not hold that resource.
+  // does not hold that resource
   [[nodiscard]] const ResourceSlot *find_slot(std::string_view resource_id) const;
   [[nodiscard]] ResourceSlot *find_slot(std::string_view resource_id);
 

@@ -5,7 +5,7 @@
 
 namespace flop::orbit {
 
-// angular inputs to trigonometric functions use radians.
+// angular inputs to trigonometric functions use radians
 
 // cartesian position and velocity in the same reference frame at a single time
 struct StateVectors {
@@ -13,10 +13,10 @@ struct StateVectors {
   Vec2d velocity;
 
   // exact component-wise equality, not a tolerant compare; use approx where
-  // floating-point rounding is a concern.
+  // floating-point rounding is a concern
   friend constexpr bool operator==(const StateVectors &, const StateVectors &) = default;
 
-  // tolerant compare of both vectors, using Vec2d::approx for position and velocity.
+  // tolerant compare of both vectors, using Vec2d::approx for position and velocity
   bool approx(
       const StateVectors &other, double rel_tolerance = 1e-9, double abs_floor = 1e-12
   ) const {
@@ -40,7 +40,7 @@ struct OrbitState {
 struct OrbitalElements {
   // specific angular momentum around the reference center. positive is counterclockwise.
   double specific_angular_momentum;
-  // orbit shape: 0 is circular, 0 < e < 1 is elliptic, 1 is parabolic, and e > 1 is hyperbolic.
+  // orbit shape: 0 is circular, 0 < e < 1 is elliptic, 1 is parabolic, and e > 1 is hyperbolic
   double eccentricity;
   // angle in radians from the +x axis to the periapsis of the orbit
   double longitude_of_periapsis;

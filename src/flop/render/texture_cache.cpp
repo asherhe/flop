@@ -36,8 +36,8 @@ TextureCache::~TextureCache() {
 SDL_GPUTexture *TextureCache::get_default(DefaultTexture kind) {
   const std::string key =
       kind == DefaultTexture::flat_normal ? "default:normal" : "default:transparent";
-  if (const auto found = textures_.find(key); found != textures_.end())
-    return found->second;
+  if (const auto found = textures_.find(key); found != textures_.end()) return found->second;
+
   SDL_GPUTextureCreateInfo info{};
   info.type = SDL_GPU_TEXTURETYPE_2D;
   info.format = kind == DefaultTexture::flat_normal ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM
@@ -46,8 +46,8 @@ SDL_GPUTexture *TextureCache::get_default(DefaultTexture kind) {
   info.width = info.height = info.layer_count_or_depth = info.num_levels = 1;
   info.sample_count = SDL_GPU_SAMPLECOUNT_1;
   auto *texture = SDL_CreateGPUTexture(device_, &info);
-  if (!texture)
-    throw failure(key, SDL_GetError());
+  if (!texture) throw failure(key, SDL_GetError());
+
   SDL_GPUTransferBufferCreateInfo transfer{};
   transfer.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
   transfer.size = 4;
@@ -68,16 +68,17 @@ SDL_GPUTexture *TextureCache::get_default(DefaultTexture kind) {
   const unsigned char transparent[4]{0, 0, 0, 0};
   SDL_memcpy(mapped, kind == DefaultTexture::flat_normal ? normal : transparent, 4);
   SDL_UnmapGPUTransferBuffer(device_, upload);
+
   auto *commands = SDL_AcquireGPUCommandBuffer(device_);
   auto *pass = commands ? SDL_BeginGPUCopyPass(commands) : nullptr;
   if (!pass) {
     const auto error = failure(key, SDL_GetError());
-    if (commands)
-      SDL_CancelGPUCommandBuffer(commands);
+    if (commands) SDL_CancelGPUCommandBuffer(commands);
     SDL_ReleaseGPUTransferBuffer(device_, upload);
     SDL_ReleaseGPUTexture(device_, texture);
     throw error;
   }
+
   SDL_GPUTextureTransferInfo source{};
   source.transfer_buffer = upload;
   SDL_GPUTextureRegion destination{};
@@ -92,6 +93,7 @@ SDL_GPUTexture *TextureCache::get_default(DefaultTexture kind) {
     SDL_ReleaseGPUTexture(device_, texture);
     throw failure(key, error);
   }
+
   try {
     textures_.emplace(key, texture);
   } catch (...) {
@@ -104,13 +106,12 @@ SDL_GPUTexture *TextureCache::get_default(DefaultTexture kind) {
 SDL_GPUTexture *TextureCache::get(const std::string &address, ColorSpace color_space) {
   const bool srgb = color_space == ColorSpace::srgb;
   const std::string key = (srgb ? "srgb:" : "linear:") + address;
-  if (const auto found = textures_.find(key); found != textures_.end())
-    return found->second;
+  if (const auto found = textures_.find(key); found != textures_.end()) return found->second;
+
   try {
     const auto path = resolver_.resolve(config::AssetPath(address));
     std::ifstream input(path, std::ios::binary | std::ios::ate);
-    if (!input)
-      throw failure(address, "cannot open file");
+    if (!input) throw failure(address, "cannot open file");
     const auto length = input.tellg();
     if (length <= 0 || length > std::numeric_limits<int>::max())
       throw failure(address, "invalid or oversized file");
@@ -128,8 +129,7 @@ SDL_GPUTexture *TextureCache::get_embedded(
     const std::string &name, const unsigned char *bytes, std::size_t size
 ) {
   const std::string key = "embedded:" + name;
-  if (const auto found = textures_.find(key); found != textures_.end())
-    return found->second;
+  if (const auto found = textures_.find(key); found != textures_.end()) return found->second;
   return load_png(key, name, bytes, size, false);
 }
 
@@ -147,6 +147,7 @@ SDL_GPUTexture *TextureCache::load_png(
     throw failure(address, stbi_failure_reason() ? stbi_failure_reason() : "invalid PNG");
   if (width <= 0 || height <= 0 || width > 8192 || height > 8192)
     throw failure(address, "image dimensions exceed the supported limit");
+
   using Pixels = std::unique_ptr<stbi_uc, decltype(&stbi_image_free)>;
   Pixels pixels(
       stbi_load_from_memory(
@@ -156,6 +157,7 @@ SDL_GPUTexture *TextureCache::load_png(
   );
   if (!pixels)
     throw failure(address, stbi_failure_reason() ? stbi_failure_reason() : "invalid PNG");
+
   SDL_GPUTextureCreateInfo info{};
   info.type = SDL_GPU_TEXTURETYPE_2D;
   info.format =
@@ -165,9 +167,10 @@ SDL_GPUTexture *TextureCache::load_png(
   info.height = static_cast<Uint32>(height);
   info.layer_count_or_depth = info.num_levels = 1;
   info.sample_count = SDL_GPU_SAMPLECOUNT_1;
+
   SDL_GPUTexture *texture = SDL_CreateGPUTexture(device_, &info);
-  if (!texture)
-    throw failure(address, SDL_GetError());
+  if (!texture) throw failure(address, SDL_GetError());
+
   SDL_GPUTransferBufferCreateInfo upload_info{};
   upload_info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
   upload_info.size = static_cast<Uint32>(width * height * 4);
@@ -186,6 +189,7 @@ SDL_GPUTexture *TextureCache::load_png(
   }
   SDL_memcpy(mapped, pixels.get(), upload_info.size);
   SDL_UnmapGPUTransferBuffer(device_, upload);
+
   SDL_GPUCommandBuffer *commands = SDL_AcquireGPUCommandBuffer(device_);
   if (!commands) {
     const auto error = failure(address, SDL_GetError());
@@ -201,6 +205,7 @@ SDL_GPUTexture *TextureCache::load_png(
     SDL_ReleaseGPUTexture(device_, texture);
     throw error;
   }
+
   SDL_GPUTextureTransferInfo source{};
   source.transfer_buffer = upload;
   SDL_GPUTextureRegion destination{};
@@ -217,6 +222,7 @@ SDL_GPUTexture *TextureCache::load_png(
     SDL_ReleaseGPUTexture(device_, texture);
     throw failure(address, error);
   }
+
   try {
     textures_.emplace(key, texture);
   } catch (...) {

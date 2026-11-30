@@ -1,7 +1,9 @@
 #include <filesystem>
 #include <numbers>
+
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+
 #include "flop/app/game_scene.hpp"
 #include "flop/view/frame.hpp"
 
@@ -45,7 +47,9 @@ TEST_CASE("Planet shine follows illuminated body geometry") {
 }
 
 TEST_CASE("Frame extraction tracks camera and enabled visual plugins without advancing the world") {
-  auto scene = flop::app::load_game_scene(flop::config::AssetResolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT)));
+  auto scene = flop::app::load_game_scene(
+      flop::config::AssetResolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT))
+  );
   auto &world = *scene.universe;
   flop::view::CameraState camera;
   camera.focus = scene.craft.front();
@@ -67,10 +71,17 @@ TEST_CASE("Frame extraction tracks camera and enabled visual plugins without adv
   CHECK(first.sprites.front().camera_relative_meters.approx(expected));
   camera.update({10, 0, 0}, 1280, 720, 2560, 1440);
   const auto panned = camera.build_frame({world, scene.body_visuals});
-  CHECK(panned.sprites.front().center_pixels.x == Catch::Approx(first.sprites.front().center_pixels.x + 640 + 20));
+  CHECK(
+      panned.sprites.front().center_pixels.x ==
+      Catch::Approx(first.sprites.front().center_pixels.x + 640 + 20)
+  );
   CHECK(world.ut_sec() == first.ut_sec);
   const auto &sprite = first.sprites.front();
-  world.controls().submit(flop::world::ControlManager::SetPluginEnabled{{sprite.craft, sprite.part, sprite.plugin}, false});
+  world.controls().submit(
+      flop::world::ControlManager::SetPluginEnabled{
+          {sprite.craft, sprite.part, sprite.plugin}, false
+      }
+  );
   (void)world.controls().apply_commands();
   CHECK(camera.build_frame({world, scene.body_visuals}).sprites.size() == 2);
 }
@@ -82,9 +93,14 @@ TEST_CASE("Focus relative projection preserves metre offsets at 1e11 metres") {
   sprite.size_meters = {2, 4};
   sprite.pivot = {0, 0};
   craft::plugin::LightConfig light{{1, 0}, {1, 1, 1}, 1, 1, 2, 1};
-  craft::CraftConfig config{"Test", craft::CraftOrbitState{"Root", {{1e11, 0}, {0, 1}}, 0},
-      {0, 0}, {{"Pod", "a", "A", {0, 0}, 0, {}, {{"Sprite", true, sprite}, {"Light", true, light}}},
-               {"Pod", "b", "B", {2, 0}, 1.5707963267948966, {}, {{"Sprite", true, sprite}}}}, true};
+  craft::CraftConfig config{
+      "Test",
+      craft::CraftOrbitState{"Root", {{1e11, 0}, {0, 1}}, 0},
+      {0, 0},
+      {{"Pod", "a", "A", {0, 0}, 0, {}, {{"Sprite", true, sprite}, {"Light", true, light}}},
+       {"Pod", "b", "B", {2, 0}, 1.5707963267948966, {}, {{"Sprite", true, sprite}}}},
+      true
+  };
   const auto id = world.add_craft(config, {{"Pod", "Pod", 1, true, {}}});
   view::CameraState camera;
   camera.focus = id;
@@ -111,9 +127,13 @@ TEST_CASE("Point lights use part and craft transforms and resolve linear color")
   world::Universe world({{"Root", 3e6, 9.8, 86400, {}}});
   craft::plugin::LightConfig light{{2, 0}, {0.5f, 1.0f, 0.0f}, 2, 0.5, 2, 0.75, 0.5};
   light.z_offset_meters = 1.5;
-  craft::CraftConfig config{"Test", craft::CraftOrbitState{"Root", {{1e11, 0}, {0, 1}}, 0},
+  craft::CraftConfig config{
+      "Test",
+      craft::CraftOrbitState{"Root", {{1e11, 0}, {0, 1}}, 0},
       {std::numbers::pi / 2, 0},
-      {{"Pod", "a", "A", {0, 0}, std::numbers::pi / 2, {}, {{"Light", true, light}}}}, true};
+      {{"Pod", "a", "A", {0, 0}, std::numbers::pi / 2, {}, {{"Light", true, light}}}},
+      true
+  };
   auto zero = light;
   zero.inner_radius_meters = 0;
   zero.outer_radius_meters = 0;
@@ -164,7 +184,9 @@ TEST_CASE("Point lights use part and craft transforms and resolve linear color")
   camera.viewport_width = 0;
   CHECK(camera.build_frame({world, visuals}).lights.empty());
   camera.viewport_width = 100;
-  world.controls().submit(world::ControlManager::SetPluginEnabled{{id, draw.part, draw.plugin}, false});
+  world.controls().submit(
+      world::ControlManager::SetPluginEnabled{{id, draw.part, draw.plugin}, false}
+  );
   (void)world.controls().apply_commands();
   CHECK(camera.build_frame({world, visuals}).lights.empty());
 }
@@ -190,9 +212,14 @@ TEST_CASE("Sprite sunlight is local to each part and independent of the camera")
   craft::plugin::SpriteConfig sprite{"sprite.png", {}};
   sprite.size_meters = {2, 2};
   sprite.pivot = {0.5, 0.5};
-  craft::CraftConfig config{"Test", craft::CraftOrbitState{"Sun", {{9.2e10, 0}, {0, 1}}, 0},
-      {0, 0}, {{"Pod", "a", "A", {0, 0}, 0, {}, {{"Sprite", true, sprite}}},
-               {"Pod", "b", "B", {2, 0}, 1.5707963267948966, {}, {{"Sprite", true, sprite}}}}, true};
+  craft::CraftConfig config{
+      "Test",
+      craft::CraftOrbitState{"Sun", {{9.2e10, 0}, {0, 1}}, 0},
+      {0, 0},
+      {{"Pod", "a", "A", {0, 0}, 0, {}, {{"Sprite", true, sprite}}},
+       {"Pod", "b", "B", {2, 0}, 1.5707963267948966, {}, {{"Sprite", true, sprite}}}},
+      true
+  };
   const auto id = world.add_craft(config, {{"Pod", "Pod", 1, true, {}}});
   view::CameraState camera;
   camera.focus = id;

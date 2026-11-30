@@ -42,7 +42,7 @@ Vec2d focus_position(const world::Universe &universe, const Focus &focus) {
 
 void ParticleScene::set_focus(const Focus &focus) {
   if (!focus_ || *focus_ != focus) {
-    // a physical reference frame can preserve particles across focus changes later.
+    // a physical reference frame can preserve particles across focus changes later
     particles_.clear();
     emitters_.clear();
     focus_ = focus;
@@ -68,8 +68,7 @@ void ParticleScene::end_step(const world::Universe &universe, const Focus &focus
     for (const auto &part : craft.parts()) {
       for (const auto &plugin : part.installed_plugins()) {
         const auto *particle = dynamic_cast<const craft::plugin::ParticlePlugin *>(plugin.get());
-        if (!particle || !particle->enabled() || !(particle->emission_strength() > 0.0))
-          continue;
+        if (!particle || !particle->enabled() || !(particle->emission_strength() > 0.0)) continue;
         const world::PluginTarget target{id, part.part_id(), plugin->id()};
         auto entry = std::ranges::find(emitters_, target, &Entry::target);
         if (entry == emitters_.end()) {
@@ -95,8 +94,7 @@ void ParticleScene::end_step(const world::Universe &universe, const Focus &focus
 void ParticleScene::append_draw_data(FrameDrawData &frame) const {
   for (const auto &particle : particles_.particles()) {
     const auto &config = *particle.config;
-    if (config.color.empty() || config.alpha.empty() || config.size.empty())
-      continue;
+    if (config.color.empty() || config.alpha.empty() || config.size.empty()) continue;
     const double t = std::clamp(particle.age_sec / particle.lifetime_sec, 0.0, 1.0);
     const double size = particle.start_size_meters * config.size.evaluate(t);
     const double alpha = config.alpha.evaluate(t);

@@ -22,7 +22,7 @@ struct GameScene {
   std::vector<world::CraftId> craft;
 };
 
-// the body definition files this build ships, root first.
+// the body definition files this build ships, root first
 [[nodiscard]] inline std::vector<config::AssetPath> scene_body_paths() {
   return {
       config::AssetPath("assets/celestialbodies/Sun/Sun.yaml"),
@@ -30,7 +30,7 @@ struct GameScene {
   };
 }
 
-// the part type folder names this build ships.
+// the part type folder names this build ships
 [[nodiscard]] inline std::vector<std::string> scene_part_type_ids() {
   return {"TestingCommandPod", "TestingTank", "TestingEngine"};
 }

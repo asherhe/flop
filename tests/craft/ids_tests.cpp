@@ -1,4 +1,4 @@
-// Strong craft identity: PartId/PluginId defaulting and scoped uniqueness.
+// strong craft identity: PartId/PluginId defaulting and scoped uniqueness.
 // install_plugins assigns a stable id to each installed plugin (defaulting to
 // its authored plugin name) and rejects a part that would install two plugins
 // resolving to the same id. Craft assembly rejects duplicate part ids.
@@ -134,9 +134,9 @@ TEST_CASE("Craft assembly rejects duplicate part ids") {
   };
   config.plugins_resolved = true;
   const std::vector<PartTypeConfig> types{{"Pod", "Pod", 800, true, {}}};
-  const flop::testing::StubUniverseContext context(frames(), {{"NTO", "N2O4", 1.0, ResourceFlow::stage}});
-
-  CHECK_THROWS_WITH(
-      Craft(config, context, types), ContainsSubstring("Duplicate craft part ID")
+  const flop::testing::StubUniverseContext context(
+      frames(), {{"NTO", "N2O4", 1.0, ResourceFlow::stage}}
   );
+
+  CHECK_THROWS_WITH(Craft(config, context, types), ContainsSubstring("Duplicate craft part ID"));
 }

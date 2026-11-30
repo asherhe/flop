@@ -59,7 +59,7 @@ std::error_code create_directory_link(const fs::path &target, const fs::path &li
   std::unique_ptr<void, decltype(&CloseHandle)> guard(handle, &CloseHandle);
 
   // a mount point reparse buffer holds the NT substitute name, then the display name, each
-  // null-terminated.
+  // null-terminated
   const std::wstring print_name = absolute_target.wstring();
   const std::wstring substitute_name = L"\\??\\" + print_name;
   const auto name_bytes = [](const std::wstring &name) { return name.size() * sizeof(wchar_t); };
@@ -74,7 +74,7 @@ std::error_code create_directory_link(const fs::path &target, const fs::path &li
     USHORT PrintNameLength;
     WCHAR PathBuffer[1];
   };
-  // the header before the mount point fields is the reparse tag and data length.
+  // the header before the mount point fields is the reparse tag and data length
   constexpr std::size_t HEADER_BYTES = offsetof(MountPointReparseData, SubstituteNameOffset);
   const std::size_t path_bytes =
       name_bytes(substitute_name) + sizeof(wchar_t) + name_bytes(print_name) + sizeof(wchar_t);

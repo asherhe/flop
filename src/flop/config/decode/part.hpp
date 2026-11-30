@@ -32,8 +32,7 @@ template <> struct ConfigDecoder<craft::PartConfig> {
     };
     for (const auto &attachment : document.required("attachments").sequence()) {
       const auto mode = attachment.required("mode");
-      if (mode.as<std::string>() != "Node")
-        mode.fail(mode.mark(), "Unsupported attachment mode");
+      if (mode.as<std::string>() != "Node") mode.fail(mode.mark(), "Unsupported attachment mode");
       result.attachments.push_back({
           attachment.required("node").nonempty_string(),
           attachment.required("attach_part").nonempty_string(),
@@ -68,7 +67,7 @@ template <> struct ConfigDecoder<craft::PartTypeConfig> {
   }
 };
 
-// the authored part type is its asset folder name, not a duplicated YAML field.
+// the authored part type is its asset folder name, not a duplicated YAML field
 [[nodiscard]] inline craft::PartTypeConfig load_part_type(
     const AssetResolver &resolver, std::string_view type_id
 ) {

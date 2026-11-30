@@ -19,10 +19,9 @@ double ParticleSystem::sample_random(const std::array<double, 2> &range) {
 }
 
 void ParticleSystem::advance(double dt_sec, Vec2d focus_displacement_meters) {
-  if (!(dt_sec > 0.0) || !std::isfinite(dt_sec))
-    return;
+  if (!(dt_sec > 0.0) || !std::isfinite(dt_sec)) return;
   for (auto &particle : particles_) {
-    // particles do not yet follow gravity or physical reference frame changes.
+    // particles do not yet follow gravity or physical reference frame changes
     particle.position_meters += particle.velocity_m_per_s * dt_sec - focus_displacement_meters;
     particle.age_sec += dt_sec;
   }
@@ -47,12 +46,10 @@ void ParticleSystem::emit(ParticleEmitter &emitter, double dt_sec) {
   const auto count = static_cast<std::size_t>(std::min(whole, static_cast<double>(capacity)));
   for (std::size_t i = 0; i < count && particles_.size() < capacity; ++i) {
     const double life = sample_random(config.lifetime_sec);
-    if (!(life > 0.0))
-      continue;
-    // sample a birth time within this step; particles already expired are not kept.
+    if (!(life > 0.0)) continue;
+    // sample a birth time within this step; particles already expired are not kept
     const double age = sample_random({0.0, dt_sec});
-    if (age >= life)
-      continue;
+    if (age >= life) continue;
     const double offset =
         sample_random({-0.5 * config.line_width_meters, 0.5 * config.line_width_meters});
     const double angle =

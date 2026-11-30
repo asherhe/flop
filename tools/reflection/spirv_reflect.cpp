@@ -36,12 +36,10 @@ int main(int argc, char **argv) {
   }
   try {
     std::ifstream input(argv[1], std::ios::binary);
-    if (!input)
-      throw std::runtime_error("cannot open SPIR-V file");
+    if (!input) throw std::runtime_error("cannot open SPIR-V file");
 
     const std::vector<char> bytes{std::istreambuf_iterator<char>(input), {}};
-    if (bytes.empty() || bytes.size() % 4 != 0)
-      throw std::runtime_error("invalid SPIR-V size");
+    if (bytes.empty() || bytes.size() % 4 != 0) throw std::runtime_error("invalid SPIR-V size");
 
     // merge into four-byte words
     std::vector<std::uint32_t> words(bytes.size() / 4);
@@ -51,8 +49,7 @@ int main(int argc, char **argv) {
 
     spirv_cross::Compiler compiler(std::move(words));
     const auto entries = compiler.get_entry_points_and_stages();
-    if (entries.size() != 1)
-      throw std::runtime_error("expected exactly one entry point");
+    if (entries.size() != 1) throw std::runtime_error("expected exactly one entry point");
     const auto model = entries.front().execution_model;
     if (model != spv::ExecutionModelVertex && model != spv::ExecutionModelFragment)
       throw std::runtime_error("unsupported shader stage");
@@ -81,8 +78,7 @@ int main(int argc, char **argv) {
         if (!compiler.get_type(item.type_id).array.empty())
           throw std::runtime_error("resource arrays are not supported");
         const auto binding = compiler.get_decoration(item.id, spv::DecorationBinding);
-        if (!result.insert(binding).second)
-          throw std::runtime_error("duplicate resource binding");
+        if (!result.insert(binding).second) throw std::runtime_error("duplicate resource binding");
       }
       unsigned i = 0;
       for (const auto binding : result)
@@ -96,7 +92,9 @@ int main(int argc, char **argv) {
     for (const auto &image : resources.sampled_images) {
       const auto &type = compiler.get_type(image.type_id);
       if (type.image.dim != spv::Dim2D || type.image.arrayed || type.image.ms || type.image.depth)
-        throw std::runtime_error("only non-arrayed, non-multisampled 2D color textures are supported");
+        throw std::runtime_error(
+            "only non-arrayed, non-multisampled 2D color textures are supported"
+        );
       const auto &sampled = compiler.get_type(type.image.type);
       if (sampled.basetype != spirv_cross::SPIRType::Float || sampled.width != 32)
         throw std::runtime_error("only 32-bit floating-point texture samples are supported");

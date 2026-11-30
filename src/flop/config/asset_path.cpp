@@ -22,7 +22,7 @@ bool invalid_character(char character) {
 
 fs::path canonical_path(const fs::path &path) {
 #ifdef _WIN32
-  // some Windows standard libraries leave directory junctions unresolved.
+  // some Windows standard libraries leave directory junctions unresolved
   const HANDLE file = CreateFileW(
       path.c_str(),
       0,

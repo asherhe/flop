@@ -8,7 +8,7 @@
 
 namespace flop::craft {
 
-// owns the fixed properties of the available resource types.
+// owns the fixed properties of the available resource types
 class ResourceRegistry {
 public:
   explicit ResourceRegistry(std::vector<ResourceTypeConfig> resources);

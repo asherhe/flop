@@ -1,4 +1,4 @@
-// Save loading: a save states every craft in full, including a cartesian orbit
+// save loading: a save states every craft in full, including a cartesian orbit
 // seed and live resource balances. load_save reconstructs the placed instances
 // against the game's fixed part types and refuses a craft that omits its orbit
 // (a template cannot be placed). This replaces the earlier scenario-manifest
@@ -78,7 +78,7 @@ TEST_CASE("A save rejects a craft that omits its orbit") {
   const AssetResolver resolver(ASSET_ROOT);
   const auto types = test_part_types(resolver);
 
-  // write a save whose single craft has no orbit block, i.e. a bare template.
+  // write a save whose single craft has no orbit block, i.e. a bare template
   const auto temp = std::filesystem::temp_directory_path() /
                     ("flop-save-test-" + std::to_string(std::random_device{}()));
   std::filesystem::create_directories(temp / "assets");

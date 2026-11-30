@@ -5,9 +5,9 @@
 #include "flop/craft/control.hpp"
 #include "flop/craft/craft_context.hpp"
 #include "flop/craft/newtonian.hpp"
+#include "flop/craft/plugins/config.hpp"
 #include "flop/craft/plugins/engine.hpp"
 #include "flop/craft/plugins/part_plugin.hpp"
-#include "flop/craft/plugins/config.hpp"
 
 namespace flop::craft::plugin {
 
@@ -51,7 +51,7 @@ private:
   ReactionWheelConfig config_;
 };
 
-// render-only in the full game; a no-op in the headless simulation.
+// render-only in the full game; a no-op in the headless simulation
 class SpritePlugin : public PartPlugin {
 public:
   SpritePlugin(SpriteConfig config, bool enabled) :
@@ -65,12 +65,12 @@ private:
   SpriteConfig config_;
 };
 
-// render-only in the full game; a no-op in the headless simulation.
+// render-only in the full game; a no-op in the headless simulation
 class LightPlugin : public PartPlugin {
 public:
   LightPlugin(LightConfig config, bool enabled) :
-      PartPlugin(enabled), config_(std::move(config)),
-      strength_(enabled ? config_.strength : 0.0) {}
+      PartPlugin(enabled), config_(std::move(config)), strength_(enabled ? config_.strength : 0.0) {
+  }
 
   void tick(CraftContext & /*ctx*/, double /*dt_sec*/) override {}
 
@@ -85,7 +85,7 @@ private:
   double strength_;
 };
 
-// emitter configuration and the command produced during the current step.
+// emitter configuration and the command produced during the current step
 class ParticlePlugin : public PartPlugin {
 public:
   ParticlePlugin(ParticleConfig config, bool enabled) :

@@ -13,7 +13,7 @@ std::vector<ControlManager::Result> ControlManager::apply_commands() {
   std::vector<ControlManager::Result> results;
   results.reserve(pending_.size());
   // take the queue so commands submitted during execution (none today) wait for
-  // the next drain, and so the manager is left empty afterward.
+  // the next drain, and so the manager is left empty afterward
   std::vector<ControlManager::Command> commands;
   commands.swap(pending_);
 
@@ -27,7 +27,7 @@ std::vector<ControlManager::Result> ControlManager::apply_commands() {
             }
             if (value.craft != active_craft_) {
               // leaving a craft neutralizes its held input so it coasts on its
-              // persistent throttle.
+              // persistent throttle
               clear_active_pilot_input();
               active_craft_ = value.craft;
             }

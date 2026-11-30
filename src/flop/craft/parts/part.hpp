@@ -33,7 +33,7 @@ public:
   Part &operator=(Part &&) noexcept;
   ~Part();
 
-  // read-only description fixed at assembly.
+  // read-only description fixed at assembly
   std::string type_id;
   std::string id;
   std::string name;
@@ -52,14 +52,14 @@ public:
   // two plugins that resolve to the same nonempty id.
   void install_plugins(const ResourceRegistry &registry, std::size_t part_index);
 
-  // strong view of this part's authored id.
+  // strong view of this part's authored id
   [[nodiscard]] PartId part_id() const { return PartId(id); }
 
-  // the installed plugin with the given id, or nullptr if this part has none.
+  // the installed plugin with the given id, or nullptr if this part has none
   [[nodiscard]] const plugin::PartPlugin *find_plugin(const PluginId &plugin_id) const;
   [[nodiscard]] plugin::PartPlugin *find_plugin(const PluginId &plugin_id);
 
-  // return the first plugin of the requested type, including derived types.
+  // return the first plugin of the requested type, including derived types
   template <typename T> [[nodiscard]] T *get_plugin() {
     for (const auto &plugin : installed_plugins_)
       if (auto *match = dynamic_cast<T *>(plugin.get())) return match;
@@ -81,7 +81,7 @@ public:
   }
 
   // mutable view of the installed plugins, for callers that drive a plugin's
-  // own inputs (e.g. a command plugin's throttle/steering).
+  // own inputs (e.g. a command plugin's throttle/steering)
   [[nodiscard]] std::span<const std::unique_ptr<plugin::PartPlugin>> installed_plugins() noexcept {
     return installed_plugins_;
   }

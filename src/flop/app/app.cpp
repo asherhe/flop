@@ -124,7 +124,7 @@ int App::run(int argc, char **argv) {
     const double real_elapsed = std::chrono::duration<double>(now - last).count();
     last = now;
 
-    // drain events into one frame of input.
+    // drain events into one frame of input
     input.set_active_craft(univ_controls.active_craft_id());
     input.begin_frame();
     SDL_Event event;
@@ -145,19 +145,19 @@ int App::run(int argc, char **argv) {
     const FrameSchedule schedule =
         scheduler.advance(real_elapsed, frame.scheduler, warp_ceiling(universe));
 
-    // Read current throttle before integrating pilot input for each fixed step.
+    // read current throttle before integrating pilot input for each fixed step
     const craft::Craft *active = universe.find_craft(univ_controls.active_craft_id());
 
-    // advance simulation; each step covers its simulation time at the current warp.
+    // advance simulation; each step covers its simulation time at the current warp
     const double real_dt = TickScheduler::REAL_TIME_STEP_SEC;
     const double sim_dt = TickScheduler::REAL_TIME_STEP_SEC * schedule.warp;
-    // focus changes also clear particles on paused and other no-tick frames.
+    // focus changes also clear particles on paused and other no-tick frames
     particles.set_focus(views.flight.focus);
     for (int step = 0; step < schedule.fixed_step_count; ++step) {
       const double current_throttle = active != nullptr ? active->control().throttle() : 0.0;
       pilot_control.update(frame.pilot, current_throttle, real_dt);
       univ_controls.set_pilot_sample(pilot_control.sample());
-      // Apply held input immediately before each world step.
+      // apply held input immediately before each world step
       univ_controls.apply_pilot_sample();
       particles.begin_step(universe, views.flight.focus);
       universe.tick(sim_dt);
@@ -167,9 +167,7 @@ int App::run(int argc, char **argv) {
     int logical_width = 0, logical_height = 0, pixel_width = 0, pixel_height = 0;
     platform->logical_size(logical_width, logical_height);
     platform->drawable_size(pixel_width, pixel_height);
-    views.flight.update(
-        frame.camera, logical_width, logical_height, pixel_width, pixel_height
-    );
+    views.flight.update(frame.camera, logical_width, logical_height, pixel_width, pixel_height);
     auto draw_data = views.flight.build_frame({universe, scene.body_visuals, &particles});
     draw_data.post_process = global_post_process;
     try {

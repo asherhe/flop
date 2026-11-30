@@ -10,9 +10,9 @@
 #include "flop/craft/config.hpp"
 #include "flop/craft/craft.hpp"
 #include "flop/craft/ids.hpp"
-#include "flop/craft/plugins/plugins.hpp"
 #include "flop/craft/plugins/config.hpp"
 #include "flop/craft/plugins/part_plugin.hpp"
+#include "flop/craft/plugins/plugins.hpp"
 #include "flop/craft/resource_type_config.hpp"
 #include "flop/world/control_manager.hpp"
 #include "flop/world/craft_id.hpp"
@@ -48,7 +48,7 @@ std::vector<ResourceTypeConfig> resource_types() {
 }
 
 // one part type "Pod" that installs a command plugin and a reaction wheel, so a
-// craft has a command plugin plus a separately toggleable plugin.
+// craft has a command plugin plus a separately toggleable plugin
 std::vector<PartTypeConfig> pod_types() {
   return {{"Pod", "Pod", 800, true, {}}};
 }
@@ -90,7 +90,7 @@ TEST_CASE("Selecting a craft directs pilot throttle commands to it") {
   CHECK(results[1].status == Status::applied);
   CHECK(controls.active_craft_id() == first);
   CHECK(universe.craft(first).control().throttle() == 0.6);
-  // the non-selected craft is untouched.
+  // the non-selected craft is untouched
   CHECK(universe.craft(second).control().throttle() == 0.0);
 }
 
@@ -103,7 +103,7 @@ TEST_CASE("A pilot throttle command with no active craft is unsupported") {
   const auto results = controls.apply_commands();
   REQUIRE(results.size() == 1);
   CHECK(results[0].status == Status::unsupported);
-  // the rejected command left the craft's throttle at its initial value.
+  // the rejected command left the craft's throttle at its initial value
   CHECK(universe.craft(only).control().throttle() == 0.0);
 }
 
@@ -117,7 +117,7 @@ TEST_CASE("SetThrottle replaces the active craft's persistent throttle") {
   (void)controls.apply_commands();
   CHECK(universe.craft(only).control().throttle() == 0.4);
 
-  // a second write sets the level rather than adding to the first.
+  // a second write sets the level rather than adding to the first
   controls.submit(ControlManager::SetThrottle{0.75});
   (void)controls.apply_commands();
   CHECK(universe.craft(only).control().throttle() == 0.75);
@@ -153,11 +153,11 @@ TEST_CASE("SetThrottle affects only the active craft and keeps each craft's leve
   (void)controls.apply_commands();
 
   // deselecting a craft does not reset its throttle; each craft holds the
-  // level it was last given.
+  // level it was last given
   CHECK(universe.craft(first).control().throttle() == 0.25);
   CHECK(universe.craft(second).control().throttle() == 0.75);
 
-  // reselecting first and writing again changes only first.
+  // reselecting first and writing again changes only first
   controls.submit(ControlManager::SelectCraft{first});
   controls.submit(ControlManager::SetThrottle{0.5});
   const auto results = controls.apply_commands();
@@ -183,9 +183,9 @@ TEST_CASE("SetPluginEnabled toggles exactly the targeted instance") {
   CHECK_FALSE(
       universe.craft(first).part("pod").find_plugin(PluginId("ReactionWheelPlugin"))->enabled()
   );
-  // the same-named plugin on the other craft is unaffected.
+  // the same-named plugin on the other craft is unaffected
   CHECK(universe.craft(second).part("pod").find_plugin(PluginId("ReactionWheelPlugin"))->enabled());
-  // the command plugin on the targeted craft is unaffected.
+  // the command plugin on the targeted craft is unaffected
   CHECK(universe.craft(first).part("pod").find_plugin(PluginId("CommandPlugin"))->enabled());
 }
 
@@ -193,7 +193,9 @@ TEST_CASE("engine enable commands clear effects without a world tick") {
   Universe universe({root_body()}, resource_types());
   auto config = pod_craft("Engine test");
   config.parts[0].plugins.push_back({"EnginePlugin", true, flop::craft::plugin::EngineConfig{}});
-  config.parts[0].plugins.push_back({"ParticlePlugin", true, flop::craft::plugin::ParticleConfig{}});
+  config.parts[0].plugins.push_back(
+      {"ParticlePlugin", true, flop::craft::plugin::ParticleConfig{}}
+  );
   flop::craft::plugin::LightConfig light_config;
   light_config.strength = 0.0;
   config.parts[0].plugins.push_back({"LightPlugin", true, light_config});
@@ -244,7 +246,7 @@ TEST_CASE("Stale targets fail cleanly without mutating other craft") {
   CHECK(results[1].status == Status::missing_target);
   CHECK(results[2].status == Status::missing_target);
   CHECK(results[3].status == Status::missing_target);
-  // nothing was toggled and no craft became active.
+  // nothing was toggled and no craft became active
   CHECK(universe.craft(first).part("pod").find_plugin(PluginId("ReactionWheelPlugin"))->enabled());
   CHECK(controls.active_craft_id() == CraftId::invalid);
 }
@@ -258,7 +260,7 @@ TEST_CASE("Changing the active craft neutralizes the previous craft held input")
   controls.submit(ControlManager::SelectCraft{first});
   (void)controls.apply_commands();
 
-  // hold steering on the first craft through a step, as the pilot would.
+  // hold steering on the first craft through a step, as the pilot would
   controls.set_pilot_sample(PilotSample{0.0, 0.5});
   controls.apply_pilot_sample();
   universe.tick(0.02);
@@ -267,7 +269,7 @@ TEST_CASE("Changing the active craft neutralizes the previous craft held input")
   controls.submit(ControlManager::SelectCraft{second});
   (void)controls.apply_commands();
 
-  // leaving the first craft cleared its steering so it coasts.
+  // leaving the first craft cleared its steering so it coasts
   CHECK(universe.craft(first).control().steering() == 0.0);
   CHECK(controls.active_craft_id() == second);
 }
@@ -283,7 +285,7 @@ TEST_CASE("apply_commands leaves the queue empty and preserves submit order") {
   CHECK_FALSE(controls.has_pending());
   REQUIRE(first_pass.size() == 1);
 
-  // a second drain with nothing queued returns no results.
+  // a second drain with nothing queued returns no results
   CHECK(controls.apply_commands().empty());
 }
 

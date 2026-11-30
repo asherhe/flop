@@ -44,7 +44,7 @@ SOITransitionSearchResult next_soi_transition(
   double searched_through = end_ut;
   const auto consider = [&](const SOISearchResult &search, FrameId destination) {
     searched_through = std::min(searched_through, search.searched_through);
-    // keep track of the most imminent transition.
+    // keep track of the most imminent transition
     if (search.crossing_ut &&
         (!candidate || *search.crossing_ut < candidate->ut ||
          (*search.crossing_ut == candidate->ut && destination < candidate->destination))) {
@@ -52,7 +52,7 @@ SOITransitionSearchResult next_soi_transition(
     }
   };
 
-  // check if the body has an SOI first.
+  // check if the body has an SOI first
   if (center.parent) {
     consider(first_soi_escape(frames, orbit, begin_ut, end_ut, step_limit), *center.parent);
   }
@@ -65,7 +65,7 @@ SOITransitionSearchResult next_soi_transition(
     );
   }
 
-  // another search's coverage can expire before the first predicted transition.
+  // another search's coverage can expire before the first predicted transition
   if (!candidate || candidate->ut > searched_through) {
     return {std::nullopt, searched_through};
   }
@@ -93,7 +93,7 @@ OrbitPatchSegments build_patches(
     std::size_t step_limit
 ) {
   OrbitPatchSegments prediction{{{orbit, begin_ut, begin_ut}}, begin_ut};
-  // current time as we step through patches.
+  // current time as we step through patches
   double ut = begin_ut;
   std::size_t chain_begin = 0;
   for (std::size_t count = 0; count < TRANSITION_LIMIT; ++count) {
@@ -109,7 +109,7 @@ OrbitPatchSegments build_patches(
     }
     const auto &next_orbit = result.transition->next_orbit;
     const auto chain = std::span<const OrbitPatch>(prediction.patches).subspan(chain_begin);
-    // follow every transition at this UT until the craft settles in a frame or repeats one.
+    // follow every transition at this UT until the craft settles in a frame or repeats one
     if (std::ranges::any_of(chain, [&](const OrbitPatch &patch) {
           return patch.orbit.frame_id == next_orbit.frame_id;
         })) {
@@ -117,7 +117,7 @@ OrbitPatchSegments build_patches(
       return prediction;
     }
 
-    // advance to the next patch at the transition time.
+    // advance to the next patch at the transition time
     ut = result.searched_through;
     prediction.patches.push_back({next_orbit, ut, ut});
   }

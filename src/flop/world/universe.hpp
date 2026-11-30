@@ -69,14 +69,14 @@ public:
   // references stay valid. the craft retains this Universe as its UniverseContext.
   CraftId add_craft(craft::CraftConfig config, std::vector<craft::PartTypeConfig> part_types = {});
 
-  // number of craft currently in the world.
+  // number of craft currently in the world
   [[nodiscard]] std::size_t craft_count() const noexcept { return craft_order_.size(); }
-  // ids of every craft, in the order they were added.
+  // ids of every craft, in the order they were added
   [[nodiscard]] std::vector<CraftId> craft_ids() const;
   // the craft with the given id. throws std::out_of_range for an unknown or stale id, so a retired
   // or never-assigned id fails rather than aliasing.
   [[nodiscard]] const craft::Craft &craft(CraftId id) const;
-  // the craft with the given id, or nullptr if there is none.
+  // the craft with the given id, or nullptr if there is none
   [[nodiscard]] const craft::Craft *find_craft(CraftId id) const noexcept override;
 
   // true when any craft in the world currently has a nonzero persistent throttle. used to compute
@@ -84,15 +84,15 @@ public:
   // powered limit, so the check spans all craft, not only the active one.
   [[nodiscard]] bool any_craft_powered() const noexcept;
 
-  // External commands and pilot input are managed separately from world stepping.
+  // external commands and pilot input are managed separately from world stepping
   [[nodiscard]] ControlManager &controls() noexcept { return controls_; }
   [[nodiscard]] const ControlManager &controls() const noexcept { return controls_; }
 
-  // Step every craft at the pre-tick UT, then publish the new UT.
+  // step every craft at the pre-tick UT, then publish the new UT
   void tick(double dt_sec);
 
 private:
-  // Mutable lookup is available to the control component through CraftAccess.
+  // mutable lookup is available to the control component through CraftAccess
   [[nodiscard]] craft::Craft *mutable_craft(CraftId id) noexcept override;
 
   double ut_sec_;
@@ -105,7 +105,7 @@ private:
   // map grows. craft_order_ preserves insertion order for deterministic enumeration.
   std::unordered_map<CraftId, std::unique_ptr<craft::Craft>> craft_;
   std::vector<CraftId> craft_order_;
-  // next craft id to assign; increments on every add and is never reset.
+  // next craft id to assign; increments on every add and is never reset
   std::uint64_t next_craft_id_{1};
   ControlManager controls_{*this};
 };

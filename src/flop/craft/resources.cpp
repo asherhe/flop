@@ -15,17 +15,14 @@ namespace {
 
 Reach reach_for_flow(ResourceFlow flow) {
   switch (flow) {
-  case ResourceFlow::none:
-    return Reach::none;
-  case ResourceFlow::stage:
-    return Reach::crossfeed;
-  case ResourceFlow::craft:
-    return Reach::craft;
+  case ResourceFlow::none: return Reach::none;
+  case ResourceFlow::stage: return Reach::crossfeed;
+  case ResourceFlow::craft: return Reach::craft;
   }
   throw std::invalid_argument("Unsupported resource flow mode");
 }
 
-// the resource containers installed on one part, in installation order.
+// the resource containers installed on one part, in installation order
 template <class PartT, class PluginT> std::vector<PluginT *> containers_on(PartT &part) {
   std::vector<PluginT *> containers;
   for (const auto &plugin : part.installed_plugins()) {
@@ -49,7 +46,8 @@ MassProperties CraftResources::mass_properties(const CraftContext &ctx) const {
     part_mass_kg[index] = parts[index].dry_mass_kg;
     // add the live resource mass held on this part. disabled containers still
     // hold their contents, so they are included here.
-    for (const auto *container : containers_on<const Part, const plugin::ResourcePlugin>(parts[index])) {
+    for (const auto *container :
+         containers_on<const Part, const plugin::ResourcePlugin>(parts[index])) {
       for (const auto &slot : container->slots()) {
         part_mass_kg[index] += slot.amount_units * registry_->at(slot.resource_id).kg_per_unit;
       }
@@ -84,7 +82,7 @@ std::vector<plugin::ResourcePlugin *> CraftResources::reachable_containers(
     Reach reach
 ) const {
   const auto parts = ctx.parts();
-  // the enabled containers on one part that hold this resource.
+  // the enabled containers on one part that hold this resource
   const auto containers_on_part = [&](std::size_t part_index) {
     std::vector<plugin::ResourcePlugin *> found;
     for (auto *container : containers_on<const Part, plugin::ResourcePlugin>(parts[part_index])) {
@@ -98,7 +96,7 @@ std::vector<plugin::ResourcePlugin *> CraftResources::reachable_containers(
   std::vector<plugin::ResourcePlugin *> containers;
   switch (reach) {
   case Reach::none: {
-    // can only be used by the part it's in.
+    // can only be used by the part it's in
     containers = containers_on_part(source_part_index);
     break;
   }
@@ -131,7 +129,7 @@ std::vector<plugin::ResourcePlugin *> CraftResources::reachable_containers(
     break;
   }
   case Reach::craft: {
-    // can be used by any part within the craft.
+    // can be used by any part within the craft
     for (std::size_t part_index = 0; part_index < parts.size(); ++part_index) {
       for (auto *container : containers_on_part(part_index)) {
         containers.push_back(container);
@@ -166,10 +164,12 @@ double CraftResources::drain(
   const auto reach = reach_for_flow(registry_->at(resource_id).flow);
   auto reachable = reachable_containers(ctx, source_part_index, resource_id, reach);
 
-  // group reachable containers by priority and drain higher priority first.
-  std::ranges::sort(reachable, [&](const plugin::ResourcePlugin *lhs, const plugin::ResourcePlugin *rhs) {
-    return lhs->find_slot(resource_id)->priority > rhs->find_slot(resource_id)->priority;
-  });
+  // group reachable containers by priority and drain higher priority first
+  std::ranges::sort(
+      reachable, [&](const plugin::ResourcePlugin *lhs, const plugin::ResourcePlugin *rhs) {
+        return lhs->find_slot(resource_id)->priority > rhs->find_slot(resource_id)->priority;
+      }
+  );
 
   double remaining = requested_units;
   double delivered = 0.0;

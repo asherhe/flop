@@ -10,6 +10,7 @@ MaxEmptyLinesToKeep: 2
 
 AllowShortFunctionsOnASingleLine: Inline
 AllowShortBlocksOnASingleLine: Empty
+AllowShortIfStatementsOnASingleLine: AllIfsAndElse
 AllowShortCaseLabelsOnASingleLine: true
 
 BinPackParameters: false

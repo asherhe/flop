@@ -7,8 +7,8 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "flop/craft/craft.hpp"
-#include "flop/craft/plugins/plugins.hpp"
 #include "flop/craft/plugins/part_plugin.hpp"
+#include "flop/craft/plugins/plugins.hpp"
 #include "flop/craft/plugins/resource.hpp"
 
 #include "support/stub_universe_context.hpp"
@@ -61,14 +61,14 @@ TEST_CASE("Craft validates parent reference and typed orbital inputs") {
   CHECK_THROWS_AS(flop::craft::Craft(config, context, basic_types()), std::invalid_argument);
 
   config = basic_config();
-  config.orbit->state.position = {0, 0}; // a degenerate seed at the parent center is rejected.
+  config.orbit->state.position = {0, 0}; // a degenerate seed at the parent center is rejected
   CHECK_THROWS_AS(flop::craft::Craft(config, context, basic_types()), std::invalid_argument);
 }
 
 TEST_CASE("Craft cannot be built from a template that has no orbit") {
   const flop::testing::StubUniverseContext context(frames());
   auto config = basic_config();
-  config.orbit.reset(); // a template: no world position.
+  config.orbit.reset(); // a template: no world position
   CHECK_THROWS_WITH(
       flop::craft::Craft(config, context, basic_types()),
       Catch::Matchers::ContainsSubstring("no orbit")
@@ -168,7 +168,7 @@ TEST_CASE("Craft builds runtime plugin objects for each installed plugin") {
   CHECK(engine->enabled());
   auto *container = dynamic_cast<ResourcePlugin *>(tank_plugins[1].get());
   REQUIRE(container != nullptr);
-  // the configured enabled flag is carried onto the runtime plugin.
+  // the configured enabled flag is carried onto the runtime plugin
   CHECK_FALSE(container->enabled());
   REQUIRE(container->slots().size() == 1);
   CHECK(container->slots().front().resource_id == "NTO");
@@ -177,7 +177,7 @@ TEST_CASE("Craft builds runtime plugin objects for each installed plugin") {
 
 TEST_CASE("Craft step integrates attitude from the configured spin") {
   auto config = basic_config();
-  // give the craft an initial spin; two separated parts give it a real inertia.
+  // give the craft an initial spin; two separated parts give it a real inertia
   config.initial_attitude = {0, 1600};
   config.parts = {
       {"Pod", "pod_1", "Pod", {0, 1}, 0, {{"bottom", "tank_2", "top"}}, {}},
@@ -193,7 +193,7 @@ TEST_CASE("Craft step integrates attitude from the configured spin") {
   const double before = craft.newtonian().angle_rad();
   craft.step(0, 1.0);
   // equal masses at y = +/-1 about the com at the origin: I = 800+800 = 1600.
-  // omega = L / I = 1600 / 1600 = 1 rad/s, so the angle advances by 1 rad.
+  // omega = L / I = 1600 / 1600 = 1 rad/s, so the angle advances by 1 rad
   CHECK(craft.newtonian().angular_velocity_rad_per_s() == Catch::Approx(1));
   CHECK(craft.newtonian().angle_rad() == Catch::Approx(before + 1));
 }
@@ -207,7 +207,7 @@ TEST_CASE("Craft step preserves the analytical seed while coasting") {
   REQUIRE(seed_before.epoch == 0);
 
   // no force is applied, so the craft coasts: the seed must be left untouched so
-  // that later sampling stays exact rather than drifting through re-seeds.
+  // that later sampling stays exact rather than drifting through re-seeds
   craft.step(120, 1.0);
   CHECK(craft.orbit_state().epoch == 0);
   CHECK(craft.orbit_state().state.position == seed_before.state.position);
@@ -222,7 +222,7 @@ TEST_CASE("Craft step reuses the cached propagator across coasting steps") {
   const auto seed_before = craft.orbit_state();
 
   // many coasting steps at advancing UT: the seed must stay fixed throughout, so
-  // the cached propagator built from it is reused rather than rebuilt per step.
+  // the cached propagator built from it is reused rather than rebuilt per step
   for (double ut = 10; ut <= 600; ut += 10) {
     craft.step(ut, 1.0);
   }
@@ -242,10 +242,7 @@ flop::craft::CraftConfig burn_config() {
   using flop::craft::plugin::EngineConfig;
   using flop::craft::plugin::ResourceConfig;
   flop::craft::CraftConfig config{
-      "Burn Craft",
-      flop::craft::CraftOrbitState{"Hamswell", {{3.0e6, 0}, {0, 5000}}, 0},
-      {0, 0},
-      {}
+      "Burn Craft", flop::craft::CraftOrbitState{"Hamswell", {{3.0e6, 0}, {0, 5000}}, 0}, {0, 0}, {}
   };
   config.plugins_resolved = true;
   config.parts = {
@@ -283,12 +280,12 @@ TEST_CASE("Craft burn drains propellant, lightens the craft, and shifts the cent
   );
   flop::craft::Craft craft(burn_config(), context, burn_types());
 
-  // full dry + propellant mass: pod 400, engine 200 dry, 1000 units * 1 kg/unit.
+  // full dry + propellant mass: pod 400, engine 200 dry, 1000 units * 1 kg/unit
   const auto mass_before = craft.mass_properties();
   CHECK(mass_before.total_mass_kg == Catch::Approx(1600));
   const double com_before = mass_before.center_of_mass_meters.y;
 
-  // drive the throttle fully open in one step, then hold it there.
+  // drive the throttle fully open in one step, then hold it there
   craft.control().set_throttle(1.0);
 
   double previous_mass = mass_before.total_mass_kg;
@@ -297,13 +294,13 @@ TEST_CASE("Craft burn drains propellant, lightens the craft, and shifts the cent
     ut += 1.0;
     craft.step(ut, 1.0);
     const double mass_now = craft.mass_properties().total_mass_kg;
-    // each thrusting step burns propellant, so the craft is strictly lighter.
+    // each thrusting step burns propellant, so the craft is strictly lighter
     CHECK(mass_now < previous_mass);
     previous_mass = mass_now;
   }
 
   // the tank (below the pod) lost mass, so the center of mass moved up toward
-  // the pod at the origin.
+  // the pod at the origin
   const double com_after = craft.mass_properties().center_of_mass_meters.y;
   CHECK(com_after > com_before);
 }
@@ -317,7 +314,7 @@ TEST_CASE("Craft burn reseeds the orbit while thrusting and holds the seed when 
   craft.control().set_throttle(1.0);
 
   // a thrusting step changes the linear velocity, so the seed is reinstalled at
-  // the step's UT rather than staying at the epoch.
+  // the step's UT rather than staying at the epoch
   craft.step(1.0, 1.0);
   CHECK(craft.orbit_state().epoch == 1.0);
   const auto velocity_after_burn = craft.orbit_state().state.velocity;
@@ -326,7 +323,7 @@ TEST_CASE("Craft burn reseeds the orbit while thrusting and holds the seed when 
   CHECK(craft.orbit_state().epoch == 2.0);
   CHECK(craft.orbit_state().state.velocity != velocity_after_burn);
 
-  // cut the throttle and let it fall to zero, then coast: the seed stops moving.
+  // cut the throttle and let it fall to zero, then coast: the seed stops moving
   craft.control().set_throttle(0.0);
   craft.step(3.0, 1.0); // the throttle was cut to zero before this step
   const auto seed_coasting = craft.orbit_state();
@@ -342,7 +339,7 @@ TEST_CASE("Craft burn flames out the engine when the propellant runs dry") {
   const flop::testing::StubUniverseContext context(
       frames(), {{"NTO", "N2O4", 1.0, flop::craft::ResourceFlow::stage}}
   );
-  // a small tank so a handful of steps empties it.
+  // a small tank so a handful of steps empties it
   auto config = burn_config();
   std::get<flop::craft::plugin::ResourceConfig>(config.parts[1].plugins[1].values) =
       flop::craft::plugin::ResourceConfig{{{"NTO", 1000}}, {{"NTO", 1.0}}, {}};
@@ -350,7 +347,7 @@ TEST_CASE("Craft burn flames out the engine when the propellant runs dry") {
 
   craft.control().set_throttle(1.0);
 
-  // burn until the tank is dry; the engine disables itself on the empty step.
+  // burn until the tank is dry; the engine disables itself on the empty step
   double ut = 0.0;
   for (int i = 0; i < 10; ++i) {
     ut += 1.0;
@@ -363,7 +360,7 @@ TEST_CASE("Craft burn flames out the engine when the propellant runs dry") {
   REQUIRE(engine != nullptr);
   CHECK_FALSE(engine->enabled());
 
-  // with the engine off, the craft coasts: mass holds steady across more steps.
+  // with the engine off, the craft coasts: mass holds steady across more steps
   const double mass_dry = craft.mass_properties().total_mass_kg;
   craft.step(ut + 1.0, 1.0);
   CHECK(craft.mass_properties().total_mass_kg == Catch::Approx(mass_dry));

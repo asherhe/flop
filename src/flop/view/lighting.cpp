@@ -6,7 +6,9 @@
 
 namespace flop::view {
 
-double point_light_falloff(double distance, double inner_radius, double outer_radius, double falloff) {
+double point_light_falloff(
+    double distance, double inner_radius, double outer_radius, double falloff
+) {
   if (!(outer_radius > 0.0) || distance >= outer_radius) return 0.0;
   if (distance <= inner_radius) return 1.0;
   const double t = (distance - inner_radius) / (outer_radius - inner_radius);
@@ -19,8 +21,7 @@ Sunlight compute_sunlight(Vec2d to_sun) {
   const auto x = static_cast<float>(to_sun.x);
   const auto y = static_cast<float>(to_sun.y);
   const float distance = std::hypot(x, y);
-  if (!(distance > 0.0f) || !std::isfinite(distance))
-    return result;
+  if (!(distance > 0.0f) || !std::isfinite(distance)) return result;
 
   result.direction = {x / distance, y / distance, 0, 0};
 
@@ -28,8 +29,7 @@ Sunlight compute_sunlight(Vec2d to_sun) {
   constexpr float reference_distance = 9.219544e10f; // sqrt(8.5e21) metres
   const float ratio = reference_distance / distance;
   const float intensity = ratio * ratio;
-  if (!std::isfinite(intensity))
-    return Sunlight{};
+  if (!std::isfinite(intensity)) return Sunlight{};
   result.color = {intensity, intensity, intensity, 0};
   return result;
 }
@@ -39,7 +39,8 @@ float sun_visibility(Vec2d craft_to_sun, Vec2d body_to_craft, float sun_radius, 
   const float x = static_cast<float>(body_to_craft.x), y = static_cast<float>(body_to_craft.y);
   const float distance = std::hypot(sx, sy);
   if (!(distance > 0) || !std::isfinite(distance) || !std::isfinite(x) || !std::isfinite(y) ||
-      !(sun_radius > 0) || !(body_radius > 0) || !std::isfinite(sun_radius) || !std::isfinite(body_radius))
+      !(sun_radius > 0) || !(body_radius > 0) || !std::isfinite(sun_radius) ||
+      !std::isfinite(body_radius))
     return 1.0f;
   const float ux = sx / distance, uy = sy / distance;
   // find the closest point on the ray from the craft toward the sun
@@ -49,15 +50,15 @@ float sun_visibility(Vec2d craft_to_sun, Vec2d body_to_craft, float sun_radius, 
   // at zero projected sun size use a hard horizon and define its boundary as half visible
   if (!(apparent_radius > 0)) return altitude > 0 ? 1.0f : (altitude < 0 ? 0.0f : 0.5f);
   const float h = std::clamp(altitude / apparent_radius, -1.0f, 1.0f);
-  // the area of visible sun disk (in apparent radii) is the integral of 2 sqrt(1 - x^2) from -1 to h
-  return 0.5f + (h * std::sqrt(std::max(0.0f, 1.0f - h * h)) + std::asin(h)) /
-                    std::numbers::pi_v<float>;
+  // the area of visible sun disk (in apparent radii) is the integral of 2 sqrt(1 - x^2) from -1 to
+  // h
+  return 0.5f +
+         (h * std::sqrt(std::max(0.0f, 1.0f - h * h)) + std::asin(h)) / std::numbers::pi_v<float>;
 }
 
 SpriteSunlight to_sprite_local(const Sunlight &sunlight, double sprite_angle) {
   const auto angle = static_cast<float>(sprite_angle);
-  if (!std::isfinite(angle))
-    return {};
+  if (!std::isfinite(angle)) return {};
   const float c = std::cos(angle), s = std::sin(angle);
   const float x = sunlight.direction[0], y = sunlight.direction[1];
   return {
@@ -110,8 +111,7 @@ PlanetShine compute_planet_shine(
   const float dx = radius * (c * ox - s * oy) - body_to_craft[0];
   const float dy = radius * (s * ox + c * oy) - body_to_craft[1];
   const float light_distance = std::hypot(dx, dy);
-  if (!(light_distance > 0) || !std::isfinite(light_distance))
-    return result;
+  if (!(light_distance > 0) || !std::isfinite(light_distance)) return result;
 
   // body cross section is normalized to hamswell's radius and multiplied by
   // incident sunlight and inverse square falloff from the body to the craft
@@ -134,8 +134,7 @@ PlanetShine compute_planet_shine(
   result.spread = sine / (sine + 1);
   result.direction = {dx / light_distance, dy / light_distance};
 
-  if (!std::isfinite(result.intensity) || !std::isfinite(result.spread))
-    return {};
+  if (!std::isfinite(result.intensity) || !std::isfinite(result.spread)) return {};
   return result;
 }
 

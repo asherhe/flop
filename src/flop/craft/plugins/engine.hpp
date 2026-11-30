@@ -5,8 +5,8 @@
 #include <utility>
 #include <vector>
 
-#include "flop/craft/plugins/part_plugin.hpp"
 #include "flop/craft/plugins/config.hpp"
+#include "flop/craft/plugins/part_plugin.hpp"
 #include "flop/math/vec2.hpp"
 
 namespace flop::craft {
@@ -36,7 +36,7 @@ private:
   void clear_effect_strengths() noexcept;
   // one propellant in the mixture: its resource id, its relative ratio, and its
   // mass per unit, kept so the per-step draw and the limiting-propellant scaling
-  // avoid repeated registry lookups.
+  // avoid repeated registry lookups
   struct Propellant {
     std::string resource_id;
     double ratio;

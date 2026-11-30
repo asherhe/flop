@@ -30,7 +30,7 @@ double time_from_periapsis(double chi, double periapsis, double eccentricity, do
   return periapsis * chi + eccentricity * chi_cubed_s;
 }
 
-// an empty outer result requests the sampled fallback.
+// an empty outer result requests the sampled fallback
 std::optional<SOISearchResult> analytic_escape(
     double mu,
     const UniversalPropagator &propagator,
@@ -80,7 +80,7 @@ std::optional<SOISearchResult> analytic_escape(
   double exit_chi;
   if (alpha > 0) {
     // keep the starting eccentric anomaly in [-pi, pi] and the outbound one
-    // in [0, pi], so the two sides of apoapsis can be distinguished.
+    // in [0, pi], so the two sides of apoapsis can be distinguished
     start_chi = std::atan2(root_alpha * radial_speed, 1 - alpha) / root_alpha;
     exit_chi =
         2 * std::atan2(std::sqrt(target - periapsis), std::sqrt(apoapsis - target)) / root_alpha;
@@ -103,7 +103,7 @@ std::optional<SOISearchResult> analytic_escape(
       // when the subject starts just inside the boundary.
       return std::nullopt;
     }
-    // the outbound intersection is on the next period if it has already passed.
+    // the outbound intersection is on the next period if it has already passed
     elapsed += 2 * std::numbers::pi / (alpha * std::sqrt(alpha));
   }
   elapsed = detail::multiply_divide(elapsed, start_radius, speed_scale);
@@ -130,7 +130,7 @@ std::optional<SOISearchResult> analytic_escape(
     const double residual = distance - radius;
     if (residual >= 0) {
       const double previous_ut = std::nextafter(candidate, start.ut);
-      // at large UT the radius can jump across the boundary between adjacent times.
+      // at large UT the radius can jump across the boundary between adjacent times
       if (residual <= detail::ROUNDING_MARGIN * radius ||
           (residual <=
                outward_speed * (candidate - previous_ut) + detail::ROUNDING_MARGIN * radius &&

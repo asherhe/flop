@@ -1,6 +1,6 @@
-#include <catch2/catch_test_macros.hpp>
-
 #include <stdexcept>
+
+#include <catch2/catch_test_macros.hpp>
 
 #include "flop/render/shader/registry.hpp"
 
@@ -10,8 +10,26 @@ constexpr unsigned char vertex_bytes[] = {1, 2};
 constexpr unsigned char fragment_bytes[] = {3};
 constexpr Entry mock_manifest[] = {
     {"mock.program", "vertex", "spirv", "vertex", vertex_bytes, sizeof(vertex_bytes), 0, 0, 0, 0},
-    {"mock.program", "fragment", "spirv", "fragment", fragment_bytes, sizeof(fragment_bytes), 0, 0, 0, 0},
-    {"mock.program", "fragment", "dxil", "fragment", fragment_bytes, sizeof(fragment_bytes), 0, 0, 0, 0},
+    {"mock.program",
+     "fragment",
+     "spirv",
+     "fragment",
+     fragment_bytes,
+     sizeof(fragment_bytes),
+     0,
+     0,
+     0,
+     0},
+    {"mock.program",
+     "fragment",
+     "dxil",
+     "fragment",
+     fragment_bytes,
+     sizeof(fragment_bytes),
+     0,
+     0,
+     0,
+     0},
     {"other.program", "vertex", "dxil", "vertex", vertex_bytes, sizeof(vertex_bytes), 0, 0, 0, 0},
 };
 } // namespace

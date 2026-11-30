@@ -7,7 +7,7 @@
 
 namespace flop::orbit::detail {
 
-// keep power-of-two exponents separate until the final result is known.
+// keep power-of-two exponents separate until the final result is known
 inline double multiply_divide(double lhs, double rhs, double divisor) {
   int lhs_exponent{};
   int rhs_exponent{};
@@ -20,7 +20,7 @@ inline double multiply_divide(double lhs, double rhs, double divisor) {
   );
 }
 
-// sqrt(mu / radius), including when the squared speed cannot be represented.
+// sqrt(mu / radius), including when the squared speed cannot be represented
 inline double circular_speed(double mu, double radius) {
   int mu_exponent{};
   int radius_exponent{};
@@ -35,7 +35,7 @@ inline double circular_speed(double mu, double radius) {
 }
 
 // |velocity|^2 * radius / mu, without squaring the dimensional velocity or
-// rounding through a square root when determining whether the conic is bound.
+// rounding through a square root when determining whether the conic is bound
 inline double relative_speed_squared(Vec2d velocity, double radius, double mu) {
   int velocity_exponent{};
   int radius_exponent{};

@@ -15,7 +15,7 @@ namespace {
 using flop::tools::json::required_name;
 using flop::tools::json::ShaderReflection;
 using flop::tools::json::UniformBuffer;
-// Explicit interface IDs also work with toolchains that do not implement __uuidof.
+// explicit interface IDs also work with toolchains that do not implement __uuidof
 constexpr GUID dxc_utils_id = {
     0x6245d6af, 0x66e0, 0x48fd, {0x80, 0xb4, 0x4d, 0x27, 0x17, 0x96, 0x74, 0x8c}
 };
@@ -27,8 +27,7 @@ constexpr GUID reflection_interface = {
 };
 
 void check(HRESULT result, const char *operation) {
-  if (FAILED(result))
-    throw std::runtime_error(operation);
+  if (FAILED(result)) throw std::runtime_error(operation);
 }
 
 const char *uniform_type(const D3D12_SHADER_TYPE_DESC &type) {
@@ -57,26 +56,22 @@ int main(int argc, char **argv) {
   ID3D12ShaderReflection *reflection = nullptr;
   int status = 1;
   try {
-    // Read the compiled DXIL container, not the HLSL source.
+    // read the compiled DXIL container, not the HLSL source
     std::ifstream input(argv[2], std::ios::binary);
-    if (!input)
-      throw std::runtime_error("cannot open DXIL file");
+    if (!input) throw std::runtime_error("cannot open DXIL file");
     const std::vector<char> bytes{std::istreambuf_iterator<char>(input), {}};
-    if (bytes.empty())
-      throw std::runtime_error("DXIL file is empty");
-    // Load the pinned DXC library supplied by the build; it stays host-side.
+    if (bytes.empty()) throw std::runtime_error("DXIL file is empty");
+    // load the pinned DXC library supplied by the build; it stays host-side
     library = LoadLibraryA(argv[1]);
-    if (!library)
-      throw std::runtime_error("cannot load dxcompiler.dll");
+    if (!library) throw std::runtime_error("cannot load dxcompiler.dll");
     const auto create =
         reinterpret_cast<DxcCreateInstanceProc>(GetProcAddress(library, "DxcCreateInstance"));
-    if (!create)
-      throw std::runtime_error("cannot find DxcCreateInstance");
+    if (!create) throw std::runtime_error("cannot find DxcCreateInstance");
     check(
         create(dxc_utils_id, dxc_utils_interface, reinterpret_cast<void **>(&utils)),
         "cannot create DXC utils"
     );
-    // Obtain DXC's reflection interface for this container.
+    // obtain DXC's reflection interface for this container
     const DxcBuffer buffer{bytes.data(), bytes.size(), 0};
     check(
         utils->CreateReflection(
@@ -94,7 +89,7 @@ int main(int argc, char **argv) {
     ShaderReflection metadata{ShaderReflection::Format::dxil};
     metadata.stage = shader_type == D3D12_SHVER_VERTEX_SHADER ? "vertex" : "fragment";
 
-    // Report shader resource types and their Direct3D registers and spaces.
+    // report shader resource types and their Direct3D registers and spaces
     for (UINT i = 0; i < desc.BoundResources; ++i) {
       D3D12_SHADER_INPUT_BIND_DESC resource{};
       check(reflection->GetResourceBindingDesc(i, &resource), "cannot read DXIL resource binding");
@@ -105,10 +100,8 @@ int main(int argc, char **argv) {
         kind = "texture";
       else if (resource.Type == D3D_SIT_SAMPLER && resource.Space == resource_space)
         kind = "sampler";
-      else
-        throw std::runtime_error("unsupported resource type or register space");
-      if (resource.BindCount != 1)
-        throw std::runtime_error("resource arrays are not supported");
+      else throw std::runtime_error("unsupported resource type or register space");
+      if (resource.BindCount != 1) throw std::runtime_error("resource arrays are not supported");
       if (resource.Type == D3D_SIT_TEXTURE && resource.Dimension != D3D_SRV_DIMENSION_TEXTURE2D)
         throw std::runtime_error("only non-arrayed, non-multisampled 2D textures are supported");
       if (resource.Type == D3D_SIT_TEXTURE && resource.ReturnType != D3D_RETURN_TYPE_FLOAT)
@@ -120,7 +113,7 @@ int main(int argc, char **argv) {
       );
     }
 
-    // Report constant-buffer sizes and each member's compiled layout.
+    // report constant-buffer sizes and each member's compiled layout
     for (UINT i = 0; i < desc.ConstantBuffers; ++i) {
       auto *constant_buffer = reflection->GetConstantBufferByIndex(i);
       D3D12_SHADER_BUFFER_DESC buffer_desc{};
@@ -148,12 +141,9 @@ int main(int argc, char **argv) {
     std::fprintf(stderr, "DXIL reflection: %s\n", error.what());
   }
 
-  // Release COM interfaces before unloading the library that implements them.
-  if (reflection)
-    reflection->Release();
-  if (utils)
-    utils->Release();
-  if (library)
-    FreeLibrary(library);
+  // release COM interfaces before unloading the library that implements them
+  if (reflection) reflection->Release();
+  if (utils) utils->Release();
+  if (library) FreeLibrary(library);
   return status;
 }

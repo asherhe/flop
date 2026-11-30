@@ -1,9 +1,9 @@
 #include <algorithm>
 #include <string>
 #include <string_view>
+#include <yaml-cpp/yaml.h>
 
 #include <catch2/catch_test_macros.hpp>
-#include <yaml-cpp/yaml.h>
 
 #include "flop/render/shader/shader_embed.hpp"
 

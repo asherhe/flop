@@ -20,7 +20,7 @@ using flop::orbit::StateVectors;
 using flop::testing::StubCraftContext;
 
 // a context reporting a single mass snapshot centered at the origin (or the
-// given com) with the given total mass and inertia, as the step reads once.
+// given com) with the given total mass and inertia, as the step reads once
 StubCraftContext ctx(double total_mass_kg, double inertia_kg_m2, Vec2d com = {}) {
   StubCraftContext context;
   context.with_mass_properties({total_mass_kg, com, inertia_kg_m2});
@@ -50,7 +50,7 @@ TEST_CASE("CraftNewtonian force through the center of mass only accelerates") {
   CHECK(newtonian.step(ctx(100, 50), state, 2.0));
   // dv = F/m * dt = 200/100 * 2 = 4 m/s
   CHECK(state.velocity.approx({4, 0}));
-  // no arm, so no torque and no rotation.
+  // no arm, so no torque and no rotation
   CHECK(newtonian.angular_momentum_kg_m2_per_s() == Approx(0));
   CHECK(newtonian.angle_rad() == Approx(0));
 }
@@ -62,23 +62,23 @@ TEST_CASE("CraftNewtonian off-center force produces torque about the center of m
   newtonian.apply_force({10, 0}, {0, 2});
   newtonian.step(ctx(100, 40), state, 1.0);
   CHECK(newtonian.angular_momentum_kg_m2_per_s() == Approx(-20));
-  // angular velocity = L / I = -20 / 40 = -0.5 rad/s; angle wraps negative.
+  // angular velocity = L / I = -20 / 40 = -0.5 rad/s; angle wraps negative
   CHECK(newtonian.angular_velocity_rad_per_s() == Approx(-0.5));
   CHECK(newtonian.angle_rad() == Approx(2 * std::numbers::pi - 0.5));
   // the force rotates with the (now nonzero) attitude, so only its magnitude is
-  // fixed: |dv| = |F|/m * dt = 10/100 * 1.
+  // fixed: |dv| = |F|/m * dt = 10/100 * 1
   CHECK(state.velocity.length() == Approx(0.1));
 }
 
 TEST_CASE("CraftNewtonian torque arm uses the snapshot center of mass") {
   CraftNewtonian newtonian(CraftAttitudeConfig{0, 0});
   StateVectors state{};
-  // same applied point, but the com is at (0, 2): arm is zero, so no torque.
+  // same applied point, but the com is at (0, 2): arm is zero, so no torque
   newtonian.apply_force({10, 0}, {0, 2});
   newtonian.step(ctx(100, 40, {0, 2}), state, 1.0);
   CHECK(newtonian.angular_momentum_kg_m2_per_s() == Approx(0));
   CHECK(newtonian.angle_rad() == Approx(0));
-  // no rotation, so the +x force stays +x in the frame.
+  // no rotation, so the +x force stays +x in the frame
   CHECK(state.velocity.approx({0.1, 0}));
 }
 
@@ -100,11 +100,11 @@ TEST_CASE("CraftNewtonian with zero mass and inertia produces no motion or NaN")
   newtonian.apply_force({100, 100}, {1, 1});
   newtonian.apply_torque(50);
   CHECK_FALSE(newtonian.step(ctx(0, 0), state, 1.0));
-  // zero mass leaves velocity untouched.
+  // zero mass leaves velocity untouched
   CHECK(state.velocity.x == 3);
   CHECK(state.velocity.y == 4);
   CHECK(newtonian.angular_velocity_rad_per_s() == 0);
-  // no inertia means no integration of spin this step.
+  // no inertia means no integration of spin this step
   CHECK(newtonian.angular_momentum_kg_m2_per_s() == Approx(5));
   CHECK(newtonian.angle_rad() == Approx(0));
 }
@@ -124,7 +124,7 @@ TEST_CASE("CraftNewtonian step clears accumulators") {
   newtonian.apply_force({10, 0}, {0, 0});
   newtonian.step(ctx(10, 100), state, 1.0);
   const Vec2d after_first = state.velocity;
-  // a second step with nothing accumulated changes nothing and reports no change.
+  // a second step with nothing accumulated changes nothing and reports no change
   CHECK_FALSE(newtonian.step(ctx(10, 100), state, 1.0));
   CHECK(state.velocity.approx(after_first));
 }
@@ -136,7 +136,7 @@ TEST_CASE("CraftNewtonian gives a lighter craft more acceleration for the same f
   StateVectors light_state{};
   heavy.apply_force({100, 0}, {0, 0});
   heavy.step(ctx(1000, 10), heavy_state, 1.0);
-  // same force on a craft that has since drained fuel down to 500 kg.
+  // same force on a craft that has since drained fuel down to 500 kg
   light.apply_force({100, 0}, {0, 0});
   light.step(ctx(500, 10), light_state, 1.0);
   CHECK(light_state.velocity.x > heavy_state.velocity.x);

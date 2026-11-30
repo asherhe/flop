@@ -27,7 +27,7 @@ TEST_CASE("Vectors compare equal exactly by component", "[math]") {
   CHECK(Vec2d{1.5, -2.0} == Vec2d{1.5, -2.0});
   CHECK(Vec2d{1.5, -2.0} != Vec2d{1.5, -2.25});
   CHECK(Vec2d{1.5, -2.0} != Vec2d{1.25, -2.0});
-  // adding exact zero leaves a vector equal to itself.
+  // adding exact zero leaves a vector equal to itself
   const Vec2d value{3.0, 4.0};
   CHECK(value + Vec2d{0.0, 0.0} == value);
 }
@@ -119,7 +119,7 @@ TEST_CASE("Approx uses the absolute floor for values near zero", "[math]") {
   CHECK(origin.approx({5e-13, -5e-13}));
   CHECK_FALSE(origin.approx({2e-12, 0.0}));
   CHECK_FALSE(origin.approx({0.0, -2e-12}));
-  // the floor is applied per component, so a small error in one component is still checked.
+  // the floor is applied per component, so a small error in one component is still checked
   CHECK_FALSE(origin.approx({5e-13, 2e-12}));
 }
 
@@ -128,7 +128,7 @@ TEST_CASE("Approx scales the default relative tolerance with large magnitudes", 
   CHECK(value.approx({1e9 + 0.5, -1e9 - 0.5}));
   CHECK_FALSE(value.approx({1e9 + 2.0, -1e9}));
   CHECK_FALSE(value.approx({1e9, -1e9 - 2.0}));
-  // the relative term uses the larger magnitude of the pair, so the check is symmetric.
+  // the relative term uses the larger magnitude of the pair, so the check is symmetric
   CHECK(Vec2d{1e9 + 0.5, 0}.approx({1e9, 0}));
   CHECK(Vec2d{1e9, 0}.approx({1e9 + 0.5, 0}));
 }
@@ -142,10 +142,10 @@ TEST_CASE("Approx requires every component to pass", "[math]") {
 
 TEST_CASE("Approx takes caller tolerances in place of the defaults", "[math]") {
   const Vec2d value{4.0, 0.0};
-  // 1e-3 absolute error in y fails the default floor but passes a looser caller floor.
+  // 1e-3 absolute error in y fails the default floor but passes a looser caller floor
   CHECK_FALSE(value.approx({4.0, 1e-3}));
   CHECK(value.approx({4.0, 1e-3}, 1e-9, 1e-2));
-  // a 1e-6 relative error at magnitude 4 fails the default but passes a 1e-5 relative tolerance.
+  // a 1e-6 relative error at magnitude 4 fails the default but passes a 1e-5 relative tolerance
   CHECK_FALSE(value.approx({4.0 + 4e-6, 0.0}));
   CHECK(value.approx({4.0 + 4e-6, 0.0}, 1e-5));
 }

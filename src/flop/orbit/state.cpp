@@ -28,7 +28,7 @@ template <class Equation> double increasing_root(double lower, double upper, Equ
   throw std::runtime_error("Epoch anomaly did not converge");
 }
 
-// preserve the small cubic term near periapsis when x and sin(x) nearly cancel.
+// preserve the small cubic term near periapsis when x and sin(x) nearly cancel
 double circular_anomaly_residual(double x) {
   if (std::abs(x) >= 0.1) {
     return x - std::sin(x);
@@ -51,7 +51,7 @@ double hyperbolic_anomaly_residual(double x) {
 //   e > 1: hyperbolic eccentric anomaly F, with M = e sinh(F) - F
 // M is zero at periapsis for every shape. only the elliptic M is periodic.
 double elliptic_true_anomaly(double eccentricity, double mean_anomaly) {
-  // elliptical orbit: solve kepler's equation for E and normalize M to [-pi, pi].
+  // elliptical orbit: solve kepler's equation for E and normalize M to [-pi, pi]
   const double mean = std::remainder(mean_anomaly, 2 * std::numbers::pi);
   const double magnitude = std::abs(mean);
   const double upper = std::min(std::numbers::pi, magnitude / (1 - eccentricity));
@@ -68,7 +68,7 @@ double elliptic_true_anomaly(double eccentricity, double mean_anomaly) {
   // unity's CalcAnomaly used the relation in the other direction:
   //   tan(E/2) = tan(nu/2) * sqrt((1-e) / (1+e))
   // to recover the true anomaly nu, use atan2 with sine and cosine to avoid forming
-  // a very large tangent near apoapsis, where the half-angle is close to +/-pi/2.
+  // a very large tangent near apoapsis, where the half-angle is close to +/-pi/2
   return 2 * std::atan2(
                  std::sqrt(1 + eccentricity) * std::sin(anomaly / 2),
                  std::sqrt(1 - eccentricity) * std::cos(anomaly / 2)
@@ -76,7 +76,7 @@ double elliptic_true_anomaly(double eccentricity, double mean_anomaly) {
 }
 
 StateVectors hyperbolic_state(double eccentricity, double mean_anomaly, double p, double speed) {
-  // solve kepler's equation for the magnitude of F, then restore the sign of M.
+  // solve kepler's equation for the magnitude of F, then restore the sign of M
   const double mean = std::abs(mean_anomaly) / eccentricity;
   const double e_minus_one = eccentricity - 1;
   const double upper = std::min(std::asinh(mean) + 2, std::abs(mean_anomaly) / e_minus_one);
@@ -158,7 +158,7 @@ OrbitState state_at_epoch_from_elements(
 
   const double direction = std::copysign(1.0, momentum);
   // convert from perifocal space by mirroring y for clockwise orbits, then rotating
-  // by the longitude of periapsis.
+  // by the longitude of periapsis
   const Vec2d position =
       Vec2d{perifocal.position.x, direction * perifocal.position.y}.rotate(longitude);
   const Vec2d velocity =

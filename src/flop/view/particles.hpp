@@ -30,7 +30,7 @@ struct Particle {
   std::shared_ptr<const craft::plugin::ParticleConfig> config;
 };
 
-// transient visual state in unrotating axes relative to the current focus.
+// transient visual state in unrotating axes relative to the current focus
 class ParticleSystem {
 public:
   static constexpr std::size_t capacity = 8192;

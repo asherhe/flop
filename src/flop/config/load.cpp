@@ -12,8 +12,7 @@ std::string format_error(
   std::string result = address;
   if (!mark.is_null())
     result += ":" + std::to_string(mark.line + 1) + ":" + std::to_string(mark.column + 1);
-  if (!key.empty())
-    result += " [" + key + "]";
+  if (!key.empty()) result += " [" + key + "]";
   return result + ": " + message;
 }
 
@@ -50,72 +49,58 @@ ConfigView ConfigView::child(YAML::Node node, std::string key) const {
 }
 
 ConfigView ConfigView::required(std::string_view key) const {
-  if (!node_.IsMap())
-    fail(node_.Mark(), "Expected a mapping");
+  if (!node_.IsMap()) fail(node_.Mark(), "Expected a mapping");
   const auto node = node_[std::string(key)];
   auto result = child(node, std::string(key));
-  if (!node)
-    result.fail(node_.Mark(), "Missing required field");
-  if (node.IsNull())
-    result.fail(node.Mark(), "Required value cannot be null");
+  if (!node) result.fail(node_.Mark(), "Missing required field");
+  if (node.IsNull()) result.fail(node.Mark(), "Required value cannot be null");
   return result;
 }
 
 std::optional<ConfigView> ConfigView::optional(std::string_view key) const {
-  if (!node_.IsMap())
-    fail(node_.Mark(), "Expected a mapping");
+  if (!node_.IsMap()) fail(node_.Mark(), "Expected a mapping");
   const auto node = node_[std::string(key)];
-  if (!node)
-    return std::nullopt;
+  if (!node) return std::nullopt;
   auto result = child(node, std::string(key));
-  if (node.IsNull())
-    result.fail(node.Mark(), "Optional value cannot be null");
+  if (node.IsNull()) result.fail(node.Mark(), "Optional value cannot be null");
   return result;
 }
 
 bool ConfigView::has(std::string_view key) const {
-  if (!node_.IsMap())
-    fail(node_.Mark(), "Expected a mapping");
+  if (!node_.IsMap()) fail(node_.Mark(), "Expected a mapping");
   return static_cast<bool>(node_[std::string(key)]);
 }
 
 double ConfigView::positive_double() const {
   const double value = as<double>();
-  if (value <= 0)
-    fail(node_.Mark(), "Value must be positive");
+  if (value <= 0) fail(node_.Mark(), "Value must be positive");
   return value;
 }
 
 std::string ConfigView::nonempty_string() const {
   auto value = as<std::string>();
-  if (value.empty())
-    fail(node_.Mark(), "Value cannot be empty");
+  if (value.empty()) fail(node_.Mark(), "Value cannot be empty");
   return value;
 }
 
 double ConfigView::checked_finite(double value) const {
-  if (!std::isfinite(value))
-    fail(node_.Mark(), "Value must be finite after conversion");
+  if (!std::isfinite(value)) fail(node_.Mark(), "Value must be finite after conversion");
   return value;
 }
 
 ConfigView ConfigView::at(std::size_t index) const {
-  if (!node_.IsSequence())
-    fail(node_.Mark(), "Expected a sequence");
-  if (index >= node_.size())
-    fail(node_.Mark(), "Sequence index is out of range");
+  if (!node_.IsSequence()) fail(node_.Mark(), "Expected a sequence");
+  if (index >= node_.size()) fail(node_.Mark(), "Sequence index is out of range");
   return ConfigView(node_[index], source_address_, key_path_ + "[" + std::to_string(index) + "]");
 }
 
 ConfigSequenceRange ConfigView::sequence() const {
-  if (!node_.IsSequence())
-    fail(node_.Mark(), "Expected a sequence");
+  if (!node_.IsSequence()) fail(node_.Mark(), "Expected a sequence");
   return ConfigSequenceRange(*this);
 }
 
 ConfigEntryRange ConfigView::entries() const {
-  if (!node_.IsMap())
-    fail(node_.Mark(), "Expected a mapping");
+  if (!node_.IsMap()) fail(node_.Mark(), "Expected a mapping");
   return ConfigEntryRange(*this);
 }
 

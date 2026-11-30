@@ -3,13 +3,16 @@
 #include <array>
 #include <cstdint>
 #include <span>
-#include <string_view>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "flop/render/shader/shader.hpp"
 
-namespace flop::config { class ConfigView; class AssetResolver; }
+namespace flop::config {
+class ConfigView;
+class AssetResolver;
+} // namespace flop::config
 
 namespace flop::render {
 
@@ -109,9 +112,11 @@ struct CraftSpriteBindings {
   unsigned uniform_size;
 };
 
-CraftSpriteBindings resolve_craft_sprite_bindings(const MaterialRecipe &recipe,
-                                                  const shader::ShaderStage &vertex,
-                                                  const shader::ShaderStage &fragment);
+CraftSpriteBindings resolve_craft_sprite_bindings(
+    const MaterialRecipe &recipe,
+    const shader::ShaderStage &vertex,
+    const shader::ShaderStage &fragment
+);
 
 struct CraftLitSpriteBindings {
   CraftSpriteBindings geometry;
@@ -120,7 +125,10 @@ struct CraftLitSpriteBindings {
   unsigned shine_direction_offset, shine_color_offset;
 };
 
-CraftLitSpriteBindings resolve_craft_lit_sprite_bindings(const MaterialRecipe &recipe,
-    const shader::ShaderStage &vertex, const shader::ShaderStage &fragment);
+CraftLitSpriteBindings resolve_craft_lit_sprite_bindings(
+    const MaterialRecipe &recipe,
+    const shader::ShaderStage &vertex,
+    const shader::ShaderStage &fragment
+);
 
 } // namespace flop::render

@@ -128,8 +128,8 @@ TEST_CASE("shipped engine light uses world time and remains stable between ticks
   auto scene = flop::app::load_game_scene(resolver);
   auto &world = *scene.universe;
   const auto id = scene.craft.front();
-  const auto *light = world.craft(id).part("TestingEngine_3")
-      .get_plugin<flop::craft::plugin::LightPlugin>();
+  const auto *light =
+      world.craft(id).part("TestingEngine_3").get_plugin<flop::craft::plugin::LightPlugin>();
   REQUIRE(light);
   CHECK(light->strength() == 0.0);
   flop::view::CameraState camera;

@@ -63,16 +63,19 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
   FrameDrawData result;
   result.ut_sec = universe.ut_sec();
   result.camera = camera;
+
   const auto sun = std::ranges::find_if(universe.bodies(), [](const auto &body) {
     return body.name() == "Sun";
   });
   const FramePosition focus = focus_position(universe, camera.focus, result.ut_sec);
-  // get the current location of an orbit, relative to the location of the focused object.
+
+  // get the current location of an orbit, relative to the location of the focused object
   const auto relative = [&](orbit::FrameId frame, Vec2d position) {
     const Vec2d offset =
         universe.reference_frames().offset(frame, focus.frame, result.ut_sec).position;
     return (offset - focus.position) + position - camera.pan_meters;
   };
+
   for (const auto &body : universe.bodies()) {
     const auto visual =
         std::ranges::find_if(visuals, [&](const auto &v) { return v.name == body.name(); });
@@ -88,6 +91,7 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
         *visual,
     });
   }
+
   for (const auto id : universe.craft_ids()) {
     const auto &craft = universe.craft(id);
     const Vec2d craft_position = craft.state_at(result.ut_sec).position;
@@ -101,35 +105,46 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
                    .position -
                craft_position;
     }
+
     auto sunlight = compute_sunlight(to_sun);
     PlanetShine shine;
     std::array<float, 3> shine_rgb{};
     const auto &parent = universe.reference_frames().frame(craft.frame_id());
     if (sun != universe.bodies().end() && parent.parent) {
-      const float visibility = sun_visibility(to_sun, craft_position,
+      const float visibility = sun_visibility(
+          to_sun,
+          craft_position,
           static_cast<float>(sun->config().radius_meters),
-          static_cast<float>(universe.body(parent.name).config().radius_meters));
-      for (std::size_t i = 0; i < 3; ++i) sunlight.color[i] *= visibility;
+          static_cast<float>(universe.body(parent.name).config().radius_meters)
+      );
+      for (std::size_t i = 0; i < 3; ++i)
+        sunlight.color[i] *= visibility;
     }
     if (sun != universe.bodies().end() && parent.parent) {
-      const auto visual = std::ranges::find_if(visuals, [&](const auto &v) { return v.name == parent.name; });
+      const auto visual =
+          std::ranges::find_if(visuals, [&](const auto &v) { return v.name == parent.name; });
       if (visual != visuals.end() && visual->planet_shine) {
         const auto &body = universe.body(parent.name);
-        const auto body_to_sun = universe.reference_frames().offset(
-            universe.frame_id("Sun"), craft.frame_id(), result.ut_sec).position;
-        shine = compute_planet_shine({static_cast<float>(body_to_sun.x), static_cast<float>(body_to_sun.y)},
+        const auto body_to_sun =
+            universe.reference_frames()
+                .offset(universe.frame_id("Sun"), craft.frame_id(), result.ut_sec)
+                .position;
+        shine = compute_planet_shine(
+            {static_cast<float>(body_to_sun.x), static_cast<float>(body_to_sun.y)},
             {static_cast<float>(craft_position.x), static_cast<float>(craft_position.y)},
-            static_cast<float>(body.config().radius_meters), static_cast<float>(visual->planet_shine->intensity));
+            static_cast<float>(body.config().radius_meters),
+            static_cast<float>(visual->planet_shine->intensity)
+        );
         const auto color = visual->planet_shine->color;
         shine_rgb = {color.r, color.g, color.b};
       }
     }
     const Vec2d com = craft.mass_properties().center_of_mass_meters;
     const double angle = craft.newtonian().angle_rad();
+
     for (const auto &part : craft.parts()) {
       for (const auto &plugin : part.installed_plugins()) {
-        if (!plugin->enabled())
-          continue;
+        if (!plugin->enabled()) continue;
         if (const auto *sprite = dynamic_cast<const craft::plugin::SpritePlugin *>(plugin.get())) {
           const Vec2d pos = center + (part.position_meters - com).rotate(angle);
           result.sprites.push_back({
@@ -141,6 +156,7 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
               angle + part.angle_rad,
               sprite->config(),
           });
+
           const auto &visual = sprite->config();
           const auto size = visual.size_meters;
           const auto pivot = visual.pivot;
@@ -149,10 +165,19 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
           const float a = static_cast<float>(sprite_angle);
           const float c = std::cos(a), s = std::sin(a);
           auto &sprite_shine = result.sprites.back().planet_shine;
-          sprite_shine.direction_and_spread = {c * shine.direction[0] + s * shine.direction[1],
-              -s * shine.direction[0] + c * shine.direction[1], 0, shine.spread};
-          sprite_shine.color = {shine_rgb[0] * shine.intensity, shine_rgb[1] * shine.intensity,
-              shine_rgb[2] * shine.intensity, 0};
+          sprite_shine.direction_and_spread = {
+              c * shine.direction[0] + s * shine.direction[1],
+              -s * shine.direction[0] + c * shine.direction[1],
+              0,
+              shine.spread
+          };
+          sprite_shine.color = {
+              shine_rgb[0] * shine.intensity,
+              shine_rgb[1] * shine.intensity,
+              shine_rgb[2] * shine.intensity,
+              0
+          };
+
           const std::array<Vec2d, 4> corners{{
               {-pivot.x * size.x, -pivot.y * size.y},
               {(1.0 - pivot.x) * size.x, -pivot.y * size.y},
@@ -170,6 +195,7 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
               camera.viewport_height <= 0 || !(camera.pixels_per_meter > 0.0) ||
               !std::isfinite(camera.pixels_per_meter))
             continue;
+
           const Vec2d local =
               part.position_meters + visual.light_position_meters.rotate(part.angle_rad);
           const Vec2d pos = center + (local - com).rotate(angle);
@@ -179,18 +205,28 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
           const double closest_x = std::clamp(x, 0.0, static_cast<double>(camera.viewport_width));
           const double closest_y = std::clamp(y, 0.0, static_cast<double>(camera.viewport_height));
           if (std::hypot(x - closest_x, y - closest_y) > radius) continue;
+
           const auto rgb =
               visual.color.srgb_to_linear().scale_rgb(visual.intensity * light->strength());
-          result.lights.push_back({id, part.part_id(), plugin->id(), pos,
-              {static_cast<float>(x), static_cast<float>(y)},
-              static_cast<float>(visual.inner_radius_meters * camera.pixels_per_meter),
-              static_cast<float>(radius), static_cast<float>(visual.falloff), {rgb.r, rgb.g, rgb.b},
-              static_cast<float>(visual.z_offset_meters * camera.pixels_per_meter)});
+          result.lights.push_back(
+              {id,
+               part.part_id(),
+               plugin->id(),
+               pos,
+               {static_cast<float>(x), static_cast<float>(y)},
+               static_cast<float>(visual.inner_radius_meters * camera.pixels_per_meter),
+               static_cast<float>(radius),
+               static_cast<float>(visual.falloff),
+               {rgb.r, rgb.g, rgb.b},
+               static_cast<float>(visual.z_offset_meters * camera.pixels_per_meter)}
+          );
         }
       }
     }
   }
+
   if (context.particles) context.particles->append_draw_data(result);
+
   result.text.push_back({"UT: " + std::to_string(result.ut_sec), {10.0f, 10.0f}});
   return result;
 }

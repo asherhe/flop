@@ -2,9 +2,9 @@
 
 #include <variant>
 
-#include "flop/craft/plugins/plugins.hpp"
-#include "flop/craft/plugins/part_plugin.hpp"
 #include "flop/craft/plugins/config.hpp"
+#include "flop/craft/plugins/part_plugin.hpp"
+#include "flop/craft/plugins/plugins.hpp"
 #include "flop/craft/plugins/resource.hpp"
 
 namespace flop::craft::plugin {

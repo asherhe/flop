@@ -8,7 +8,7 @@
 
 namespace flop::config {
 
-// Authored hex colors decode to normalized sRGB and linear alpha.
+// authored hex colors decode to normalized sRGB and linear alpha
 template <> struct ConfigDecoder<Color> {
   [[nodiscard]] static Color decode(const ConfigView &field) {
     const auto value = field.nonempty_string();

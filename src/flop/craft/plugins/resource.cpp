@@ -27,9 +27,9 @@ ResourcePlugin::ResourcePlugin(
     const ResourceConfig &config, const ResourceRegistry &registry, bool enabled
 ) : PartPlugin(enabled) {
   slots_.reserve(config.max_amount_units.size());
-  // std::map iterates in sorted key order, giving a deterministic slot layout.
+  // std::map iterates in sorted key order, giving a deterministic slot layout
   for (const auto &[resource_id, max_amount] : config.max_amount_units) {
-    // throws if the resource id is not registered; the value is unused here.
+    // throws if the resource id is not registered; the value is unused here
     static_cast<void>(registry.at(resource_id));
     if (!std::isfinite(max_amount) || max_amount < 0) {
       throw std::invalid_argument("Resource container capacity must be finite and non-negative");

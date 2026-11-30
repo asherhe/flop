@@ -18,7 +18,7 @@ struct Stumpff {
 };
 
 Stumpff stumpff(double z) {
-  // use a series near z = 0 to avoid floating-point cancellation in the stumpff functions.
+  // use a series near z = 0 to avoid floating-point cancellation in the stumpff functions
   if (std::abs(z) < 0.1) {
     const double c =
         0.5 -
@@ -61,7 +61,7 @@ struct KeplerEquation {
 double solve_anomaly(const KeplerEquation &equation) {
   double lower = 0;
   double upper = std::min(equation.elapsed, 1.0);
-  // on an escape trajectory the solution grows logarithmically with time.
+  // on an escape trajectory the solution grows logarithmically with time
   if (equation.alpha < -1) {
     upper = std::max(upper, std::log1p(equation.elapsed) / std::sqrt(-equation.alpha));
   }
@@ -78,7 +78,7 @@ double solve_anomaly(const KeplerEquation &equation) {
     if (residual == 0 || middle == lower || middle == upper) {
       return middle;
     }
-    // a hyperbolic trial can overflow beyond the root, including inf - inf.
+    // a hyperbolic trial can overflow beyond the root, including inf - inf
     if (residual < 0) {
       lower = middle;
     } else {
@@ -161,7 +161,7 @@ std::optional<UniversalPropagator::PositionSample> UniversalPropagator::sample_p
   const auto [c, s] = stumpff(z);
   const double square_c = square * c;
   const double z_s = z * s;
-  // substituting kepler's equation for elapsed avoids cancellation in g.
+  // substituting kepler's equation for elapsed avoids cancellation in g
   const double g = radial_speed_ * square * c + chi * (1 - z_s);
   const Vec2d position = (1 - square_c) * initial_position_ + g * initial_velocity_;
   if ((position.x == 0 && position.y == 0) || !is_finite(position)) {
@@ -179,7 +179,7 @@ Vec2d UniversalPropagator::position_from_sample(const PositionSample &sample) co
 }
 
 Vec2d UniversalPropagator::velocity_from_sample(const PositionSample &sample) const {
-  // velocity uses the propagated radius in normalized units.
+  // velocity uses the propagated radius in normalized units
   const double radius = sample.normalized_position.length();
   const double f_dot = sample.chi * (sample.z_s - 1) / radius;
   const double g_dot = 1 - sample.square_c / radius;

@@ -16,4 +16,4 @@ struct Entry {
 // get manifest of embedded shaders
 std::span<const Entry> embedded_manifest() noexcept;
 
-}
+} // namespace flop::render::shader

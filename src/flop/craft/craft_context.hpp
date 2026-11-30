@@ -1,7 +1,7 @@
 #pragma once
 
-#include <span>
 #include <cstdint>
+#include <span>
 
 // self-contained accessor interface for the members of one craft that its
 // resource, rigid-body, and (later) plugin behavior read while stepping. kept
@@ -35,7 +35,7 @@ public:
   [[nodiscard]] virtual std::span<Part> mutable_parts() = 0;
 
   // persistent control channel: the command plugin writes throttle/steering,
-  // the actuators read them within the same step.
+  // the actuators read them within the same step
   [[nodiscard]] virtual const CraftControl &control() const = 0;
   [[nodiscard]] virtual CraftControl &control() = 0;
 

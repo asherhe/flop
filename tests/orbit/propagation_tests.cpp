@@ -104,7 +104,7 @@ TEST_CASE("Circular phase is retained over many periods and signed elements rota
   const OrbitState initial{0, {{RADIUS, 0}, {0, SPEED}}};
   const UniversalPropagator propagator(MU, initial);
   // the representable UT is about 1.178 microseconds before the ideal
-  // quarter turn, from a high-precision subtraction using 2*pi*1000.
+  // quarter turn, from a high-precision subtraction using 2*pi*1000
   constexpr double UT = 6283186877.975912;
   constexpr double TIME_BEFORE_QUARTER = 1.1777056950603807e-6;
   for (double sign : {-1., 1.}) {
@@ -140,7 +140,7 @@ TEST_CASE("Element initialization handles every conic with Unity's orientation c
     double anomaly;
   };
   // use nonzero anomalies on both sides of periapsis, including orbits inside unity's
-  // old parabolic tolerance and unbound mean anomalies larger than a full turn.
+  // old parabolic tolerance and unbound mean anomalies larger than a full turn
   constexpr std::array SAMPLES{
       Sample{0, 0.7},
       Sample{0.4, 0.7},
@@ -164,7 +164,7 @@ TEST_CASE("Element initialization handles every conic with Unity's orientation c
       const auto seed =
           state_at_epoch_from_elements(MU, EPOCH, {sign * momentum, eccentricity, LONGITUDE, mean});
 
-      // unity mirrors the perifocal y component for clockwise motion, then rotates by omega.
+      // unity mirrors the perifocal y component for clockwise motion, then rotates by omega
       const auto [position, velocity] = expected.state;
       check_state(seed.state, {{-sign * position.y, position.x}, {-sign * velocity.y, velocity.x}});
       CHECK(seed.state.position.cross(seed.state.velocity) == Approx(sign * momentum));
@@ -187,7 +187,7 @@ TEST_CASE("Hyperbolic epoch states retain their radius near the asymptote") {
 
   constexpr double MEAN = std::numeric_limits<double>::max();
   const auto distant = state_at_epoch_from_elements(1, 0, {1, ECCENTRICITY, 0, MEAN});
-  // for this orbit, r = (e cosh(F) - 1) / 3. at this scale r / M rounds to 1/3.
+  // for this orbit, r = (e cosh(F) - 1) / 3. at this scale r / M rounds to 1/3
   CHECK(distant.state.position.length() / (MEAN / 3) == Approx(1).epsilon(1e-13));
 }
 

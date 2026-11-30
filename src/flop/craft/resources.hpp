@@ -21,10 +21,10 @@ class CraftContext;
 // describes the permitted degree of resource flow within a craft.
 //   - None can only be used by the part it's in (e.g. solid fuel, ablator)
 //   - Crossfeed can be used across parts connected by crossfeed (liquid fuel/oxidizer)
-//   - Craft can be used by any part within the craft (e.g. electricity).
+//   - Craft can be used by any part within the craft (e.g. electricity)
 enum class Reach : std::uint8_t { none, crossfeed, craft };
 
-// total mass and center of mass of an assembled craft at one instant.
+// total mass and center of mass of an assembled craft at one instant
 struct MassProperties {
   double total_mass_kg;
   // mass-weighted average part position, in craft construction space. (0,0) when total_mass_kg == 0

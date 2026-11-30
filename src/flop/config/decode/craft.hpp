@@ -73,7 +73,7 @@ inline void resolve_craft_plugins(
   config.plugins_resolved = true;
 }
 
-// resolve part templates while the craft YAML is still available for overrides.
+// resolve part templates while the craft YAML is still available for overrides
 [[nodiscard]] inline craft::CraftConfig load_craft_config(
     const AssetResolver &resolver,
     const AssetPath &path,
@@ -88,7 +88,8 @@ inline void resolve_craft_plugins(
     for (const auto &plugin : part.plugins) {
       const auto *sprite = std::get_if<craft::plugin::SpriteConfig>(&plugin.values);
       if (!sprite) continue;
-      const auto validate = [&](const std::string &address, const craft::plugin::AssetSource &source) {
+      const auto validate = [&](const std::string &address,
+                                const craft::plugin::AssetSource &source) {
         if (address.empty()) return;
         try {
           static_cast<void>(resolver.resolve(AssetPath(address)));

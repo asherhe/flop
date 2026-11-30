@@ -66,7 +66,7 @@ Part dry_part(std::string id, double dry_mass_kg, flop::Vec2d position) {
   return part;
 }
 
-// a two-way attachment between two parts, so crossfeed traversal reaches both.
+// a two-way attachment between two parts, so crossfeed traversal reaches both
 void attach(Part &a, Part &b) {
   a.attachments.push_back({"node_" + b.id, b.id, "node_" + a.id});
   b.attachments.push_back({"node_" + a.id, a.id, "node_" + b.id});
@@ -86,7 +86,7 @@ std::vector<Part> assemble(const StubUniverseContext &universe, Parts &&...parts
   return result;
 }
 
-// the first resource container installed on a part.
+// the first resource container installed on a part
 const ResourcePlugin &container(const Part &part) {
   for (const auto &plugin : part.installed_plugins()) {
     if (const auto *resource = dynamic_cast<const ResourcePlugin *>(plugin.get())) {
@@ -120,7 +120,7 @@ TEST_CASE("CraftResources mass properties sum dry mass with no resources") {
 }
 
 TEST_CASE("CraftResources mass properties include live resource mass") {
-  // NTO is 1 kg/unit, Fuel is 2 kg/unit in the test registry.
+  // NTO is 1 kg/unit, Fuel is 2 kg/unit in the test registry
   Part pod = dry_part("pod_1", 800, {0, 0});
   Part tank = dry_part("tank_2", 600, {0, -2});
   tank.plugins.push_back(container_plugin({{{"NTO", 3600}}, {{"NTO", 500}}, {}}));
@@ -160,7 +160,7 @@ TEST_CASE("CraftResources mass properties place a single part's COM at the part"
   CHECK(mass.total_mass_kg == 500);
   CHECK(mass.center_of_mass_meters.x == Approx(3));
   CHECK(mass.center_of_mass_meters.y == Approx(-4));
-  // a single point mass sits on the com, so the point-mass inertia is zero.
+  // a single point mass sits on the com, so the point-mass inertia is zero
   CHECK(mass.moment_of_inertia_kg_m2 == Approx(0));
 }
 
@@ -179,7 +179,7 @@ TEST_CASE("CraftResources mass properties handle a massless craft without dividi
 TEST_CASE(
     "CraftResources crossfeed read reaches connected tanks and stops at non-crossfeed parts"
 ) {
-  // pod - tank_a - tank_b, all crossfeed; tank_c attached past a non-crossfeed wall.
+  // pod - tank_a - tank_b, all crossfeed; tank_c attached past a non-crossfeed wall
   Part pod = dry_part("pod", 800, {0, 0});
   pod.crossfeed = true;
   Part tank_a = tank("tank_a", {{{"NTO", 1000}}, {{"NTO", 400}}, {}});
@@ -203,7 +203,7 @@ TEST_CASE(
   const CraftResources resources(parts, ctx);
 
   // reading NTO (stage flow) from the pod reaches tank_a and tank_b but not
-  // tank_c, which sits behind the non-crossfeed wall.
+  // tank_c, which sits behind the non-crossfeed wall
   CHECK(resources.read(StubCraftContext{}.with_parts(parts), 0, "NTO") == 1000);
 }
 
@@ -215,19 +215,19 @@ TEST_CASE("CraftResources None reach is limited to the source part") {
   const auto ctx = context();
   const CraftResources resources(parts, ctx);
 
-  // Ablator has None flow, so only the source part's own container is reached.
+  // Ablator has None flow, so only the source part's own container is reached
   CHECK(resources.read(StubCraftContext{}.with_parts(parts), 0, "Ablator") == 50);
 }
 
 TEST_CASE("CraftResources Craft reach spans every container regardless of attachment") {
   Part a = tank("a", {{{"Electricity", 100}}, {{"Electricity", 30}}, {}});
   Part b = tank("b", {{{"Electricity", 100}}, {{"Electricity", 45}}, {}});
-  // no attachments between a and b at all.
+  // no attachments between a and b at all
   const auto parts = assemble(context(), std::move(a), std::move(b));
   const auto ctx = context();
   const CraftResources resources(parts, ctx);
 
-  // Electricity has Craft flow, so both containers are reachable from either.
+  // Electricity has Craft flow, so both containers are reachable from either
   CHECK(resources.read(StubCraftContext{}.with_parts(parts), 0, "Electricity") == 75);
   CHECK(resources.read(StubCraftContext{}.with_parts(parts), 1, "Electricity") == 75);
 }
@@ -262,7 +262,7 @@ TEST_CASE("CraftResources drain never reports more than is available") {
 
   CHECK(resources.drain(StubCraftContext{}.with_parts(parts), 0, "NTO", 500) == Approx(200));
   CHECK(resources.read(StubCraftContext{}.with_parts(parts), 0, "NTO") == Approx(0));
-  // a second drain on the empty tank delivers nothing.
+  // a second drain on the empty tank delivers nothing
   CHECK(resources.drain(StubCraftContext{}.with_parts(parts), 0, "NTO", 10) == Approx(0));
 }
 
@@ -274,7 +274,7 @@ TEST_CASE("CraftResources drain empties higher-priority containers first") {
   const auto ctx = context();
   CraftResources resources(parts, ctx);
 
-  // draining 300 should empty the high-priority tank and leave the low one full.
+  // draining 300 should empty the high-priority tank and leave the low one full
   CHECK(resources.drain(StubCraftContext{}.with_parts(parts), 0, "NTO", 300) == Approx(300));
   CHECK(slot(parts[0], "NTO").amount_units == Approx(0));
   CHECK(slot(parts[1], "NTO").amount_units == Approx(300));
@@ -282,7 +282,7 @@ TEST_CASE("CraftResources drain empties higher-priority containers first") {
 
 TEST_CASE("CraftResources drain splits an equal-priority group by current contents") {
   // two equal-priority tanks with different fill levels share a drain in
-  // proportion to how full each is.
+  // proportion to how full each is
   Part a = tank("a", {{{"NTO", 1000}}, {{"NTO", 300}}, {{"NTO", 2}}});
   Part b = tank("b", {{{"NTO", 1000}}, {{"NTO", 100}}, {{"NTO", 2}}});
   attach(a, b);
@@ -290,7 +290,7 @@ TEST_CASE("CraftResources drain splits an equal-priority group by current conten
   const auto ctx = context();
   CraftResources resources(parts, ctx);
 
-  // group has 400 units; draining 200 takes half of each tank's contents.
+  // group has 400 units; draining 200 takes half of each tank's contents
   CHECK(resources.drain(StubCraftContext{}.with_parts(parts), 0, "NTO", 200) == Approx(200));
   CHECK(slot(parts[0], "NTO").amount_units == Approx(150));
   CHECK(slot(parts[1], "NTO").amount_units == Approx(50));
@@ -326,9 +326,9 @@ TEST_CASE("CraftResources skips disabled containers when reading and draining") 
   const auto ctx = context();
   CraftResources resources(parts, ctx);
 
-  // the disabled tank's 500 units are not reachable.
+  // the disabled tank's 500 units are not reachable
   CHECK(resources.read(StubCraftContext{}.with_parts(parts), 0, "NTO") == Approx(200));
   CHECK(resources.drain(StubCraftContext{}.with_parts(parts), 0, "NTO", 1000) == Approx(200));
-  // the disabled tank still holds its contents (and its mass).
+  // the disabled tank still holds its contents (and its mass)
   CHECK(slot(parts[1], "NTO").amount_units == Approx(500));
 }

@@ -8,7 +8,7 @@
 
 namespace flop {
 
-// stable seed construction for runtime identities; independent of std::hash.
+// stable seed construction for runtime identities; independent of std::hash
 inline std::uint64_t noise_seed(std::uint64_t seed, std::string_view value) noexcept {
   for (const unsigned char c : value) {
     seed ^= c;
@@ -26,7 +26,7 @@ inline std::uint64_t noise_mix(std::uint64_t value) noexcept {
   return value ^ (value >> 31);
 }
 
-// lattice coordinates wrap at 2^32, including for negative coordinates.
+// lattice coordinates wrap at 2^32, including for negative coordinates
 template <std::size_t N>
 double gradient_noise(const std::array<double, N> &position, std::uint64_t seed) noexcept {
   std::array<std::uint32_t, N> cell{};
@@ -52,7 +52,7 @@ double gradient_noise(const std::array<double, N> &position, std::uint64_t seed)
       delta[i] = fraction[i] - (high ? 1.0 : 0.0);
       weight *= high ? fade[i] : 1.0 - fade[i];
     }
-    // bounded axis-aligned gradients keep the interpolated value in [-1, 1].
+    // bounded axis-aligned gradients keep the interpolated value in [-1, 1]
     const auto axis = static_cast<std::size_t>(hash % N);
     const double magnitude = N == 1 ? 0.5 + static_cast<double>((hash >> 16) & 255U) / 510.0 : 1.0;
     const double gradient = ((hash & 0x100U) ? delta[axis] : -delta[axis]) * magnitude;
@@ -62,7 +62,7 @@ double gradient_noise(const std::array<double, N> &position, std::uint64_t seed)
 }
 } // namespace detail
 
-// seeded gradient Perlin noise, normalized to [0, 1].
+// seeded gradient Perlin noise, normalized to [0, 1]
 inline double perlin_noise(double x, std::uint64_t seed) noexcept {
   return detail::gradient_noise<1>({x}, seed);
 }

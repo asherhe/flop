@@ -21,7 +21,7 @@ struct CurveSegment {
   std::size_t right;
 };
 
-// time must lie strictly between the endpoints of ordered, distinct keys.
+// time must lie strictly between the endpoints of ordered, distinct keys
 template <typename T>
 [[nodiscard]] CurveSegment find_curve_segment(std::span<const CurveKey<T>> keys, double time) {
   const auto right =
@@ -42,7 +42,7 @@ template <typename T> struct LinearInterpolation {
   }
 };
 
-// monotone piecewise cubic hermite interpolation with inferred tangents.
+// monotone piecewise cubic hermite interpolation with inferred tangents
 struct SmoothInterpolation {
   [[nodiscard]] double operator()(std::span<const CurveKey<double>> keys, double time) const {
     const auto segment = find_curve_segment(keys, time);
@@ -64,16 +64,13 @@ private:
 
   static double endpoint(double h0, double h1, double d0, double d1) {
     const double slope = ((2 * h0 + h1) * d0 - h0 * d1) / (h0 + h1);
-    if (d0 == 0 || std::signbit(slope) != std::signbit(d0))
-      return 0;
-    if (std::signbit(d0) != std::signbit(d1) && std::abs(slope) > 3 * std::abs(d0))
-      return 3 * d0;
+    if (d0 == 0 || std::signbit(slope) != std::signbit(d0)) return 0;
+    if (std::signbit(d0) != std::signbit(d1) && std::abs(slope) > 3 * std::abs(d0)) return 3 * d0;
     return slope;
   }
 
   static double tangent(std::span<const CurveKey<double>> keys, std::size_t i) {
-    if (keys.size() == 2)
-      return secant(keys, 0);
+    if (keys.size() == 2) return secant(keys, 0);
     if (i == 0)
       return endpoint(
           keys[1].time - keys[0].time, keys[2].time - keys[1].time, secant(keys, 0), secant(keys, 1)
@@ -86,8 +83,7 @@ private:
           secant(keys, i - 2)
       );
     const double d0 = secant(keys, i - 1), d1 = secant(keys, i);
-    if (d0 == 0 || d1 == 0 || std::signbit(d0) != std::signbit(d1))
-      return 0;
+    if (d0 == 0 || d1 == 0 || std::signbit(d0) != std::signbit(d1)) return 0;
     const double h0 = keys[i].time - keys[i - 1].time;
     const double h1 = keys[i + 1].time - keys[i].time;
     const double w0 = 2 * h1 + h0, w1 = h1 + 2 * h0;
@@ -104,32 +100,25 @@ public:
   explicit KeyCurve(std::vector<Key> keys, Interpolation interpolation = {}) :
       keys_(std::move(keys)), interpolation_(std::move(interpolation)) {
     for (const auto &key : keys_)
-      if (!std::isfinite(key.time))
-        throw std::invalid_argument("Curve key must be finite");
+      if (!std::isfinite(key.time)) throw std::invalid_argument("Curve key must be finite");
     std::ranges::sort(keys_, {}, &Key::time);
     for (std::size_t i = 1; i < keys_.size(); ++i)
-      if (keys_[i - 1].time == keys_[i].time)
-        throw std::invalid_argument("Duplicate curve key");
+      if (keys_[i - 1].time == keys_[i].time) throw std::invalid_argument("Duplicate curve key");
   }
 
   [[nodiscard]] bool empty() const noexcept { return keys_.empty(); }
   [[nodiscard]] std::span<const Key> keys() const noexcept { return keys_; }
 
   [[nodiscard]] T evaluate(double time) const {
-    if (keys_.empty())
-      throw std::logic_error("Cannot evaluate an empty curve");
-    if (!std::isfinite(time))
-      throw std::invalid_argument("Curve time must be finite");
-    if (time <= keys_.front().time)
-      return keys_.front().value;
-    if (time >= keys_.back().time)
-      return keys_.back().value;
+    if (keys_.empty()) throw std::logic_error("Cannot evaluate an empty curve");
+    if (!std::isfinite(time)) throw std::invalid_argument("Curve time must be finite");
+    if (time <= keys_.front().time) return keys_.front().value;
+    if (time >= keys_.back().time) return keys_.back().value;
     const auto next =
         std::lower_bound(keys_.begin(), keys_.end(), time, [](const auto &key, double t) {
           return key.time < t;
         });
-    if (next->time == time)
-      return next->value;
+    if (next->time == time) return next->value;
     return interpolation_(std::span<const Key>(keys_), time);
   }
 

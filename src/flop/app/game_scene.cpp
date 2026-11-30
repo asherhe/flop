@@ -37,7 +37,7 @@ GameScene load_game_scene(const config::AssetResolver &resolver) {
   }
 
   // construct the Universe at its final heap address before any craft, since
-  // craft retain it as their UniverseContext and it is non-movable.
+  // craft retain it as their UniverseContext and it is non-movable
   GameScene scene;
   scene.universe = std::make_unique<world::Universe>(std::move(bodies), resources);
   scene.body_visuals = std::move(body_visuals);

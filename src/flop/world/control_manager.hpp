@@ -12,10 +12,10 @@
 
 namespace flop::world {
 
-// Routes external commands and held pilot input through narrow craft access.
+// routes external commands and held pilot input through narrow craft access
 class ControlManager {
 public:
-  // select which craft receives held pilot input and pilot throttle commands.
+  // select which craft receives held pilot input and pilot throttle commands
   struct SelectCraft {
     CraftId craft;
   };
@@ -23,7 +23,7 @@ public:
   struct SetThrottle {
     double throttle;
   };
-  // enable or disable one specific installed plugin instance.
+  // enable or disable one specific installed plugin instance
   struct SetPluginEnabled {
     PluginTarget target;
     bool enabled;
@@ -33,14 +33,14 @@ public:
   // own data and the exact craft or plugin it affects.
   using Command = std::variant<SelectCraft, SetThrottle, SetPluginEnabled>;
 
-  // outcome of executing one command, in submit order.
+  // outcome of executing one command, in submit order
   enum class Status : std::uint8_t {
-    // the command applied to its intended target.
+    // the command applied to its intended target
     applied,
-    // the command named a craft or plugin that does not exist in the world.
+    // the command named a craft or plugin that does not exist in the world
     missing_target,
     // the command cannot apply in the current state (e.g. a pilot throttle
-    // command with no craft selected).
+    // command with no craft selected)
     unsupported,
   };
   struct Result {
@@ -55,17 +55,17 @@ public:
   // submit order.
   void submit(Command command) { pending_.push_back(std::move(command)); }
 
-  // Replace the held sample; apply it explicitly before each world step.
+  // replace the held sample; apply it explicitly before each world step
   void set_pilot_sample(const PilotSample &sample) noexcept { pilot_sample_ = sample; }
   [[nodiscard]] PilotSample pilot_sample() const noexcept { return pilot_sample_; }
 
   // the craft currently receiving held pilot input, or CraftId::invalid when no
-  // craft is selected.
+  // craft is selected
   [[nodiscard]] CraftId active_craft_id() const noexcept { return active_craft_; }
 
   [[nodiscard]] bool has_pending() const noexcept { return !pending_.empty(); }
 
-  // Drain commands in submission order, including while the simulation is paused.
+  // drain commands in submission order, including while the simulation is paused
   std::vector<Result> apply_commands();
   void apply_pilot_sample();
 

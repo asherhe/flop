@@ -4,8 +4,8 @@
 
 #include "flop/craft/control.hpp"
 #include "flop/craft/craft.hpp"
-#include "flop/craft/plugins/plugins.hpp"
 #include "flop/craft/plugins/part_plugin.hpp"
+#include "flop/craft/plugins/plugins.hpp"
 
 #include "support/stub_craft_context.hpp"
 #include "support/stub_universe_context.hpp"
@@ -70,11 +70,11 @@ TEST_CASE("CraftControl integrates throttle and clamps the accumulation") {
   control.integrate_throttle(0.4);
   CHECK(control.throttle() == 0.8);
 
-  // accumulation saturates at the upper bound rather than overshooting.
+  // accumulation saturates at the upper bound rather than overshooting
   control.integrate_throttle(0.4);
   CHECK(control.throttle() == 1.0);
 
-  // a negative rate backs the throttle down and saturates at zero.
+  // a negative rate backs the throttle down and saturates at zero
   control.integrate_throttle(-1.5);
   CHECK(control.throttle() == 0.0);
 }
@@ -90,11 +90,11 @@ TEST_CASE("Craft exposes a control channel that starts neutral and round-trips w
   craft.control().set_throttle(0.5);
   CHECK(craft.control().throttle() == 0.5);
 
-  // writes clamp at the boundary like any other control write.
+  // writes clamp at the boundary like any other control write
   craft.control().set_throttle(1.5);
   CHECK(craft.control().throttle() == 1.0);
 
-  // the const accessor observes the same state.
+  // the const accessor observes the same state
   const flop::craft::Craft &const_craft = craft;
   CHECK(const_craft.control().throttle() == 1.0);
 }

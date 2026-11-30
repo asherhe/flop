@@ -1,4 +1,4 @@
-// Headless craft simulation acceptance checks.
+// headless craft simulation acceptance checks.
 //
 // These exercise the full simulation loop through a real Craft and the public
 // API: command input updates CraftControl, actuators drain propellant and
@@ -20,9 +20,9 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "flop/craft/craft.hpp"
-#include "flop/craft/plugins/plugins.hpp"
 #include "flop/craft/plugins/engine.hpp"
 #include "flop/craft/plugins/part_plugin.hpp"
+#include "flop/craft/plugins/plugins.hpp"
 #include "flop/craft/plugins/resource.hpp"
 #include "flop/math/utils.hpp"
 #include "flop/orbit/propagators/universal.hpp"
@@ -47,7 +47,7 @@ using flop::craft::plugin::ReactionWheelConfig;
 using flop::craft::plugin::ResourceConfig;
 using flop::craft::plugin::ResourcePlugin;
 
-// synthetic Hamswell frame used by every scenario: a single infinite-SOI parent.
+// synthetic Hamswell frame used by every scenario: a single infinite-SOI parent
 constexpr double mu_hamswell = 8.82e13;
 
 flop::orbit::RefFrameManager frames() {
@@ -56,10 +56,10 @@ flop::orbit::RefFrameManager frames() {
   );
 }
 
-// fixture constants shared by the primary numerical scenarios.
+// fixture constants shared by the primary numerical scenarios
 constexpr double engine_thrust_newtons = 980.0;
 constexpr double engine_isp_sec = 100.0;
-constexpr double standard_gravity = 9.8; // the g0 the engine model uses.
+constexpr double standard_gravity = 9.8; // the g0 the engine model uses
 constexpr double wheel_torque_newton_meters = 40.0;
 constexpr double pod_dry_kg = 400.0;
 constexpr double tank_dry_kg = 300.0;
@@ -82,14 +82,14 @@ flop::craft::CraftOrbitState orbit_seed() {
 }
 
 // engine craft-space thrust direction: local (1,0) rotated by the engine's
-// pi/2 part angle lands on +y.
+// pi/2 part angle lands on +y
 Vec2d craft_thrust_unit() {
   return Vec2d{1.0, 0.0}.rotate(std::numbers::pi / 2.0);
 }
 
 // install the parts in the deliberately adversarial order: engine, then tank,
 // then the command pod last, so that correct command-before-actuator ordering
-// cannot depend on part order.
+// cannot depend on part order
 CraftConfig primary_config(double fuel_units = initial_fuel_units) {
   CraftConfig config{"Primary", orbit_seed(), {initial_attitude_rad, 0.0}, {}};
   config.plugins_resolved = true;
@@ -133,7 +133,7 @@ std::vector<PartTypeConfig> primary_types() {
 }
 
 // the same craft with the pod placed first, used to prove the physical outcome
-// does not depend on part ordering.
+// does not depend on part ordering
 CraftConfig pod_first_config(double fuel_units = initial_fuel_units) {
   CraftConfig config{"PodFirst", orbit_seed(), {initial_attitude_rad, 0.0}, {}};
   config.plugins_resolved = true;
@@ -184,7 +184,7 @@ const EnginePlugin &engine_of(const Craft &craft) {
   throw std::logic_error("unreachable");
 }
 
-// live NTO units reachable through any container on the tank.
+// live NTO units reachable through any container on the tank
 double fuel_units_of(const Craft &craft) {
   for (const auto &plugin : craft.part("tank").installed_plugins()) {
     if (const auto *container = dynamic_cast<const ResourcePlugin *>(plugin.get())) {
@@ -198,7 +198,7 @@ double fuel_units_of(const Craft &craft) {
 }
 
 // independently computed point-mass properties for the primary fixture, given
-// the post-drain fuel quantity on the tank.
+// the post-drain fuel quantity on the tank
 struct Oracle {
   double total_mass_kg;
   Vec2d com;
@@ -225,7 +225,7 @@ TEST_CASE("Headless burn integrates fresh mass, combined torque, and reseeds eac
   const auto context = primary_context();
   Craft craft(primary_config(), context, primary_types());
 
-  // hold the throttle at 0.5 for every step.
+  // hold the throttle at 0.5 for every step
   craft.control().set_throttle(0.5);
   craft.control().set_steering(0.25);
 
@@ -243,23 +243,23 @@ TEST_CASE("Headless burn integrates fresh mass, combined torque, and reseeds eac
     const double now_ut = dt * (step_index + 1);
 
     // copy the prior seed and propagate it analytically to the upcoming epoch;
-    // this is the coast state the kick is added onto.
+    // this is the coast state the kick is added onto
     const auto seed_before = craft.orbit_state();
     const flop::orbit::UniversalPropagator coast(mu, seed_before);
     const auto coast_state = coast.state_at(now_ut);
 
     craft.step(now_ut, dt);
 
-    // the throttle stays at 0.5 across steps.
+    // the throttle stays at 0.5 across steps
     CHECK(craft.control().throttle() == Catch::Approx(0.5).epsilon(1e-9));
     CHECK(craft.control().steering() == Catch::Approx(steering).epsilon(1e-9));
 
     // this step consumes 0.5 units, including the first despite the pod running
-    // its control phase after the engine's actuation phase would have appeared.
+    // its control phase after the engine's actuation phase would have appeared
     const double fuel_after = fuel_before - 0.5;
     CHECK(fuel_units_of(craft) == Catch::Approx(fuel_after).epsilon(1e-9));
 
-    // post-drain mass properties drive the integration this step.
+    // post-drain mass properties drive the integration this step
     const Oracle oracle = mass_oracle(fuel_after);
     const auto mass = craft.mass_properties();
     CHECK(mass.total_mass_kg == Catch::Approx(oracle.total_mass_kg).epsilon(1e-9));
@@ -268,7 +268,7 @@ TEST_CASE("Headless burn integrates fresh mass, combined torque, and reseeds eac
         mass.moment_of_inertia_kg_m2 == Catch::Approx(oracle.moment_of_inertia_kg_m2).epsilon(1e-9)
     );
 
-    // craft-space thrust along +y, applied off-center at the engine.
+    // craft-space thrust along +y, applied off-center at the engine
     const Vec2d craft_force = 0.5 * engine_thrust_newtons * craft_thrust_unit();
     const Vec2d arm = engine_position - oracle.com;
     const double force_torque = arm.cross(craft_force);
@@ -285,7 +285,7 @@ TEST_CASE("Headless burn integrates fresh mass, combined torque, and reseeds eac
     CHECK(craft.newtonian().angular_velocity_rad_per_s() == Catch::Approx(omega).epsilon(1e-9));
     CHECK(craft.newtonian().angle_rad() == Catch::Approx(angle).epsilon(1e-9));
 
-    // the velocity kick uses the updated attitude and the post-drain mass.
+    // the velocity kick uses the updated attitude and the post-drain mass
     const Vec2d kick = craft_force.rotate(angle) * dt / oracle.total_mass_kg;
 
     const auto seed_after = craft.orbit_state();
@@ -294,7 +294,7 @@ TEST_CASE("Headless burn integrates fresh mass, combined torque, and reseeds eac
     CHECK(seed_after.state.position.approx(coast_state.position, 1e-9, 1e-6));
     CHECK((seed_after.state.velocity - coast_state.velocity).approx(kick, 1e-9, 1e-8));
 
-    // equal thrust against a lightening craft gives a growing kick.
+    // equal thrust against a lightening craft gives a growing kick
     const double kick_magnitude = kick.length();
     if (step_index > 0) {
       CHECK(kick_magnitude > prev_kick_magnitude);
@@ -356,7 +356,7 @@ TEST_CASE("Headless pure steering spins the craft without burning or reseeding")
     const double momentum_before = craft.newtonian().angular_momentum_kg_m2_per_s();
     craft.step(1.0, dt);
 
-    // wheel-only torque: delta L = 40 * steering * dt = +/-10.
+    // wheel-only torque: delta L = 40 * steering * dt = +/-10
     const double expected_delta = wheel_torque_newton_meters * steering * dt;
     CHECK(
         craft.newtonian().angular_momentum_kg_m2_per_s() - momentum_before ==
@@ -364,13 +364,13 @@ TEST_CASE("Headless pure steering spins the craft without burning or reseeding")
     );
     CHECK(std::abs(expected_delta) == Catch::Approx(10.0).epsilon(1e-9));
 
-    // no throttle: no drain and no reseed, so the seed is untouched.
+    // no throttle: no drain and no reseed, so the seed is untouched
     CHECK(fuel_units_of(craft) == fuel_before);
     CHECK(craft.orbit_state().epoch == seed_before.epoch);
     CHECK(craft.orbit_state().state == seed_before.state);
 
     // neutralize steering and step again: momentum holds (torque was cleared),
-    // but attitude keeps advancing from the standing spin.
+    // but attitude keeps advancing from the standing spin
     craft.control().set_steering(0.0);
     const double momentum_latched = craft.newtonian().angular_momentum_kg_m2_per_s();
     const double angle_before = craft.newtonian().angle_rad();
@@ -392,21 +392,21 @@ TEST_CASE("Headless throttle cut stops the burn and holds the seed while coastin
   const auto context = primary_context();
   Craft craft(primary_config(), context, primary_types());
 
-  // a powered step first.
+  // a powered step first
   craft.control().set_throttle(0.5);
   craft.control().set_steering(0.0);
   craft.step(1.0, 1.0);
   REQUIRE(craft.orbit_state().epoch == Catch::Approx(1.0));
   const double fuel_after_burn = fuel_units_of(craft);
 
-  // cut the throttle to zero before the step.
+  // cut the throttle to zero before the step
   craft.control().set_throttle(0.0);
   craft.step(2.0, 1.0);
   REQUIRE(craft.control().throttle() == Catch::Approx(0.0));
-  // this step still drew nothing: the engine saw the cut throttle of zero.
+  // this step still drew nothing: the engine saw the cut throttle of zero
   const double fuel_after_cut = fuel_units_of(craft);
 
-  // from here the craft coasts: the seed must be preserved exactly.
+  // from here the craft coasts: the seed must be preserved exactly
   const auto coasting_seed = craft.orbit_state();
   const double fuel_coasting = fuel_units_of(craft);
   for (double ut = 3.0; ut <= 8.0; ut += 1.0) {
@@ -423,7 +423,7 @@ TEST_CASE("Headless partial final burn scales thrust and latches flame-out on th
   const auto context = primary_context();
   Craft craft(primary_config(0.25), context, primary_types());
 
-  // full throttle in one step; only 0.25 units are available.
+  // full throttle in one step; only 0.25 units are available
   craft.control().set_throttle(1.0);
   craft.control().set_steering(0.0);
 
@@ -433,20 +433,20 @@ TEST_CASE("Headless partial final burn scales thrust and latches flame-out on th
 
   craft.step(1.0, 1.0);
 
-  // nominal full-throttle flow is 1 unit/s, only 0.25 available: factor 0.25.
+  // nominal full-throttle flow is 1 unit/s, only 0.25 available: factor 0.25
   const double factor = 0.25;
   CHECK(craft.control().throttle() == Catch::Approx(1.0));
   CHECK(fuel_units_of(craft) == Catch::Approx(0.0).margin(1e-12));
   CHECK(fuel_units_of(craft) >= 0.0);
 
-  // post-drain mass is dry mass only.
+  // post-drain mass is dry mass only
   const Oracle oracle = mass_oracle(0.0);
   CHECK(oracle.total_mass_kg == Catch::Approx(pod_dry_kg + tank_dry_kg + engine_dry_kg));
   const auto mass = craft.mass_properties();
   CHECK(mass.total_mass_kg == Catch::Approx(oracle.total_mass_kg).epsilon(1e-9));
   CHECK(mass.center_of_mass_meters.approx(oracle.com, 1e-9));
 
-  // scaled thrust of 245 N and its torque drove the step.
+  // scaled thrust of 245 N and its torque drove the step
   const Vec2d craft_force = factor * engine_thrust_newtons * craft_thrust_unit();
   CHECK((factor * engine_thrust_newtons) == Catch::Approx(245.0));
   const double net_torque = (engine_position - oracle.com).cross(craft_force);
@@ -458,11 +458,11 @@ TEST_CASE("Headless partial final burn scales thrust and latches flame-out on th
   CHECK(craft.orbit_state().epoch == Catch::Approx(1.0));
   CHECK((craft.orbit_state().state.velocity - coast_state.velocity).approx(kick, 1e-9, 1e-8));
 
-  // the engine stays enabled after a propellant-limited but nonzero burn.
+  // the engine stays enabled after a propellant-limited but nonzero burn
   CHECK(engine_of(craft).enabled());
 
   // next positive-throttle step: now there is no fuel, so the engine disables,
-  // nothing drains, and the seed is left exactly where the burn put it.
+  // nothing drains, and the seed is left exactly where the burn put it
   const auto latched_seed = craft.orbit_state();
 
   craft.step(2.0, 1.0);
@@ -471,7 +471,7 @@ TEST_CASE("Headless partial final burn scales thrust and latches flame-out on th
   CHECK(craft.orbit_state().epoch == latched_seed.epoch);
   CHECK(craft.orbit_state().state == latched_seed.state);
 
-  // several further steps keep both mass and seed stable (spin may continue).
+  // several further steps keep both mass and seed stable (spin may continue)
   const double stable_mass = craft.mass_properties().total_mass_kg;
   for (double ut = 3.0; ut <= 6.0; ut += 1.0) {
     craft.step(ut, 1.0);
@@ -481,7 +481,7 @@ TEST_CASE("Headless partial final burn scales thrust and latches flame-out on th
 }
 
 TEST_CASE("Headless mixed-density burn drains per the inherited mixture formula") {
-  // two stage-flow propellants with densities 1 and 2 kg/unit, ratio 1:1.
+  // two stage-flow propellants with densities 1 and 2 kg/unit, ratio 1:1
   flop::testing::StubUniverseContext context(
       frames(),
       {{"NTO", "N2O4", 1.0, ResourceFlow::stage}, {"UDMH", "UDMH", 2.0, ResourceFlow::stage}}
@@ -541,8 +541,8 @@ TEST_CASE("Headless mixed-density burn drains per the inherited mixture formula"
   //   UDMH: (1/24) * 2 / (1/3) = 1/4 -> limiting, so f = 1/4.
   const double c = 1.0 / 3.0;
   const double f = 1.0 / 4.0;
-  const double nto_drained = c * f * 1.0 / 1.0;  // 1/12.
-  const double udmh_drained = c * f * 1.0 / 2.0; // 1/24.
+  const double nto_drained = c * f * 1.0 / 1.0;  // 1/12
+  const double udmh_drained = c * f * 1.0 / 2.0; // 1/24
   CHECK(nto_drained == Catch::Approx(1.0 / 12.0).epsilon(1e-12));
   CHECK(udmh_drained == Catch::Approx(1.0 / 24.0).epsilon(1e-12));
 
@@ -557,18 +557,18 @@ TEST_CASE("Headless mixed-density burn drains per the inherited mixture formula"
   CHECK(nto_live == Catch::Approx(nto_start - nto_drained).epsilon(1e-12));
   CHECK(udmh_live == Catch::Approx(0.0).margin(1e-12));
 
-  // remaining wet mass from live quantities times densities.
+  // remaining wet mass from live quantities times densities
   const double fuel_mass = nto_live * 1.0 + udmh_live * 2.0;
   const double expected_total = pod_dry_kg + tank_dry_kg + engine_dry_kg + fuel_mass;
   CHECK(craft.mass_properties().total_mass_kg == Catch::Approx(expected_total).epsilon(1e-9));
 
-  // scaled impulse: effective thrust = thrust * f = 245 N.
+  // scaled impulse: effective thrust = thrust * f = 245 N
   const Vec2d craft_force = f * engine_thrust_newtons * craft_thrust_unit();
   const double angle = craft.newtonian().angle_rad();
   const Vec2d kick = craft_force.rotate(angle) * 1.0 / expected_total;
   CHECK((craft.orbit_state().state.velocity - coast_state.velocity).approx(kick, 1e-9, 1e-8));
 
-  // flame-out on the next step despite NTO leftovers (UDMH is gone).
+  // flame-out on the next step despite NTO leftovers (UDMH is gone)
   craft.step(2.0, 1.0);
   CHECK_FALSE(engine_of(craft).enabled());
   CHECK(nto_live > 0.0);

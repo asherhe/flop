@@ -9,7 +9,7 @@
 
 namespace flop::view {
 
-// bridges world ticks and transient presentation particles.
+// bridges world ticks and transient presentation particles
 class ParticleScene {
 public:
   void begin_step(const world::Universe &universe, const Focus &focus);

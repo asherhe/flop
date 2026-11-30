@@ -134,7 +134,7 @@ StateVectors RefFrameManager::offset(FrameId from, FrameId to, double ut) const 
 
   auto from_path = path(from);
   auto to_path = path(to);
-  // get the lowest common ancestor and cancel the shared path before summing.
+  // get the lowest common ancestor and cancel the shared path before summing
   while (!from_path.empty() && !to_path.empty() && from_path.back() == to_path.back()) {
     from_path.pop_back();
     to_path.pop_back();

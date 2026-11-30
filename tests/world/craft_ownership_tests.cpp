@@ -25,7 +25,7 @@ using flop::world::BodyConfig;
 using flop::world::CraftId;
 using flop::world::Universe;
 
-// a single infinite-SOI root body the craft can orbit.
+// a single infinite-SOI root body the craft can orbit
 BodyConfig root_body() {
   return {"Hamswell", 3.0e6, 9.8, 86400, {}};
 }
@@ -38,7 +38,7 @@ PartTypeConfig pod_type() {
   return {"Pod", "Pod", 800, true, {{"bottom", {0, -1}}}};
 }
 
-// a minimal one-part craft orbiting the root body.
+// a minimal one-part craft orbiting the root body
 CraftConfig craft_config(const char *name) {
   CraftConfig config{
       name,
@@ -74,12 +74,12 @@ TEST_CASE("Craft keep their address and id as storage grows") {
   const CraftId first = universe.add_craft(craft_config("First"), {pod_type()});
   const flop::craft::Craft *first_address = &universe.craft(first);
 
-  // add enough craft to force any contiguous container to reallocate.
+  // add enough craft to force any contiguous container to reallocate
   for (int index = 0; index < 64; ++index) {
     universe.add_craft(craft_config("Filler"), {pod_type()});
   }
 
-  // the originally returned id still resolves to the same craft object.
+  // the originally returned id still resolves to the same craft object
   CHECK(&universe.craft(first) == first_address);
   CHECK(universe.craft(first).name() == "First");
   CHECK(universe.craft_count() == 65);
@@ -90,7 +90,7 @@ TEST_CASE("Universe rejects stale and never-assigned craft ids") {
   const CraftId valid = universe.add_craft(craft_config("Only"), {pod_type()});
 
   CHECK(universe.find_craft(valid) != nullptr);
-  // an id past the high-water mark was never assigned.
+  // an id past the high-water mark was never assigned
   const auto future = static_cast<CraftId>(static_cast<std::uint64_t>(valid) + 1000);
   CHECK(universe.find_craft(future) == nullptr);
   CHECK(universe.find_craft(CraftId::invalid) == nullptr);

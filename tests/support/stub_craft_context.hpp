@@ -3,8 +3,8 @@
 #include <span>
 #include <stdexcept>
 
-#include "flop/craft/craft_context.hpp"
 #include "flop/craft/control.hpp"
+#include "flop/craft/craft_context.hpp"
 #include "flop/craft/newtonian.hpp"
 #include "flop/craft/parts/part.hpp"
 #include "flop/craft/resources.hpp"
@@ -18,8 +18,14 @@ namespace flop::testing {
 class StubCraftContext : public craft::CraftContext {
 public:
   StubCraftContext() = default;
-  StubCraftContext &with_time(double ut) { ut_sec_ = ut; return *this; }
-  StubCraftContext &with_runtime_id(std::uint64_t id) { runtime_id_ = id; return *this; }
+  StubCraftContext &with_time(double ut) {
+    ut_sec_ = ut;
+    return *this;
+  }
+  StubCraftContext &with_runtime_id(std::uint64_t id) {
+    runtime_id_ = id;
+    return *this;
+  }
   [[nodiscard]] double ut_sec() const noexcept override { return ut_sec_; }
   [[nodiscard]] std::uint64_t runtime_id() const noexcept override { return runtime_id_; }
 

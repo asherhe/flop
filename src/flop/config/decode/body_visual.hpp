@@ -1,12 +1,11 @@
 #pragma once
 
-#include "flop/config/decode/color.hpp"
-
 #include <string>
 #include <utility>
 #include <yaml-cpp/yaml.h>
 
 #include "flop/config/body_visual_config.hpp"
+#include "flop/config/decode/color.hpp"
 #include "flop/config/load.hpp"
 
 namespace flop::config {
@@ -51,7 +50,7 @@ inline AtmosphereVisualConfig decode_atmosphere_visual(const ConfigView &atmosph
   const auto height = atmosphere.required("height");
   const auto scale_height = atmosphere.required("scale_height");
   return {
-      // authored in kilometres; the renderer works in metres.
+      // authored in kilometres; the renderer works in metres
       height.checked_finite(height.positive_double() * 1000),
       atmosphere.required("sea_level_pressure").positive_double(),
       scale_height.checked_finite(scale_height.positive_double() * 1000),
@@ -77,7 +76,7 @@ template <> struct ConfigDecoder<BodyVisualConfig> {
         std::nullopt,
         std::nullopt,
     };
-    // atmosphere is a map for a body with air, or `false` for one without.
+    // atmosphere is a map for a body with air, or `false` for one without
     const auto atmosphere = document.required("atmosphere");
     if (atmosphere.type() == YAML::NodeType::Map) {
       result.atmosphere = detail::decode_atmosphere_visual(atmosphere);

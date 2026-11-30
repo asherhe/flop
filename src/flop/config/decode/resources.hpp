@@ -13,12 +13,9 @@ namespace detail {
 
 inline craft::ResourceFlow decode_resource_flow(const ConfigView &field) {
   const auto value = field.as<std::string>();
-  if (value == "None")
-    return craft::ResourceFlow::none;
-  if (value == "Stage")
-    return craft::ResourceFlow::stage;
-  if (value == "Craft")
-    return craft::ResourceFlow::craft;
+  if (value == "None") return craft::ResourceFlow::none;
+  if (value == "Stage") return craft::ResourceFlow::stage;
+  if (value == "Craft") return craft::ResourceFlow::craft;
   field.fail(field.mark(), "Unknown resource flow mode");
 }
 

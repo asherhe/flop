@@ -48,7 +48,7 @@ void check_escape(double mu, OrbitState orbit, double radius, double begin_ut, d
   const auto frames = escape_frames(mu, radius);
   orbit.frame_id = frames.frame_id("planet");
   const double margin = std::abs(expected_ut - begin_ut) * 1e-7;
-  // with no sampling budget these cases must be resolved analytically.
+  // with no sampling budget these cases must be resolved analytically
   const auto before = first_soi_escape(frames, orbit, begin_ut, expected_ut - margin, 0);
   CHECK_FALSE(before.crossing_ut);
   CHECK(before.searched_through == expected_ut - margin);

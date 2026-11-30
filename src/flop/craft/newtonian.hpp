@@ -26,9 +26,9 @@ public:
   CraftNewtonian() = default;
   explicit CraftNewtonian(const CraftAttitudeConfig &attitude);
 
-  // angle of the craft's local +x axis counterclockwise from the frame +x axis.
+  // angle of the craft's local +x axis counterclockwise from the frame +x axis
   [[nodiscard]] double angle_rad() const noexcept { return angle_rad_; }
-  // spin angular momentum about the center of mass, in kg*m^2/s.
+  // spin angular momentum about the center of mass, in kg*m^2/s
   [[nodiscard]] double angular_momentum_kg_m2_per_s() const noexcept {
     return angular_momentum_kg_m2_per_s_;
   }
@@ -42,7 +42,7 @@ public:
   // the point is kept so the torque arm can be resolved against the step's
   // center-of-mass snapshot.
   void apply_force(Vec2d force_newtons, Vec2d craft_position_meters);
-  // accumulate a pure torque about the center of mass, in newton-meters.
+  // accumulate a pure torque about the center of mass, in newton-meters
   void apply_torque(double torque_newton_meters);
 
   // apply accumulated forces and torques, integrate motion, and clear

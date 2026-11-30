@@ -29,7 +29,7 @@ struct SOITransitionSearchResult {
   double searched_through;
 };
 
-// the first conic patch is the current orbit, followed by each predicted patch in time order.
+// the first conic patch is the current orbit, followed by each predicted patch in time order
 struct OrbitPatchSegments {
   std::vector<OrbitPatch> patches;
   // when the prediction runs out of coverage, the caller can restart at this UT

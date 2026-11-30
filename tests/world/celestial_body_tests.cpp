@@ -21,7 +21,7 @@ const BodyConfig CHILD{"child", 2, 1, 50, BodyOrbitConfig{"root", 4, 0, 0, 0, 10
 constexpr double G = 6.67430e-11;
 
 // a body never dereferences its context during construction or frame queries,
-// so any valid stub is sufficient for these tests.
+// so any valid stub is sufficient for these tests
 const flop::testing::StubUniverseContext CONTEXT{
     flop::orbit::RefFrameManager{{{"root", 100, {}, {}, std::numeric_limits<double>::infinity()}}}
 };

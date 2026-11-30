@@ -37,8 +37,7 @@ KeyCurve<T, Interpolation> decode_key_curve(
     if (!result.emplace(key, std::invoke(decode, entry.value)).second)
       entry.value.fail(entry.value.mark(), "Duplicate curve key");
   }
-  if (result.empty())
-    field.fail(field.mark(), "Curve must have at least one key");
+  if (result.empty()) field.fail(field.mark(), "Curve must have at least one key");
   std::vector<CurveKey<T>> keys;
   keys.reserve(result.size());
   for (auto &[time, value] : result)

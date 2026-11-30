@@ -20,7 +20,7 @@ struct CraftOrbitState {
   double epoch_sec;
 };
 
-// initial attitude only - changing attitude belongs to CraftNewtonian.
+// initial attitude only - changing attitude belongs to CraftNewtonian
 struct CraftAttitudeConfig {
   double angle_rad;
   double angular_momentum_kg_m2_per_s;

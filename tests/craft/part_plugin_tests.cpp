@@ -5,10 +5,10 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
-#include "flop/craft/plugins/plugins.hpp"
-#include "flop/craft/plugins/part_plugin.hpp"
 #include "flop/craft/plugins/config.hpp"
+#include "flop/craft/plugins/part_plugin.hpp"
 #include "flop/craft/plugins/plugin_factory.hpp"
+#include "flop/craft/plugins/plugins.hpp"
 #include "flop/craft/plugins/resource.hpp"
 #include "flop/craft/resource_registry.hpp"
 #include "flop/craft/resource_type_config.hpp"
@@ -31,8 +31,8 @@ using flop::craft::plugin::ReactionWheelPlugin;
 using flop::craft::plugin::ResourceConfig;
 using flop::craft::plugin::ResourcePlugin;
 using flop::craft::plugin::ResourceSlot;
-using flop::craft::plugin::SpritePlugin;
 using flop::craft::plugin::SpriteConfig;
+using flop::craft::plugin::SpritePlugin;
 
 ResourceRegistry registry() {
   return ResourceRegistry(
@@ -54,7 +54,7 @@ TEST_CASE("ResourcePlugin builds one slot per configured resource in sorted orde
       true
   );
   REQUIRE(plugin.slots().size() == 2);
-  // std::map sorted-key order places "Fuel" before "NTO".
+  // std::map sorted-key order places "Fuel" before "NTO"
   CHECK(plugin.slots()[0].resource_id == "Fuel");
   CHECK(plugin.slots()[1].resource_id == "NTO");
   CHECK(slot(plugin, "NTO").amount_units == 1800);

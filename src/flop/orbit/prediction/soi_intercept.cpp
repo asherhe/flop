@@ -20,7 +20,7 @@ bool cannot_enter(double mu, const OrbitState &subject, const OrbitState &center
     return radial_gap_exceeds(subject_bounds.periapsis, center_bounds.apoapsis, radius) ||
            radial_gap_exceeds(center_bounds.periapsis, subject_bounds.apoapsis, radius);
   } catch (const std::domain_error &) {
-    // propagation can still work when a dimensional geometry result overflows.
+    // propagation can still work when a dimensional geometry result overflows
     return false;
   }
 }

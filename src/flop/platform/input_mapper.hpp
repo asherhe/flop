@@ -21,7 +21,7 @@ public:
   // indicate that a new frame ha sstarted. clear internal accounting of per-frame events
   void begin_frame() noexcept;
 
-  // fold one SDL event into the in-progress frame.
+  // fold one SDL event into the in-progress frame
   void handle_event(const SDL_Event &event);
 
   // gather all assembled input events. also samples held key states
@@ -31,13 +31,13 @@ public:
   void clear_held() noexcept;
 
 private:
-  // held keyboard throttle/steer intents, set on key down and cleared on key up.
+  // held keyboard throttle/steer intents, set on key down and cleared on key up
   bool key_throttle_up_{false};
   bool key_throttle_down_{false};
   bool key_steer_ccw_{false};
   bool key_steer_cw_{false};
 
-  // accumulated per-frame results.
+  // accumulated per-frame results
   FrameInput frame_;
   world::CraftId active_craft_{world::CraftId::invalid};
 };

@@ -120,9 +120,10 @@ CraftId Universe::add_craft(
 ) {
   const auto id = static_cast<CraftId>(next_craft_id_);
   // build before recording so a construction failure leaves the world and the
-  // id counter unchanged.
+  // id counter unchanged
   auto craft = std::make_unique<craft::Craft>(
-      std::move(config), *this, std::move(part_types), static_cast<std::uint64_t>(id));
+      std::move(config), *this, std::move(part_types), static_cast<std::uint64_t>(id)
+  );
   craft_.emplace(id, std::move(craft));
   craft_order_.push_back(id);
   ++next_craft_id_;
@@ -167,7 +168,7 @@ void Universe::tick(double dt_sec) {
   }
 
   // step every craft from the same pre-tick UT so stepping order does not change
-  // the world time each craft reads.
+  // the world time each craft reads
   const double now_ut = ut_sec_;
   for (const auto id : craft_order_) {
     craft_.at(id)->step(now_ut, dt_sec);

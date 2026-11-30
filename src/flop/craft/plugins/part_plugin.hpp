@@ -37,7 +37,7 @@ public:
   // plugins. the plugin reads and mutates craft state through the context.
   virtual void tick(CraftContext &ctx, double dt_sec) = 0;
 
-  // clear per-step outputs even when this plugin is disabled.
+  // clear per-step outputs even when this plugin is disabled
   virtual void reset_step() {}
 
   // the phase in which this plugin ticks. actuation by default; a plugin that
@@ -64,7 +64,7 @@ public:
     else on_disabled();
   }
 
-  // assigned by the owning part on installation and after a part move.
+  // assigned by the owning part on installation and after a part move
   [[nodiscard]] Part &part() const noexcept { return *part_; }
 
 protected:

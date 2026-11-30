@@ -73,7 +73,7 @@ void InputMapper::handle_event(const SDL_Event &event) {
 }
 
 FrameInput InputMapper::build_frame(const SDLPlatform &platform) {
-  // keyboard held intents into a pilot sample.
+  // keyboard held intents into a pilot sample
   double throttle_rate = 0.0;
   if (key_throttle_up_) {
     throttle_rate += 1.0;

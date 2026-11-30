@@ -10,11 +10,11 @@ namespace flop::app {
 struct FrameActions {
   // toggle pause state in this frame?
   bool toggle_pause{false};
-  // advance exactly one fixed step while paused.
+  // advance exactly one fixed step while paused
   std::uint8_t single_steps{0};
   // requested changes in the warp ladder
   std::int8_t warp_steps{0};
-  // return to 1x warp.
+  // return to 1x warp
   bool warp_cancel{false};
 };
 
@@ -28,10 +28,10 @@ struct FrameSchedule {
   double discarded_real_time_sec{0.0};
 };
 
-// directs the flow of simulation time.
+// directs the flow of simulation time
 class TickScheduler {
 public:
-  // real seconds per fixed step, without warp.
+  // real seconds per fixed step, without warp
   static constexpr double REAL_TIME_STEP_SEC = 0.02;
   // most fixed steps run in one frame. excess time debt is dropped in case of extreme lag spikes
   static constexpr int MAX_CATCHUP_STEPS = 8;

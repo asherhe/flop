@@ -10,7 +10,9 @@
 namespace flop::craft {
 
 Part::Part() = default;
-Part::Part(Part &&other) noexcept : Part() { *this = std::move(other); }
+Part::Part(Part &&other) noexcept : Part() {
+  *this = std::move(other);
+}
 Part &Part::operator=(Part &&other) noexcept {
   if (this == &other) return *this;
   type_id = std::move(other.type_id);
@@ -24,7 +26,8 @@ Part &Part::operator=(Part &&other) noexcept {
   attachments = std::move(other.attachments);
   plugins = std::move(other.plugins);
   installed_plugins_ = std::move(other.installed_plugins_);
-  for (const auto &plugin : installed_plugins_) plugin->bind_part(*this);
+  for (const auto &plugin : installed_plugins_)
+    plugin->bind_part(*this);
   return *this;
 }
 Part::~Part() = default;
@@ -34,7 +37,7 @@ void Part::install_plugins(const ResourceRegistry &registry, std::size_t part_in
   installed_plugins_.reserve(plugins.size());
   for (const auto &plugin_config : plugins) {
     // the authored id defaults to the plugin name, which keeps the current
-    // one-instance-per-type assets working while allowing an explicit id later.
+    // one-instance-per-type assets working while allowing an explicit id later
     PluginId plugin_id(plugin_config.id.empty() ? plugin_config.name : plugin_config.id);
     if (plugin_id.empty()) {
       throw std::invalid_argument("Part '" + id + "' has a plugin with an empty id");

@@ -17,7 +17,7 @@ namespace {
 
 // standard gravity used to turn specific impulse (seconds) into exhaust
 // velocity for the mass-flow rate, matching the value the engine model is tuned
-// against.
+// against
 constexpr double standard_gravity_m_per_s2 = 9.8;
 
 } // namespace
@@ -38,8 +38,12 @@ void EnginePlugin::clear_effect_strengths() noexcept {
   if (auto *emitter = part().get_plugin<ParticlePlugin>()) emitter->set_emission_strength(0.0);
 }
 
-void EnginePlugin::on_enabled() noexcept { clear_effect_strengths(); }
-void EnginePlugin::on_disabled() noexcept { clear_effect_strengths(); }
+void EnginePlugin::on_enabled() noexcept {
+  clear_effect_strengths();
+}
+void EnginePlugin::on_disabled() noexcept {
+  clear_effect_strengths();
+}
 
 void EnginePlugin::tick(CraftContext &ctx, double dt_sec) {
   const double throttle = ctx.control().throttle();
@@ -47,7 +51,7 @@ void EnginePlugin::tick(CraftContext &ctx, double dt_sec) {
     return;
   }
   // an engine with no isp or no usable propellant mixture can produce no
-  // meaningful flow; treat it as flamed out rather than dividing by zero.
+  // meaningful flow; treat it as flamed out rather than dividing by zero
   if (!(config_.isp_sec > 0.0) || !(prop_ratio_mass_ > 0.0)) {
     set_enabled(false);
     return;
@@ -60,12 +64,12 @@ void EnginePlugin::tick(CraftContext &ctx, double dt_sec) {
 
   double thrust = config_.thrust_newtons * throttle;
   // propellant mass the engine wants to consume this step, from the rocket
-  // equation, then the mass per unit of configured ratio.
+  // equation, then the mass per unit of configured ratio
   const double prop_flow = dt_sec * thrust / (config_.isp_sec * standard_gravity_m_per_s2);
   double prop_coeff = prop_flow / prop_ratio_mass_;
 
   // scale thrust by the propellant the engine can actually draw: the most
-  // limiting propellant caps the whole burn.
+  // limiting propellant caps the whole burn
   double prop_factor = 1.0;
   for (const auto &propellant : propellants_) {
     const double required = prop_coeff * propellant.ratio;
@@ -81,7 +85,7 @@ void EnginePlugin::tick(CraftContext &ctx, double dt_sec) {
   prop_coeff *= prop_factor;
 
   const double output = config_.thrust_newtons > 0.0 ? thrust / config_.thrust_newtons : 0.0;
-  // todo: bind an explicit plugin id when authored multi-instance references exist.
+  // todo: bind an explicit plugin id when authored multi-instance references exist
   if (auto *emitter = part.get_plugin<ParticlePlugin>(); emitter && emitter->enabled())
     emitter->set_emission_strength(output);
 
@@ -91,12 +95,13 @@ void EnginePlugin::tick(CraftContext &ctx, double dt_sec) {
     seed = noise_seed(seed, light->id().value());
     const double phase = std::ldexp(static_cast<double>(seed >> 11), -37);
     const double noise = perlin_noise(ctx.ut_sec() * config_.flicker_speed + phase, seed);
-    const double flicker = config_.flicker_min + (config_.flicker_max - config_.flicker_min) * noise;
+    const double flicker =
+        config_.flicker_min + (config_.flicker_max - config_.flicker_min) * noise;
     light->set_strength(output * flicker);
   }
 
   if (!(prop_factor > 0.0)) {
-    // no propellant left to draw: shut the engine down.
+    // no propellant left to draw: shut the engine down
     set_enabled(false);
     return;
   }

@@ -1,13 +1,13 @@
 #pragma once
 
-#include <memory>
 #include <array>
+#include <memory>
 #ifdef FLOP_RENDER_TESTING
 #include <cstdint>
 #endif
+#include "flop/config/asset_path.hpp"
 #include "flop/render/material_recipe.hpp"
 #include "flop/render/shader/registry.hpp"
-#include "flop/config/asset_path.hpp"
 
 struct SDL_GPUDevice;
 struct SDL_GPUGraphicsPipeline;
@@ -15,17 +15,25 @@ struct SDL_GPUSampler;
 struct SDL_GPUTexture;
 struct SDL_Window;
 
-namespace flop::view { struct FrameDrawData; }
-namespace flop::config { class AssetResolver; }
+namespace flop::view {
+struct FrameDrawData;
+}
+namespace flop::config {
+class AssetResolver;
+}
 
 namespace flop::render {
 class TextureCache;
 
-// Owns the GPU device and its claim on the platform window. The platform must
+// owns the GPU device and its claim on the platform window. The platform must
 // outlive this object. Construction and presentation report failures by exception.
 class Renderer {
 public:
-  Renderer(SDL_Window *window, const config::AssetResolver &resolver, shader::ShaderRegistry shader_registry);
+  Renderer(
+      SDL_Window *window,
+      const config::AssetResolver &resolver,
+      shader::ShaderRegistry shader_registry
+  );
   Renderer(const Renderer &) = delete;
   Renderer &operator=(const Renderer &) = delete;
   ~Renderer();

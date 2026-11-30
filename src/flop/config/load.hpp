@@ -64,13 +64,11 @@ public:
 
   // decode the YAML node to a given type. T must be a YAML primitive supported by yaml-cpp
   template <class T> [[nodiscard]] T as() const {
-    if (!node_ || node_.IsNull())
-      fail(node_.Mark(), "Required value cannot be null");
+    if (!node_ || node_.IsNull()) fail(node_.Mark(), "Required value cannot be null");
     try {
       auto value = node_.as<T>();
       if constexpr (std::is_floating_point_v<T>) {
-        if (!std::isfinite(value))
-          fail(node_.Mark(), "Value must be finite");
+        if (!std::isfinite(value)) fail(node_.Mark(), "Value must be finite");
       }
       return value;
     } catch (const ConfigError &) {

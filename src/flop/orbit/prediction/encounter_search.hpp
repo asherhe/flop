@@ -114,7 +114,7 @@ private:
   const UniversalPropagator *second_;
 };
 
-// bracket an upward zero crossing and return its post-crossing side.
+// bracket an upward zero crossing and return its post-crossing side
 template <class Value>
 Sample crossing(const Search &search, Sample lower, Sample upper, Value value) {
   while (true) {

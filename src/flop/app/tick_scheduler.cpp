@@ -32,9 +32,7 @@ void TickScheduler::clamp_to_ceiling(double max_warp) noexcept {
     --warp_index_;
 }
 
-FrameSchedule TickScheduler::advance(
-    double real_dt, FrameActions actions, double max_warp
-) {
+FrameSchedule TickScheduler::advance(double real_dt, FrameActions actions, double max_warp) {
   // apply one-off actions first
   if (actions.toggle_pause) {
     paused_ = !paused_;
@@ -43,10 +41,8 @@ FrameSchedule TickScheduler::advance(
     warp_index_ = 0;
   }
   if (actions.warp_steps != 0) {
-    if (-actions.warp_steps > static_cast<int>(warp_index_))
-      warp_index_ = 0;
-    else
-      warp_index_ = std::min(warp_index_ + actions.warp_steps, WARP_LADDER.size() - 1);
+    if (-actions.warp_steps > static_cast<int>(warp_index_)) warp_index_ = 0;
+    else warp_index_ = std::min(warp_index_ + actions.warp_steps, WARP_LADDER.size() - 1);
   }
 
   clamp_to_ceiling(max_warp);

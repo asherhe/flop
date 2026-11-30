@@ -4,8 +4,8 @@
 #include <variant>
 #include <yaml-cpp/yaml.h>
 
-#include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "flop/config/decode/body.hpp"
@@ -39,18 +39,19 @@ TEST_CASE("Shipped part types decode dry mass and attachment nodes") {
   CHECK(tank.mass_kg == 600);
   CHECK(engine.mass_kg == 1200);
   const auto engine_light = std::ranges::find(
-      engine.plugins, "LightPlugin", &flop::craft::plugin::PartPluginConfig::name);
+      engine.plugins, "LightPlugin", &flop::craft::plugin::PartPluginConfig::name
+  );
   REQUIRE(engine_light != engine.plugins.end());
-  const auto &engine_light_config = std::get<flop::craft::plugin::LightConfig>(engine_light->values);
+  const auto &engine_light_config =
+      std::get<flop::craft::plugin::LightConfig>(engine_light->values);
   CHECK(engine_light_config.light_position_meters.y == -0.75);
   CHECK(engine_light_config.strength == 0.0);
   CHECK(engine_light_config.z_offset_meters == 1.5);
   CHECK(engine_light_config.outer_radius_meters == 4.5);
   REQUIRE(engine.attachment_nodes.size() == 2);
   CHECK(engine.attachment_nodes[0].position_meters.y == 0.75);
-  const auto sprite = std::ranges::find(
-      pod.plugins, "SpritePlugin", &flop::craft::plugin::PartPluginConfig::name
-  );
+  const auto sprite =
+      std::ranges::find(pod.plugins, "SpritePlugin", &flop::craft::plugin::PartPluginConfig::name);
   REQUIRE(sprite != pod.plugins.end());
   const auto &sprite_config = std::get<flop::craft::plugin::SpriteConfig>(sprite->values);
   CHECK(sprite_config.sprite == "assets/parts/TestingCommandPod/albedo.png");
@@ -59,10 +60,7 @@ TEST_CASE("Shipped part types decode dry mass and attachment nodes") {
   CHECK(sprite_config.pivot.x == 0.5);
   CHECK(sprite_config.pivot.y == 0.5);
   CHECK(sprite_config.material.shader == "shader:craft/lit_sprite");
-  CHECK(
-      sprite_config.material.emission_map ==
-      "assets/parts/TestingCommandPod/emission.png"
-  );
+  CHECK(sprite_config.material.emission_map == "assets/parts/TestingCommandPod/emission.png");
   const auto light =
       std::ranges::find(pod.plugins, "LightPlugin", &flop::craft::plugin::PartPluginConfig::name);
   REQUIRE(light != pod.plugins.end());
@@ -79,77 +77,117 @@ TEST_CASE("Shipped part types decode dry mass and attachment nodes") {
 }
 
 TEST_CASE("light and engine flicker validation reports source fields") {
-  auto light = flop::config::decode_part_plugin("LightPlugin", ConfigView(YAML::Load(
-      "light_position: {x: 0, y: 0}\ncolor: '#ffffff'\nintensity: 1\nz_offset: 1.5\n"
-      "inner_radius: 0\nouter_radius: 1\nfalloff: 0.5\n"), "part.yaml", "plugins.LightPlugin"));
+  auto light = flop::config::decode_part_plugin(
+      "LightPlugin",
+      ConfigView(
+          YAML::Load(
+              "light_position: {x: 0, y: 0}\ncolor: '#ffffff'\nintensity: 1\nz_offset: 1.5\n"
+              "inner_radius: 0\nouter_radius: 1\nfalloff: 0.5\n"
+          ),
+          "part.yaml",
+          "plugins.LightPlugin"
+      )
+  );
   for (const auto *invalid : {"outer_radius: -1", "intensity: -1", "falloff: 1.1", "color: nope"}) {
     auto copy = light;
-    CHECK_THROWS(flop::config::apply_part_plugin_fields(copy,
-        ConfigView(YAML::Load(invalid), "save.yaml", "plugins.LightPlugin")));
+    CHECK_THROWS(
+        flop::config::apply_part_plugin_fields(
+            copy, ConfigView(YAML::Load(invalid), "save.yaml", "plugins.LightPlugin")
+        )
+    );
   }
-  CHECK_THROWS_WITH(flop::config::apply_part_plugin_fields(light,
-      ConfigView(YAML::Load("inner_radius: 2"), "save.yaml", "plugins.LightPlugin")),
-      ContainsSubstring("[plugins.LightPlugin.inner_radius]"));
-  auto engine = flop::config::decode_part_plugin("EnginePlugin", ConfigView(YAML::Load(
-      "isp: 100\nthrust: 1\nthrust_dir: {x: 0, y: 1}\npropellant_ratio: {NTO: 1}\n"),
-      "part.yaml", "plugins.EnginePlugin"));
-  CHECK_THROWS_WITH(flop::config::apply_part_plugin_fields(engine,
-      ConfigView(YAML::Load("flicker_min: 2"), "save.yaml", "plugins.EnginePlugin")),
-      ContainsSubstring("[plugins.EnginePlugin.flicker_min]"));
+  CHECK_THROWS_WITH(
+      flop::config::apply_part_plugin_fields(
+          light, ConfigView(YAML::Load("inner_radius: 2"), "save.yaml", "plugins.LightPlugin")
+      ),
+      ContainsSubstring("[plugins.LightPlugin.inner_radius]")
+  );
+  auto engine = flop::config::decode_part_plugin(
+      "EnginePlugin",
+      ConfigView(
+          YAML::Load("isp: 100\nthrust: 1\nthrust_dir: {x: 0, y: 1}\npropellant_ratio: {NTO: 1}\n"),
+          "part.yaml",
+          "plugins.EnginePlugin"
+      )
+  );
+  CHECK_THROWS_WITH(
+      flop::config::apply_part_plugin_fields(
+          engine, ConfigView(YAML::Load("flicker_min: 2"), "save.yaml", "plugins.EnginePlugin")
+      ),
+      ContainsSubstring("[plugins.EnginePlugin.flicker_min]")
+  );
 }
 
 TEST_CASE("light initial strength is configurable and rejects invalid overrides") {
   auto light = flop::config::decode_part_plugin(
-      "LightPlugin", ConfigView(YAML::Load(
-          "light_position: {x: 0, y: 0}\ncolor: '#ffffff'\nintensity: 1\nz_offset: 1.5\n"
-          "inner_radius: 0\nouter_radius: 1\nfalloff: 0.5\nstrength: 0\n"),
-          "part.yaml", "plugins.LightPlugin"));
+      "LightPlugin",
+      ConfigView(
+          YAML::Load(
+              "light_position: {x: 0, y: 0}\ncolor: '#ffffff'\nintensity: 1\nz_offset: 1.5\n"
+              "inner_radius: 0\nouter_radius: 1\nfalloff: 0.5\nstrength: 0\n"
+          ),
+          "part.yaml",
+          "plugins.LightPlugin"
+      )
+  );
   CHECK(std::get<flop::craft::plugin::LightConfig>(light.values).strength == 0.0);
-  CHECK_THROWS_WITH(flop::config::apply_part_plugin_fields(light,
-      ConfigView(YAML::Load("strength: -1"), "save.yaml", "plugins.LightPlugin")),
-      ContainsSubstring("[plugins.LightPlugin.strength]"));
+  CHECK_THROWS_WITH(
+      flop::config::apply_part_plugin_fields(
+          light, ConfigView(YAML::Load("strength: -1"), "save.yaml", "plugins.LightPlugin")
+      ),
+      ContainsSubstring("[plugins.LightPlugin.strength]")
+  );
 }
 
 TEST_CASE("light z offset is required, nonnegative and overrideable") {
-  const char *without_distance =
-      "light_position: {x: 0, y: 0}\ncolor: '#ffffff'\nintensity: 1\n"
-      "inner_radius: 0\nouter_radius: 1\nfalloff: 0.5\n";
-  CHECK_THROWS_WITH(flop::config::decode_part_plugin("LightPlugin",
-      ConfigView(YAML::Load(without_distance), "part.yaml", "plugins.LightPlugin")),
-      ContainsSubstring("z_offset"));
+  const char *without_distance = "light_position: {x: 0, y: 0}\ncolor: '#ffffff'\nintensity: 1\n"
+                                 "inner_radius: 0\nouter_radius: 1\nfalloff: 0.5\n";
+  CHECK_THROWS_WITH(
+      flop::config::decode_part_plugin(
+          "LightPlugin",
+          ConfigView(YAML::Load(without_distance), "part.yaml", "plugins.LightPlugin")
+      ),
+      ContainsSubstring("z_offset")
+  );
 
   const AssetResolver resolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT));
   const auto pod = load_part_type(resolver, "TestingCommandPod");
-  const auto original = *std::ranges::find(
-      pod.plugins, "LightPlugin", &flop::craft::plugin::PartPluginConfig::name);
+  const auto original =
+      *std::ranges::find(pod.plugins, "LightPlugin", &flop::craft::plugin::PartPluginConfig::name);
   for (const auto *invalid : {"z_offset: -1", "z_offset: .nan", "z_offset: .inf"}) {
     auto light = original;
-    CHECK_THROWS_WITH(flop::config::apply_part_plugin_fields(light,
-        ConfigView(YAML::Load(invalid), "save.yaml", "plugins.LightPlugin")),
-        ContainsSubstring("[plugins.LightPlugin.z_offset]"));
+    CHECK_THROWS_WITH(
+        flop::config::apply_part_plugin_fields(
+            light, ConfigView(YAML::Load(invalid), "save.yaml", "plugins.LightPlugin")
+        ),
+        ContainsSubstring("[plugins.LightPlugin.z_offset]")
+    );
   }
   auto light = original;
-  flop::config::apply_part_plugin_fields(light,
-      ConfigView(YAML::Load("intensity: 2"), "craft.yaml", "plugins.LightPlugin"));
+  flop::config::apply_part_plugin_fields(
+      light, ConfigView(YAML::Load("intensity: 2"), "craft.yaml", "plugins.LightPlugin")
+  );
   CHECK(std::get<flop::craft::plugin::LightConfig>(light.values).z_offset_meters == 1.5);
-  flop::config::apply_part_plugin_fields(light,
-      ConfigView(YAML::Load("z_offset: 0"), "save.yaml", "plugins.LightPlugin"));
+  flop::config::apply_part_plugin_fields(
+      light, ConfigView(YAML::Load("z_offset: 0"), "save.yaml", "plugins.LightPlugin")
+  );
   CHECK(std::get<flop::craft::plugin::LightConfig>(light.values).z_offset_meters == 0.0);
-  flop::config::apply_part_plugin_fields(light,
-      ConfigView(YAML::Load("z_offset: 3.25"), "save.yaml", "plugins.LightPlugin"));
+  flop::config::apply_part_plugin_fields(
+      light, ConfigView(YAML::Load("z_offset: 3.25"), "save.yaml", "plugins.LightPlugin")
+  );
   CHECK(std::get<flop::craft::plugin::LightConfig>(light.values).z_offset_meters == 3.25);
 }
 
 TEST_CASE("Visual plugin overrides update their own config types") {
   const AssetResolver resolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT));
   const auto pod = load_part_type(resolver, "TestingCommandPod");
-  auto sprite = *std::ranges::find(
-      pod.plugins, "SpritePlugin", &flop::craft::plugin::PartPluginConfig::name
-  );
+  auto sprite =
+      *std::ranges::find(pod.plugins, "SpritePlugin", &flop::craft::plugin::PartPluginConfig::name);
   auto light =
       *std::ranges::find(pod.plugins, "LightPlugin", &flop::craft::plugin::PartPluginConfig::name);
   flop::config::apply_part_plugin_fields(
-      sprite, ConfigView(YAML::Load("sprite: assets/replacement.png"), "assets/spacecraft/test.yaml")
+      sprite,
+      ConfigView(YAML::Load("sprite: assets/replacement.png"), "assets/spacecraft/test.yaml")
   );
   flop::config::apply_part_plugin_fields(
       light, ConfigView(YAML::Load("intensity: 2"), "assets/spacecraft/test.yaml")
@@ -157,26 +195,38 @@ TEST_CASE("Visual plugin overrides update their own config types") {
   CHECK(
       std::get<flop::craft::plugin::SpriteConfig>(sprite.values).sprite == "assets/replacement.png"
   );
-  CHECK(std::get<flop::craft::plugin::SpriteConfig>(sprite.values).sprite_source.address ==
-        "assets/spacecraft/test.yaml");
+  CHECK(
+      std::get<flop::craft::plugin::SpriteConfig>(sprite.values).sprite_source.address ==
+      "assets/spacecraft/test.yaml"
+  );
   CHECK(std::get<flop::craft::plugin::SpriteConfig>(sprite.values).sprite_source.key == "sprite");
   CHECK(
       std::get<flop::craft::plugin::SpriteConfig>(sprite.values).material.shader ==
       "shader:craft/lit_sprite"
   );
   CHECK(std::get<flop::craft::plugin::LightConfig>(light.values).intensity == 2);
-  CHECK(std::get<flop::craft::plugin::LightConfig>(light.values).color.g == Catch::Approx(236.0 / 255.0));
+  CHECK(
+      std::get<flop::craft::plugin::LightConfig>(light.values).color.g ==
+      Catch::Approx(236.0 / 255.0)
+  );
   CHECK(std::get<flop::craft::plugin::SpriteConfig>(sprite.values).size_meters.y == 2.0);
 }
 
 TEST_CASE("Particle plugin decodes ranges and rejects invalid overrides at their source") {
   auto particle = flop::config::decode_part_plugin(
-      "ParticlePlugin", ConfigView(YAML::Load(
-          "line_pos: {x: 0, y: -1}\nline_width: 1\nline_angle: 180\nspread_angle: 30\n"
-          "lifetime: [0.2, 0.3]\nrate: [300, 500]\n"
-          "start: {size: [0.1, 0.4], speed: [20, 30]}\n"
-          "life: {color: {color: {0: '#ffffff'}, alpha: {0: 0, 1: 1}, intensity: {0: 2}}, size: {0: 1}}\n"),
-          "part.yaml", "plugins.ParticlePlugin"));
+      "ParticlePlugin",
+      ConfigView(
+          YAML::Load(
+              "line_pos: {x: 0, y: -1}\nline_width: 1\nline_angle: 180\nspread_angle: 30\n"
+              "lifetime: [0.2, 0.3]\nrate: [300, 500]\n"
+              "start: {size: [0.1, 0.4], speed: [20, 30]}\n"
+              "life: {color: {color: {0: '#ffffff'}, alpha: {0: 0, 1: 1}, intensity: {0: 2}}, "
+              "size: {0: 1}}\n"
+          ),
+          "part.yaml",
+          "plugins.ParticlePlugin"
+      )
+  );
   const auto &config = std::get<flop::craft::plugin::ParticleConfig>(particle.values);
   CHECK(config.rate_per_sec[0] == 300);
   CHECK(config.line_angle_rad == Catch::Approx(std::acos(-1.0)));
@@ -184,40 +234,74 @@ TEST_CASE("Particle plugin decodes ranges and rejects invalid overrides at their
   CHECK(config.color.evaluate(0).r == 1.0);
   CHECK(config.alpha.evaluate(1) == 1.0);
   CHECK(config.intensity.evaluate(0) == 2.0);
-  CHECK_THROWS_WITH(flop::config::apply_part_plugin_fields(particle,
-      ConfigView(YAML::Load("lifetime: [0, 1]"), "save.yaml", "plugins.ParticlePlugin")),
-      ContainsSubstring("[plugins.ParticlePlugin.lifetime]"));
-  CHECK_THROWS_WITH(flop::config::apply_part_plugin_fields(particle,
-      ConfigView(YAML::Load("spread_angle: -1"), "save.yaml", "plugins.ParticlePlugin")),
-      ContainsSubstring("[plugins.ParticlePlugin.spread_angle]"));
-  CHECK_THROWS_WITH(flop::config::apply_part_plugin_fields(particle,
-      ConfigView(YAML::Load("life: {color: {color: {0: '#GG0000'}, alpha: {0: 1}, intensity: {0: 2}}, size: {0: 1}}"),
-                 "save.yaml", "plugins.ParticlePlugin")),
-      ContainsSubstring("[plugins.ParticlePlugin.life.color.color.0]"));
+  CHECK_THROWS_WITH(
+      flop::config::apply_part_plugin_fields(
+          particle,
+          ConfigView(YAML::Load("lifetime: [0, 1]"), "save.yaml", "plugins.ParticlePlugin")
+      ),
+      ContainsSubstring("[plugins.ParticlePlugin.lifetime]")
+  );
+  CHECK_THROWS_WITH(
+      flop::config::apply_part_plugin_fields(
+          particle,
+          ConfigView(YAML::Load("spread_angle: -1"), "save.yaml", "plugins.ParticlePlugin")
+      ),
+      ContainsSubstring("[plugins.ParticlePlugin.spread_angle]")
+  );
+  CHECK_THROWS_WITH(
+      flop::config::apply_part_plugin_fields(
+          particle,
+          ConfigView(
+              YAML::Load(
+                  "life: {color: {color: {0: '#GG0000'}, alpha: {0: 1}, intensity: {0: 2}}, size: "
+                  "{0: 1}}"
+              ),
+              "save.yaml",
+              "plugins.ParticlePlugin"
+          )
+      ),
+      ContainsSubstring("[plugins.ParticlePlugin.life.color.color.0]")
+  );
 }
 
 TEST_CASE("Sprite materials reject unsupported shaders and properties") {
   using flop::config::ConfigView;
-  CHECK_THROWS(flop::config::detail::decode_material(
-      ConfigView(YAML::Load("shader: craft/unknown"), "assets/parts/test.yaml")));
-  CHECK_THROWS(flop::config::detail::decode_material(
-      ConfigView(YAML::Load("shader: shader:craft/sprite\nproperties: {unknown: value}"), "assets/parts/test.yaml")));
-  CHECK_THROWS(flop::config::detail::decode_material(
-      ConfigView(YAML::Load("shader: shader:craft/sprite\nproperties: {normal_map: [a, b]}"), "assets/parts/test.yaml")));
+  CHECK_THROWS(
+      flop::config::detail::decode_material(
+          ConfigView(YAML::Load("shader: craft/unknown"), "assets/parts/test.yaml")
+      )
+  );
+  CHECK_THROWS(
+      flop::config::detail::decode_material(ConfigView(
+          YAML::Load("shader: shader:craft/sprite\nproperties: {unknown: value}"),
+          "assets/parts/test.yaml"
+      ))
+  );
+  CHECK_THROWS(
+      flop::config::detail::decode_material(ConfigView(
+          YAML::Load("shader: shader:craft/sprite\nproperties: {normal_map: [a, b]}"),
+          "assets/parts/test.yaml"
+      ))
+  );
 }
 
 TEST_CASE("Lit sprite material is an explicit opt in") {
   using flop::config::ConfigView;
-  const auto material = flop::config::detail::decode_material(ConfigView(YAML::Load(
-      "shader: shader:craft/lit_sprite\nproperties:\n  normal_map: assets/normal.png\n  emission_map: assets/emission.png\n"),
-      "assets/parts/fixture.yaml"));
+  const auto material = flop::config::detail::decode_material(ConfigView(
+      YAML::Load(
+          "shader: shader:craft/lit_sprite\nproperties:\n  normal_map: assets/normal.png\n  "
+          "emission_map: assets/emission.png\n"
+      ),
+      "assets/parts/fixture.yaml"
+  ));
   CHECK(material.shader == "shader:craft/lit_sprite");
   CHECK(material.normal_map == "assets/normal.png");
   CHECK(material.emission_map == "assets/emission.png");
   CHECK(material.normal_map_source.address == "assets/parts/fixture.yaml");
   CHECK(material.normal_map_source.key == "properties.normal_map");
-  const auto defaults = flop::config::detail::decode_material(ConfigView(
-      YAML::Load("shader: shader:craft/lit_sprite"), "assets/parts/fixture.yaml"));
+  const auto defaults = flop::config::detail::decode_material(
+      ConfigView(YAML::Load("shader: shader:craft/lit_sprite"), "assets/parts/fixture.yaml")
+  );
   CHECK(defaults.normal_map.empty());
   CHECK(defaults.emission_map.empty());
 }
@@ -225,18 +309,19 @@ TEST_CASE("Lit sprite material is an explicit opt in") {
 TEST_CASE("Sprite geometry rejects invalid dimensions and pivots") {
   const AssetResolver resolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT));
   const auto pod = load_part_type(resolver, "TestingCommandPod");
-  auto sprite = *std::ranges::find(
-      pod.plugins, "SpritePlugin", &flop::craft::plugin::PartPluginConfig::name
-  );
+  auto sprite =
+      *std::ranges::find(pod.plugins, "SpritePlugin", &flop::craft::plugin::PartPluginConfig::name);
   CHECK_THROWS_WITH(
       flop::config::apply_part_plugin_fields(
           sprite, ConfigView(YAML::Load("size_meters: {x: 0, y: 2}"), "part.yaml")
-      ), ContainsSubstring("[size_meters.x]")
+      ),
+      ContainsSubstring("[size_meters.x]")
   );
   CHECK_THROWS_WITH(
       flop::config::apply_part_plugin_fields(
           sprite, ConfigView(YAML::Load("pivot: {x: 0.5, y: 1.1}"), "part.yaml")
-      ), ContainsSubstring("[pivot.y]")
+      ),
+      ContainsSubstring("[pivot.y]")
   );
 }
 
@@ -336,19 +421,19 @@ TEST_CASE("A saved craft instance assembles its three decoded part types") {
   );
   REQUIRE(tank_plugin != tank_plugins.end());
   const auto &tank_state = std::get<flop::craft::plugin::ResourceConfig>(tank_plugin->values);
-  // capacity comes from the part type; the live balance comes from the save.
+  // capacity comes from the part type; the live balance comes from the save
   CHECK(tank_state.max_amount_units.at("NTO") == 3600);
   CHECK(tank_state.amount_units.at("NTO") == 1800);
   CHECK(tank_state.priority.at("Hydrazine") == 0);
 
-  // the craft is seeded directly from the saved cartesian state.
+  // the craft is seeded directly from the saved cartesian state
   CHECK(craft.orbit_state().state.position.x == config.orbit->state.position.x);
   CHECK(craft.orbit_state().state.velocity.y == config.orbit->state.velocity.y);
   CHECK(craft.orbit_state().epoch == 0);
 
   // a short powered step through the loaded craft: command input flows into the
   // control state, the engine burns, mass drops, motion stays finite, and the
-  // orbit reseeds at the step endpoint.
+  // orbit reseeds at the step endpoint
   flop::craft::plugin::CommandPlugin *command = nullptr;
   for (const auto &plugin : craft.part("TestingCommandPod_1").installed_plugins()) {
     if (auto *found = dynamic_cast<flop::craft::plugin::CommandPlugin *>(plugin.get())) {

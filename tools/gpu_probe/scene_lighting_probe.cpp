@@ -41,7 +41,7 @@ int main(int argc, char **argv) {
         if (engine == frame.sprites.end()) throw std::runtime_error("engine sprite missing");
         camera.pan_meters = engine->camera_relative_meters;
         frame = camera.build_frame({world, scene.body_visuals});
-        // Isolate local lights while retaining the shipped geometry and materials.
+        // isolate local lights while retaining the shipped geometry and materials
         for (auto &sprite : frame.sprites) {
           sprite.sun.color = {};
           sprite.planet_shine = {};
@@ -61,9 +61,10 @@ int main(int argc, char **argv) {
       const auto stopped = sample();
       if (stopped[0] > idle[0] + 3 || stopped[1] > idle[1] + 3 || stopped[2] > idle[2] + 3)
         throw std::runtime_error("engine light persisted after throttle closed");
-      std::cout << "shipped scene idle: " << int(idle[0]) << ", " << int(idle[1]) << ", " << int(idle[2])
-                << "; burning: " << int(burning[0]) << ", " << int(burning[1]) << ", " << int(burning[2])
-                << "; stopped: " << int(stopped[0]) << ", " << int(stopped[1]) << ", " << int(stopped[2]) << '\n';
+      std::cout << "shipped scene idle: " << int(idle[0]) << ", " << int(idle[1]) << ", "
+                << int(idle[2]) << "; burning: " << int(burning[0]) << ", " << int(burning[1])
+                << ", " << int(burning[2]) << "; stopped: " << int(stopped[0]) << ", "
+                << int(stopped[1]) << ", " << int(stopped[2]) << '\n';
     }
     SDL_DestroyWindow(window);
     SDL_Quit();
