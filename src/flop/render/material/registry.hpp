@@ -7,6 +7,7 @@
 
 #include "flop/config/material_config.hpp"
 #include "flop/render/material/material.hpp"
+#include "flop/render/material/uniform.hpp"
 
 struct SDL_GPUSampler;
 
@@ -32,6 +33,7 @@ public:
   [[nodiscard]] const config::MaterialConfig &find(std::string_view id) const;
   [[nodiscard]] Material prepare(
       const config::MaterialOverrideConfig &instance,
+      DrawKind draw_kind,
       TextureCache &textures,
       SDL_GPUSampler *sampler
   ) const;

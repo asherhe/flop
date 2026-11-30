@@ -10,36 +10,36 @@
 struct SDL_GPUTexture;
 struct SDL_GPUSampler;
 
+namespace flop::view {
+struct SpriteSunlight;
+struct SpritePlanetShine;
+} // namespace flop::view
+
 namespace flop::render::shader {
 
 using Float4 = std::array<float, 4>;
 
-enum class UniformInput {
-  origin_viewport,
-  xy_axis,
-  sun_direction,
-  sun_color,
-  planet_shine_direction_and_spread,
-  planet_shine_color,
-  particle_color,
-  count,
+struct QuadGeometry {
+  Float4 origin_viewport, xy_axis;
 };
 
-struct DrawUniforms {
-  [[nodiscard]] Float4 &operator[](UniformInput input) noexcept {
-    return values[static_cast<std::size_t>(input)];
-  }
-  [[nodiscard]] const Float4 &operator[](UniformInput input) const noexcept {
-    return values[static_cast<std::size_t>(input)];
-  }
-
-private:
-  std::array<Float4, static_cast<std::size_t>(UniformInput::count)> values{};
+struct SpriteLightingInputs {
+  const view::SpriteSunlight &sun;
+  const view::SpritePlanetShine &planet_shine;
 };
+
+struct UniformProviders {
+  const QuadGeometry &quad;
+  const SpriteLightingInputs *sprite_lighting{};
+  const Float4 *particle_color{};
+};
+
+using UniformReader = const void *(*)(const UniformProviders &);
 
 struct UniformWrite {
   unsigned offset;
-  UniformInput input;
+  std::size_t size;
+  UniformReader read;
 };
 
 struct ShaderCBuffer {
@@ -57,11 +57,16 @@ struct ShaderTexture {
   SDL_GPUSampler *sampler;
 };
 
+struct GeometryOverride {
+  Float4 value;
+  unsigned components;
+};
+
 struct ShaderResources {
   std::vector<ShaderCBuffer> cbuffers;
   std::vector<ShaderTexture> textures;
   // Shared by the sprite scene draw and its normal prepass.
-  std::optional<Float4> origin_viewport_override, xy_axis_override;
+  std::optional<GeometryOverride> origin_viewport_override, xy_axis_override;
   SDL_GPUTexture *albedo{};
   SDL_GPUTexture *normal_map{};
 };

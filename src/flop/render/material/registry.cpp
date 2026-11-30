@@ -1,12 +1,9 @@
 #include "flop/render/material/registry.hpp"
 
 #include <algorithm>
-#include <cmath>
-#include <cstdint>
-#include <cstring>
+#include <cstddef>
 #include <set>
 #include <stdexcept>
-#include <type_traits>
 #include <utility>
 
 #include "flop/config/decode/material.hpp"
@@ -16,22 +13,14 @@
 namespace flop::render::material {
 namespace {
 
-using shader::ScalarType;
 using shader::ShaderFormat;
 using shader::Stage;
-using shader::UniformInput;
-
-struct Field {
-  std::string name;
-  ScalarType type;
-  unsigned components, offset;
-};
 
 struct UniformLayout {
   std::string name;
   Stage stage;
   unsigned slot, size;
-  std::vector<Field> fields;
+  std::vector<UniformField> fields;
 };
 
 struct TextureLayout {
@@ -58,20 +47,8 @@ Layout read_layout(const Shader &shader, ShaderFormat format) {
         throw std::runtime_error("Invalid uniform buffer layout for " + std::string(buffer.name));
       UniformLayout uniforms{std::string(buffer.name), stage, buffer.slot, buffer.size, {}};
       uniforms.fields.reserve(buffer.members.size());
-      for (const auto &member : buffer.members) {
-        if (member.components < 1 || member.components > 4 || member.offset > buffer.size ||
-            member.size > buffer.size - member.offset ||
-            member.size < member.components * sizeof(std::uint32_t) ||
-            (member.type != ScalarType::float32 && member.type != ScalarType::int32 &&
-             member.type != ScalarType::uint32)) {
-          throw std::runtime_error(
-              "Unsupported uniform layout for " + uniforms.name + "." + std::string(member.name)
-          );
-        }
-        uniforms.fields.push_back(
-            {std::string(member.name), member.type, member.components, member.offset}
-        );
-      }
+      for (const auto &member : buffer.members)
+        uniforms.fields.push_back(read_uniform_field(member, uniforms.name, buffer.size));
       layout.buffers.push_back(std::move(uniforms));
     }
     for (const auto &texture : code.reflection.textures) {
@@ -90,10 +67,10 @@ void validate_names(const config::MaterialResourcesConfig &resources, const Layo
     if (std::ranges::find(layout.buffers, name, &UniformLayout::name) == layout.buffers.end())
       throw std::runtime_error("Unknown uniform buffer " + name);
     for (const auto &[field, value] : fields) {
-      const Field *first = nullptr;
+      const UniformField *first = nullptr;
       for (const auto &buffer : layout.buffers) {
         if (buffer.name != name) continue;
-        const auto member = std::ranges::find(buffer.fields, field, &Field::name);
+        const auto member = std::ranges::find(buffer.fields, field, &UniformField::name);
         if (member == buffer.fields.end()) continue;
         if (first && (first->type != member->type || first->components != member->components))
           throw config::ConfigError(
@@ -121,59 +98,6 @@ void validate_names(const config::MaterialResourcesConfig &resources, const Layo
   }
 }
 
-std::optional<UniformInput> automatic_input(
-    Stage stage, std::string_view buffer, std::string_view field
-) {
-  const bool particle_geometry = stage == Stage::vertex && buffer == "ParticleGeometry";
-  if (buffer == "SpriteGeometry" || particle_geometry) {
-    if (field == "origin_viewport") return UniformInput::origin_viewport;
-    if (field == "xy_axis") return UniformInput::xy_axis;
-  }
-  if (particle_geometry && field == "color") return UniformInput::particle_color;
-  if (buffer == "SpriteLighting") {
-    if (field == "sun_direction") return UniformInput::sun_direction;
-    if (field == "sun_color") return UniformInput::sun_color;
-    if (field == "planet_shine_direction_and_spread")
-      return UniformInput::planet_shine_direction_and_spread;
-    if (field == "planet_shine_color") return UniformInput::planet_shine_color;
-  }
-  return std::nullopt;
-}
-
-template <class T>
-std::array<T, 4> decode_uniform(const config::MaterialUniformConfig &value, unsigned components) {
-  const auto fail = [&](std::string_view message) {
-    throw config::ConfigError(
-        value.source_address, value.key_path, value.mark, std::string(message)
-    );
-  };
-  const auto decode = [&](const std::string &text) {
-    if constexpr (std::is_unsigned_v<T>) {
-      if (text.starts_with('-')) fail("Expected a nonnegative integer");
-    }
-    try {
-      const auto result = YAML::Node(text).as<T>();
-      if constexpr (std::is_floating_point_v<T>) {
-        if (!std::isfinite(result)) fail("Expected a finite uniform value");
-      }
-      return result;
-    } catch (const YAML::Exception &) {
-      fail("Invalid value for the reflected uniform type");
-      throw;
-    }
-  };
-  std::array<T, 4> result{};
-  if (const auto *scalar = std::get_if<std::string>(&value.value)) {
-    if (components != 1) fail("Expected a vector for the reflected uniform type");
-    result[0] = decode(*scalar);
-  } else {
-    const auto &vector = std::get<std::vector<std::string>>(value.value);
-    if (vector.size() != components) fail("Unexpected uniform vector length");
-    std::ranges::transform(vector, result.begin(), decode);
-  }
-  return result;
-}
-
 const config::MaterialUniformConfig *find_field(
     const config::MaterialResourcesConfig &resources,
     const std::string &buffer,
@@ -183,39 +107,6 @@ const config::MaterialUniformConfig *find_field(
   if (fields == resources.cbuffers.end()) return nullptr;
   const auto value = fields->second.find(field);
   return value == fields->second.end() ? nullptr : &value->second;
-}
-
-void write_field(
-    shader::ShaderResources &resources,
-    shader::ShaderCBuffer &buffer,
-    const Field &field,
-    std::optional<UniformInput> automatic,
-    const config::MaterialUniformConfig *value
-) {
-  if (automatic && (field.type != ScalarType::float32 || field.components != 4))
-    throw std::runtime_error("Automatic uniform " + field.name + " must be a float4");
-  if (!value) {
-    if (!automatic) throw std::runtime_error("Missing uniform value for " + field.name);
-    buffer.writes.push_back({field.offset, *automatic});
-    return;
-  }
-  const auto copy = [&](const auto &components) {
-    std::memcpy(
-        buffer.bytes.data() + field.offset,
-        components.data(),
-        sizeof(components.front()) * field.components
-    );
-  };
-  if (field.type == ScalarType::float32) {
-    const auto components = decode_uniform<float>(*value, field.components);
-    copy(components);
-    if (automatic == UniformInput::origin_viewport) resources.origin_viewport_override = components;
-    if (automatic == UniformInput::xy_axis) resources.xy_axis_override = components;
-  } else if (field.type == ScalarType::int32) {
-    copy(decode_uniform<std::int32_t>(*value, field.components));
-  } else {
-    copy(decode_uniform<std::uint32_t>(*value, field.components));
-  }
 }
 
 SDL_GPUTexture *load_texture(TextureCache &textures, const config::MaterialTextureConfig &config) {
@@ -282,7 +173,10 @@ const config::MaterialConfig &MaterialRegistry::find(std::string_view id) const 
 }
 
 Material MaterialRegistry::prepare(
-    const config::MaterialOverrideConfig &instance, TextureCache &textures, SDL_GPUSampler *sampler
+    const config::MaterialOverrideConfig &instance,
+    DrawKind draw_kind,
+    TextureCache &textures,
+    SDL_GPUSampler *sampler
 ) const {
   const auto it = definitions_.find(instance.material_id);
   if (it == definitions_.end())
@@ -299,9 +193,7 @@ Material MaterialRegistry::prepare(
       for (const auto &field : entry.fields) {
         const auto *value = find_field(overrides, entry.name, field.name);
         if (!value) value = find_field(defaults, entry.name, field.name);
-        write_field(
-            resources, buffer, field, automatic_input(entry.stage, entry.name, field.name), value
-        );
+        prepare_uniform_field(resources, buffer, entry.name, field, draw_kind, value);
       }
       resources.cbuffers.push_back(std::move(buffer));
     }

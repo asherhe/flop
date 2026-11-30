@@ -301,6 +301,18 @@ int main() {
             }
         );
       };
+      select_material("material:particle");
+      const auto missing_particle_color = renderer.readback_pixel(frame);
+      if (missing_particle_color[0] > 2 || missing_particle_color[1] > 2 ||
+          missing_particle_color[2] > 2)
+        throw std::runtime_error("sprite draw did not zero-fill absent particle color");
+      select_material("material:opaque_particle");
+      const auto authored_particle_color = renderer.readback_pixel(frame);
+      if (authored_particle_color[0] > 2 || authored_particle_color[1] < 250 ||
+          authored_particle_color[2] > 2)
+        throw std::runtime_error("sprite draw did not apply authored particle color");
+      select_material("material:craft/sprite");
+
       for (const auto &[name, alpha] : std::array<std::pair<const char *, int>, 3>{
                {{"opaque.png", 255}, {"half.png", 128}, {"transparent.png", 0}}
            }) {

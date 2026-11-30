@@ -38,7 +38,8 @@ class PipelineCache;
 class PostProcessor;
 namespace material {
 class MaterialRegistry;
-}
+enum class DrawKind;
+} // namespace material
 
 // owns the GPU device and its claim on the platform window. The platform must
 // outlive this object. Construction and presentation report failures by exception.
@@ -64,6 +65,10 @@ public:
 
 private:
   struct PreparedMaterial;
+  using PreparedMaterialCache = std::map<
+      std::weak_ptr<const config::MaterialOverrideConfig>,
+      std::unique_ptr<PreparedMaterial>,
+      std::owner_less<>>;
   const PreparedMaterial &prepare_sprite(
       const std::shared_ptr<const craft::plugin::SpriteConfig> &visual
   );
@@ -71,7 +76,8 @@ private:
       const std::shared_ptr<const craft::plugin::ParticleConfig> &config
   );
   const PreparedMaterial &prepare_material(
-      const std::shared_ptr<const config::MaterialOverrideConfig> &config
+      const std::shared_ptr<const config::MaterialOverrideConfig> &config,
+      material::DrawKind draw_kind
   );
 
   SDL_Window *window_{};
@@ -88,11 +94,7 @@ private:
   std::unique_ptr<PipelineCache> pipelines_;
   std::unique_ptr<material::MaterialRegistry> materials_;
   std::unique_ptr<PostProcessor> post_processor_;
-  std::map<
-      std::weak_ptr<const config::MaterialOverrideConfig>,
-      std::unique_ptr<PreparedMaterial>,
-      std::owner_less<>>
-      prepared_materials_;
+  PreparedMaterialCache sprite_materials_, particle_materials_;
   std::vector<std::byte> uniform_scratch_;
 #ifdef FLOP_RENDER_TESTING
   bool capture_{};

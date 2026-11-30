@@ -33,20 +33,15 @@ constexpr material::BlendState add{
     {material::BlendFactor::one, material::BlendFactor::one}
 };
 
-struct alignas(16) SpriteGeometry {
-  shader::Float4 origin_viewport, xy_axis;
-};
-static_assert(sizeof(SpriteGeometry) == 8 * sizeof(float));
-static_assert(offsetof(SpriteGeometry, xy_axis) == 4 * sizeof(float));
-
-struct NormalGeometry {
-  SpriteGeometry quad;
+struct alignas(16) NormalGeometry {
+  shader::QuadGeometry quad;
   std::array<float, 4> rotation;
 };
+static_assert(offsetof(shader::QuadGeometry, xy_axis) == 4 * sizeof(float));
 static_assert(offsetof(NormalGeometry, rotation) == 8 * sizeof(float));
 static_assert(sizeof(NormalGeometry) == 12 * sizeof(float));
 
-SpriteGeometry pack_sprite_geometry(
+shader::QuadGeometry pack_sprite_geometry(
     const view::SpriteDraw &sprite, const view::CameraState &camera
 ) {
   const auto &corners = sprite.corners_pixels;
@@ -82,7 +77,7 @@ void bind_material(
     SDL_GPUCommandBuffer *commands,
     SDL_GPURenderPass *pass,
     const shader::ShaderResources &resources,
-    const shader::DrawUniforms &uniforms,
+    const shader::UniformProviders &inputs,
     SDL_GPUTexture *local_light,
     std::vector<std::byte> &scratch
 ) {
@@ -90,10 +85,8 @@ void bind_material(
     std::span<const std::byte> bytes = buffer.bytes;
     if (!buffer.writes.empty()) {
       scratch.assign(buffer.bytes.begin(), buffer.bytes.end());
-      for (const auto &write : buffer.writes) {
-        const auto &value = uniforms[write.input];
-        std::memcpy(scratch.data() + write.offset, value.data(), sizeof(value));
-      }
+      for (const auto &write : buffer.writes)
+        std::memcpy(scratch.data() + write.offset, write.read(inputs), write.size);
       bytes = scratch;
     }
     const auto push = buffer.stage == shader::Stage::vertex ? SDL_PushGPUVertexUniformData
@@ -215,7 +208,8 @@ Renderer::Renderer(
 Renderer::~Renderer() {
   if (device_) {
     SDL_WaitForGPUIdle(device_);
-    prepared_materials_.clear();
+    sprite_materials_.clear();
+    particle_materials_.clear();
     post_processor_.reset();
     pipelines_.reset();
     textures_.reset();
@@ -232,32 +226,35 @@ const Renderer::PreparedMaterial &Renderer::prepare_sprite(
     const std::shared_ptr<const craft::plugin::SpriteConfig> &visual
 ) {
   if (!visual) throw std::runtime_error("Sprite draw has no configuration");
-  return prepare_material({visual, &visual->material});
+  return prepare_material({visual, &visual->material}, material::DrawKind::sprite);
 }
 
 const Renderer::PreparedMaterial &Renderer::prepare_particle(
     const std::shared_ptr<const craft::plugin::ParticleConfig> &config
 ) {
   if (!config) throw std::runtime_error("Particle draw has no configuration");
-  return prepare_material({config, &config->material});
+  return prepare_material({config, &config->material}, material::DrawKind::particle);
 }
 
 const Renderer::PreparedMaterial &Renderer::prepare_material(
-    const std::shared_ptr<const config::MaterialOverrideConfig> &config
+    const std::shared_ptr<const config::MaterialOverrideConfig> &config,
+    material::DrawKind draw_kind
 ) {
-  if (const auto existing = prepared_materials_.find(config); existing != prepared_materials_.end())
-    return *existing->second;
-  auto material = materials_->prepare(*config, *textures_, sprite_sampler_);
+  auto &cache = draw_kind == material::DrawKind::sprite ? sprite_materials_ : particle_materials_;
+  if (const auto existing = cache.find(config); existing != cache.end()) return *existing->second;
+  auto material = materials_->prepare(*config, draw_kind, *textures_, sprite_sampler_);
   for (const auto &buffer : material.resources().cbuffers)
     uniform_scratch_.reserve(buffer.bytes.size());
   auto *pipeline = pipelines_->get(material.shader(), material.blend(), scene_format);
   auto prepared =
       std::make_unique<PreparedMaterial>(PreparedMaterial{std::move(material), pipeline});
-  return *prepared_materials_.emplace(config, std::move(prepared)).first->second;
+  return *cache.emplace(config, std::move(prepared)).first->second;
 }
 
 void Renderer::prepare_scene(const world::Universe &universe) {
-  std::erase_if(prepared_materials_, [](const auto &entry) { return entry.first.expired(); });
+  const auto expired = [](const auto &entry) { return entry.first.expired(); };
+  std::erase_if(sprite_materials_, expired);
+  std::erase_if(particle_materials_, expired);
   for (const auto craft_id : universe.craft_ids()) {
     for (const auto &part : universe.craft(craft_id).parts()) {
       for (const auto &plugin : part.installed_plugins()) {
@@ -381,9 +378,10 @@ void Renderer::present(const view::FrameDrawData &frame) {
         if (!resources.albedo || !resources.normal_map) continue;
         const auto &sprite = frame.sprites[i];
         auto quad = pack_sprite_geometry(sprite, frame.camera);
-        if (resources.origin_viewport_override)
-          quad.origin_viewport = *resources.origin_viewport_override;
-        if (resources.xy_axis_override) quad.xy_axis = *resources.xy_axis_override;
+        if (const auto &value = resources.origin_viewport_override)
+          std::copy_n(value->value.begin(), value->components, quad.origin_viewport.begin());
+        if (const auto &value = resources.xy_axis_override)
+          std::copy_n(value->value.begin(), value->components, quad.xy_axis.begin());
         const NormalGeometry geometry{
             quad,
             {static_cast<float>(std::cos(sprite.angle_rad)),
@@ -456,21 +454,18 @@ void Renderer::present(const view::FrameDrawData &frame) {
         const float size = particle.size_pixels;
         const float c = std::cos(particle.angle_rad) * size;
         const float s = std::sin(particle.angle_rad) * size;
-        shader::DrawUniforms uniforms{};
-        using enum shader::UniformInput;
-        uniforms[origin_viewport] = {
-            particle.center_pixels.x - 0.5f * (c + s),
-            particle.center_pixels.y - 0.5f * (c - s),
-            static_cast<float>(frame.camera.viewport_width),
-            static_cast<float>(frame.camera.viewport_height)
+        const shader::QuadGeometry geometry{
+            {particle.center_pixels.x - 0.5f * (c + s),
+             particle.center_pixels.y - 0.5f * (c - s),
+             static_cast<float>(frame.camera.viewport_width),
+             static_cast<float>(frame.camera.viewport_height)},
+            {c, -s, s, c}
         };
-        uniforms[xy_axis] = {c, -s, s, c};
-        uniforms[particle_color] = particle.color;
         bind_material(
             commands,
             pass,
             prepared.material.resources(),
-            uniforms,
+            {.quad = geometry, .particle_color = &particle.color},
             light_texture_,
             uniform_scratch_
         );
@@ -481,19 +476,12 @@ void Renderer::present(const view::FrameDrawData &frame) {
         const auto &prepared = *sprites[i];
         SDL_BindGPUGraphicsPipeline(pass, prepared.pipeline);
         const auto geometry = pack_sprite_geometry(draw, frame.camera);
-        shader::DrawUniforms uniforms{};
-        using enum shader::UniformInput;
-        uniforms[origin_viewport] = geometry.origin_viewport;
-        uniforms[xy_axis] = geometry.xy_axis;
-        uniforms[sun_direction] = draw.sun.direction;
-        uniforms[sun_color] = draw.sun.color;
-        uniforms[planet_shine_direction_and_spread] = draw.planet_shine.direction_and_spread;
-        uniforms[planet_shine_color] = draw.planet_shine.color;
+        const shader::SpriteLightingInputs lighting{draw.sun, draw.planet_shine};
         bind_material(
             commands,
             pass,
             prepared.material.resources(),
-            uniforms,
+            {.quad = geometry, .sprite_lighting = &lighting},
             light_texture_,
             uniform_scratch_
         );
