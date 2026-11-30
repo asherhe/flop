@@ -10,7 +10,7 @@
 #include <utility>
 #include <yaml-cpp/yaml.h>
 
-#include "flop/config/asset_path.hpp"
+#include "flop/config/asset_reference.hpp"
 
 namespace flop::config {
 
@@ -25,14 +25,6 @@ public:
 private:
   std::string address_, key_path_, message_;
   YAML::Mark mark_;
-};
-
-struct AssetReference {
-  AssetPath path;
-  std::string source_address;
-  std::string key_path;
-  YAML::Mark mark;
-  [[nodiscard]] std::filesystem::path resolve(const AssetResolver &resolver) const;
 };
 
 struct ConfigMapEntry;

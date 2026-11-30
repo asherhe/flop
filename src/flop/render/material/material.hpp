@@ -1,9 +1,9 @@
 #pragma once
 
-#include <cstdint>
 #include <string>
 #include <utility>
 
+#include "flop/render/material/blend_state.hpp"
 #include "flop/render/shader/resource.hpp"
 #include "flop/render/shader/shader.hpp"
 
@@ -11,34 +11,6 @@ namespace flop::render::material {
 
 using flop::render::shader::Shader;
 using flop::render::shader::ShaderResources;
-
-enum class BlendFactor : std::uint8_t {
-  zero,
-  one,
-  src_color,
-  one_minus_src_color,
-  dest_color,
-  one_minus_dest_color,
-  src_alpha,
-  one_minus_src_alpha,
-  dest_alpha,
-  one_minus_dest_alpha,
-  src_alpha_saturate,
-};
-
-enum class BlendOp : std::uint8_t { add, subtract, reverse_subtract, min, max };
-
-struct BlendChannel {
-  BlendFactor src{BlendFactor::one};
-  BlendFactor dest{BlendFactor::zero};
-  BlendOp op{BlendOp::add};
-};
-
-struct BlendState {
-  BlendChannel color{};
-  BlendChannel alpha{};
-  bool enabled{true};
-};
 
 class Material {
 public:

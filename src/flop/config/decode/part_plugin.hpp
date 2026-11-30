@@ -1,19 +1,17 @@
 #pragma once
 
 #include <algorithm>
-#include <cstdint>
-#include <functional>
 #include <map>
 #include <numbers>
-#include <optional>
 #include <string>
-#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
 
 #include "flop/config/decode/color.hpp"
 #include "flop/config/decode/key_curve.hpp"
+#include "flop/config/decode/map_reader.hpp"
+#include "flop/config/decode/material.hpp"
 #include "flop/config/decode/range.hpp"
 #include "flop/config/load.hpp"
 #include "flop/craft/plugins/config.hpp"
@@ -27,47 +25,6 @@ void apply_part_plugin_fields(craft::plugin::PartPluginConfig &config, const Con
 
 namespace detail {
 
-enum class PluginReadMode : std::uint8_t { create, override };
-enum class PluginRequired : std::uint8_t { no, on_create };
-
-// track the fields read by one mapping so unknown keys need no separate allowlist
-class MapReader {
-public:
-  MapReader(const ConfigView &value, PluginReadMode mode) : value_(value), mode_(mode) {}
-
-  template <class T, class Decode>
-  void assign(
-      std::string_view key,
-      T &destination,
-      Decode decode,
-      PluginRequired required = PluginRequired::no
-  ) {
-    keys_.push_back(key);
-    const auto field = mode_ == PluginReadMode::create && required == PluginRequired::on_create
-                           ? std::optional<ConfigView>(value_.required(key))
-                           : value_.optional(key);
-    if (field) destination = std::invoke(decode, *field);
-  }
-
-  // effect data is authored in part files but has no typed runtime config yet
-  void ignore_mapping(std::string_view key) {
-    keys_.push_back(key);
-    if (const auto field = value_.optional(key)) static_cast<void>(field->entries());
-  }
-
-  void finish() const {
-    for (const auto &entry : value_.entries()) {
-      if (std::ranges::find(keys_, entry.key) == keys_.end())
-        entry.value.fail(entry.value.mark(), "Unknown plugin field");
-    }
-  }
-
-private:
-  const ConfigView &value_;
-  PluginReadMode mode_;
-  std::vector<std::string_view> keys_;
-};
-
 template <class T> std::map<std::string, T> decode_map(const ConfigView &field) {
   std::map<std::string, T> result;
   for (const auto &entry : field.entries())
@@ -77,47 +34,6 @@ template <class T> std::map<std::string, T> decode_map(const ConfigView &field) 
 
 inline Vec2d decode_vec(const ConfigView &field) {
   return {field.required("x").as<double>(), field.required("y").as<double>()};
-}
-
-inline craft::plugin::AssetSource asset_source(const ConfigView &field) {
-  return {field.source_address(), field.key_path(), field.mark().line, field.mark().column};
-}
-
-inline craft::plugin::SpriteMaterialConfig decode_material(const ConfigView &value) {
-  craft::plugin::SpriteMaterialConfig result;
-  MapReader reader(value, PluginReadMode::create);
-  reader.assign(
-      "shader",
-      result.shader,
-      [](const ConfigView &field) {
-        auto id = field.nonempty_string();
-        if (id != "shader:craft/sprite" && id != "shader:craft/lit_sprite")
-          field.fail(field.mark(), "Unknown sprite shader");
-        return id;
-      },
-      PluginRequired::on_create
-  );
-  auto properties = result;
-  reader.assign("properties", properties, [](const ConfigView &field) {
-    craft::plugin::SpriteMaterialConfig properties;
-    MapReader property_reader(field, PluginReadMode::create);
-    property_reader.assign("normal_map", properties.normal_map, [&](const ConfigView &value) {
-      properties.normal_map_source = asset_source(value);
-      return value.asset_path().address();
-    });
-    property_reader.assign("emission_map", properties.emission_map, [&](const ConfigView &value) {
-      properties.emission_map_source = asset_source(value);
-      return value.asset_path().address();
-    });
-    property_reader.finish();
-    return properties;
-  });
-  result.normal_map = std::move(properties.normal_map);
-  result.emission_map = std::move(properties.emission_map);
-  result.normal_map_source = std::move(properties.normal_map_source);
-  result.emission_map_source = std::move(properties.emission_map_source);
-  reader.finish();
-  return result;
 }
 
 inline void apply_fields(craft::plugin::CommandConfig &command, MapReader &reader) {
@@ -132,21 +48,21 @@ inline void apply_fields(craft::plugin::ReactionWheelConfig &wheel, MapReader &r
       "torque",
       wheel.torque_newton_meters,
       [](const ConfigView &field) { return field.checked_finite(field.positive_double() * 1000); },
-      PluginRequired::on_create
+      Required::on_create
   );
 }
 
 inline void apply_fields(craft::plugin::EngineConfig &engine, MapReader &reader) {
-  reader.assign("isp", engine.isp_sec, &ConfigView::positive_double, PluginRequired::on_create);
+  reader.assign("isp", engine.isp_sec, &ConfigView::positive_double, Required::on_create);
   reader.assign(
       "thrust",
       engine.thrust_newtons,
       [](const ConfigView &field) { return field.checked_finite(field.positive_double() * 1000); },
-      PluginRequired::on_create
+      Required::on_create
   );
-  reader.assign("thrust_dir", engine.thrust_direction, decode_vec, PluginRequired::on_create);
+  reader.assign("thrust_dir", engine.thrust_direction, decode_vec, Required::on_create);
   reader.assign(
-      "propellant_ratio", engine.propellant_ratio, decode_map<double>, PluginRequired::on_create
+      "propellant_ratio", engine.propellant_ratio, decode_map<double>, Required::on_create
   );
   reader.ignore_mapping("plume");
   const auto nonnegative = [](const ConfigView &field) {
@@ -160,31 +76,24 @@ inline void apply_fields(craft::plugin::EngineConfig &engine, MapReader &reader)
 }
 
 inline void apply_fields(craft::plugin::ResourceConfig &container, MapReader &reader) {
-  reader.assign(
-      "max_amount", container.max_amount_units, decode_map<double>, PluginRequired::on_create
-  );
+  reader.assign("max_amount", container.max_amount_units, decode_map<double>, Required::on_create);
   reader.assign("amount", container.amount_units, decode_map<double>);
   reader.assign("priority", container.priority, decode_map<int>);
 }
 
 inline void apply_fields(craft::plugin::SpriteConfig &sprite, MapReader &reader) {
-  reader.assign(
-      "sprite",
-      sprite.sprite,
-      [&](const ConfigView &field) {
-        sprite.sprite_source = asset_source(field);
-        return field.asset_path().address();
-      },
-      PluginRequired::on_create
-  );
-  reader.assign("material", sprite.material, decode_material, PluginRequired::on_create);
+  if (const auto material = reader.read("material", Required::on_create)) {
+    if (sprite.material.material_id.empty())
+      sprite.material = ConfigDecoder<MaterialOverrideConfig>::decode(*material);
+    else apply_material_override(sprite.material, *material);
+  }
   reader.assign(
       "size_meters",
       sprite.size_meters,
       [](const ConfigView &field) {
         return Vec2d{field.required("x").positive_double(), field.required("y").positive_double()};
       },
-      PluginRequired::on_create
+      Required::on_create
   );
   reader.assign(
       "pivot",
@@ -198,7 +107,7 @@ inline void apply_fields(craft::plugin::SpriteConfig &sprite, MapReader &reader)
         };
         return Vec2d{component(field.required("x")), component(field.required("y"))};
       },
-      PluginRequired::on_create
+      Required::on_create
   );
 }
 
@@ -208,14 +117,12 @@ inline void apply_fields(craft::plugin::LightConfig &light, MapReader &reader) {
     if (value < 0.0) field.fail(field.mark(), "Expected a nonnegative value");
     return value;
   };
-  reader.assign(
-      "light_position", light.light_position_meters, decode_vec, PluginRequired::on_create
-  );
-  reader.assign("color", light.color, &ConfigDecoder<Color>::decode, PluginRequired::on_create);
-  reader.assign("intensity", light.intensity, nonnegative, PluginRequired::on_create);
-  reader.assign("z_offset", light.z_offset_meters, nonnegative, PluginRequired::on_create);
-  reader.assign("inner_radius", light.inner_radius_meters, nonnegative, PluginRequired::on_create);
-  reader.assign("outer_radius", light.outer_radius_meters, nonnegative, PluginRequired::on_create);
+  reader.assign("light_position", light.light_position_meters, decode_vec, Required::on_create);
+  reader.assign("color", light.color, &ConfigDecoder<Color>::decode, Required::on_create);
+  reader.assign("intensity", light.intensity, nonnegative, Required::on_create);
+  reader.assign("z_offset", light.z_offset_meters, nonnegative, Required::on_create);
+  reader.assign("inner_radius", light.inner_radius_meters, nonnegative, Required::on_create);
+  reader.assign("outer_radius", light.outer_radius_meters, nonnegative, Required::on_create);
   reader.assign(
       "falloff",
       light.falloff,
@@ -225,7 +132,7 @@ inline void apply_fields(craft::plugin::LightConfig &light, MapReader &reader) {
           field.fail(field.mark(), "Expected a value between 0 and 1");
         return value;
       },
-      PluginRequired::on_create
+      Required::on_create
   );
   reader.assign("strength", light.strength, [](const ConfigView &field) {
     const auto value = field.checked_finite(field.as<double>());
@@ -241,12 +148,9 @@ inline std::array<double, 2> decode_particle_range(const ConfigView &field) {
 }
 
 inline void apply_fields(craft::plugin::ParticleConfig &particle, MapReader &reader) {
-  reader.assign("line_pos", particle.line_position_meters, decode_vec, PluginRequired::on_create);
+  reader.assign("line_pos", particle.line_position_meters, decode_vec, Required::on_create);
   reader.assign(
-      "line_width",
-      particle.line_width_meters,
-      &ConfigView::positive_double,
-      PluginRequired::on_create
+      "line_width", particle.line_width_meters, &ConfigView::positive_double, Required::on_create
   );
 
   reader.assign("line_angle", particle.line_angle_rad, [](const ConfigView &field) {
@@ -261,7 +165,7 @@ inline void apply_fields(craft::plugin::ParticleConfig &particle, MapReader &rea
           field.fail(field.mark(), "Spread angle must be between 0 and 180 degrees");
         return angle * std::numbers::pi / 180.0;
       },
-      PluginRequired::on_create
+      Required::on_create
   );
   reader.assign(
       "lifetime",
@@ -271,10 +175,10 @@ inline void apply_fields(craft::plugin::ParticleConfig &particle, MapReader &rea
         if (!(value[0] > 0)) field.fail(field.mark(), "Particle lifetime must be positive");
         return value;
       },
-      PluginRequired::on_create
+      Required::on_create
   );
 
-  reader.assign("rate", particle.rate_per_sec, decode_particle_range, PluginRequired::on_create);
+  reader.assign("rate", particle.rate_per_sec, decode_particle_range, Required::on_create);
 
   auto start = std::pair{particle.start_size_meters, particle.start_speed_m_per_s};
   reader.assign(
@@ -286,7 +190,7 @@ inline void apply_fields(craft::plugin::ParticleConfig &particle, MapReader &rea
             decode_particle_range(field.required("speed"))
         };
       },
-      PluginRequired::on_create
+      Required::on_create
   );
   particle.start_size_meters = start.first;
   particle.start_speed_m_per_s = start.second;
@@ -315,7 +219,7 @@ inline void apply_fields(craft::plugin::ParticleConfig &particle, MapReader &rea
         );
         return result;
       },
-      PluginRequired::on_create
+      Required::on_create
   );
 
   particle.color = std::move(life.color);
@@ -325,12 +229,12 @@ inline void apply_fields(craft::plugin::ParticleConfig &particle, MapReader &rea
 }
 
 inline void apply_fields(
-    craft::plugin::PartPluginConfig &config, const ConfigView &value, PluginReadMode mode
+    craft::plugin::PartPluginConfig &config, const ConfigView &value, ReadMode mode
 ) {
   MapReader reader(value, mode);
   reader.assign("enabled", config.enabled, &ConfigView::as<bool>);
   std::visit([&reader](auto &values) { apply_fields(values, reader); }, config.values);
-  reader.finish();
+  reader.finish("Unknown plugin field");
   if (const auto *light = std::get_if<craft::plugin::LightConfig>(&config.values);
       light && light->inner_radius_meters > light->outer_radius_meters) {
     const auto field =
@@ -368,14 +272,14 @@ inline craft::plugin::PartPluginConfig decode_part_plugin(
   } else {
     value.fail(value.mark(), "Unknown part plugin");
   }
-  detail::apply_fields(result, value, detail::PluginReadMode::create);
+  detail::apply_fields(result, value, detail::ReadMode::create);
   return result;
 }
 
 inline void apply_part_plugin_fields(
     craft::plugin::PartPluginConfig &config, const ConfigView &value
 ) {
-  detail::apply_fields(config, value, detail::PluginReadMode::override);
+  detail::apply_fields(config, value, detail::ReadMode::override);
 }
 
 } // namespace flop::config

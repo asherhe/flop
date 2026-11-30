@@ -89,7 +89,7 @@ TEST_CASE("Frame extraction tracks camera and enabled visual plugins without adv
 TEST_CASE("Focus relative projection preserves metre offsets at 1e11 metres") {
   using namespace flop;
   world::Universe world({{"Root", 3e6, 9.8, 86400, {}}});
-  craft::plugin::SpriteConfig sprite{"sprite.png", {}};
+  craft::plugin::SpriteConfig sprite;
   sprite.size_meters = {2, 4};
   sprite.pivot = {0, 0};
   craft::plugin::LightConfig light{{1, 0}, {1, 1, 1}, 1, 1, 2, 1};
@@ -209,7 +209,7 @@ TEST_CASE("Point light falloff respects its authored boundaries") {
 TEST_CASE("Sprite sunlight is local to each part and independent of the camera") {
   using namespace flop;
   world::Universe world({{"Sun", 3e6, 9.8, 86400, {}}});
-  craft::plugin::SpriteConfig sprite{"sprite.png", {}};
+  craft::plugin::SpriteConfig sprite;
   sprite.size_meters = {2, 2};
   sprite.pivot = {0.5, 0.5};
   craft::CraftConfig config{

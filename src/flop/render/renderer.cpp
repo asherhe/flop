@@ -7,10 +7,12 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <SDL3/SDL.h>
 
+#include "flop/config/load.hpp"
 #include "flop/render/material_recipe.hpp"
 #include "flop/render/shader/shader_embed.hpp"
 #include "flop/render/texture_cache.hpp"
@@ -398,9 +400,10 @@ void Renderer::present(const view::FrameDrawData &frame) {
   sprite_textures.reserve(frame.sprites.size());
   for (const auto &sprite : frame.sprites) {
     const auto &material = sprite.visual.material;
-    const bool lit = material.shader == "shader:craft/lit_sprite";
-    if (!lit && material.shader != craft_sprite_recipe.shader)
-      throw std::runtime_error("unsupported sprite shader '" + sprite.visual.material.shader + "'");
+    // The current sprite pipelines are fixed until material registry integration.
+    const bool lit = material.material_id == "material:craft/lit_sprite";
+    if (!lit && material.material_id != "material:craft/sprite")
+      throw std::runtime_error("unsupported sprite material '" + material.material_id + "'");
     if (lit && !lit_pipeline_) {
       const auto loaded = load_craft_lit_sprite_recipe(resolver_);
       const auto recipe = loaded.view();
@@ -417,35 +420,28 @@ void Renderer::present(const view::FrameDrawData &frame) {
     }
     SpriteTextures maps{};
     maps.lit = lit;
-    try {
-      maps.albedo = textures_->get(sprite.visual.sprite, ColorSpace::srgb);
-    } catch (const std::exception &error) {
-      const auto &source = sprite.visual.sprite_source;
-      throw std::runtime_error(source.address + ": " + source.key + ": " + error.what());
-    }
+    const auto &textures = material.settings.resources.textures;
+    const auto load_map = [&](const char *name) -> SDL_GPUTexture * {
+      const auto binding = textures.find(name);
+      if (binding == textures.end()) return nullptr;
+      const auto &texture = binding->second;
+      const auto *file = std::get_if<config::AssetReference>(&texture.source);
+      if (!file)
+        throw std::runtime_error(std::string("solid sprite texture is not supported: ") + name);
+      try {
+        return textures_->get(file->path.address(), texture.color_space);
+      } catch (const std::exception &error) {
+        throw config::ConfigError(file->source_address, file->key_path, file->mark, error.what());
+      }
+    };
+    maps.albedo = load_map("albedo");
+    if (!maps.albedo)
+      throw std::runtime_error("missing sprite albedo for '" + material.material_id + "'");
     if (lit) {
-      const auto load_map = [&](const std::string &path,
-                                const auto &source,
-                                ColorSpace space,
-                                DefaultTexture fallback) {
-        try {
-          return path.empty() ? textures_->get_default(fallback) : textures_->get(path, space);
-        } catch (const std::exception &error) {
-          throw std::runtime_error(source.address + ": " + source.key + ": " + error.what());
-        }
-      };
-      maps.normal = load_map(
-          material.normal_map,
-          material.normal_map_source,
-          ColorSpace::linear,
-          DefaultTexture::flat_normal
-      );
-      maps.emission = load_map(
-          material.emission_map,
-          material.emission_map_source,
-          ColorSpace::srgb,
-          DefaultTexture::transparent
-      );
+      maps.normal = load_map("normal_map");
+      if (!maps.normal) maps.normal = textures_->get_default(DefaultTexture::flat_normal);
+      maps.emission = load_map("emission_map");
+      if (!maps.emission) maps.emission = textures_->get_default(DefaultTexture::transparent);
     }
     sprite_textures.push_back(maps);
   }

@@ -13,6 +13,7 @@
 
 #include "flop/config/asset_path.hpp"
 #include "flop/render/renderer.hpp"
+#include "flop/render/shader/shader_embed.hpp"
 #include "flop/view/frame.hpp"
 
 #include "post_process_fixtures.hpp"
@@ -139,7 +140,10 @@ int main() {
     SDL_Window *window = SDL_CreateWindow("renderer probe", 16, 16, SDL_WINDOW_HIDDEN);
     if (!window) throw std::runtime_error(SDL_GetError());
     {
-      flop::render::Renderer renderer(window, flop::config::AssetResolver(assets));
+      const flop::config::AssetResolver resolver(assets);
+      flop::render::Renderer renderer(
+          window, resolver, flop::render::shader::embedded_manifest()
+      );
 
       flop::view::FrameDrawData frame;
       frame.post_process.antialiasing = false;
@@ -246,15 +250,31 @@ int main() {
 
       frame.particles.clear();
       flop::view::SpriteDraw sprite{};
-      sprite.visual.material.shader = "shader:craft/sprite";
-      sprite.visual.sprite_source.address = "assets/test_part.yaml";
-      sprite.visual.sprite_source.key = "plugins.SpritePlugin.sprite";
+      sprite.visual.material.material_id = "material:craft/sprite";
       sprite.corners_pixels = {{{0, 1}, {1, 1}, {1, 0}, {0, 0}}};
       frame.sprites.push_back(sprite);
+      const auto sprite_textures = [&]() -> auto & {
+        return frame.sprites.front().visual.material.settings.resources.textures;
+      };
+      const auto set_texture = [&](const std::string &name, const std::string &path) {
+        const auto space = name == "normal_map" ? flop::ColorSpace::linear : flop::ColorSpace::srgb;
+        sprite_textures().insert_or_assign(
+            name,
+            flop::config::MaterialTextureConfig{
+                flop::config::AssetReference{
+                    flop::config::AssetPath(path),
+                    "assets/test_part.yaml",
+                    "plugins.SpritePlugin.material.resources.textures." + name + ".path",
+                    YAML::Mark::null_mark()
+                },
+                space
+            }
+        );
+      };
       for (const auto &[name, alpha] : std::array<std::pair<const char *, int>, 3>{
                {{"opaque.png", 255}, {"half.png", 128}, {"transparent.png", 0}}
            }) {
-        frame.sprites[0].visual.sprite = std::string("assets/") + name;
+        set_texture("albedo", std::string("assets/") + name);
         const auto pixel = renderer.readback_pixel(frame);
         const std::array<int, 4> target{
             expected(200, 0, alpha), expected(100, 0, alpha), expected(40, 0, alpha), 255
@@ -269,15 +289,15 @@ int main() {
                   << ", " << int(pixel[3]) << '\n';
       }
       frame.particles.push_back({{0.5f, 0.5f}, 1.0f, {1, 0, 0, 1}});
-      frame.sprites[0].visual.sprite = "assets/opaque.png";
+      set_texture("albedo", "assets/opaque.png");
       const auto ordered = renderer.readback_pixel(frame);
       if (std::abs(int(ordered[0]) - 200) > 2 || std::abs(int(ordered[1]) - 100) > 2 ||
           std::abs(int(ordered[2]) - 40) > 2)
         throw std::runtime_error("craft sprite should draw over particles");
 
       frame.particles.clear();
-      frame.sprites[0].visual.material.shader = "shader:craft/lit_sprite";
-      frame.sprites[0].visual.sprite = "assets/opaque.png";
+      frame.sprites[0].visual.material.material_id = "material:craft/lit_sprite";
+      set_texture("albedo", "assets/opaque.png");
       frame.sprites[0].sun.direction = {1, 0, 0, 0};
       frame.sprites[0].sun.color = {0, 0, 0, 0};
       auto normal_pixel = renderer.readback_normal(frame);
@@ -285,20 +305,20 @@ int main() {
           std::abs(int(normal_pixel[1]) - 0x3800) > 8 || normal_pixel[2] < 0x3bf0)
         throw std::runtime_error("default normal mismatch");
 
-      frame.sprites[0].visual.material.normal_map = "assets/normal_x.png";
+      set_texture("normal_map", "assets/normal_x.png");
       normal_pixel = renderer.readback_normal(frame);
       if (normal_pixel[0] < 0x3bf0) throw std::runtime_error("positive x normal mismatch");
       frame.sprites[0].angle_rad = 3.141592653589793;
       normal_pixel = renderer.readback_normal(frame);
       if (normal_pixel[0] > 0x2000) throw std::runtime_error("rotated normal mismatch");
       frame.sprites[0].angle_rad = 0.0;
-      frame.sprites[0].visual.sprite = "assets/half.png";
+      set_texture("albedo", "assets/half.png");
       normal_pixel = renderer.readback_normal(frame);
       if (std::abs(int(normal_pixel[0]) - 0x3a00) > 8)
         throw std::runtime_error("transparent normal blend mismatch");
       auto foreground = frame.sprites[0];
       foreground.angle_rad = 3.141592653589793;
-      frame.sprites[0].visual.sprite = "assets/opaque.png";
+      set_texture("albedo", "assets/opaque.png");
       frame.sprites.push_back(foreground);
       normal_pixel = renderer.readback_normal(frame);
       if (std::abs(int(normal_pixel[0]) - 0x3800) > 16)
@@ -308,7 +328,7 @@ int main() {
       if (normal_pixel[0] < 0x3bf0) throw std::runtime_error("normal blend order mismatch");
       frame.sprites.erase(frame.sprites.begin());
       frame.sprites[0].angle_rad = 0.0;
-      frame.sprites[0].visual.sprite = "assets/transparent.png";
+      set_texture("albedo", "assets/transparent.png");
       normal_pixel = renderer.readback_normal(frame);
       if (normal_pixel[0] != 0x3800 || normal_pixel[2] != 0x3c00)
         throw std::runtime_error("transparent normal clear mismatch");
@@ -320,8 +340,8 @@ int main() {
         throw std::runtime_error("resized normal clear mismatch");
       frame.camera.viewport_width = frame.camera.viewport_height = 1;
       frame.sprites.push_back(sprite);
-      frame.sprites[0].visual.material.shader = "shader:craft/lit_sprite";
-      frame.sprites[0].visual.sprite = "assets/opaque.png";
+      frame.sprites[0].visual.material.material_id = "material:craft/lit_sprite";
+      set_texture("albedo", "assets/opaque.png");
       frame.sprites[0].sun.direction = {1, 0, 0, 0};
       frame.sprites[0].sun.color = {0, 0, 0, 0};
       auto pixel = renderer.readback_pixel(frame);
@@ -342,7 +362,7 @@ int main() {
         if (std::abs(int(pixel[i]) - lit_expected(albedo[i], .25)) > 3)
           throw std::runtime_error("local light center mismatch");
 
-      frame.sprites[0].visual.material.normal_map = "assets/normal_x.png";
+      set_texture("normal_map", "assets/normal_x.png");
       frame.lights[0].center_pixels = {1.0f, 0.5f};
       frame.lights[0].inner_radius_pixels = 1.0f;
       frame.lights[0].outer_radius_pixels = 2.0f;
@@ -364,7 +384,7 @@ int main() {
       pixel = renderer.readback_pixel(frame);
       if (pixel[0] > 2 || pixel[1] > 2 || pixel[2] > 2)
         throw std::runtime_error("opposed local normal should be dark");
-      frame.sprites[0].visual.material.normal_map.clear();
+      sprite_textures().erase("normal_map");
       frame.lights[0] = local;
       frame.lights[0].center_pixels = {1.1f, 0.5f}; // t = 0.5, u = 0.625
       pixel = renderer.readback_pixel(frame);
@@ -381,13 +401,13 @@ int main() {
       pixel = renderer.readback_pixel(frame);
       if (pixel[0] > 2 || std::abs(int(pixel[1]) - lit_expected(100, 2.0)) > 3 || pixel[2] > 2)
         throw std::runtime_error("additive light overlap mismatch");
-      frame.sprites[0].visual.sprite = "assets/half.png";
+      set_texture("albedo", "assets/half.png");
       pixel = renderer.readback_pixel(frame);
       if (std::abs(int(pixel[1]) - lit_blended_expected(100, 2.0, 128)) > 3 || pixel[3] != 255)
         throw std::runtime_error("local light alpha mismatch");
-      frame.sprites[0].visual.sprite = "assets/opaque.png";
+      set_texture("albedo", "assets/opaque.png");
 
-      frame.sprites[0].visual.material.shader = "shader:craft/sprite";
+      frame.sprites[0].visual.material.material_id = "material:craft/sprite";
       pixel = renderer.readback_pixel(frame);
       if (std::abs(int(pixel[0]) - 200) > 2 || std::abs(int(pixel[1]) - 100) > 2)
         throw std::runtime_error("unlit sprite should ignore local lights");
@@ -400,8 +420,8 @@ int main() {
 
       frame.particles.clear();
       frame.sprites.push_back(sprite);
-      frame.sprites[0].visual.material.shader = "shader:craft/lit_sprite";
-      frame.sprites[0].visual.sprite = "assets/opaque.png";
+      frame.sprites[0].visual.material.material_id = "material:craft/lit_sprite";
+      set_texture("albedo", "assets/opaque.png");
       frame.sprites[0].sun.direction = {1, 0, 0, 0};
       frame.sprites[0].sun.color = {0, 0, 0, 0};
       frame.lights.clear();
@@ -430,14 +450,14 @@ int main() {
 
       std::cout << "local lights, falloff, overlap, alpha, controls and resize: passed\n";
 
-      frame.sprites[0].visual.material.emission_map = "assets/opaque.png";
+      set_texture("emission_map", "assets/opaque.png");
       pixel = renderer.readback_pixel(frame);
       const std::array<int, 3> emission{200, 100, 40};
       for (int i = 0; i < 3; ++i)
         if (std::abs(int(pixel[i]) - emission[i]) > 2)
           throw std::runtime_error("lit emission overlay mismatch");
 
-      frame.sprites[0].visual.material.emission_map.clear();
+      sprite_textures().erase("emission_map");
       frame.sprites[0].sun.color = {1, 1, 1, 0};
       pixel = renderer.readback_pixel(frame);
       const double normal_component = 1.0 / 255.0;
@@ -448,7 +468,7 @@ int main() {
         if (std::abs(int(pixel[i]) - lit_expected(emission[i], multiplier)) > 3)
           throw std::runtime_error("default normal sunlight pixel mismatch");
 
-      frame.sprites[0].visual.material.normal_map = "assets/normal_x.png";
+      set_texture("normal_map", "assets/normal_x.png");
       frame.sprites[0].sun.color = {.5f, .5f, .5f, 0};
       pixel = renderer.readback_pixel(frame);
       if (std::abs(int(pixel[0]) - 195) > 3)
@@ -483,37 +503,33 @@ int main() {
         throw std::runtime_error("background control pixel mismatch");
       frame.sprites[0].corners_pixels = {{{0, 1}, {1, 1}, {1, 0}, {0, 0}}};
 
-      frame.sprites[0].visual.material.normal_map = "assets/invalid.png";
-      frame.sprites[0].visual.material.normal_map_source.address = "assets/test_part.yaml";
-      frame.sprites[0].visual.material.normal_map_source.key = "material.properties.normal_map";
+      set_texture("normal_map", "assets/invalid.png");
       try {
         renderer.readback_pixel(frame);
         throw std::runtime_error("invalid normal accepted");
       } catch (const std::exception &e) {
         const std::string text = e.what();
         if (text.find("assets/test_part.yaml") == std::string::npos ||
-            text.find("material.properties.normal_map") == std::string::npos ||
+            text.find("material.resources.textures.normal_map.path") == std::string::npos ||
             text.find("assets/invalid.png") == std::string::npos)
           throw;
       }
-      frame.sprites[0].visual.material.normal_map.clear();
+      sprite_textures().erase("normal_map");
 
-      frame.sprites[0].visual.material.emission_map = "assets/invalid.png";
-      frame.sprites[0].visual.material.emission_map_source.address = "assets/test_part.yaml";
-      frame.sprites[0].visual.material.emission_map_source.key = "material.properties.emission_map";
+      set_texture("emission_map", "assets/invalid.png");
       try {
         renderer.readback_pixel(frame);
         throw std::runtime_error("invalid emission accepted");
       } catch (const std::exception &e) {
         const std::string text = e.what();
         if (text.find("assets/test_part.yaml") == std::string::npos ||
-            text.find("material.properties.emission_map") == std::string::npos ||
+            text.find("material.resources.textures.emission_map.path") == std::string::npos ||
             text.find("assets/invalid.png") == std::string::npos)
           throw;
       }
 
-      frame.sprites[0].visual.material.emission_map = "assets/half.png";
-      frame.sprites[0].visual.sprite = "assets/transparent.png";
+      set_texture("emission_map", "assets/half.png");
+      set_texture("albedo", "assets/transparent.png");
       frame.sprites[0].sun.color = {0, 0, 0, 0};
       pixel = renderer.readback_pixel(frame);
       for (int i = 0; i < 3; ++i) {
@@ -522,21 +538,22 @@ int main() {
           throw std::runtime_error("emission alpha overlay mismatch");
       }
 
-      frame.sprites[0].visual.material.emission_map.clear();
+      sprite_textures().erase("emission_map");
       pixel = renderer.readback_pixel(frame);
       if (pixel[0] > 2 || pixel[1] > 2 || pixel[2] > 2 || pixel[3] != 255)
         throw std::runtime_error("zero alpha control mismatch");
       std::cout << "lit default maps, emission and sunlight: passed\n";
 
-      frame.sprites[0].visual.material.shader = "shader:craft/sprite";
-      frame.sprites[0].visual.sprite = "assets/invalid.png";
+      frame.sprites[0].visual.material.material_id = "material:craft/sprite";
+      set_texture("albedo", "assets/invalid.png");
       try {
         renderer.readback_pixel(frame);
         throw std::runtime_error("invalid PNG accepted");
       } catch (const std::exception &e) {
         const std::string text = e.what();
         if (text.find("assets/test_part.yaml") == std::string::npos ||
-            text.find("plugins.SpritePlugin.sprite") == std::string::npos ||
+            text.find("plugins.SpritePlugin.material.resources.textures.albedo.path") ==
+                std::string::npos ||
             text.find("assets/invalid.png") == std::string::npos)
           throw;
         std::cout << "invalid PNG diagnostic: " << text << '\n';

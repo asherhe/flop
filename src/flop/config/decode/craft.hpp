@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <span>
+#include <variant>
 
 #include "flop/config/decode/part.hpp"
 #include "flop/config/decode/part_plugin.hpp"
@@ -88,22 +89,10 @@ inline void resolve_craft_plugins(
     for (const auto &plugin : part.plugins) {
       const auto *sprite = std::get_if<craft::plugin::SpriteConfig>(&plugin.values);
       if (!sprite) continue;
-      const auto validate = [&](const std::string &address,
-                                const craft::plugin::AssetSource &source) {
-        if (address.empty()) return;
-        try {
-          static_cast<void>(resolver.resolve(AssetPath(address)));
-        } catch (const std::exception &error) {
-          YAML::Mark mark;
-          mark.pos = source.line < 0 ? -1 : 0;
-          mark.line = source.line;
-          mark.column = source.column;
-          throw ConfigError(source.address, source.key, mark, error.what());
-        }
-      };
-      validate(sprite->sprite, sprite->sprite_source);
-      validate(sprite->material.normal_map, sprite->material.normal_map_source);
-      validate(sprite->material.emission_map, sprite->material.emission_map_source);
+      for (const auto &[name, texture] : sprite->material.settings.resources.textures) {
+        if (const auto *path = std::get_if<AssetReference>(&texture.source))
+          static_cast<void>(path->resolve(resolver));
+      }
     }
   }
   return result;

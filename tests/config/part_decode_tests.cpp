@@ -2,6 +2,7 @@
 #include <cmath>
 #include <filesystem>
 #include <variant>
+#include <vector>
 #include <yaml-cpp/yaml.h>
 
 #include <catch2/catch_approx.hpp>
@@ -10,6 +11,7 @@
 
 #include "flop/config/decode/body.hpp"
 #include "flop/config/decode/craft.hpp"
+#include "flop/config/decode/material.hpp"
 #include "flop/config/decode/part.hpp"
 #include "flop/config/decode/part_plugin.hpp"
 #include "flop/config/decode/resources.hpp"
@@ -21,6 +23,7 @@
 namespace {
 using Catch::Matchers::ContainsSubstring;
 using flop::config::AssetPath;
+using flop::config::AssetReference;
 using flop::config::AssetResolver;
 using flop::config::ConfigDecoder;
 using flop::config::ConfigView;
@@ -54,13 +57,21 @@ TEST_CASE("Shipped part types decode dry mass and attachment nodes") {
       std::ranges::find(pod.plugins, "SpritePlugin", &flop::craft::plugin::PartPluginConfig::name);
   REQUIRE(sprite != pod.plugins.end());
   const auto &sprite_config = std::get<flop::craft::plugin::SpriteConfig>(sprite->values);
-  CHECK(sprite_config.sprite == "assets/parts/TestingCommandPod/albedo.png");
+  const auto &textures = sprite_config.material.settings.resources.textures;
+  CHECK(
+      std::get<AssetReference>(textures.at("albedo").source).path.address() ==
+      "assets/parts/TestingCommandPod/albedo.png"
+  );
   CHECK(sprite_config.size_meters.x == 2.0);
   CHECK(sprite_config.size_meters.y == 2.0);
   CHECK(sprite_config.pivot.x == 0.5);
   CHECK(sprite_config.pivot.y == 0.5);
-  CHECK(sprite_config.material.shader == "shader:craft/lit_sprite");
-  CHECK(sprite_config.material.emission_map == "assets/parts/TestingCommandPod/emission.png");
+  CHECK(sprite_config.material.material_id == "material:craft/lit_sprite");
+  CHECK_FALSE(sprite_config.material.settings.blend);
+  CHECK(
+      std::get<AssetReference>(textures.at("emission_map").source).path.address() ==
+      "assets/parts/TestingCommandPod/emission.png"
+  );
   const auto light =
       std::ranges::find(pod.plugins, "LightPlugin", &flop::craft::plugin::PartPluginConfig::name);
   REQUIRE(light != pod.plugins.end());
@@ -187,23 +198,26 @@ TEST_CASE("Visual plugin overrides update their own config types") {
       *std::ranges::find(pod.plugins, "LightPlugin", &flop::craft::plugin::PartPluginConfig::name);
   flop::config::apply_part_plugin_fields(
       sprite,
-      ConfigView(YAML::Load("sprite: assets/replacement.png"), "assets/spacecraft/test.yaml")
+      ConfigView(
+          YAML::Load(
+              "material:\n  resources:\n    textures:\n"
+              "      albedo: {path: assets/replacement.png, color_space: srgb}\n"
+          ),
+          "assets/spacecraft/test.yaml"
+      )
   );
   flop::config::apply_part_plugin_fields(
       light, ConfigView(YAML::Load("intensity: 2"), "assets/spacecraft/test.yaml")
   );
-  CHECK(
-      std::get<flop::craft::plugin::SpriteConfig>(sprite.values).sprite == "assets/replacement.png"
-  );
-  CHECK(
-      std::get<flop::craft::plugin::SpriteConfig>(sprite.values).sprite_source.address ==
-      "assets/spacecraft/test.yaml"
-  );
-  CHECK(std::get<flop::craft::plugin::SpriteConfig>(sprite.values).sprite_source.key == "sprite");
-  CHECK(
-      std::get<flop::craft::plugin::SpriteConfig>(sprite.values).material.shader ==
-      "shader:craft/lit_sprite"
-  );
+  const auto &material = std::get<flop::craft::plugin::SpriteConfig>(sprite.values).material;
+  const auto &textures = material.settings.resources.textures;
+  const auto &albedo = std::get<AssetReference>(textures.at("albedo").source);
+  CHECK(albedo.path.address() == "assets/replacement.png");
+  CHECK(albedo.source_address == "assets/spacecraft/test.yaml");
+  CHECK(albedo.key_path == "material.resources.textures.albedo.path");
+  CHECK(material.material_id == "material:craft/lit_sprite");
+  CHECK(textures.contains("normal_map"));
+  CHECK(textures.contains("emission_map"));
   CHECK(std::get<flop::craft::plugin::LightConfig>(light.values).intensity == 2);
   CHECK(
       std::get<flop::craft::plugin::LightConfig>(light.values).color.g ==
@@ -264,46 +278,101 @@ TEST_CASE("Particle plugin decodes ranges and rejects invalid overrides at their
   );
 }
 
-TEST_CASE("Sprite materials reject unsupported shaders and properties") {
-  using flop::config::ConfigView;
-  CHECK_THROWS(
-      flop::config::detail::decode_material(
-          ConfigView(YAML::Load("shader: craft/unknown"), "assets/parts/test.yaml")
-      )
+TEST_CASE("Standalone and embedded materials share settings validation") {
+  using flop::config::MaterialConfig;
+  using flop::config::MaterialOverrideConfig;
+  const auto definition = [](const std::string &settings) {
+    return ConfigDecoder<MaterialConfig>::decode(
+        ConfigView(YAML::Load("shader: shader:craft/sprite\n" + settings), "material.yaml")
+    );
+  };
+  const auto embedded = [](const std::string &settings) {
+    return ConfigDecoder<MaterialOverrideConfig>::decode(
+        ConfigView(YAML::Load("id: material:craft/sprite\n" + settings), "part.yaml", "material")
+    );
+  };
+  CHECK_THROWS_WITH(definition(""), ContainsSubstring("[blend]"));
+  CHECK_FALSE(embedded("").settings.blend);
+  CHECK(embedded("").settings.resources.textures.empty());
+  CHECK_THROWS_WITH(
+      ConfigDecoder<MaterialOverrideConfig>::decode(ConfigView(YAML::Load("{}"), "part.yaml")),
+      ContainsSubstring("[id]")
   );
-  CHECK_THROWS(
-      flop::config::detail::decode_material(ConfigView(
-          YAML::Load("shader: shader:craft/sprite\nproperties: {unknown: value}"),
-          "assets/parts/test.yaml"
-      ))
+  const std::string partial_blend = "blend: {color: {src: one, dest: zero, op: add}}";
+  CHECK_THROWS_WITH(definition(partial_blend), ContainsSubstring("[blend.alpha]"));
+  CHECK_THROWS_WITH(embedded(partial_blend), ContainsSubstring("[material.blend.alpha]"));
+  const std::string bad_texture =
+      "blend: alpha\nresources: {textures: {albedo: {"
+      "path: assets/albedo.png, solid: [1, 1, 1, 1], color_space: srgb}}}";
+  CHECK_THROWS_WITH(definition(bad_texture), ContainsSubstring("[resources.textures.albedo]"));
+  CHECK_THROWS_WITH(
+      embedded(bad_texture), ContainsSubstring("[material.resources.textures.albedo]")
   );
-  CHECK_THROWS(
-      flop::config::detail::decode_material(ConfigView(
-          YAML::Load("shader: shader:craft/sprite\nproperties: {normal_map: [a, b]}"),
-          "assets/parts/test.yaml"
-      ))
+  CHECK_THROWS_WITH(
+      definition("blend: alpha\nid: material:craft/sprite"), ContainsSubstring("[id]")
+  );
+  CHECK_THROWS_WITH(
+      embedded("shader: shader:craft/sprite"), ContainsSubstring("[material.shader]")
   );
 }
 
-TEST_CASE("Lit sprite material is an explicit opt in") {
-  using flop::config::ConfigView;
-  const auto material = flop::config::detail::decode_material(ConfigView(
-      YAML::Load(
-          "shader: shader:craft/lit_sprite\nproperties:\n  normal_map: assets/normal.png\n  "
-          "emission_map: assets/emission.png\n"
-      ),
-      "assets/parts/fixture.yaml"
-  ));
-  CHECK(material.shader == "shader:craft/lit_sprite");
-  CHECK(material.normal_map == "assets/normal.png");
-  CHECK(material.emission_map == "assets/emission.png");
-  CHECK(material.normal_map_source.address == "assets/parts/fixture.yaml");
-  CHECK(material.normal_map_source.key == "properties.normal_map");
-  const auto defaults = flop::config::detail::decode_material(
-      ConfigView(YAML::Load("shader: shader:craft/lit_sprite"), "assets/parts/fixture.yaml")
+TEST_CASE("Shipped material definitions decode presets, explicit blend and solid defaults") {
+  using flop::config::MaterialConfig;
+  using flop::render::material::BlendFactor;
+  const AssetResolver resolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT));
+  const auto sprite =
+      load_config<MaterialConfig>(resolver, AssetPath("assets/materials/craft/lit_sprite.yaml"));
+  CHECK(sprite.shader_id == "shader:craft/lit_sprite");
+  REQUIRE(sprite.settings.blend);
+  CHECK(sprite.settings.blend->color.dest == BlendFactor::one_minus_src_alpha);
+  const auto &textures = sprite.settings.resources.textures;
+  CHECK(textures.at("normal_map").color_space == flop::ColorSpace::linear);
+  CHECK(std::get<flop::Color>(textures.at("normal_map").source).r == 0.5f);
+  CHECK(std::get<flop::Color>(textures.at("emission_map").source).a == 0.0f);
+  const auto particle =
+      load_config<MaterialConfig>(resolver, AssetPath("assets/materials/particle.yaml"));
+  REQUIRE(particle.settings.blend);
+  CHECK(particle.settings.blend->color.src == BlendFactor::src_alpha);
+  CHECK(particle.settings.blend->alpha.src == BlendFactor::zero);
+  CHECK(particle.settings.blend->alpha.dest == BlendFactor::one);
+}
+
+TEST_CASE("Sprite patches merge authored fields and reset them when switching material") {
+  auto sprite = flop::config::decode_part_plugin(
+      "SpritePlugin",
+      ConfigView(
+          YAML::Load(
+              "size_meters: {x: 1, y: 1}\npivot: {x: 0.5, y: 0.5}\n"
+              "material:\n  id: material:craft/lit_sprite\n  blend: alpha\n"
+              "  resources:\n    cbuffers:\n"
+              "      SpriteLighting: {sun_direction: [0, 0, 1, 0], sun_color: [1, 1, 1, 1]}\n"
+          ),
+          "assets/parts/fixture.yaml"
+      )
   );
-  CHECK(defaults.normal_map.empty());
-  CHECK(defaults.emission_map.empty());
+  flop::config::apply_part_plugin_fields(
+      sprite,
+      ConfigView(
+          YAML::Load(
+              "material:\n  blend: opaque\n  resources:\n    cbuffers:\n"
+              "      SpriteLighting: {sun_direction: [-1, 0, 0, 0]}\n"
+          ),
+          "craft.yaml"
+      )
+  );
+  const auto &material = std::get<flop::craft::plugin::SpriteConfig>(sprite.values).material;
+  REQUIRE(material.settings.blend);
+  CHECK_FALSE(material.settings.blend->enabled);
+  const auto &cbuffers = material.settings.resources.cbuffers;
+  const auto &fields = cbuffers.at("SpriteLighting");
+  CHECK(std::get<std::vector<std::string>>(fields.at("sun_direction").value)[0] == "-1");
+  CHECK(fields.at("sun_color").source_address == "assets/parts/fixture.yaml");
+  flop::config::apply_part_plugin_fields(
+      sprite, ConfigView(YAML::Load("material: {id: material:craft/sprite}"), "craft.yaml")
+  );
+  CHECK(material.material_id == "material:craft/sprite");
+  CHECK_FALSE(material.settings.blend);
+  CHECK(cbuffers.empty());
 }
 
 TEST_CASE("Sprite geometry rejects invalid dimensions and pivots") {

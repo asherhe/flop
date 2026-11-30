@@ -112,36 +112,36 @@ TEST_CASE("Missing craft texture identifies the override file and key") {
     std::ofstream file(temp.path / "assets" / "present.png");
     file << "fixture";
   }
-  std::string override_yaml = "sprite: assets/missing.png";
-  std::string expected_key = "parts[0].plugins.SpritePlugin.sprite";
+  std::string texture = "albedo";
   std::string missing = "missing.png";
-  SECTION("missing sprite") {}
+  SECTION("missing albedo") {}
   SECTION("missing normal map") {
-    override_yaml = "sprite: assets/present.png\n        material: {shader: shader:craft/sprite, "
-                    "properties: {normal_map: assets/missing_normal.png}}";
-    expected_key = "parts[0].plugins.SpritePlugin.material.properties.normal_map";
+    texture = "normal_map";
     missing = "missing_normal.png";
   }
   SECTION("missing emission map") {
-    override_yaml = "sprite: assets/present.png\n        material: {shader: shader:craft/sprite, "
-                    "properties: {emission_map: assets/missing_emission.png}}";
-    expected_key = "parts[0].plugins.SpritePlugin.material.properties.emission_map";
+    texture = "emission_map";
     missing = "missing_emission.png";
   }
+  const auto expected_key =
+      "parts[0].plugins.SpritePlugin.material.resources.textures." + texture + ".path";
   {
     std::ofstream file(temp.path / "assets" / "craft.yaml");
     file << "name: Test\nrotation: {angle: 0, momentum: 0}\nparts:\n"
             "  - type: Pod\n    id: pod\n    name: Pod\n"
             "    transform: {pos: {x: 0, y: 0}, rot: 0}\n"
             "    attachments: []\n    plugins:\n"
-            "      SpritePlugin:\n        "
-         << override_yaml << "\n";
+            "      SpritePlugin:\n        material:\n          resources:\n            textures:\n"
+         << "              " << texture << ": {path: assets/" << missing
+         << ", color_space: linear}\n";
   }
   const auto part_yaml = YAML::Load(
       "name: Pod\nmass: 1\ncrossfeed: true\nattachment_nodes: []\nplugins:\n"
-      "  SpritePlugin:\n    sprite: assets/original.png\n"
+      "  SpritePlugin:\n"
       "    size_meters: {x: 1, y: 1}\n    pivot: {x: 0.5, y: 0.5}\n"
-      "    material: {shader: shader:craft/sprite}\n"
+      "    material:\n      id: material:craft/sprite\n"
+      "      resources:\n        textures:\n"
+      "          albedo: {path: assets/present.png, color_space: srgb}\n"
   );
   auto part =
       ConfigDecoder<flop::craft::PartTypeConfig>::decode(ConfigView(part_yaml, "assets/part.yaml"));

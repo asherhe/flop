@@ -78,7 +78,7 @@ LoadedMaterialRecipe decode_material_recipe(const config::ConfigView &document);
 LoadedMaterialRecipe load_craft_sprite_recipe(const config::AssetResolver &resolver);
 LoadedMaterialRecipe load_craft_lit_sprite_recipe(const config::AssetResolver &resolver);
 
-// the sprite image comes from SpriteConfig::sprite; geometry comes from the
+// the sprite image comes from the albedo resource; geometry comes from the
 // projected corners and drawable viewport. the renderer owns the albedo sampler
 inline constexpr std::array craft_sprite_inputs{
     MaterialInput{
