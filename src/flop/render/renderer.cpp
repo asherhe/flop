@@ -14,6 +14,7 @@
 
 #include "flop/config/load.hpp"
 #include "flop/render/material_recipe.hpp"
+#include "flop/render/pipeline_cache.hpp"
 #include "flop/render/shader/shader_embed.hpp"
 #include "flop/render/texture_cache.hpp"
 #include "flop/utils/color.hpp"
@@ -24,6 +25,17 @@
 
 namespace flop::render {
 namespace {
+constexpr auto scene_format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+constexpr material::BlendState opaque{.enabled = false};
+constexpr material::BlendState alpha{
+    {material::BlendFactor::src_alpha, material::BlendFactor::one_minus_src_alpha},
+    {material::BlendFactor::one, material::BlendFactor::one_minus_src_alpha}
+};
+constexpr material::BlendState add{
+    {material::BlendFactor::one, material::BlendFactor::one},
+    {material::BlendFactor::one, material::BlendFactor::one}
+};
+
 struct alignas(16) SpriteGeometry {
   float origin_x, origin_y, viewport_width, viewport_height;
   float x_axis_x, x_axis_y, y_axis_x, y_axis_y;
@@ -58,100 +70,6 @@ std::runtime_error failure(const char *operation) {
   return std::runtime_error(std::string(operation) + ": " + SDL_GetError());
 }
 
-SDL_GPUGraphicsPipeline *create_pipeline(
-    SDL_GPUDevice *device,
-    SDL_Window *window,
-    const shader::Shader &program,
-    bool blend,
-    CraftSpriteBindings *bindings = nullptr,
-    const MaterialRecipe *recipe = nullptr,
-    CraftLitSpriteBindings *lit_bindings = nullptr,
-    SDL_GPUTextureFormat target_format = SDL_GPU_TEXTUREFORMAT_INVALID,
-    bool additive = false
-) {
-  const auto formats = SDL_GetGPUShaderFormats(device);
-  const bool spirv = (formats & SDL_GPU_SHADERFORMAT_SPIRV) != 0;
-  const bool dxil = (formats & SDL_GPU_SHADERFORMAT_DXIL) != 0;
-  if (!spirv && !dxil) {
-    throw std::runtime_error("no packaged shader format supported by the GPU device");
-  }
-
-  const auto format = spirv ? shader::ShaderFormat::spirv : shader::ShaderFormat::dxil;
-  const auto &vertex_entry = program.stage(shader::Stage::vertex, format);
-  const auto &fragment_entry = program.stage(shader::Stage::fragment, format);
-  const std::string id{vertex_entry.id};
-  if (bindings) *bindings = resolve_craft_sprite_bindings(*recipe, vertex_entry, fragment_entry);
-  if (lit_bindings)
-    *lit_bindings = resolve_craft_lit_sprite_bindings(*recipe, vertex_entry, fragment_entry);
-
-  SDL_GPUShaderCreateInfo info{};
-  info.format = spirv ? SDL_GPU_SHADERFORMAT_SPIRV : SDL_GPU_SHADERFORMAT_DXIL;
-  info.stage = SDL_GPU_SHADERSTAGE_VERTEX;
-  info.entrypoint = vertex_entry.entrypoint.data();
-  info.code = vertex_entry.code;
-  info.code_size = vertex_entry.size;
-  info.num_samplers = vertex_entry.samplers;
-  info.num_storage_textures = vertex_entry.storage_textures;
-  info.num_storage_buffers = vertex_entry.storage_buffers;
-  info.num_uniform_buffers = vertex_entry.uniform_buffers;
-  SDL_GPUShader *vertex = SDL_CreateGPUShader(device, &info);
-  if (!vertex) throw std::runtime_error(std::string(id) + " vertex shader: " + SDL_GetError());
-
-  info.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
-  info.entrypoint = fragment_entry.entrypoint.data();
-  info.code = fragment_entry.code;
-  info.code_size = fragment_entry.size;
-  info.num_samplers = fragment_entry.samplers;
-  info.num_storage_textures = fragment_entry.storage_textures;
-  info.num_storage_buffers = fragment_entry.storage_buffers;
-  info.num_uniform_buffers = fragment_entry.uniform_buffers;
-  SDL_GPUShader *fragment = SDL_CreateGPUShader(device, &info);
-  if (!fragment) {
-    const auto error = std::runtime_error(std::string(id) + " fragment shader: " + SDL_GetError());
-    SDL_ReleaseGPUShader(device, vertex);
-    throw error;
-  }
-
-  SDL_GPUColorTargetDescription target{};
-  target.format = target_format == SDL_GPU_TEXTUREFORMAT_INVALID
-                      ? SDL_GetGPUSwapchainTextureFormat(device, window)
-                      : target_format;
-  if (additive) {
-    target.blend_state.enable_blend = true;
-    target.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
-    target.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
-    target.blend_state.color_blend_op = SDL_GPU_BLENDOP_ADD;
-    target.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
-    target.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
-    target.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
-  } else if (blend) {
-    target.blend_state.enable_blend = true;
-    target.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
-    target.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
-    target.blend_state.color_blend_op = SDL_GPU_BLENDOP_ADD;
-    target.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
-    target.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
-    target.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
-  }
-
-  SDL_GPUGraphicsPipelineCreateInfo pipeline_info{};
-  pipeline_info.vertex_shader = vertex;
-  pipeline_info.fragment_shader = fragment;
-  pipeline_info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP;
-  pipeline_info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
-  pipeline_info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
-  pipeline_info.multisample_state.sample_count = SDL_GPU_SAMPLECOUNT_1;
-  pipeline_info.target_info.color_target_descriptions = &target;
-  pipeline_info.target_info.num_color_targets = 1;
-  SDL_GPUGraphicsPipeline *pipeline = SDL_CreateGPUGraphicsPipeline(device, &pipeline_info);
-  const auto error = pipeline
-                         ? std::runtime_error("")
-                         : std::runtime_error(std::string(id) + " pipeline: " + SDL_GetError());
-  SDL_ReleaseGPUShader(device, fragment);
-  SDL_ReleaseGPUShader(device, vertex);
-  if (!pipeline) throw error;
-  return pipeline;
-}
 } // namespace
 
 Renderer::Renderer(
@@ -207,110 +125,37 @@ Renderer::Renderer(
       throw failure("SDL_SetGPUSwapchainParameters (linear SDR)");
     }
 
-    particle_pipeline_ = create_pipeline(
-        device_,
-        window_,
-        shader_registry_.find("shader:particle"),
-        true,
-        nullptr,
-        nullptr,
-        nullptr,
-        SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT
+    shader_format_ = (SDL_GetGPUShaderFormats(device_) & formats & SDL_GPU_SHADERFORMAT_SPIRV)
+                         ? shader::ShaderFormat::spirv
+                         : shader::ShaderFormat::dxil;
+    pipelines_ = std::make_unique<PipelineCache>(device_, shader_format_);
+    const auto offscreen = [this](std::string_view shader, material::BlendState blend = opaque) {
+      return pipelines_->get(shader_registry_.find(shader), blend, scene_format);
+    };
+    particle_pipeline_ = offscreen("shader:particle", alpha);
+    post_composite_pipeline_ = pipelines_->get(
+        shader_registry_.find("shader:post/composite"),
+        opaque,
+        SDL_GetGPUSwapchainTextureFormat(device_, window_)
     );
-
-    post_composite_pipeline_ =
-        create_pipeline(device_, window_, shader_registry_.find("shader:post/composite"), false);
-    sanitize_pipeline_ = create_pipeline(
-        device_,
-        window_,
-        shader_registry_.find("shader:post/sanitize"),
-        false,
-        nullptr,
-        nullptr,
-        nullptr,
-        SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT
-    );
-
-    bloom_pipeline_ = create_pipeline(
-        device_,
-        window_,
-        shader_registry_.find("shader:post/bloom"),
-        false,
-        nullptr,
-        nullptr,
-        nullptr,
-        SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT
-    );
-
-    smaa_edge_pipeline_ = create_pipeline(
-        device_,
-        window_,
-        shader_registry_.find("shader:post/smaa/edge"),
-        false,
-        nullptr,
-        nullptr,
-        nullptr,
-        SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT
-    );
-    smaa_weights_pipeline_ = create_pipeline(
-        device_,
-        window_,
-        shader_registry_.find("shader:post/smaa/weights"),
-        false,
-        nullptr,
-        nullptr,
-        nullptr,
-        SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT
-    );
-    smaa_blend_pipeline_ = create_pipeline(
-        device_,
-        window_,
-        shader_registry_.find("shader:post/smaa/blend"),
-        false,
-        nullptr,
-        nullptr,
-        nullptr,
-        SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT
-    );
-
-    point_light_pipeline_ = create_pipeline(
-        device_,
-        window_,
-        shader_registry_.find("shader:point_light"),
-        false,
-        nullptr,
-        nullptr,
-        nullptr,
-        SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT,
-        true
-    );
-
-    normal_pipeline_ = create_pipeline(
-        device_,
-        window_,
-        shader_registry_.find("shader:craft/normal"),
-        true,
-        nullptr,
-        nullptr,
-        nullptr,
-        SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT
-    );
+    sanitize_pipeline_ = offscreen("shader:post/sanitize");
+    bloom_pipeline_ = offscreen("shader:post/bloom");
+    smaa_edge_pipeline_ = offscreen("shader:post/smaa/edge");
+    smaa_weights_pipeline_ = offscreen("shader:post/smaa/weights");
+    smaa_blend_pipeline_ = offscreen("shader:post/smaa/blend");
+    point_light_pipeline_ = offscreen("shader:point_light", add);
+    normal_pipeline_ = offscreen("shader:craft/normal", alpha);
     {
-      const auto loaded_recipe = load_craft_sprite_recipe(resolver);
-      if (loaded_recipe.shader != craft_sprite_recipe.shader)
+      const auto recipe = load_craft_sprite_recipe(resolver);
+      if (recipe.shader != craft_sprite_recipe.shader)
         throw std::runtime_error("assets/shared/shaders/craft/sprite.yaml: unexpected shader ID");
-      const auto recipe = loaded_recipe.view();
       try {
-        craft_pipeline_ = create_pipeline(
-            device_,
-            window_,
-            shader_registry_.find(loaded_recipe.shader),
-            true,
-            &craft_bindings_,
-            &recipe,
-            nullptr,
-            SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT
+        craft_bindings_ = resolve_craft_sprite_bindings(
+            recipe.view(),
+            craft_shader.stage(shader::Stage::vertex, shader_format_),
+            craft_shader.stage(shader::Stage::fragment, shader_format_)
         );
+        craft_pipeline_ = pipelines_->get(craft_shader, alpha, scene_format);
       } catch (const std::exception &error) {
         throw std::runtime_error(
             std::string("assets/shared/shaders/craft/sprite.yaml: ") + error.what()
@@ -334,19 +179,9 @@ Renderer::Renderer(
 
     textures_ = std::make_unique<TextureCache>(device_, resolver);
   } catch (...) {
-    if (smaa_edge_pipeline_) SDL_ReleaseGPUGraphicsPipeline(device_, smaa_edge_pipeline_);
-    if (smaa_weights_pipeline_) SDL_ReleaseGPUGraphicsPipeline(device_, smaa_weights_pipeline_);
-    if (smaa_blend_pipeline_) SDL_ReleaseGPUGraphicsPipeline(device_, smaa_blend_pipeline_);
+    pipelines_.reset();
     if (post_sampler_) SDL_ReleaseGPUSampler(device_, post_sampler_);
-    if (bloom_pipeline_) SDL_ReleaseGPUGraphicsPipeline(device_, bloom_pipeline_);
-    if (sanitize_pipeline_) SDL_ReleaseGPUGraphicsPipeline(device_, sanitize_pipeline_);
-    if (post_composite_pipeline_) SDL_ReleaseGPUGraphicsPipeline(device_, post_composite_pipeline_);
-    if (normal_pipeline_) SDL_ReleaseGPUGraphicsPipeline(device_, normal_pipeline_);
     if (sprite_sampler_) SDL_ReleaseGPUSampler(device_, sprite_sampler_);
-    if (craft_pipeline_) SDL_ReleaseGPUGraphicsPipeline(device_, craft_pipeline_);
-    if (particle_pipeline_) SDL_ReleaseGPUGraphicsPipeline(device_, particle_pipeline_);
-    if (point_light_pipeline_) SDL_ReleaseGPUGraphicsPipeline(device_, point_light_pipeline_);
-    if (lit_pipeline_) SDL_ReleaseGPUGraphicsPipeline(device_, lit_pipeline_);
     SDL_ReleaseWindowFromGPUDevice(device_, window_);
     SDL_DestroyGPUDevice(device_);
     device_ = nullptr;
@@ -357,6 +192,7 @@ Renderer::Renderer(
 Renderer::~Renderer() {
   if (device_) {
     SDL_WaitForGPUIdle(device_);
+    pipelines_.reset();
     textures_.reset();
     if (light_texture_) SDL_ReleaseGPUTexture(device_, light_texture_);
     if (normal_texture_) SDL_ReleaseGPUTexture(device_, normal_texture_);
@@ -365,23 +201,12 @@ Renderer::~Renderer() {
     if (smaa_edges_) SDL_ReleaseGPUTexture(device_, smaa_edges_);
     if (smaa_weights_) SDL_ReleaseGPUTexture(device_, smaa_weights_);
     if (smaa_output_) SDL_ReleaseGPUTexture(device_, smaa_output_);
-    if (smaa_edge_pipeline_) SDL_ReleaseGPUGraphicsPipeline(device_, smaa_edge_pipeline_);
-    if (smaa_weights_pipeline_) SDL_ReleaseGPUGraphicsPipeline(device_, smaa_weights_pipeline_);
-    if (smaa_blend_pipeline_) SDL_ReleaseGPUGraphicsPipeline(device_, smaa_blend_pipeline_);
     for (auto *texture : bloom_down_)
       if (texture) SDL_ReleaseGPUTexture(device_, texture);
     for (auto *texture : bloom_up_)
       if (texture) SDL_ReleaseGPUTexture(device_, texture);
     if (post_sampler_) SDL_ReleaseGPUSampler(device_, post_sampler_);
-    if (bloom_pipeline_) SDL_ReleaseGPUGraphicsPipeline(device_, bloom_pipeline_);
-    if (sanitize_pipeline_) SDL_ReleaseGPUGraphicsPipeline(device_, sanitize_pipeline_);
-    if (post_composite_pipeline_) SDL_ReleaseGPUGraphicsPipeline(device_, post_composite_pipeline_);
-    if (normal_pipeline_) SDL_ReleaseGPUGraphicsPipeline(device_, normal_pipeline_);
     if (sprite_sampler_) SDL_ReleaseGPUSampler(device_, sprite_sampler_);
-    if (craft_pipeline_) SDL_ReleaseGPUGraphicsPipeline(device_, craft_pipeline_);
-    if (particle_pipeline_) SDL_ReleaseGPUGraphicsPipeline(device_, particle_pipeline_);
-    if (point_light_pipeline_) SDL_ReleaseGPUGraphicsPipeline(device_, point_light_pipeline_);
-    if (lit_pipeline_) SDL_ReleaseGPUGraphicsPipeline(device_, lit_pipeline_);
     SDL_ReleaseWindowFromGPUDevice(device_, window_);
     SDL_DestroyGPUDevice(device_);
   }
@@ -406,17 +231,13 @@ void Renderer::present(const view::FrameDrawData &frame) {
       throw std::runtime_error("unsupported sprite material '" + material.material_id + "'");
     if (lit && !lit_pipeline_) {
       const auto loaded = load_craft_lit_sprite_recipe(resolver_);
-      const auto recipe = loaded.view();
-      lit_pipeline_ = create_pipeline(
-          device_,
-          window_,
-          shader_registry_.find("shader:craft/lit_sprite"),
-          true,
-          nullptr,
-          &recipe,
-          &lit_bindings_,
-          SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT
+      const auto &program = shader_registry_.find("shader:craft/lit_sprite");
+      lit_bindings_ = resolve_craft_lit_sprite_bindings(
+          loaded.view(),
+          program.stage(shader::Stage::vertex, shader_format_),
+          program.stage(shader::Stage::fragment, shader_format_)
       );
+      lit_pipeline_ = pipelines_->get(program, alpha, scene_format);
     }
     SpriteTextures maps{};
     maps.lit = lit;
@@ -495,7 +316,7 @@ void Renderer::present(const view::FrameDrawData &frame) {
     if (!light_texture_ || width != light_width_ || height != light_height_) {
       SDL_GPUTextureCreateInfo info{};
       info.type = SDL_GPU_TEXTURETYPE_2D;
-      info.format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+      info.format = scene_format;
       info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
       info.width = width;
       info.height = height;

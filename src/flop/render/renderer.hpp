@@ -24,6 +24,7 @@ class AssetResolver;
 
 namespace flop::render {
 class TextureCache;
+class PipelineCache;
 
 // owns the GPU device and its claim on the platform window. The platform must
 // outlive this object. Construction and presentation report failures by exception.
@@ -78,6 +79,8 @@ private:
   config::AssetResolver resolver_;
   shader::ShaderRegistry shader_registry_;
   std::unique_ptr<TextureCache> textures_;
+  std::unique_ptr<PipelineCache> pipelines_;
+  shader::ShaderFormat shader_format_{};
 #ifdef FLOP_RENDER_TESTING
   bool capture_{};
   bool capture_normal_{};

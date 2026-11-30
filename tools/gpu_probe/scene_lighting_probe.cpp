@@ -8,6 +8,7 @@
 #include "flop/app/game_scene.hpp"
 #include "flop/config/asset_path.hpp"
 #include "flop/render/renderer.hpp"
+#include "flop/render/shader/shader_embed.hpp"
 #include "flop/view/frame.hpp"
 #include "flop/world/control_manager.hpp"
 
@@ -27,7 +28,7 @@ int main(int argc, char **argv) {
     auto *window = SDL_CreateWindow("scene lighting probe", 16, 16, SDL_WINDOW_HIDDEN);
     if (!window) throw std::runtime_error(SDL_GetError());
     {
-      flop::render::Renderer renderer(window, resolver);
+      flop::render::Renderer renderer(window, resolver, flop::render::shader::embedded_manifest());
       flop::view::CameraState camera;
       camera.focus = id;
       camera.viewport_width = camera.viewport_height = 1;

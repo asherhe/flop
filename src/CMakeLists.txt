@@ -40,6 +40,7 @@ if(FLOP_BUILD_GAME)
         flop/platform/input_mapper.cpp
         flop/platform/sdl_platform.cpp
         flop/render/material/registry.cpp
+        flop/render/pipeline_cache.cpp
         flop/render/renderer.cpp
         flop/render/shader/registry.cpp
         flop/render/texture_cache.cpp

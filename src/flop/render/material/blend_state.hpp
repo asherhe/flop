@@ -1,5 +1,6 @@
 #pragma once
 
+#include <compare>
 #include <cstdint>
 
 namespace flop::render::material {
@@ -24,12 +25,14 @@ struct BlendChannel {
   BlendFactor src{BlendFactor::one};
   BlendFactor dest{BlendFactor::zero};
   BlendOp op{BlendOp::add};
+  auto operator<=>(const BlendChannel &) const = default;
 };
 
 struct BlendState {
   BlendChannel color{};
   BlendChannel alpha{};
   bool enabled{true};
+  auto operator<=>(const BlendState &) const = default;
 };
 
 } // namespace flop::render::material
