@@ -5,7 +5,6 @@
 #include <cstddef>
 #include <cstring>
 #include <memory>
-#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -17,6 +16,7 @@
 #include "flop/render/material/registry.hpp"
 #include "flop/render/pipeline_cache.hpp"
 #include "flop/render/post_processor.hpp"
+#include "flop/render/shader/binding.hpp"
 #include "flop/render/texture_cache.hpp"
 #include "flop/utils/color.hpp"
 #include "flop/view/frame.hpp"
@@ -33,13 +33,14 @@ constexpr material::BlendState add{
     {material::BlendFactor::one, material::BlendFactor::one}
 };
 
-struct alignas(16) NormalGeometry {
-  shader::QuadGeometry quad;
-  std::array<float, 4> rotation;
+struct NormalInputs {
+  const shader::QuadGeometry &quad;
+  shader::Float4 rotation;
 };
-static_assert(offsetof(shader::QuadGeometry, xy_axis) == 4 * sizeof(float));
-static_assert(offsetof(NormalGeometry, rotation) == 8 * sizeof(float));
-static_assert(sizeof(NormalGeometry) == 12 * sizeof(float));
+
+struct PointLightInputs {
+  shader::Float4 center_radii, viewport_falloff, color;
+};
 
 shader::QuadGeometry pack_sprite_geometry(
     const view::SpriteDraw &sprite, const view::CameraState &camera
@@ -81,29 +82,31 @@ void bind_material(
     SDL_GPUTexture *local_light,
     std::vector<std::byte> &scratch
 ) {
-  for (const auto &buffer : resources.cbuffers) {
-    std::span<const std::byte> bytes = buffer.bytes;
-    if (!buffer.writes.empty()) {
-      scratch.assign(buffer.bytes.begin(), buffer.bytes.end());
-      for (const auto &write : buffer.writes)
-        std::memcpy(scratch.data() + write.offset, write.read(inputs), write.size);
-      bytes = scratch;
-    }
-    const auto push = buffer.stage == shader::Stage::vertex ? SDL_PushGPUVertexUniformData
-                                                            : SDL_PushGPUFragmentUniformData;
-    push(commands, buffer.slot, bytes.data(), static_cast<Uint32>(bytes.size()));
-  }
-  for (const auto &texture : resources.textures) {
-    const SDL_GPUTextureSamplerBinding binding{
-        texture.texture ? texture.texture : local_light, texture.sampler
-    };
-    const auto bind = texture.stage == shader::Stage::vertex ? SDL_BindGPUVertexSamplers
-                                                             : SDL_BindGPUFragmentSamplers;
-    bind(pass, texture.slot, &binding, 1);
-  }
+  for (const auto &buffer : resources.cbuffers)
+    shader::push_uniforms(commands, buffer, inputs, scratch);
+  for (const auto &texture : resources.textures)
+    shader::bind_texture(
+        pass,
+        {texture.stage, texture.slot},
+        texture.texture ? texture.texture : local_light,
+        texture.sampler
+    );
 }
 
 } // namespace
+
+struct Renderer::LightingPasses {
+  struct {
+    shader::UniformBuffer<NormalInputs> uniforms;
+    shader::TextureSlot albedo, normal_map;
+    SDL_GPUGraphicsPipeline *pipeline;
+  } normal;
+  struct {
+    shader::UniformBuffer<PointLightInputs> uniforms;
+    shader::TextureSlot normal_texture;
+    SDL_GPUGraphicsPipeline *pipeline;
+  } point_light;
+};
 
 struct Renderer::PreparedMaterial {
   material::Material material;
@@ -169,12 +172,49 @@ Renderer::Renderer(
     pipelines_ = std::make_unique<PipelineCache>(device_, format);
     materials_ = std::make_unique<material::MaterialRegistry>(resolver, shader_registry_, format);
 
-    const auto get_scene_format_pipeline =
-        [this](std::string_view shader, material::BlendState blend) {
-          return pipelines_->get(shader_registry_.find(shader), blend, scene_format);
-        };
-    point_light_pipeline_ = get_scene_format_pipeline("shader:point_light", add);
-    normal_pipeline_ = get_scene_format_pipeline("shader:craft/normal", alpha);
+    const auto &normal = shader_registry_.find("shader:craft/normal");
+    const auto &point_light = shader_registry_.find("shader:point_light");
+    lighting_passes_ = std::make_unique<LightingPasses>(LightingPasses{
+        {shader::prepare_uniform_buffer<NormalInputs>(
+             normal,
+             format,
+             "NormalGeometry",
+             {{"origin_viewport",
+               shader::uniform_source<
+                   NormalInputs,
+                   [](const NormalInputs &inputs) -> const auto & {
+                     return inputs.quad.origin_viewport;
+                   }>()},
+              {"xy_axis",
+               shader::uniform_source<
+                   NormalInputs,
+                   [](const NormalInputs &inputs) -> const auto & {
+                     return inputs.quad.xy_axis;
+                   }>()},
+              {"rotation", shader::uniform_source<NormalInputs, &NormalInputs::rotation>()}}
+         ),
+         shader::find_texture_slot(normal, format, "albedo"),
+         shader::find_texture_slot(normal, format, "normal_map"),
+         pipelines_->get(normal, alpha, scene_format)},
+        {shader::prepare_uniform_buffer<PointLightInputs>(
+             point_light,
+             format,
+             "LightGeometry",
+             {{"center_radii",
+               shader::uniform_source<PointLightInputs, &PointLightInputs::center_radii>()},
+              {"viewport_falloff",
+               shader::uniform_source<PointLightInputs, &PointLightInputs::viewport_falloff>()},
+              {"light_color", shader::uniform_source<PointLightInputs, &PointLightInputs::color>()}}
+         ),
+         shader::find_texture_slot(point_light, format, "normal_texture"),
+         pipelines_->get(point_light, add, scene_format)}
+    });
+    uniform_scratch_.reserve(
+        std::max(
+            lighting_passes_->normal.uniforms.bytes.size(),
+            lighting_passes_->point_light.uniforms.bytes.size()
+        )
+    );
 
     SDL_GPUSamplerCreateInfo sampler{};
     sampler.min_filter = SDL_GPU_FILTER_NEAREST;
@@ -371,7 +411,8 @@ void Renderer::present(const view::FrameDrawData &frame) {
     normal_target.store_op = SDL_GPU_STOREOP_STORE;
     auto *normal_pass = SDL_BeginGPURenderPass(commands, &normal_target, 1, nullptr);
     if (!normal_pass) throw failure("begin normal render pass");
-    SDL_BindGPUGraphicsPipeline(normal_pass, normal_pipeline_);
+    const auto &normal = lighting_passes_->normal;
+    SDL_BindGPUGraphicsPipeline(normal_pass, normal.pipeline);
     if (frame.camera.viewport_width > 0 && frame.camera.viewport_height > 0) {
       for (std::size_t i = 0; i < frame.sprites.size(); ++i) {
         const auto &resources = sprites[i]->material.resources();
@@ -382,18 +423,16 @@ void Renderer::present(const view::FrameDrawData &frame) {
           std::copy_n(value->value.begin(), value->components, quad.origin_viewport.begin());
         if (const auto &value = resources.xy_axis_override)
           std::copy_n(value->value.begin(), value->components, quad.xy_axis.begin());
-        const NormalGeometry geometry{
+        const NormalInputs inputs{
             quad,
             {static_cast<float>(std::cos(sprite.angle_rad)),
              static_cast<float>(std::sin(sprite.angle_rad)),
              0,
              0}
         };
-        SDL_PushGPUVertexUniformData(commands, 0, &geometry, sizeof(geometry));
-        SDL_GPUTextureSamplerBinding bindings[]{
-            {resources.albedo, sprite_sampler_}, {resources.normal_map, sprite_sampler_}
-        };
-        SDL_BindGPUFragmentSamplers(normal_pass, 0, bindings, 2);
+        shader::push_uniforms(commands, normal.uniforms, inputs, uniform_scratch_);
+        shader::bind_texture(normal_pass, normal.albedo, resources.albedo, sprite_sampler_);
+        shader::bind_texture(normal_pass, normal.normal_map, resources.normal_map, sprite_sampler_);
         SDL_DrawGPUPrimitives(normal_pass, 4, 1, 0, 0);
       }
     }
@@ -406,16 +445,13 @@ void Renderer::present(const view::FrameDrawData &frame) {
     light_target.store_op = SDL_GPU_STOREOP_STORE;
     auto *light_pass = SDL_BeginGPURenderPass(commands, &light_target, 1, nullptr);
     if (!light_pass) throw failure("begin light render pass");
-    SDL_BindGPUGraphicsPipeline(light_pass, point_light_pipeline_);
-    SDL_GPUTextureSamplerBinding normal_binding{normal_texture_, sprite_sampler_};
-    SDL_BindGPUFragmentSamplers(light_pass, 0, &normal_binding, 1);
+    const auto &point_light = lighting_passes_->point_light;
+    SDL_BindGPUGraphicsPipeline(light_pass, point_light.pipeline);
+    shader::bind_texture(light_pass, point_light.normal_texture, normal_texture_, sprite_sampler_);
     if (frame.camera.viewport_width > 0 && frame.camera.viewport_height > 0) {
       for (const auto &light : frame.lights) {
         if (!(light.outer_radius_pixels > 0.0f)) continue;
-        struct LightGeometry {
-          std::array<float, 4> center_radii, viewport_falloff, color;
-        };
-        const LightGeometry geometry{
+        const PointLightInputs inputs{
             {light.center_pixels.x,
              light.center_pixels.y,
              light.inner_radius_pixels,
@@ -426,7 +462,7 @@ void Renderer::present(const view::FrameDrawData &frame) {
              light.z_offset_pixels},
             {light.color[0], light.color[1], light.color[2], 0}
         };
-        SDL_PushGPUVertexUniformData(commands, 0, &geometry, sizeof(geometry));
+        shader::push_uniforms(commands, point_light.uniforms, inputs, uniform_scratch_);
         SDL_DrawGPUPrimitives(light_pass, 4, 1, 0, 0);
       }
     }

@@ -7,16 +7,14 @@
 #include <cstdint>
 #include <cstring>
 #include <optional>
-#include <span>
 #include <stdexcept>
 #include <type_traits>
-#include <utility>
 #include <variant>
 #include <vector>
 
 #include "flop/config/load.hpp"
 #include "flop/config/material_config.hpp"
-#include "flop/render/shader/resource.hpp"
+#include "flop/render/shader/binding.hpp"
 #include "flop/view/lighting.hpp"
 
 namespace flop::render::material {
@@ -29,53 +27,17 @@ using shader::Stage;
 using shader::UniformProviders;
 
 struct AutomaticUniform {
-  shader::UniformReader read;
-  ScalarType type;
-  unsigned components;
+  shader::UniformSource<UniformProviders> source;
   std::optional<DrawKind> draw_kind{};
   std::optional<GeometryOverride> ShaderResources::*geometry_override{};
 };
-
-template <class T> std::span<const T, 1> uniform_elements(const T &value) {
-  return std::span<const T, 1>{&value, 1};
-}
-
-template <class T, std::size_t N>
-std::span<const T, N> uniform_elements(const std::array<T, N> &value) {
-  return std::span{value};
-}
-
-template <class T> constexpr ScalarType uniform_scalar_type() {
-  if constexpr (std::is_same_v<T, float>) {
-    return ScalarType::float32;
-  } else if constexpr (std::is_same_v<T, std::int32_t>) {
-    return ScalarType::int32;
-  } else {
-    static_assert(std::is_same_v<T, std::uint32_t>, "Unsupported automatic uniform scalar type");
-    return ScalarType::uint32;
-  }
-}
 
 template <auto Read>
 AutomaticUniform automatic_uniform_from(
     std::optional<DrawKind> draw_kind,
     std::optional<GeometryOverride> ShaderResources::*geometry_override = nullptr
 ) {
-  using Value = decltype(Read(std::declval<const UniformProviders &>()));
-  using Elements = decltype(uniform_elements(std::declval<Value>()));
-  using Scalar = typename Elements::value_type;
-  static_assert(std::is_lvalue_reference_v<Value>);
-  static_assert(Elements::extent >= 1 && Elements::extent <= 4);
-  static_assert(sizeof(Scalar) == sizeof(std::uint32_t));
-  return {
-      [](const UniformProviders &inputs) -> const void * {
-        return uniform_elements(Read(inputs)).data();
-      },
-      uniform_scalar_type<Scalar>(),
-      Elements::extent,
-      draw_kind,
-      geometry_override
-  };
+  return {shader::uniform_source<UniformProviders, Read>(), draw_kind, geometry_override};
 }
 
 std::optional<AutomaticUniform> automatic_uniform(
@@ -181,14 +143,13 @@ void prepare_uniform_field(
     if (!automatic) throw std::runtime_error("Missing uniform value for " + field.name);
     // The template's zero bytes supply recognized inputs absent from this draw.
     if (automatic->draw_kind && *automatic->draw_kind != draw_kind) return;
-    if (automatic->type != field.type || automatic->components < field.components)
+    const auto &source = automatic->source;
+    if (source.type != field.type || source.components < field.components)
       throw std::runtime_error(
           "Automatic uniform " + field.name +
           " does not match its reflected type or component count"
       );
-    buffer.writes.push_back(
-        {field.offset, field.components * sizeof(std::uint32_t), automatic->read}
-    );
+    buffer.writes.push_back({field.offset, field.components * sizeof(std::uint32_t), source.read});
     return;
   }
   const auto copy = [&](const auto &components) {

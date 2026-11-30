@@ -12,7 +12,6 @@
 #include "flop/render/shader/registry.hpp"
 
 struct SDL_GPUDevice;
-struct SDL_GPUGraphicsPipeline;
 struct SDL_GPUSampler;
 struct SDL_GPUTexture;
 struct SDL_Window;
@@ -64,6 +63,7 @@ public:
 #endif
 
 private:
+  struct LightingPasses;
   struct PreparedMaterial;
   using PreparedMaterialCache = std::map<
       std::weak_ptr<const config::MaterialOverrideConfig>,
@@ -82,8 +82,6 @@ private:
 
   SDL_Window *window_{};
   SDL_GPUDevice *device_{};
-  SDL_GPUGraphicsPipeline *point_light_pipeline_{};
-  SDL_GPUGraphicsPipeline *normal_pipeline_{};
   SDL_GPUTexture *light_texture_{};
   SDL_GPUTexture *normal_texture_{};
   SDL_GPUTexture *scene_texture_{};
@@ -92,6 +90,7 @@ private:
   shader::ShaderRegistry shader_registry_;
   std::unique_ptr<TextureCache> textures_;
   std::unique_ptr<PipelineCache> pipelines_;
+  std::unique_ptr<LightingPasses> lighting_passes_;
   std::unique_ptr<material::MaterialRegistry> materials_;
   std::unique_ptr<PostProcessor> post_processor_;
   PreparedMaterialCache sprite_materials_, particle_materials_;

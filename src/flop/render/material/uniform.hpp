@@ -3,16 +3,11 @@
 #include <string>
 #include <string_view>
 
-#include "flop/render/shader/reflection.hpp"
+#include "flop/render/shader/resource.hpp"
 
 namespace flop::config {
 struct MaterialUniformConfig;
 }
-
-namespace flop::render::shader {
-struct ShaderCBuffer;
-struct ShaderResources;
-} // namespace flop::render::shader
 
 namespace flop::render::material {
 

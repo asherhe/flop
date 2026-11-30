@@ -34,20 +34,22 @@ struct UniformProviders {
   const Float4 *particle_color{};
 };
 
-using UniformReader = const void *(*)(const UniformProviders &);
+template <class Inputs> using UniformReader = const void *(*)(const Inputs &);
 
-struct UniformWrite {
+template <class Inputs> struct UniformWrite {
   unsigned offset;
   std::size_t size;
-  UniformReader read;
+  UniformReader<Inputs> read;
 };
 
-struct ShaderCBuffer {
+template <class Inputs> struct UniformBuffer {
   Stage stage;
   unsigned slot;
   std::vector<std::byte> bytes;
-  std::vector<UniformWrite> writes;
+  std::vector<UniformWrite<Inputs>> writes;
 };
+
+using ShaderCBuffer = UniformBuffer<UniformProviders>;
 
 struct ShaderTexture {
   Stage stage;

@@ -43,6 +43,7 @@ if(FLOP_BUILD_GAME)
         flop/render/pipeline_cache.cpp
         flop/render/post_processor.cpp
         flop/render/renderer.cpp
+        flop/render/shader/binding.cpp
         flop/render/shader/registry.cpp
         flop/render/texture_cache.cpp
     )
