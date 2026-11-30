@@ -33,7 +33,6 @@ target_include_directories(flop_core_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}"
 catch_discover_tests(flop_core_tests PROPERTIES LABELS core)
 
 add_executable(flop_app_tests
-    "${PROJECT_SOURCE_DIR}/src/flop/render/material_recipe.cpp"
     "${PROJECT_SOURCE_DIR}/src/flop/render/shader/registry.cpp"
     app/game_scene_tests.cpp
     app/frame_tests.cpp
@@ -49,7 +48,6 @@ add_executable(flop_app_tests
     config/shared_decode_tests.cpp
     config/config_tests.cpp
     render/shader_library_tests.cpp
-    render/material_recipe_tests.cpp
 )
 target_link_libraries(flop_app_tests PRIVATE flop_core Catch2::Catch2WithMain)
 target_include_directories(flop_app_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")

@@ -34,8 +34,9 @@ foreach(fixture IN ITEMS reflection reflection_invalid reflection_separate)
       if(NOT embedded MATCHES "sizeof\\(bytes_0\\),1,0,0,1," OR
          NOT embedded MATCHES "[{]\"albedo\", 0[}]" OR
          NOT embedded MATCHES "[{]\"Material\", 0, 16, members_0_0[}]" OR
-         NOT embedded MATCHES "[{]\"tint\", ScalarType::float32, 4, 0, 16[}]")
-        message(FATAL_ERROR "SPIR-V counts or typed metadata missing from manifest")
+         NOT embedded MATCHES "[{]\"tint\", ScalarType::float32, 4, 0, 16[}]" OR
+         embedded MATCHES "\"uniform_buffers\"")
+        message(FATAL_ERROR "Unexpected reflection metadata in the SPIR-V manifest")
       endif()
       file(WRITE "${records}" "fixture|fragment|dxil|fragment|${OUTPUT_DIR}/reflection.spirv|${metadata}|FALSE|none\n")
       execute_process(COMMAND "${CMAKE_COMMAND}" "-DINPUT=${records}" "-DOUTPUT=${source}" -P "${EMBED}"
@@ -53,7 +54,7 @@ foreach(fixture IN ITEMS reflection reflection_invalid reflection_separate)
         message(FATAL_ERROR "Resource-free DXIL embedding failed: ${embed_error}")
       endif()
       file(READ "${source}" embedded)
-      if(NOT embedded MATCHES "sizeof\\(bytes_0\\),0,0,0,0,.*,[{][{][}],[{][}][}]" OR
+      if(NOT embedded MATCHES "sizeof\\(bytes_0\\),0,0,0,0,[{][{][}],[{][}][}]" OR
          embedded MATCHES "constexpr Reflected")
         message(FATAL_ERROR "Resource-free stage did not have empty reflection")
       endif()

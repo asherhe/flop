@@ -20,7 +20,6 @@ struct ShaderStage {
   const unsigned char *code;
   std::size_t size;
   unsigned samplers, storage_textures, storage_buffers, uniform_buffers;
-  std::string_view reflection_json;
   StageReflection reflection{};
 };
 

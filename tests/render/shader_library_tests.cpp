@@ -31,7 +31,6 @@ constexpr Entry mock_manifest[] = {
      0,
      0,
      0,
-     {},
      {dxil_textures, {}}},
     {"other.program", "vertex", "dxil", "vertex", vertex_bytes, sizeof(vertex_bytes), 0, 0, 0, 0},
 };
