@@ -16,12 +16,14 @@
 namespace flop::render::material {
 namespace {
 
+using shader::ScalarType;
 using shader::ShaderFormat;
 using shader::Stage;
 using shader::UniformInput;
 
 struct Field {
-  std::string name, type;
+  std::string name;
+  ScalarType type;
   unsigned components, offset;
 };
 
@@ -47,55 +49,35 @@ Layout read_layout(const Shader &shader, ShaderFormat format) {
   Layout layout;
   for (const auto stage : {Stage::vertex, Stage::fragment}) {
     const auto &code = shader.stage(stage, format);
-    if (code.reflection_json.empty()) throw std::runtime_error("Missing shader reflection");
     if (code.storage_textures || code.storage_buffers)
       throw std::runtime_error("Material shaders require sampled textures or uniform buffers");
-    const auto reflection = YAML::Load(std::string(code.reflection_json));
-    const auto buffers = reflection["uniform_buffers"];
     std::set<unsigned> uniform_slots, texture_slots;
-    for (const auto &buffer : buffers) {
-      auto name = buffer["name"].as<std::string>();
-      unsigned slot = code.uniform_buffers;
-      if (format == ShaderFormat::dxil) {
-        for (const auto &resource : reflection["resources"]) {
-          if (resource["type"].as<std::string>() == "uniform_buffer" &&
-              resource["name"].as<std::string>() == name) {
-            slot = resource["binding"].as<unsigned>();
-            break;
-          }
+    for (const auto &buffer : code.reflection.uniform_buffers) {
+      if (buffer.slot >= code.uniform_buffers || !uniform_slots.insert(buffer.slot).second ||
+          buffer.size == 0)
+        throw std::runtime_error("Invalid uniform buffer layout for " + std::string(buffer.name));
+      UniformLayout uniforms{std::string(buffer.name), stage, buffer.slot, buffer.size, {}};
+      uniforms.fields.reserve(buffer.members.size());
+      for (const auto &member : buffer.members) {
+        if (member.components < 1 || member.components > 4 || member.offset > buffer.size ||
+            member.size > buffer.size - member.offset ||
+            member.size < member.components * sizeof(std::uint32_t) ||
+            (member.type != ScalarType::float32 && member.type != ScalarType::int32 &&
+             member.type != ScalarType::uint32)) {
+          throw std::runtime_error(
+              "Unsupported uniform layout for " + uniforms.name + "." + std::string(member.name)
+          );
         }
-      } else {
-        slot = buffer["binding"].as<unsigned>();
-        if (name.starts_with("type.")) name.erase(0, 5);
-      }
-      UniformLayout uniforms{name, stage, slot, buffer["size"].as<unsigned>(), {}};
-      if (uniforms.slot >= code.uniform_buffers || !uniform_slots.insert(uniforms.slot).second ||
-          uniforms.size == 0)
-        throw std::runtime_error("Invalid uniform buffer layout for " + name);
-      for (const auto &member : buffer["members"]) {
-        Field field{
-            member["name"].as<std::string>(),
-            member["type"].as<std::string>(),
-            member["components"].as<unsigned>(),
-            member["offset"].as<unsigned>()
-        };
-        if (field.components < 1 || field.components > 4 || field.offset > uniforms.size ||
-            field.components * sizeof(float) > uniforms.size - field.offset ||
-            (field.type != "float" && field.type != "int" && field.type != "uint")) {
-          throw std::runtime_error("Unsupported uniform layout for " + name + "." + field.name);
-        }
-        uniforms.fields.push_back(std::move(field));
+        uniforms.fields.push_back(
+            {std::string(member.name), member.type, member.components, member.offset}
+        );
       }
       layout.buffers.push_back(std::move(uniforms));
     }
-    const auto textures = reflection[format == ShaderFormat::dxil ? "resources" : "textures"];
-    for (const auto &texture : textures) {
-      if (format == ShaderFormat::dxil && texture["type"].as<std::string>() != "texture") continue;
-      auto name = texture["name"].as<std::string>();
-      const auto slot = texture["binding"].as<unsigned>();
-      if (slot >= code.samplers || !texture_slots.insert(slot).second)
-        throw std::runtime_error("Invalid texture slot for " + name);
-      layout.textures.push_back({std::move(name), stage, slot});
+    for (const auto &texture : code.reflection.textures) {
+      if (texture.slot >= code.samplers || !texture_slots.insert(texture.slot).second)
+        throw std::runtime_error("Invalid texture slot for " + std::string(texture.name));
+      layout.textures.push_back({std::string(texture.name), stage, texture.slot});
     }
     if (uniform_slots.size() != code.uniform_buffers || texture_slots.size() != code.samplers)
       throw std::runtime_error("Shader resource counts do not match reflection");
@@ -206,7 +188,7 @@ void write_field(
     std::optional<UniformInput> automatic,
     const config::MaterialUniformConfig *value
 ) {
-  if (automatic && (field.type != "float" || field.components != 4))
+  if (automatic && (field.type != ScalarType::float32 || field.components != 4))
     throw std::runtime_error("Automatic uniform " + field.name + " must be a float4");
   if (!value) {
     if (!automatic) throw std::runtime_error("Missing uniform value for " + field.name);
@@ -220,12 +202,12 @@ void write_field(
         sizeof(components.front()) * field.components
     );
   };
-  if (field.type == "float") {
+  if (field.type == ScalarType::float32) {
     const auto components = decode_uniform<float>(*value, field.components);
     copy(components);
     if (automatic == UniformInput::origin_viewport) resources.origin_viewport_override = components;
     if (automatic == UniformInput::xy_axis) resources.xy_axis_override = components;
-  } else if (field.type == "int") {
+  } else if (field.type == ScalarType::int32) {
     copy(decode_uniform<std::int32_t>(*value, field.components));
   } else {
     copy(decode_uniform<std::uint32_t>(*value, field.components));
