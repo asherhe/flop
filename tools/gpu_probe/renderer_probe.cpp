@@ -105,6 +105,15 @@ int main() {
     const auto assets = temp.path / "assets";
     std::filesystem::create_directories(assets / "materials" / "craft");
     {
+      std::ofstream out(assets / "materials" / "particle.yaml");
+      out << "shader: shader:particle\nblend: alpha\n";
+    }
+    {
+      std::ofstream out(assets / "materials" / "opaque_particle.yaml");
+      out << "shader: shader:particle\nblend: opaque\nresources:\n  cbuffers:\n"
+             "    ParticleGeometry: {color: [0, 1, 0, 0.5]}\n";
+    }
+    {
       std::ofstream out(assets / "materials" / "craft" / "sprite.yaml");
       out << "shader: shader:craft/sprite\nblend: alpha\n";
     }
@@ -129,16 +138,19 @@ int main() {
     if (!window) throw std::runtime_error(SDL_GetError());
     {
       const flop::config::AssetResolver resolver(assets);
-      flop::render::Renderer renderer(
-          window, resolver, flop::render::shader::embedded_manifest()
-      );
+      flop::render::Renderer renderer(window, resolver, flop::render::shader::embedded_manifest());
+      const auto particle_config = std::make_shared<const flop::craft::plugin::ParticleConfig>();
+      const auto draw_particle =
+          [&](
+              flop::view::PointF center, float size, std::array<float, 4> color, float angle = 0.0f
+          ) { return flop::view::ParticleDraw{center, size, color, angle, particle_config}; };
 
       flop::view::FrameDrawData frame;
       frame.post_process.antialiasing = false;
       frame.post_process.tonemapping = false;
       frame.post_process.vignette_intensity = 0;
       frame.camera.viewport_width = frame.camera.viewport_height = 1;
-      frame.particles.push_back({{0.5f, 0.5f}, 1.0f, {0.2f, 0.2f, 0.2f, 1}});
+      frame.particles.push_back(draw_particle({0.5f, 0.5f}, 1.0f, {0.2f, 0.2f, 0.2f, 1}));
       const auto flat_without_smaa = renderer.readback_pixel(frame);
       frame.post_process.antialiasing = true;
       const auto flat_with_smaa = renderer.readback_pixel(frame);
@@ -148,7 +160,7 @@ int main() {
 
       frame.particles.clear();
       frame.camera.viewport_width = frame.camera.viewport_height = 16;
-      frame.particles.push_back({{3.0f, 3.0f}, 6.0f, {0.3f, 0.3f, 0.3f, 1}, 0.5f});
+      frame.particles.push_back(draw_particle({3.0f, 3.0f}, 6.0f, {0.3f, 0.3f, 0.3f, 1}, 0.5f));
       bool smoothed_edge = false;
       for (int i = 0; i < 12 && !smoothed_edge; ++i) {
         frame.particles[0].center_pixels.x = 2.0f + i * 0.25f;
@@ -163,7 +175,7 @@ int main() {
 
       frame.particles.clear();
       frame.camera.viewport_width = frame.camera.viewport_height = 1;
-      frame.particles.push_back({{0.5f, 0.5f}, 1.0f, {0.1f, 0.2f, 0.3f, 1}});
+      frame.particles.push_back(draw_particle({0.5f, 0.5f}, 1.0f, {0.1f, 0.2f, 0.3f, 1}));
       frame.post_process.tonemapping = true;
       for (const float exposure : {0.0f, 1.0f}) {
         frame.post_process.exposure_stops = exposure;
@@ -175,7 +187,7 @@ int main() {
       frame.post_process.tonemapping = false;
       frame.post_process.exposure_stops = 0;
       frame.camera.viewport_width = frame.camera.viewport_height = 9;
-      frame.particles[0] = {{4.5f, 4.5f}, 9.0f, {0.2f, 0.2f, 0.2f, 1}};
+      frame.particles[0] = draw_particle({4.5f, 4.5f}, 9.0f, {0.2f, 0.2f, 0.2f, 1});
       const auto unvignetted = renderer.readback_pixel(frame);
       frame.post_process.vignette_intensity = 0.308f;
       const auto vignetted = renderer.readback_pixel(frame);
@@ -185,7 +197,7 @@ int main() {
 
       frame.particles.clear();
       frame.camera.viewport_width = frame.camera.viewport_height = 9;
-      frame.particles.push_back({{2.5f, 2.5f}, 3.0f, {0.2f, 0.2f, 0.2f, 1}});
+      frame.particles.push_back(draw_particle({2.5f, 2.5f}, 3.0f, {0.2f, 0.2f, 0.2f, 1}));
       const auto dim_halo = renderer.readback_pixel(frame);
       if (dim_halo[0] != 0 || dim_halo[1] != 0 || dim_halo[2] != 0)
         throw std::runtime_error("dim particle unexpectedly produced bloom");
@@ -197,7 +209,7 @@ int main() {
 
       frame.particles.clear();
       frame.camera.viewport_width = frame.camera.viewport_height = 1;
-      frame.particles.push_back({{0.5f, 0.5f}, 1.0f, hdr_red});
+      frame.particles.push_back(draw_particle({0.5f, 0.5f}, 1.0f, hdr_red));
       const auto hdr = renderer.readback_scene(frame);
       if (hdr != hdr_red_half)
         throw std::runtime_error("scene target did not retain HDR particle color");
@@ -217,7 +229,7 @@ int main() {
         throw std::runtime_error("sanitization did not isolate non-finite channels");
 
       frame.particles.clear();
-      frame.particles.push_back({{0.5f, 0.5f}, 1.0f, {1, 0, 0, 0.5f}});
+      frame.particles.push_back(draw_particle({0.5f, 0.5f}, 1.0f, {1, 0, 0, 0.5f}));
       const auto particle_pixel = renderer.readback_pixel(frame);
       if (std::abs(int(particle_pixel[0]) - 188) > 3 || particle_pixel[1] > 2 ||
           particle_pixel[2] > 2)
@@ -228,13 +240,28 @@ int main() {
         throw std::runtime_error("particle control pixel should remain black");
 
       frame.particles.clear();
-      frame.particles.push_back({{1.08f, 0.5f}, 1.0f, {1, 0, 0, 1}, 0.0f});
+      frame.particles.push_back(draw_particle({1.08f, 0.5f}, 1.0f, {1, 0, 0, 1}));
       const auto unrotated = renderer.readback_pixel(frame);
       if (unrotated[0] > 2)
         throw std::runtime_error("unrotated particle should miss control pixel");
       frame.particles[0].angle_rad = 0.785398163f;
       const auto rotated = renderer.readback_pixel(frame);
       if (rotated[0] < 250) throw std::runtime_error("rotated particle should cover control pixel");
+
+      auto opaque_particle_config = std::make_shared<flop::craft::plugin::ParticleConfig>();
+      opaque_particle_config->material.material_id = "material:opaque_particle";
+      const auto red_particle = draw_particle({0.5f, 0.5f}, 1.0f, {1, 0, 0, 0.5f});
+      auto green_particle = red_particle;
+      green_particle.config = opaque_particle_config;
+      frame.particles = {red_particle, green_particle};
+      const auto opaque_on_top = renderer.readback_pixel(frame);
+      if (opaque_on_top[0] > 2 || opaque_on_top[1] < 250 || opaque_on_top[2] > 2)
+        throw std::runtime_error("particle material blend or color override mismatch");
+      std::ranges::reverse(frame.particles);
+      const auto alpha_on_top = renderer.readback_pixel(frame);
+      if (std::abs(int(alpha_on_top[0]) - 188) > 3 || std::abs(int(alpha_on_top[1]) - 188) > 3 ||
+          alpha_on_top[2] > 2)
+        throw std::runtime_error("particle draw order mismatch");
 
       frame.particles.clear();
       flop::view::SpriteDraw sprite{};
@@ -291,7 +318,7 @@ int main() {
         std::cout << name << ": " << int(pixel[0]) << ", " << int(pixel[1]) << ", " << int(pixel[2])
                   << ", " << int(pixel[3]) << '\n';
       }
-      frame.particles.push_back({{0.5f, 0.5f}, 1.0f, {1, 0, 0, 1}});
+      frame.particles.push_back(draw_particle({0.5f, 0.5f}, 1.0f, {1, 0, 0, 1}));
       set_texture("albedo", "assets/opaque.png");
       const auto ordered = renderer.readback_pixel(frame);
       if (std::abs(int(ordered[0]) - 200) > 2 || std::abs(int(ordered[1]) - 100) > 2 ||
@@ -416,7 +443,7 @@ int main() {
         throw std::runtime_error("unlit sprite should ignore local lights");
 
       frame.sprites.clear();
-      frame.particles.push_back({{0.5f, 0.5f}, 1.0f, {1, 0, 0, 1}});
+      frame.particles.push_back(draw_particle({0.5f, 0.5f}, 1.0f, {1, 0, 0, 1}));
       pixel = renderer.readback_pixel(frame);
       if (pixel[0] < 250 || pixel[1] > 2)
         throw std::runtime_error("particles should ignore local lights");

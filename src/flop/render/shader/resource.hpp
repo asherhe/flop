@@ -21,6 +21,7 @@ enum class UniformInput {
   sun_color,
   planet_shine_direction_and_spread,
   planet_shine_color,
+  particle_color,
   count,
 };
 

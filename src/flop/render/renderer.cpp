@@ -176,12 +176,12 @@ Renderer::Renderer(
     pipelines_ = std::make_unique<PipelineCache>(device_, format);
     materials_ = std::make_unique<material::MaterialRegistry>(resolver, shader_registry_, format);
 
-    const auto offscreen = [this](std::string_view shader, material::BlendState blend) {
-      return pipelines_->get(shader_registry_.find(shader), blend, scene_format);
-    };
-    particle_pipeline_ = offscreen("shader:particle", alpha);
-    point_light_pipeline_ = offscreen("shader:point_light", add);
-    normal_pipeline_ = offscreen("shader:craft/normal", alpha);
+    const auto get_scene_format_pipeline =
+        [this](std::string_view shader, material::BlendState blend) {
+          return pipelines_->get(shader_registry_.find(shader), blend, scene_format);
+        };
+    point_light_pipeline_ = get_scene_format_pipeline("shader:point_light", add);
+    normal_pipeline_ = get_scene_format_pipeline("shader:craft/normal", alpha);
 
     SDL_GPUSamplerCreateInfo sampler{};
     sampler.min_filter = SDL_GPU_FILTER_NEAREST;
@@ -215,7 +215,7 @@ Renderer::Renderer(
 Renderer::~Renderer() {
   if (device_) {
     SDL_WaitForGPUIdle(device_);
-    sprites_.clear();
+    prepared_materials_.clear();
     post_processor_.reset();
     pipelines_.reset();
     textures_.reset();
@@ -232,23 +232,41 @@ const Renderer::PreparedMaterial &Renderer::prepare_sprite(
     const std::shared_ptr<const craft::plugin::SpriteConfig> &visual
 ) {
   if (!visual) throw std::runtime_error("Sprite draw has no configuration");
-  if (const auto existing = sprites_.find(visual); existing != sprites_.end())
+  return prepare_material({visual, &visual->material});
+}
+
+const Renderer::PreparedMaterial &Renderer::prepare_particle(
+    const std::shared_ptr<const craft::plugin::ParticleConfig> &config
+) {
+  if (!config) throw std::runtime_error("Particle draw has no configuration");
+  return prepare_material({config, &config->material});
+}
+
+const Renderer::PreparedMaterial &Renderer::prepare_material(
+    const std::shared_ptr<const config::MaterialOverrideConfig> &config
+) {
+  if (const auto existing = prepared_materials_.find(config); existing != prepared_materials_.end())
     return *existing->second;
-  auto sprite = materials_->prepare(visual->material, *textures_, sprite_sampler_);
-  for (const auto &buffer : sprite.resources().cbuffers)
+  auto material = materials_->prepare(*config, *textures_, sprite_sampler_);
+  for (const auto &buffer : material.resources().cbuffers)
     uniform_scratch_.reserve(buffer.bytes.size());
-  auto *pipeline = pipelines_->get(sprite.shader(), sprite.blend(), scene_format);
-  auto prepared = std::make_unique<PreparedMaterial>(PreparedMaterial{std::move(sprite), pipeline});
-  return *sprites_.emplace(visual, std::move(prepared)).first->second;
+  auto *pipeline = pipelines_->get(material.shader(), material.blend(), scene_format);
+  auto prepared =
+      std::make_unique<PreparedMaterial>(PreparedMaterial{std::move(material), pipeline});
+  return *prepared_materials_.emplace(config, std::move(prepared)).first->second;
 }
 
 void Renderer::prepare_scene(const world::Universe &universe) {
-  std::erase_if(sprites_, [](const auto &entry) { return entry.first.expired(); });
+  std::erase_if(prepared_materials_, [](const auto &entry) { return entry.first.expired(); });
   for (const auto craft_id : universe.craft_ids()) {
     for (const auto &part : universe.craft(craft_id).parts()) {
       for (const auto &plugin : part.installed_plugins()) {
         if (const auto *sprite = dynamic_cast<const craft::plugin::SpritePlugin *>(plugin.get()))
           static_cast<void>(prepare_sprite(sprite->visual()));
+        else if (
+            const auto *particle = dynamic_cast<const craft::plugin::ParticlePlugin *>(plugin.get())
+        )
+          static_cast<void>(prepare_particle(particle->emitter_config()));
       }
     }
   }
@@ -261,6 +279,11 @@ void Renderer::present(const view::FrameDrawData &frame) {
   sprites.reserve(frame.sprites.size());
   for (const auto &sprite : frame.sprites)
     sprites.push_back(&prepare_sprite(sprite.visual));
+
+  std::vector<const PreparedMaterial *> particles;
+  particles.reserve(frame.particles.size());
+  for (const auto &particle : frame.particles)
+    particles.push_back(&prepare_particle(particle.config));
 
 #ifdef FLOP_RENDER_TESTING
   CaptureResources capture{device_};
@@ -422,23 +445,35 @@ void Renderer::present(const view::FrameDrawData &frame) {
     auto *pass = scene_pass.get();
     if (!pass) throw failure("SDL_BeginGPURenderPass");
     if (frame.camera.viewport_width > 0 && frame.camera.viewport_height > 0) {
-      SDL_BindGPUGraphicsPipeline(pass, particle_pipeline_);
-      for (const auto &particle : frame.particles) {
-        struct ParticleGeometry {
-          std::array<float, 4> origin_viewport, xy_axis, color;
-        };
+      SDL_GPUGraphicsPipeline *particle_pipeline = nullptr;
+      for (std::size_t i = 0; i < frame.particles.size(); ++i) {
+        const auto &particle = frame.particles[i];
+        const auto &prepared = *particles[i];
+        if (particle_pipeline != prepared.pipeline) {
+          particle_pipeline = prepared.pipeline;
+          SDL_BindGPUGraphicsPipeline(pass, particle_pipeline);
+        }
         const float size = particle.size_pixels;
         const float c = std::cos(particle.angle_rad) * size;
         const float s = std::sin(particle.angle_rad) * size;
-        const ParticleGeometry geometry{
-            {particle.center_pixels.x - 0.5f * (c + s),
-             particle.center_pixels.y - 0.5f * (c - s),
-             static_cast<float>(frame.camera.viewport_width),
-             static_cast<float>(frame.camera.viewport_height)},
-            {c, -s, s, c},
-            particle.color
+        shader::DrawUniforms uniforms{};
+        using enum shader::UniformInput;
+        uniforms[origin_viewport] = {
+            particle.center_pixels.x - 0.5f * (c + s),
+            particle.center_pixels.y - 0.5f * (c - s),
+            static_cast<float>(frame.camera.viewport_width),
+            static_cast<float>(frame.camera.viewport_height)
         };
-        SDL_PushGPUVertexUniformData(commands, 0, &geometry, sizeof(geometry));
+        uniforms[xy_axis] = {c, -s, s, c};
+        uniforms[particle_color] = particle.color;
+        bind_material(
+            commands,
+            pass,
+            prepared.material.resources(),
+            uniforms,
+            light_texture_,
+            uniform_scratch_
+        );
         SDL_DrawGPUPrimitives(pass, 4, 1, 0, 0);
       }
       for (std::size_t i = 0; i < frame.sprites.size(); ++i) {

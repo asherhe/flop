@@ -20,6 +20,8 @@ public:
   explicit MapReader(const ConfigView &value, ReadMode mode = ReadMode::create) :
       value_(value), mode_(mode) {}
 
+  [[nodiscard]] ReadMode mode() const noexcept { return mode_; }
+
   template <class T, class Decode>
   void assign(
       std::string_view key, T &destination, Decode decode, Required required = Required::no

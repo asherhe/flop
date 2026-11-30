@@ -102,8 +102,12 @@ TEST_CASE("shipped engine emits particles on world steps and focus changes clear
   const flop::config::AssetResolver resolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT));
   auto scene = flop::app::load_game_scene(resolver);
   auto &world = *scene.universe;
-  const flop::view::Focus focus = scene.craft.front();
-  world.controls().submit(flop::world::ControlManager::SelectCraft{scene.craft.front()});
+  const auto id = scene.craft.front();
+  const flop::view::Focus focus = id;
+  const auto *plugin =
+      world.craft(id).part("TestingEngine_3").get_plugin<flop::craft::plugin::ParticlePlugin>();
+  REQUIRE(plugin);
+  world.controls().submit(flop::world::ControlManager::SelectCraft{id});
   world.controls().submit(flop::world::ControlManager::SetThrottle{1.0});
   (void)world.controls().apply_commands();
   flop::view::ParticleScene particles;
@@ -115,7 +119,11 @@ TEST_CASE("shipped engine emits particles on world steps and focus changes clear
   flop::view::CameraState camera;
   camera.focus = focus;
   const auto frame = camera.build_frame({world, scene.body_visuals, &particles});
-  CHECK(frame.particles.size() == count);
+  REQUIRE(frame.particles.size() == count);
+  for (const auto &draw : frame.particles)
+    CHECK(draw.config == plugin->emitter_config());
+  REQUIRE(frame.particles[0].config);
+  CHECK(frame.particles[0].config->material.material_id == "material:particle");
   CHECK(frame.particles[0].size_pixels > 0);
   CHECK(frame.particles[0].color[3] > 0);
   CHECK(frame.particles[0].angle_rad == Catch::Approx(particles.system().particles()[0].angle_rad));

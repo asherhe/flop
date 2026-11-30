@@ -22,10 +22,12 @@ struct FrameDrawData;
 }
 namespace flop::config {
 class AssetResolver;
-}
+struct MaterialOverrideConfig;
+} // namespace flop::config
 namespace flop::craft::plugin {
+struct ParticleConfig;
 struct SpriteConfig;
-}
+} // namespace flop::craft::plugin
 namespace flop::world {
 class Universe;
 }
@@ -65,10 +67,15 @@ private:
   const PreparedMaterial &prepare_sprite(
       const std::shared_ptr<const craft::plugin::SpriteConfig> &visual
   );
+  const PreparedMaterial &prepare_particle(
+      const std::shared_ptr<const craft::plugin::ParticleConfig> &config
+  );
+  const PreparedMaterial &prepare_material(
+      const std::shared_ptr<const config::MaterialOverrideConfig> &config
+  );
 
   SDL_Window *window_{};
   SDL_GPUDevice *device_{};
-  SDL_GPUGraphicsPipeline *particle_pipeline_{};
   SDL_GPUGraphicsPipeline *point_light_pipeline_{};
   SDL_GPUGraphicsPipeline *normal_pipeline_{};
   SDL_GPUTexture *light_texture_{};
@@ -82,10 +89,10 @@ private:
   std::unique_ptr<material::MaterialRegistry> materials_;
   std::unique_ptr<PostProcessor> post_processor_;
   std::map<
-      std::weak_ptr<const craft::plugin::SpriteConfig>,
+      std::weak_ptr<const config::MaterialOverrideConfig>,
       std::unique_ptr<PreparedMaterial>,
       std::owner_less<>>
-      sprites_;
+      prepared_materials_;
   std::vector<std::byte> uniform_scratch_;
 #ifdef FLOP_RENDER_TESTING
   bool capture_{};

@@ -148,6 +148,11 @@ inline std::array<double, 2> decode_particle_range(const ConfigView &field) {
 }
 
 inline void apply_fields(craft::plugin::ParticleConfig &particle, MapReader &reader) {
+  if (const auto material = reader.read("material")) {
+    if (reader.mode() == ReadMode::create)
+      particle.material = ConfigDecoder<MaterialOverrideConfig>::decode(*material);
+    else apply_material_override(particle.material, *material);
+  }
   reader.assign("line_pos", particle.line_position_meters, decode_vec, Required::on_create);
   reader.assign(
       "line_width", particle.line_width_meters, &ConfigView::positive_double, Required::on_create

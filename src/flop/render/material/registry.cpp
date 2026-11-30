@@ -121,11 +121,15 @@ void validate_names(const config::MaterialResourcesConfig &resources, const Layo
   }
 }
 
-std::optional<UniformInput> automatic_input(std::string_view buffer, std::string_view field) {
-  if (buffer == "SpriteGeometry") {
+std::optional<UniformInput> automatic_input(
+    Stage stage, std::string_view buffer, std::string_view field
+) {
+  const bool particle_geometry = stage == Stage::vertex && buffer == "ParticleGeometry";
+  if (buffer == "SpriteGeometry" || particle_geometry) {
     if (field == "origin_viewport") return UniformInput::origin_viewport;
     if (field == "xy_axis") return UniformInput::xy_axis;
   }
+  if (particle_geometry && field == "color") return UniformInput::particle_color;
   if (buffer == "SpriteLighting") {
     if (field == "sun_direction") return UniformInput::sun_direction;
     if (field == "sun_color") return UniformInput::sun_color;
@@ -295,7 +299,9 @@ Material MaterialRegistry::prepare(
       for (const auto &field : entry.fields) {
         const auto *value = find_field(overrides, entry.name, field.name);
         if (!value) value = find_field(defaults, entry.name, field.name);
-        write_field(resources, buffer, field, automatic_input(entry.name, field.name), value);
+        write_field(
+            resources, buffer, field, automatic_input(entry.stage, entry.name, field.name), value
+        );
       }
       resources.cbuffers.push_back(std::move(buffer));
     }

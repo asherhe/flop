@@ -93,17 +93,20 @@ private:
 class ParticlePlugin : public PartPlugin {
 public:
   ParticlePlugin(ParticleConfig config, bool enabled) :
-      PartPlugin(enabled), config_(std::move(config)) {}
+      PartPlugin(enabled), config_(std::make_shared<const ParticleConfig>(std::move(config))) {}
 
   void tick(CraftContext &, double) override {}
   void reset_step() override { emission_strength_ = 0.0; }
   void set_emission_strength(double value) noexcept { emission_strength_ = value; }
   [[nodiscard]] double emission_strength() const noexcept { return emission_strength_; }
-  [[nodiscard]] const ParticleConfig &config() const noexcept { return config_; }
+  [[nodiscard]] const ParticleConfig &config() const noexcept { return *config_; }
+  [[nodiscard]] const std::shared_ptr<const ParticleConfig> &emitter_config() const noexcept {
+    return config_;
+  }
 
 private:
   void on_disabled() noexcept override { emission_strength_ = 0.0; }
-  ParticleConfig config_;
+  std::shared_ptr<const ParticleConfig> config_;
   double emission_strength_{};
 };
 

@@ -82,6 +82,7 @@ struct ParticleConfig {
   KeyCurve<double> alpha;
   KeyCurve<double> intensity;
   KeyCurve<double, SmoothInterpolation> size;
+  config::MaterialOverrideConfig material{"material:particle"};
 };
 
 using PluginValues = std::variant<

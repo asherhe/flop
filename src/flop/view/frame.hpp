@@ -100,6 +100,7 @@ struct ParticleDraw {
   float size_pixels{};
   std::array<float, 4> color{}; // in linear rgb
   float angle_rad{};
+  std::shared_ptr<const craft::plugin::ParticleConfig> config;
 };
 struct PostProcessSettings {
   bool antialiasing{true};

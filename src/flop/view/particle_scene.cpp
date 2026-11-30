@@ -74,8 +74,7 @@ void ParticleScene::end_step(const world::Universe &universe, const Focus &focus
         if (entry == emitters_.end()) {
           emitters_.push_back({target, {}});
           entry = std::prev(emitters_.end());
-          entry->emitter.config =
-              std::make_shared<craft::plugin::ParticleConfig>(particle->config());
+          entry->emitter.config = particle->emitter_config();
         }
         const auto &config = particle->config();
         const auto arm =
@@ -110,7 +109,8 @@ void ParticleScene::append_draw_data(FrameDrawData &frame) const {
           )},
          static_cast<float>(size * frame.camera.pixels_per_meter),
          {color.r, color.g, color.b, static_cast<float>(color.a * alpha)},
-         static_cast<float>(particle.angle_rad)}
+         static_cast<float>(particle.angle_rad),
+         particle.config}
     );
   }
 }

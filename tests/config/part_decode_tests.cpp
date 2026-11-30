@@ -227,21 +227,21 @@ TEST_CASE("Visual plugin overrides update their own config types") {
 }
 
 TEST_CASE("Particle plugin decodes ranges and rejects invalid overrides at their source") {
-  auto particle = flop::config::decode_part_plugin(
-      "ParticlePlugin",
-      ConfigView(
-          YAML::Load(
-              "line_pos: {x: 0, y: -1}\nline_width: 1\nline_angle: 180\nspread_angle: 30\n"
-              "lifetime: [0.2, 0.3]\nrate: [300, 500]\n"
-              "start: {size: [0.1, 0.4], speed: [20, 30]}\n"
-              "life: {color: {color: {0: '#ffffff'}, alpha: {0: 0, 1: 1}, intensity: {0: 2}}, "
-              "size: {0: 1}}\n"
-          ),
-          "part.yaml",
-          "plugins.ParticlePlugin"
-      )
-  );
+  const std::string fields =
+      "line_pos: {x: 0, y: -1}\nline_width: 1\nline_angle: 180\nspread_angle: 30\n"
+      "lifetime: [0.2, 0.3]\nrate: [300, 500]\n"
+      "start: {size: [0.1, 0.4], speed: [20, 30]}\n"
+      "life: {color: {color: {0: '#ffffff'}, alpha: {0: 0, 1: 1}, intensity: {0: 2}}, "
+      "size: {0: 1}}\n";
+  const auto decode = [&](const std::string &material) {
+    return flop::config::decode_part_plugin(
+        "ParticlePlugin",
+        ConfigView(YAML::Load(fields + material), "part.yaml", "plugins.ParticlePlugin")
+    );
+  };
+  auto particle = decode("");
   const auto &config = std::get<flop::craft::plugin::ParticleConfig>(particle.values);
+  CHECK(config.material.material_id == "material:particle");
   CHECK(config.rate_per_sec[0] == 300);
   CHECK(config.line_angle_rad == Catch::Approx(std::acos(-1.0)));
   CHECK(config.start_speed_m_per_s[1] == 30);
@@ -276,6 +276,39 @@ TEST_CASE("Particle plugin decodes ranges and rejects invalid overrides at their
       ),
       ContainsSubstring("[plugins.ParticlePlugin.life.color.color.0]")
   );
+
+  CHECK_THROWS_WITH(
+      decode("material: {blend: opaque}\n"),
+      ContainsSubstring("[plugins.ParticlePlugin.material.id]")
+  );
+  auto selected = decode(
+      "material:\n  id: material:particle/alternate\n"
+      "  resources: {cbuffers: {ParticleGeometry: {color: [1, 1, 1, 1]}}}\n"
+  );
+  const auto &material = std::get<flop::craft::plugin::ParticleConfig>(selected.values).material;
+  CHECK(material.material_id == "material:particle/alternate");
+  flop::config::apply_part_plugin_fields(
+      selected,
+      ConfigView(
+          YAML::Load(
+              "material:\n  blend: opaque\n"
+              "  resources: {cbuffers: {ParticleGeometry: {xy_axis: [1, 0, 0, 1]}}}\n"
+          ),
+          "craft.yaml"
+      )
+  );
+  REQUIRE(material.settings.blend);
+  CHECK_FALSE(material.settings.blend->enabled);
+  CHECK(material.material_id == "material:particle/alternate");
+  const auto &cbuffers = material.settings.resources.cbuffers;
+  CHECK(cbuffers.at("ParticleGeometry").at("color").source_address == "part.yaml");
+  CHECK(cbuffers.at("ParticleGeometry").at("xy_axis").source_address == "craft.yaml");
+  flop::config::apply_part_plugin_fields(
+      selected, ConfigView(YAML::Load("material: {id: material:particle}"), "craft.yaml")
+  );
+  CHECK(material.material_id == "material:particle");
+  CHECK_FALSE(material.settings.blend);
+  CHECK(cbuffers.empty());
 }
 
 TEST_CASE("Standalone and embedded materials share settings validation") {
@@ -332,9 +365,10 @@ TEST_CASE("Shipped material definitions decode presets, explicit blend and solid
   const auto particle =
       load_config<MaterialConfig>(resolver, AssetPath("assets/materials/particle.yaml"));
   REQUIRE(particle.settings.blend);
-  CHECK(particle.settings.blend->color.src == BlendFactor::src_alpha);
-  CHECK(particle.settings.blend->alpha.src == BlendFactor::zero);
-  CHECK(particle.settings.blend->alpha.dest == BlendFactor::one);
+  const flop::render::material::BlendState additive{
+      {BlendFactor::src_alpha, BlendFactor::one}, {BlendFactor::zero, BlendFactor::one}
+  };
+  CHECK(*particle.settings.blend == additive);
 }
 
 TEST_CASE("Sprite patches merge authored fields and reset them when switching material") {
