@@ -61,7 +61,7 @@ inline AtmosphereVisualConfig decode_atmosphere_visual(const ConfigView &atmosph
 
 inline PlanetShineConfig decode_planet_shine(const ConfigView &shine) {
   return {
-      srgb_to_linear(ConfigDecoder<Color>::decode(shine.required("color"))),
+      ConfigDecoder<Color>::decode(shine.required("color")).srgb_to_linear(),
       shine.required("intensity").as<double>(),
   };
 }

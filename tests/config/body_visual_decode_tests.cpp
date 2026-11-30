@@ -69,11 +69,23 @@ TEST_CASE("Hex colors decode to srgb and convert to linear explicitly") {
   CHECK(color.r == Approx(128.0 / 255.0));
   CHECK(color.g == Approx(color.r));
   CHECK(color.b == 0);
-  const auto linear = flop::srgb_to_linear(color);
+  CHECK(color.a == 1.0f);
+  const auto linear = color.srgb_to_linear();
   CHECK(linear.r == Approx(0.21586).margin(0.0001));
   CHECK(linear.g == Approx(linear.r));
   CHECK(linear.b == 0);
+  const auto translucent =
+      ConfigDecoder<flop::Color>::decode(ConfigView(YAML::Load("'#808000A0'"), "fixture.yaml"));
+  CHECK(translucent.r == color.r);
+  CHECK(translucent.g == color.g);
+  CHECK(translucent.b == color.b);
+  CHECK(translucent.a == Approx(160.0 / 255.0));
+  CHECK(translucent.srgb_to_linear().a == translucent.a);
   CHECK_THROWS_AS(ConfigDecoder<flop::Color>::decode(ConfigView(YAML::Load("'#zz0011'"), "fixture.yaml")), flop::config::ConfigError);
+  CHECK_THROWS_AS(
+      ConfigDecoder<flop::Color>::decode(ConfigView(YAML::Load("'#808000Az'"), "fixture.yaml")),
+      flop::config::ConfigError
+  );
 }
 
 TEST_CASE("The Sun decodes a surface material but no atmosphere") {

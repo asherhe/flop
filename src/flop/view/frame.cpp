@@ -179,7 +179,8 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
           const double closest_x = std::clamp(x, 0.0, static_cast<double>(camera.viewport_width));
           const double closest_y = std::clamp(y, 0.0, static_cast<double>(camera.viewport_height));
           if (std::hypot(x - closest_x, y - closest_y) > radius) continue;
-          const auto rgb = srgb_to_linear(visual.color) * (visual.intensity * light->strength());
+          const auto rgb =
+              visual.color.srgb_to_linear().scale_rgb(visual.intensity * light->strength());
           result.lights.push_back({id, part.part_id(), plugin->id(), pos,
               {static_cast<float>(x), static_cast<float>(y)},
               static_cast<float>(visual.inner_radius_meters * camera.pixels_per_meter),

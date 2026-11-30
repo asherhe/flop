@@ -101,7 +101,7 @@ void ParticleScene::append_draw_data(FrameDrawData &frame) const {
     const double size = particle.start_size_meters * config.size.evaluate(t);
     const double alpha = config.alpha.evaluate(t);
     const double intensity = config.intensity.evaluate(t);
-    const auto color = srgb_to_linear(config.color.evaluate(t)) * intensity;
+    const auto color = config.color.evaluate(t).srgb_to_linear().scale_rgb(intensity);
     const auto relative = particle.position_meters - frame.camera.pan_meters;
     frame.particles.push_back(
         {{static_cast<float>(
@@ -111,11 +111,8 @@ void ParticleScene::append_draw_data(FrameDrawData &frame) const {
               frame.camera.viewport_height * 0.5 - relative.y * frame.camera.pixels_per_meter
           )},
          static_cast<float>(size * frame.camera.pixels_per_meter),
-         {static_cast<float>(color.r),
-          static_cast<float>(color.g),
-          static_cast<float>(color.b),
-          static_cast<float>(alpha),},
-         static_cast<float>(particle.angle_rad),}
+         {color.r, color.g, color.b, static_cast<float>(color.a * alpha)},
+         static_cast<float>(particle.angle_rad)}
     );
   }
 }
