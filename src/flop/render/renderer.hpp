@@ -33,6 +33,7 @@ class Universe;
 namespace flop::render {
 class TextureCache;
 class PipelineCache;
+class PostProcessor;
 namespace material {
 class MaterialRegistry;
 }
@@ -70,29 +71,16 @@ private:
   SDL_GPUGraphicsPipeline *particle_pipeline_{};
   SDL_GPUGraphicsPipeline *point_light_pipeline_{};
   SDL_GPUGraphicsPipeline *normal_pipeline_{};
-  SDL_GPUGraphicsPipeline *post_composite_pipeline_{};
-  SDL_GPUGraphicsPipeline *sanitize_pipeline_{};
-  SDL_GPUGraphicsPipeline *bloom_pipeline_{};
-  SDL_GPUGraphicsPipeline *smaa_edge_pipeline_{};
-  SDL_GPUGraphicsPipeline *smaa_weights_pipeline_{};
-  SDL_GPUGraphicsPipeline *smaa_blend_pipeline_{};
   SDL_GPUTexture *light_texture_{};
   SDL_GPUTexture *normal_texture_{};
   SDL_GPUTexture *scene_texture_{};
-  SDL_GPUTexture *sanitized_texture_{};
-  SDL_GPUTexture *smaa_edges_{};
-  SDL_GPUTexture *smaa_weights_{};
-  SDL_GPUTexture *smaa_output_{};
-  std::array<SDL_GPUTexture *, 6> bloom_down_{};
-  std::array<SDL_GPUTexture *, 6> bloom_up_{};
-  unsigned bloom_count_{};
   unsigned light_width_{}, light_height_{};
   SDL_GPUSampler *sprite_sampler_{};
-  SDL_GPUSampler *post_sampler_{};
   shader::ShaderRegistry shader_registry_;
   std::unique_ptr<TextureCache> textures_;
   std::unique_ptr<PipelineCache> pipelines_;
   std::unique_ptr<material::MaterialRegistry> materials_;
+  std::unique_ptr<PostProcessor> post_processor_;
   std::map<
       std::weak_ptr<const craft::plugin::SpriteConfig>,
       std::unique_ptr<PreparedMaterial>,

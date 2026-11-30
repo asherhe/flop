@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -15,17 +16,14 @@
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/render/material/registry.hpp"
 #include "flop/render/pipeline_cache.hpp"
+#include "flop/render/post_processor.hpp"
 #include "flop/render/texture_cache.hpp"
 #include "flop/utils/color.hpp"
 #include "flop/view/frame.hpp"
 
-#include "SDL3/SDL_gpu.h"
-#include "smaa_lookup.hpp"
-
 namespace flop::render {
 namespace {
 constexpr auto scene_format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
-constexpr material::BlendState opaque{.enabled = false};
 constexpr material::BlendState alpha{
     {material::BlendFactor::src_alpha, material::BlendFactor::one_minus_src_alpha},
     {material::BlendFactor::one, material::BlendFactor::one_minus_src_alpha}
@@ -64,6 +62,21 @@ SpriteGeometry pack_sprite_geometry(
 std::runtime_error failure(const char *operation) {
   return std::runtime_error(std::string(operation) + ": " + SDL_GetError());
 }
+
+#ifdef FLOP_RENDER_TESTING
+struct CaptureResources {
+  SDL_GPUDevice *device;
+  SDL_GPUTexture *texture{};
+  SDL_GPUTransferBuffer *download{};
+  SDL_GPUFence *fence{};
+
+  ~CaptureResources() {
+    if (fence) SDL_ReleaseGPUFence(device, fence);
+    if (download) SDL_ReleaseGPUTransferBuffer(device, download);
+    if (texture) SDL_ReleaseGPUTexture(device, texture);
+  }
+};
+#endif
 
 void bind_material(
     SDL_GPUCommandBuffer *commands,
@@ -163,17 +176,10 @@ Renderer::Renderer(
     pipelines_ = std::make_unique<PipelineCache>(device_, format);
     materials_ = std::make_unique<material::MaterialRegistry>(resolver, shader_registry_, format);
 
-    const auto offscreen = [this](std::string_view shader, material::BlendState blend = opaque) {
+    const auto offscreen = [this](std::string_view shader, material::BlendState blend) {
       return pipelines_->get(shader_registry_.find(shader), blend, scene_format);
     };
     particle_pipeline_ = offscreen("shader:particle", alpha);
-    post_composite_pipeline_ =
-        pipelines_->get(fullscreen, opaque, SDL_GetGPUSwapchainTextureFormat(device_, window_));
-    sanitize_pipeline_ = offscreen("shader:post/sanitize");
-    bloom_pipeline_ = offscreen("shader:post/bloom");
-    smaa_edge_pipeline_ = offscreen("shader:post/smaa/edge");
-    smaa_weights_pipeline_ = offscreen("shader:post/smaa/weights");
-    smaa_blend_pipeline_ = offscreen("shader:post/smaa/blend");
     point_light_pipeline_ = offscreen("shader:point_light", add);
     normal_pipeline_ = offscreen("shader:craft/normal", alpha);
 
@@ -186,16 +192,18 @@ Renderer::Renderer(
     sampler.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
     sprite_sampler_ = SDL_CreateGPUSampler(device_, &sampler);
     if (!sprite_sampler_) throw failure("SDL_CreateGPUSampler");
-    sampler.min_filter = SDL_GPU_FILTER_LINEAR;
-    sampler.mag_filter = SDL_GPU_FILTER_LINEAR;
-    post_sampler_ = SDL_CreateGPUSampler(device_, &sampler);
-    if (!post_sampler_) throw failure("SDL_CreateGPUSampler (post)");
 
     textures_ = std::make_unique<TextureCache>(device_, resolver);
+    post_processor_ = std::make_unique<PostProcessor>(
+        device_,
+        shader_registry_,
+        *pipelines_,
+        SDL_GetGPUSwapchainTextureFormat(device_, window_),
+        sprite_sampler_
+    );
   } catch (...) {
     textures_.reset();
     pipelines_.reset();
-    if (post_sampler_) SDL_ReleaseGPUSampler(device_, post_sampler_);
     if (sprite_sampler_) SDL_ReleaseGPUSampler(device_, sprite_sampler_);
     SDL_ReleaseWindowFromGPUDevice(device_, window_);
     SDL_DestroyGPUDevice(device_);
@@ -208,20 +216,12 @@ Renderer::~Renderer() {
   if (device_) {
     SDL_WaitForGPUIdle(device_);
     sprites_.clear();
+    post_processor_.reset();
     pipelines_.reset();
     textures_.reset();
     if (light_texture_) SDL_ReleaseGPUTexture(device_, light_texture_);
     if (normal_texture_) SDL_ReleaseGPUTexture(device_, normal_texture_);
     if (scene_texture_) SDL_ReleaseGPUTexture(device_, scene_texture_);
-    if (sanitized_texture_) SDL_ReleaseGPUTexture(device_, sanitized_texture_);
-    if (smaa_edges_) SDL_ReleaseGPUTexture(device_, smaa_edges_);
-    if (smaa_weights_) SDL_ReleaseGPUTexture(device_, smaa_weights_);
-    if (smaa_output_) SDL_ReleaseGPUTexture(device_, smaa_output_);
-    for (auto *texture : bloom_down_)
-      if (texture) SDL_ReleaseGPUTexture(device_, texture);
-    for (auto *texture : bloom_up_)
-      if (texture) SDL_ReleaseGPUTexture(device_, texture);
-    if (post_sampler_) SDL_ReleaseGPUSampler(device_, post_sampler_);
     if (sprite_sampler_) SDL_ReleaseGPUSampler(device_, sprite_sampler_);
     SDL_ReleaseWindowFromGPUDevice(device_, window_);
     SDL_DestroyGPUDevice(device_);
@@ -255,30 +255,38 @@ void Renderer::prepare_scene(const world::Universe &universe) {
 }
 
 void Renderer::present(const view::FrameDrawData &frame) {
-  auto *smaa_area = textures_->get_embedded("smaa area", smaa::area, sizeof(smaa::area));
-  auto *smaa_search = textures_->get_embedded("smaa search", smaa::search, sizeof(smaa::search));
+  post_processor_->prepare(*textures_);
 
   std::vector<const PreparedMaterial *> sprites;
   sprites.reserve(frame.sprites.size());
   for (const auto &sprite : frame.sprites)
     sprites.push_back(&prepare_sprite(sprite.visual));
 
-  SDL_GPUCommandBuffer *commands = SDL_AcquireGPUCommandBuffer(device_);
+#ifdef FLOP_RENDER_TESTING
+  CaptureResources capture{device_};
+#endif
+  SDL_GPUTexture *swapchain = nullptr;
+  const auto finish_commands = [&swapchain](SDL_GPUCommandBuffer *commands) {
+    // SDL requires submission once a swapchain texture has been acquired.
+    if (swapchain) {
+      SDL_SubmitGPUCommandBuffer(commands);
+    } else {
+      SDL_CancelGPUCommandBuffer(commands);
+    }
+  };
+  std::unique_ptr<SDL_GPUCommandBuffer, decltype(finish_commands)> submission(
+      SDL_AcquireGPUCommandBuffer(device_), finish_commands
+  );
+  auto *commands = submission.get();
   if (!commands) {
     throw failure("SDL_AcquireGPUCommandBuffer");
   }
-  SDL_GPUTexture *swapchain = nullptr;
   Uint32 width = 0, height = 0;
   if (!SDL_WaitAndAcquireGPUSwapchainTexture(commands, window_, &swapchain, &width, &height)) {
-    const auto error = failure("SDL_WaitAndAcquireGPUSwapchainTexture");
-    SDL_CancelGPUCommandBuffer(commands);
-    throw error;
+    throw failure("SDL_WaitAndAcquireGPUSwapchainTexture");
   }
+  auto *output = swapchain;
 #ifdef FLOP_RENDER_TESTING
-
-  SDL_GPUTexture *capture_texture = nullptr;
-  SDL_GPUTransferBuffer *download = nullptr;
-
   if (capture_) {
     SDL_GPUTextureCreateInfo info{};
     info.type = SDL_GPU_TEXTURETYPE_2D;
@@ -290,25 +298,18 @@ void Renderer::present(const view::FrameDrawData &frame) {
     info.height = height;
     info.layer_count_or_depth = info.num_levels = 1;
     info.sample_count = SDL_GPU_SAMPLECOUNT_1;
-    capture_texture = SDL_CreateGPUTexture(device_, &info);
-    if (!capture_texture) {
-      SDL_SubmitGPUCommandBuffer(commands);
-      throw failure("create capture texture");
-    }
+    capture.texture = SDL_CreateGPUTexture(device_, &info);
+    if (!capture.texture) throw failure("create capture texture");
     SDL_GPUTransferBufferCreateInfo transfer{};
     transfer.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
     transfer.size = (capture_normal_ || capture_scene_ || capture_sanitized_) ? 8 : 4;
-    download = SDL_CreateGPUTransferBuffer(device_, &transfer);
-    if (!download) {
-      SDL_ReleaseGPUTexture(device_, capture_texture);
-      SDL_SubmitGPUCommandBuffer(commands);
-      throw failure("create capture buffer");
-    }
-    swapchain = capture_texture;
+    capture.download = SDL_CreateGPUTransferBuffer(device_, &transfer);
+    if (!capture.download) throw failure("create capture buffer");
+    output = capture.texture;
   }
 #endif
 
-  if (swapchain) {
+  if (output) {
     if (!light_texture_ || width != light_width_ || height != light_height_) {
       SDL_GPUTextureCreateInfo info{};
       info.type = SDL_GPU_TEXTURETYPE_2D;
@@ -319,16 +320,11 @@ void Renderer::present(const view::FrameDrawData &frame) {
       info.layer_count_or_depth = info.num_levels = 1;
       info.sample_count = SDL_GPU_SAMPLECOUNT_1;
       auto *replacement = SDL_CreateGPUTexture(device_, &info);
-      if (!replacement) {
-        const auto error = failure("create light texture");
-        SDL_SubmitGPUCommandBuffer(commands);
-        throw error;
-      }
+      if (!replacement) throw failure("create light texture");
       auto *normal_replacement = SDL_CreateGPUTexture(device_, &info);
       if (!normal_replacement) {
         const auto error = failure("create normal texture");
         SDL_ReleaseGPUTexture(device_, replacement);
-        SDL_SubmitGPUCommandBuffer(commands);
         throw error;
       }
       auto *scene_replacement = SDL_CreateGPUTexture(device_, &info);
@@ -336,62 +332,14 @@ void Renderer::present(const view::FrameDrawData &frame) {
         const auto error = failure("create scene texture");
         SDL_ReleaseGPUTexture(device_, normal_replacement);
         SDL_ReleaseGPUTexture(device_, replacement);
-        SDL_SubmitGPUCommandBuffer(commands);
-        throw error;
-      }
-      auto *sanitized_replacement = SDL_CreateGPUTexture(device_, &info);
-      if (!sanitized_replacement) {
-        const auto error = failure("create sanitized texture");
-        SDL_ReleaseGPUTexture(device_, scene_replacement);
-        SDL_ReleaseGPUTexture(device_, normal_replacement);
-        SDL_ReleaseGPUTexture(device_, replacement);
-        SDL_SubmitGPUCommandBuffer(commands);
         throw error;
       }
       if (light_texture_) SDL_ReleaseGPUTexture(device_, light_texture_);
       if (normal_texture_) SDL_ReleaseGPUTexture(device_, normal_texture_);
       if (scene_texture_) SDL_ReleaseGPUTexture(device_, scene_texture_);
-      if (sanitized_texture_) SDL_ReleaseGPUTexture(device_, sanitized_texture_);
       light_texture_ = replacement;
       normal_texture_ = normal_replacement;
       scene_texture_ = scene_replacement;
-      sanitized_texture_ = sanitized_replacement;
-      for (auto **texture : {&smaa_edges_, &smaa_weights_, &smaa_output_}) {
-        if (*texture) SDL_ReleaseGPUTexture(device_, *texture);
-        *texture = SDL_CreateGPUTexture(device_, &info);
-        if (!*texture) {
-          const auto error = failure("create SMAA texture");
-          SDL_SubmitGPUCommandBuffer(commands);
-          throw error;
-        }
-      }
-      for (auto *&texture : bloom_down_) {
-        if (texture) SDL_ReleaseGPUTexture(device_, texture);
-        texture = nullptr;
-      }
-      for (auto *&texture : bloom_up_) {
-        if (texture) SDL_ReleaseGPUTexture(device_, texture);
-        texture = nullptr;
-      }
-      unsigned max_dimension = std::max(width >> 1, height >> 1);
-      bloom_count_ = 1;
-      while (max_dimension > 4 && bloom_count_ < bloom_down_.size()) {
-        max_dimension >>= 1;
-        ++bloom_count_;
-      }
-      info.width = std::max(1u, width >> 1);
-      info.height = std::max(1u, height >> 1);
-      for (unsigned i = 0; i < bloom_count_; ++i) {
-        bloom_down_[i] = SDL_CreateGPUTexture(device_, &info);
-        bloom_up_[i] = SDL_CreateGPUTexture(device_, &info);
-        if (!bloom_down_[i] || !bloom_up_[i]) {
-          const auto error = failure("create bloom texture");
-          SDL_SubmitGPUCommandBuffer(commands);
-          throw error;
-        }
-        info.width = std::max(1u, info.width >> 1);
-        info.height = std::max(1u, info.height >> 1);
-      }
       light_width_ = width;
       light_height_ = height;
     }
@@ -402,11 +350,7 @@ void Renderer::present(const view::FrameDrawData &frame) {
     normal_target.load_op = SDL_GPU_LOADOP_CLEAR;
     normal_target.store_op = SDL_GPU_STOREOP_STORE;
     auto *normal_pass = SDL_BeginGPURenderPass(commands, &normal_target, 1, nullptr);
-    if (!normal_pass) {
-      const auto error = failure("begin normal render pass");
-      SDL_SubmitGPUCommandBuffer(commands);
-      throw error;
-    }
+    if (!normal_pass) throw failure("begin normal render pass");
     SDL_BindGPUGraphicsPipeline(normal_pass, normal_pipeline_);
     if (frame.camera.viewport_width > 0 && frame.camera.viewport_height > 0) {
       for (std::size_t i = 0; i < frame.sprites.size(); ++i) {
@@ -440,11 +384,7 @@ void Renderer::present(const view::FrameDrawData &frame) {
     light_target.load_op = SDL_GPU_LOADOP_CLEAR;
     light_target.store_op = SDL_GPU_STOREOP_STORE;
     auto *light_pass = SDL_BeginGPURenderPass(commands, &light_target, 1, nullptr);
-    if (!light_pass) {
-      const auto error = failure("begin light render pass");
-      SDL_SubmitGPUCommandBuffer(commands);
-      throw error;
-    }
+    if (!light_pass) throw failure("begin light render pass");
     SDL_BindGPUGraphicsPipeline(light_pass, point_light_pipeline_);
     SDL_GPUTextureSamplerBinding normal_binding{normal_texture_, sprite_sampler_};
     SDL_BindGPUFragmentSamplers(light_pass, 0, &normal_binding, 1);
@@ -476,13 +416,11 @@ void Renderer::present(const view::FrameDrawData &frame) {
     target.clear_color = SDL_FColor{0.0f, 0.0f, 0.0f, 1.0f};
     target.load_op = SDL_GPU_LOADOP_CLEAR;
     target.store_op = SDL_GPU_STOREOP_STORE;
-    SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, &target, 1, nullptr);
-    if (!pass) {
-      const auto error = failure("SDL_BeginGPURenderPass");
-      // SDL requires submission once a swapchain texture has been acquired
-      SDL_SubmitGPUCommandBuffer(commands);
-      throw error;
-    }
+    std::unique_ptr<SDL_GPURenderPass, decltype(&SDL_EndGPURenderPass)> scene_pass(
+        SDL_BeginGPURenderPass(commands, &target, 1, nullptr), SDL_EndGPURenderPass
+    );
+    auto *pass = scene_pass.get();
+    if (!pass) throw failure("SDL_BeginGPURenderPass");
     if (frame.camera.viewport_width > 0 && frame.camera.viewport_height > 0) {
       SDL_BindGPUGraphicsPipeline(pass, particle_pipeline_);
       for (const auto &particle : frame.particles) {
@@ -527,133 +465,8 @@ void Renderer::present(const view::FrameDrawData &frame) {
         SDL_DrawGPUPrimitives(pass, 4, 1, 0, 0);
       }
     }
-    SDL_EndGPURenderPass(pass);
-    target.texture = sanitized_texture_;
-    target.load_op = SDL_GPU_LOADOP_DONT_CARE;
-
-    auto *sanitize_pass = SDL_BeginGPURenderPass(commands, &target, 1, nullptr);
-    if (!sanitize_pass) {
-      const auto error = failure("begin sanitize render pass");
-      SDL_SubmitGPUCommandBuffer(commands);
-      throw error;
-    }
-    SDL_BindGPUGraphicsPipeline(sanitize_pass, sanitize_pipeline_);
-    SDL_GPUTextureSamplerBinding scene_binding{scene_texture_, sprite_sampler_};
-    SDL_BindGPUFragmentSamplers(sanitize_pass, 0, &scene_binding, 1);
-    SDL_DrawGPUPrimitives(sanitize_pass, 3, 1, 0, 0);
-    SDL_EndGPURenderPass(sanitize_pass);
-    const std::array<float, 4> metrics{1.0f / width, 1.0f / height, float(width), float(height)};
-
-    const auto smaa_pass = [&](SDL_GPUTexture *output,
-                               SDL_GPUGraphicsPipeline *pipeline,
-                               SDL_GPUTextureSamplerBinding *bindings,
-                               unsigned count) {
-      SDL_GPUColorTargetInfo smaa_target{};
-      smaa_target.texture = output;
-      smaa_target.load_op = SDL_GPU_LOADOP_CLEAR;
-      smaa_target.store_op = SDL_GPU_STOREOP_STORE;
-      auto *pass = SDL_BeginGPURenderPass(commands, &smaa_target, 1, nullptr);
-      if (!pass) return false;
-      SDL_BindGPUGraphicsPipeline(pass, pipeline);
-      SDL_BindGPUFragmentSamplers(pass, 0, bindings, count);
-      SDL_PushGPUFragmentUniformData(commands, 0, metrics.data(), sizeof(metrics));
-      SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
-      SDL_EndGPURenderPass(pass);
-      return true;
-    };
-
-    SDL_GPUTexture *post_source = sanitized_texture_;
-    if (frame.post_process.antialiasing) {
-      SDL_GPUTextureSamplerBinding edge_inputs[]{{sanitized_texture_, sprite_sampler_}};
-      SDL_GPUTextureSamplerBinding weights_inputs[]{
-          {smaa_edges_, post_sampler_}, {smaa_area, post_sampler_}, {smaa_search, post_sampler_}
-      };
-      SDL_GPUTextureSamplerBinding blend_inputs[]{
-          {sanitized_texture_, post_sampler_}, {smaa_weights_, post_sampler_}
-      };
-      if (!smaa_pass(smaa_edges_, smaa_edge_pipeline_, edge_inputs, 1) ||
-          !smaa_pass(smaa_weights_, smaa_weights_pipeline_, weights_inputs, 3) ||
-          !smaa_pass(smaa_output_, smaa_blend_pipeline_, blend_inputs, 2)) {
-        const auto error = failure("begin SMAA render pass");
-        SDL_SubmitGPUCommandBuffer(commands);
-        throw error;
-      }
-      post_source = smaa_output_;
-    }
-    const float threshold = 0.87f; // linear scene brightness
-
-    const auto bloom_pass = [&](SDL_GPUTexture *output,
-                                SDL_GPUTexture *source,
-                                SDL_GPUTexture *low,
-                                float mode) {
-      SDL_GPUColorTargetInfo bloom_target{};
-      bloom_target.texture = output;
-      bloom_target.load_op = SDL_GPU_LOADOP_DONT_CARE;
-      bloom_target.store_op = SDL_GPU_STOREOP_STORE;
-      auto *bloom = SDL_BeginGPURenderPass(commands, &bloom_target, 1, nullptr);
-      if (!bloom) return false;
-      SDL_BindGPUGraphicsPipeline(bloom, bloom_pipeline_);
-      SDL_GPUTextureSamplerBinding inputs[]{{source, post_sampler_}, {low, post_sampler_}};
-      SDL_BindGPUFragmentSamplers(bloom, 0, inputs, 2);
-      const std::array<float, 4> params{mode, threshold, threshold * 0.5f, 0.05f + 0.9f * 0.41f};
-      SDL_PushGPUFragmentUniformData(commands, 0, params.data(), sizeof(params));
-      SDL_DrawGPUPrimitives(bloom, 3, 1, 0, 0);
-      SDL_EndGPURenderPass(bloom);
-      return true;
-    };
-    bool bloom_ok = bloom_pass(bloom_down_[0], post_source, post_source, 0);
-    for (unsigned i = 1; bloom_ok && i < bloom_count_; ++i)
-      bloom_ok = bloom_pass(bloom_down_[i], bloom_down_[i - 1], bloom_down_[i - 1], 1);
-    SDL_GPUTexture *bloom_result = bloom_down_[bloom_count_ - 1];
-    for (unsigned i = bloom_count_ - 1; bloom_ok && i > 0; --i) {
-      bloom_ok = bloom_pass(bloom_up_[i - 1], bloom_down_[i - 1], bloom_result, 2);
-      bloom_result = bloom_up_[i - 1];
-    }
-    if (!bloom_ok) {
-      const auto error = failure("begin bloom render pass");
-      SDL_SubmitGPUCommandBuffer(commands);
-      throw error;
-    }
-    target.texture = swapchain;
-    target.load_op = SDL_GPU_LOADOP_DONT_CARE;
-
-    auto *post_pass = SDL_BeginGPURenderPass(commands, &target, 1, nullptr);
-    if (!post_pass) {
-      const auto error = failure("begin post-process render pass");
-      SDL_SubmitGPUCommandBuffer(commands);
-      throw error;
-    }
-    SDL_BindGPUGraphicsPipeline(post_pass, post_composite_pipeline_);
-    SDL_GPUTextureSamplerBinding post_inputs[]{
-        {post_source, sprite_sampler_}, {bloom_result, post_sampler_}
-    };
-    SDL_BindGPUFragmentSamplers(post_pass, 0, post_inputs, 2);
-    const auto &settings = frame.post_process;
-    const float exposure = std::isfinite(settings.exposure_stops)
-                               ? std::clamp(settings.exposure_stops, -16.0f, 16.0f)
-                               : 0.0f;
-    const float white = std::isfinite(settings.white_point)
-                            ? std::clamp(settings.white_point, 0.001f, 65504.0f)
-                            : 11.2f;
-    const float intensity = std::isfinite(settings.vignette_intensity)
-                                ? std::clamp(settings.vignette_intensity, 0.0f, 1.0f)
-                                : 0.0f;
-    const float smoothness = std::isfinite(settings.vignette_smoothness)
-                                 ? std::clamp(settings.vignette_smoothness, 0.01f, 1.0f)
-                                 : 0.454f;
-    const std::array<float, 8> display{
-        std::exp2(exposure),
-        white,
-        intensity,
-        smoothness,
-        settings.tonemapping ? 1.0f : 0.0f,
-        0,
-        0,
-        0
-    };
-    SDL_PushGPUFragmentUniformData(commands, 0, display.data(), sizeof(display));
-    SDL_DrawGPUPrimitives(post_pass, 3, 1, 0, 0);
-    SDL_EndGPURenderPass(post_pass);
+    scene_pass.reset();
+    post_processor_->record(commands, scene_texture_, output, width, height, frame.post_process);
   }
 #ifdef FLOP_RENDER_TESTING
 
@@ -661,21 +474,25 @@ void Renderer::present(const view::FrameDrawData &frame) {
     auto *copy = SDL_BeginGPUCopyPass(commands);
     if (!copy) throw failure("begin capture copy");
     SDL_GPUTextureRegion region{};
-    region.texture =
-        capture_normal_
-            ? normal_texture_
-            : (capture_scene_ ? scene_texture_
-                              : (capture_sanitized_ ? sanitized_texture_ : capture_texture));
+    region.texture = capture.texture;
+    if (capture_normal_) {
+      region.texture = normal_texture_;
+    } else if (capture_scene_) {
+      region.texture = scene_texture_;
+    } else if (capture_sanitized_) {
+      region.texture = post_processor_->sanitized_texture();
+    }
     region.w = region.h = region.d = 1;
     SDL_GPUTextureTransferInfo destination{};
-    destination.transfer_buffer = download;
+    destination.transfer_buffer = capture.download;
     SDL_DownloadFromGPUTexture(copy, &region, &destination);
     SDL_EndGPUCopyPass(copy);
-    auto *fence = SDL_SubmitGPUCommandBufferAndAcquireFence(commands);
-    if (!fence || !SDL_WaitForGPUFences(device_, true, &fence, 1))
+    capture.fence = SDL_SubmitGPUCommandBufferAndAcquireFence(submission.release());
+    if (!capture.fence || !SDL_WaitForGPUFences(device_, true, &capture.fence, 1))
       throw failure("capture submission");
-    const auto *pixels =
-        static_cast<const std::uint8_t *>(SDL_MapGPUTransferBuffer(device_, download, false));
+    const auto *pixels = static_cast<const std::uint8_t *>(
+        SDL_MapGPUTransferBuffer(device_, capture.download, false)
+    );
     if (!pixels) throw failure("map capture");
     if (capture_normal_ || capture_scene_ || capture_sanitized_) {
       std::memcpy(captured_normal_.data(), pixels, 8);
@@ -684,15 +501,12 @@ void Renderer::present(const view::FrameDrawData &frame) {
       const bool bgra = format == SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM_SRGB;
       captured_ = {pixels[bgra ? 2 : 0], pixels[1], pixels[bgra ? 0 : 2], pixels[3]};
     }
-    SDL_UnmapGPUTransferBuffer(device_, download);
-    SDL_ReleaseGPUFence(device_, fence);
-    SDL_ReleaseGPUTransferBuffer(device_, download);
-    SDL_ReleaseGPUTexture(device_, capture_texture);
+    SDL_UnmapGPUTransferBuffer(device_, capture.download);
     return;
   }
 #endif
 
-  if (!SDL_SubmitGPUCommandBuffer(commands)) {
+  if (!SDL_SubmitGPUCommandBuffer(submission.release())) {
     throw failure("SDL_SubmitGPUCommandBuffer");
   }
 }
