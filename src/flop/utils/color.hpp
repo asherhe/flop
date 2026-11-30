@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cmath>
+#include <cstdint>
 
 namespace flop {
 
@@ -17,6 +18,8 @@ struct Color {
     };
   }
 };
+
+enum class ColorSpace : std::uint8_t { linear, srgb };
 
 // convert normalized srgb components into linear rgb components.
 inline Color srgb_to_linear(Color color) {

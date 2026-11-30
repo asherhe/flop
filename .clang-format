@@ -19,6 +19,7 @@ BreakConstructorInitializers: AfterColon
 
 ColumnLimit: 100 
 PenaltyReturnTypeOnItsOwnLine: 1000
+PenaltyBreakScopeResolution: 1000
 ReflowComments: true
 
 SortIncludes: CaseSensitive

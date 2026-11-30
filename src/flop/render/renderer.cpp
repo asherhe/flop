@@ -14,6 +14,7 @@
 #include "flop/render/material_recipe.hpp"
 #include "flop/render/shader/shader_embed.hpp"
 #include "flop/render/texture_cache.hpp"
+#include "flop/utils/color.hpp"
 #include "flop/view/frame.hpp"
 
 #include "SDL3/SDL_gpu.h"
@@ -70,9 +71,7 @@ SDL_GPUGraphicsPipeline *create_pipeline(
   const bool spirv = (formats & SDL_GPU_SHADERFORMAT_SPIRV) != 0;
   const bool dxil = (formats & SDL_GPU_SHADERFORMAT_DXIL) != 0;
   if (!spirv && !dxil) {
-    throw std::runtime_error(
-        "no packaged shader format supported by the GPU device"
-    );
+    throw std::runtime_error("no packaged shader format supported by the GPU device");
   }
   const auto format = spirv ? shader::ShaderFormat::spirv : shader::ShaderFormat::dxil;
   const auto &vertex_entry = program.stage(shader::Stage::vertex, format);
@@ -152,7 +151,9 @@ SDL_GPUGraphicsPipeline *create_pipeline(
 } // namespace
 
 Renderer::Renderer(
-    SDL_Window *window, const config::AssetResolver &resolver, shader::ShaderRegistry shader_registry
+    SDL_Window *window,
+    const config::AssetResolver &resolver,
+    shader::ShaderRegistry shader_registry
 ) : window_(window), resolver_(resolver), shader_registry_(std::move(shader_registry)) {
   SDL_GPUShaderFormat formats = SDL_GPU_SHADERFORMAT_INVALID;
   const auto &craft_shader = shader_registry_.find(craft_sprite_recipe.shader);
@@ -210,7 +211,8 @@ Renderer::Renderer(
         nullptr,
         SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT
     );
-    post_composite_pipeline_ = create_pipeline(device_, window_, shader_registry_.find("shader:post/composite"), false);
+    post_composite_pipeline_ =
+        create_pipeline(device_, window_, shader_registry_.find("shader:post/composite"), false);
     sanitize_pipeline_ = create_pipeline(
         device_,
         window_,
@@ -440,7 +442,7 @@ void Renderer::present(const view::FrameDrawData &frame) {
     SpriteTextures maps{};
     maps.lit = lit;
     try {
-      maps.albedo = textures_->get(sprite.visual.sprite, TextureColorSpace::srgb);
+      maps.albedo = textures_->get(sprite.visual.sprite, ColorSpace::srgb);
     } catch (const std::exception &error) {
       const auto &source = sprite.visual.sprite_source;
       throw std::runtime_error(source.address + ": " + source.key + ": " + error.what());
@@ -448,7 +450,7 @@ void Renderer::present(const view::FrameDrawData &frame) {
     if (lit) {
       const auto load_map = [&](const std::string &path,
                                 const auto &source,
-                                TextureColorSpace space,
+                                ColorSpace space,
                                 DefaultTexture fallback) {
         try {
           return path.empty() ? textures_->get_default(fallback) : textures_->get(path, space);
@@ -459,13 +461,13 @@ void Renderer::present(const view::FrameDrawData &frame) {
       maps.normal = load_map(
           material.normal_map,
           material.normal_map_source,
-          TextureColorSpace::linear,
+          ColorSpace::linear,
           DefaultTexture::flat_normal
       );
       maps.emission = load_map(
           material.emission_map,
           material.emission_map_source,
-          TextureColorSpace::srgb,
+          ColorSpace::srgb,
           DefaultTexture::transparent
       );
     }

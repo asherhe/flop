@@ -5,9 +5,9 @@ resources:
     albedo:
       solid: [1.0, 1.0, 1.0, 1.0]
       color_space: srgb
-    normal:
+    normal_map:
       solid: [0.5, 0.5, 1.0, 1.0]
       color_space: linear
-    emission:
+    emission_map:
       solid: [0.0, 0.0, 0.0, 0.0]
       color_space: linear
