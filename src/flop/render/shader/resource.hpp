@@ -1,52 +1,68 @@
 #pragma once
 
 #include <array>
-#include <cstdint>
-#include <map>
+#include <cstddef>
 #include <optional>
-#include <string>
-#include <variant>
+#include <vector>
 
-#include "flop/config/asset_path.hpp"
-#include "flop/utils/color.hpp"
+#include "flop/render/shader/shader.hpp"
+
+struct SDL_GPUTexture;
+struct SDL_GPUSampler;
 
 namespace flop::render::shader {
 
-// available uniform provider structs that can be used by shaders
-enum class UniformProvider : std::uint8_t {
-  sprite_geometry,
-  normal_rotation,
-  celestial_lighting,
+using Float4 = std::array<float, 4>;
+
+enum class UniformInput {
+  origin_viewport,
+  xy_axis,
+  sun_direction,
+  sun_color,
+  planet_shine_direction_and_spread,
+  planet_shine_color,
+  count,
 };
 
-// represents a HLSL vector or scalar
-template <class T> struct HlslComponents {
-  std::array<T, 4> values{};
-  std::uint8_t count{1};
+struct DrawUniforms {
+  [[nodiscard]] Float4 &operator[](UniformInput input) noexcept {
+    return values[static_cast<std::size_t>(input)];
+  }
+  [[nodiscard]] const Float4 &operator[](UniformInput input) const noexcept {
+    return values[static_cast<std::size_t>(input)];
+  }
+
+private:
+  std::array<Float4, static_cast<std::size_t>(UniformInput::count)> values{};
 };
 
-// all supported HLSL types
-using HlslValue = std::variant<
-    HlslComponents<float>,
-    HlslComponents<std::int32_t>,
-    HlslComponents<std::uint32_t>>;
+struct UniformWrite {
+  unsigned offset;
+  UniformInput input;
+};
 
-// a uniform definition entry, complete with field overrides
 struct ShaderCBuffer {
-  std::optional<UniformProvider> provider;
-  // an omitted field means to inherit default value
-  std::map<std::string, HlslValue> fields;
+  Stage stage;
+  unsigned slot;
+  std::vector<std::byte> bytes;
+  std::vector<UniformWrite> writes;
 };
 
 struct ShaderTexture {
-  std::variant<config::AssetPath, Color> source;
-  ColorSpace color_space;
+  Stage stage;
+  unsigned slot;
+  // A null texture selects the current local-light attachment.
+  SDL_GPUTexture *texture;
+  SDL_GPUSampler *sampler;
 };
 
-// resource descriptions keyed by reflected name
 struct ShaderResources {
-  std::map<std::string, ShaderCBuffer> cbuffers;
-  std::map<std::string, ShaderTexture> textures;
+  std::vector<ShaderCBuffer> cbuffers;
+  std::vector<ShaderTexture> textures;
+  // Shared by the sprite scene draw and its normal prepass.
+  std::optional<Float4> origin_viewport_override, xy_axis_override;
+  SDL_GPUTexture *albedo{};
+  SDL_GPUTexture *normal_map{};
 };
 
 } // namespace flop::render::shader

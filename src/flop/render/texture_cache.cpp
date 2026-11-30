@@ -1,5 +1,7 @@
 #include "flop/render/texture_cache.hpp"
 
+#include <array>
+#include <cmath>
 #include <fstream>
 #include <limits>
 #include <memory>
@@ -34,14 +36,30 @@ TextureCache::~TextureCache() {
 }
 
 SDL_GPUTexture *TextureCache::get_default(DefaultTexture kind) {
-  const std::string key =
-      kind == DefaultTexture::flat_normal ? "default:normal" : "default:transparent";
+  if (kind == DefaultTexture::flat_normal)
+    return get_solid({0.5f, 0.5f, 1.0f, 1.0f}, ColorSpace::linear);
+  return get_solid({0.0f, 0.0f, 0.0f, 0.0f}, ColorSpace::srgb);
+}
+
+SDL_GPUTexture *TextureCache::get_solid(Color color, ColorSpace color_space) {
+  std::string key = color_space == ColorSpace::srgb ? "solid:srgb:" : "solid:linear:";
+  constexpr char hex[] = "0123456789abcdef";
+  std::array<unsigned char, 4> pixel{};
+  const std::array channels{color.r, color.g, color.b, color.a};
+  for (std::size_t i = 0; i < pixel.size(); ++i) {
+    const float component = channels[i];
+    if (!std::isfinite(component) || component < 0.0f || component > 1.0f)
+      throw failure("solid", "RGBA channels must be between 0 and 1");
+    pixel[i] = static_cast<unsigned char>(std::lround(component * 255.0f));
+    key += hex[pixel[i] >> 4];
+    key += hex[pixel[i] & 15];
+  }
   if (const auto found = textures_.find(key); found != textures_.end()) return found->second;
 
   SDL_GPUTextureCreateInfo info{};
   info.type = SDL_GPU_TEXTURETYPE_2D;
-  info.format = kind == DefaultTexture::flat_normal ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM
-                                                    : SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB;
+  info.format = color_space == ColorSpace::srgb ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB
+                                                : SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
   info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
   info.width = info.height = info.layer_count_or_depth = info.num_levels = 1;
   info.sample_count = SDL_GPU_SAMPLECOUNT_1;
@@ -64,9 +82,7 @@ SDL_GPUTexture *TextureCache::get_default(DefaultTexture kind) {
     SDL_ReleaseGPUTexture(device_, texture);
     throw error;
   }
-  const unsigned char normal[4]{128, 128, 255, 255};
-  const unsigned char transparent[4]{0, 0, 0, 0};
-  SDL_memcpy(mapped, kind == DefaultTexture::flat_normal ? normal : transparent, 4);
+  SDL_memcpy(mapped, pixel.data(), pixel.size());
   SDL_UnmapGPUTransferBuffer(device_, upload);
 
   auto *commands = SDL_AcquireGPUCommandBuffer(device_);

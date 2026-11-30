@@ -6,11 +6,16 @@
 #include <string_view>
 
 #include "flop/config/material_config.hpp"
-#include "flop/render/shader/shader.hpp"
+#include "flop/render/material/material.hpp"
 
-namespace flop::render::shader {
+struct SDL_GPUSampler;
+
+namespace flop::render {
+class TextureCache;
+namespace shader {
 class ShaderRegistry;
 }
+} // namespace flop::render
 
 namespace flop::render::material {
 
@@ -25,6 +30,11 @@ public:
 
   [[nodiscard]] bool contains(std::string_view id) const;
   [[nodiscard]] const config::MaterialConfig &find(std::string_view id) const;
+  [[nodiscard]] Material prepare(
+      const config::MaterialOverrideConfig &instance,
+      TextureCache &textures,
+      SDL_GPUSampler *sampler
+  ) const;
 
 private:
   struct Definition;
