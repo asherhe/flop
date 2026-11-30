@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace flop::config {
 
@@ -38,8 +39,10 @@ public:
 
   // resolve an existing regular file without crossing outside the asset root
   [[nodiscard]] std::filesystem::path resolve(const AssetPath &path) const;
+  [[nodiscard]] std::vector<AssetPath> list_yaml(const AssetPath &directory) const;
 
 private:
+  [[nodiscard]] std::filesystem::path resolve_entry(const AssetPath &path) const;
   std::filesystem::path root_;
 };
 

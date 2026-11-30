@@ -126,7 +126,7 @@ AssetResolver AssetResolver::from_startup(
   return AssetResolver(application_base / "assets");
 }
 
-fs::path AssetResolver::resolve(const AssetPath &path) const {
+fs::path AssetResolver::resolve_entry(const AssetPath &path) const {
   const std::string_view address = path.address();
   auto current = root_;
   try {
@@ -137,15 +137,46 @@ fs::path AssetResolver::resolve(const AssetPath &path) const {
         throw AssetError("Path resolves outside the asset root");
       }
     }
-    if (!fs::is_regular_file(current)) {
-      throw AssetError("Path does not refer to a regular file");
-    }
     return current;
   } catch (const fs::filesystem_error &error) {
     throw AssetError(path.address() + ": " + error.what());
   } catch (const AssetError &error) {
     throw AssetError(path.address() + ": " + error.what());
   }
+}
+
+fs::path AssetResolver::resolve(const AssetPath &path) const {
+  const auto entry = resolve_entry(path);
+  std::error_code error;
+  if (!fs::is_regular_file(entry, error))
+    throw AssetError(path.address() + ": " +
+                     (error ? error.message() : "Path does not refer to a regular file"));
+  return entry;
+}
+
+std::vector<AssetPath> AssetResolver::list_yaml(const AssetPath &directory) const {
+  const auto path = resolve_entry(directory);
+  std::vector<AssetPath> result;
+  try {
+    for (auto it = fs::recursive_directory_iterator(path); it != fs::recursive_directory_iterator{};
+         ++it) {
+      // Skip directory aliases, including Windows junctions, when walking an asset tree.
+      if (it->is_directory()) {
+        if (canonical_path(it->path()) != it->path()) it.disable_recursion_pending();
+        continue;
+      }
+      const auto extension = it->path().extension();
+      if (!it->is_regular_file() || (extension != ".yaml" && extension != ".yml")) continue;
+      const auto relative = it->path().lexically_relative(path).generic_u8string();
+      result.emplace_back(
+          directory.address() + "/" + std::string(relative.begin(), relative.end())
+      );
+    }
+  } catch (const fs::filesystem_error &error) {
+    throw AssetError(directory.address() + ": " + error.what());
+  }
+  std::ranges::sort(result, {}, &AssetPath::address);
+  return result;
 }
 
 } // namespace flop::config
