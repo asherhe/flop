@@ -101,8 +101,9 @@ int App::run(int argc, char **argv) {
   std::optional<render::Renderer> renderer;
   try {
     renderer.emplace(platform->window(), *resolver, std::move(*shader_registry));
+    renderer->prepare_scene(universe);
   } catch (const std::exception &error) {
-    std::fprintf(stderr, "flop: GPU device setup failed: %s\n", error.what());
+    std::fprintf(stderr, "flop: renderer setup failed: %s\n", error.what());
     return 1;
   }
 

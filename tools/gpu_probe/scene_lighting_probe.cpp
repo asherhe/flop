@@ -29,6 +29,7 @@ int main(int argc, char **argv) {
     if (!window) throw std::runtime_error(SDL_GetError());
     {
       flop::render::Renderer renderer(window, resolver, flop::render::shader::embedded_manifest());
+      renderer.prepare_scene(world);
       flop::view::CameraState camera;
       camera.focus = id;
       camera.viewport_width = camera.viewport_height = 1;

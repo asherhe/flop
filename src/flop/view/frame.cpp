@@ -154,7 +154,7 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
               pos,
               project(pos, camera),
               angle + part.angle_rad,
-              sprite->config(),
+              sprite->visual(),
           });
 
           const auto &visual = sprite->config();

@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <variant>
@@ -62,7 +63,7 @@ struct SpriteDraw {
   Vec2d camera_relative_meters;
   PointF center_pixels;
   double angle_rad{};
-  craft::plugin::SpriteConfig visual;
+  std::shared_ptr<const craft::plugin::SpriteConfig> visual;
   // lower-left, lower-right, upper-right, upper-left in sprite-local coordinates
   std::array<PointF, 4> corners_pixels{};
   SpriteSunlight sun;

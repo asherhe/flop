@@ -35,12 +35,6 @@ TextureCache::~TextureCache() {
   }
 }
 
-SDL_GPUTexture *TextureCache::get_default(DefaultTexture kind) {
-  if (kind == DefaultTexture::flat_normal)
-    return get_solid({0.5f, 0.5f, 1.0f, 1.0f}, ColorSpace::linear);
-  return get_solid({0.0f, 0.0f, 0.0f, 0.0f}, ColorSpace::srgb);
-}
-
 SDL_GPUTexture *TextureCache::get_solid(Color color, ColorSpace color_space) {
   std::string key = color_space == ColorSpace::srgb ? "solid:srgb:" : "solid:linear:";
   constexpr char hex[] = "0123456789abcdef";

@@ -4,18 +4,17 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
-#include <variant>
 #include <vector>
 
 #include <SDL3/SDL.h>
 
-#include "flop/config/load.hpp"
-#include "flop/render/material_recipe.hpp"
+#include "flop/craft/plugins/plugins.hpp"
+#include "flop/render/material/registry.hpp"
 #include "flop/render/pipeline_cache.hpp"
-#include "flop/render/shader/shader_embed.hpp"
 #include "flop/render/texture_cache.hpp"
 #include "flop/utils/color.hpp"
 #include "flop/view/frame.hpp"
@@ -37,11 +36,10 @@ constexpr material::BlendState add{
 };
 
 struct alignas(16) SpriteGeometry {
-  float origin_x, origin_y, viewport_width, viewport_height;
-  float x_axis_x, x_axis_y, y_axis_x, y_axis_y;
+  shader::Float4 origin_viewport, xy_axis;
 };
 static_assert(sizeof(SpriteGeometry) == 8 * sizeof(float));
-static_assert(offsetof(SpriteGeometry, x_axis_x) == 4 * sizeof(float));
+static_assert(offsetof(SpriteGeometry, xy_axis) == 4 * sizeof(float));
 
 struct NormalGeometry {
   SpriteGeometry quad;
@@ -55,14 +53,11 @@ SpriteGeometry pack_sprite_geometry(
 ) {
   const auto &corners = sprite.corners_pixels;
   return {
-      corners[0].x,
-      corners[0].y,
-      static_cast<float>(camera.viewport_width),
-      static_cast<float>(camera.viewport_height),
-      corners[1].x - corners[0].x,
-      corners[1].y - corners[0].y,
-      corners[3].x - corners[0].x,
-      corners[3].y - corners[0].y
+      {corners[0].x, corners[0].y, float(camera.viewport_width), float(camera.viewport_height)},
+      {corners[1].x - corners[0].x,
+       corners[1].y - corners[0].y,
+       corners[3].x - corners[0].x,
+       corners[3].y - corners[0].y}
   };
 }
 
@@ -70,20 +65,57 @@ std::runtime_error failure(const char *operation) {
   return std::runtime_error(std::string(operation) + ": " + SDL_GetError());
 }
 
+void bind_material(
+    SDL_GPUCommandBuffer *commands,
+    SDL_GPURenderPass *pass,
+    const shader::ShaderResources &resources,
+    const shader::DrawUniforms &uniforms,
+    SDL_GPUTexture *local_light,
+    std::vector<std::byte> &scratch
+) {
+  for (const auto &buffer : resources.cbuffers) {
+    std::span<const std::byte> bytes = buffer.bytes;
+    if (!buffer.writes.empty()) {
+      scratch.assign(buffer.bytes.begin(), buffer.bytes.end());
+      for (const auto &write : buffer.writes) {
+        const auto &value = uniforms[write.input];
+        std::memcpy(scratch.data() + write.offset, value.data(), sizeof(value));
+      }
+      bytes = scratch;
+    }
+    const auto push = buffer.stage == shader::Stage::vertex ? SDL_PushGPUVertexUniformData
+                                                            : SDL_PushGPUFragmentUniformData;
+    push(commands, buffer.slot, bytes.data(), static_cast<Uint32>(bytes.size()));
+  }
+  for (const auto &texture : resources.textures) {
+    const SDL_GPUTextureSamplerBinding binding{
+        texture.texture ? texture.texture : local_light, texture.sampler
+    };
+    const auto bind = texture.stage == shader::Stage::vertex ? SDL_BindGPUVertexSamplers
+                                                             : SDL_BindGPUFragmentSamplers;
+    bind(pass, texture.slot, &binding, 1);
+  }
+}
+
 } // namespace
+
+struct Renderer::PreparedMaterial {
+  material::Material material;
+  SDL_GPUGraphicsPipeline *pipeline;
+};
 
 Renderer::Renderer(
     SDL_Window *window,
     const config::AssetResolver &resolver,
     shader::ShaderRegistry shader_registry
-) : window_(window), resolver_(resolver), shader_registry_(std::move(shader_registry)) {
+) : window_(window), shader_registry_(std::move(shader_registry)) {
   SDL_GPUShaderFormat formats = SDL_GPU_SHADERFORMAT_INVALID;
-  const auto &craft_shader = shader_registry_.find(craft_sprite_recipe.shader);
+  const auto &fullscreen = shader_registry_.find("shader:post/composite");
 
   const auto has_stages = [&](shader::ShaderFormat format) {
     try {
-      craft_shader.stage(shader::Stage::vertex, format);
-      craft_shader.stage(shader::Stage::fragment, format);
+      fullscreen.stage(shader::Stage::vertex, format);
+      fullscreen.stage(shader::Stage::fragment, format);
       return true;
     } catch (const std::out_of_range &) {
       return false;
@@ -94,7 +126,7 @@ Renderer::Renderer(
   if (has_stages(shader::ShaderFormat::dxil)) formats |= SDL_GPU_SHADERFORMAT_DXIL;
   if (formats == SDL_GPU_SHADERFORMAT_INVALID) {
     throw std::runtime_error(
-        "shader:craft/sprite: no complete packaged shader format; rebuild with shader reflection "
+        "shader:post/composite: no complete packaged shader format; rebuild with shader reflection "
         "enabled"
     );
   }
@@ -125,19 +157,18 @@ Renderer::Renderer(
       throw failure("SDL_SetGPUSwapchainParameters (linear SDR)");
     }
 
-    shader_format_ = (SDL_GetGPUShaderFormats(device_) & formats & SDL_GPU_SHADERFORMAT_SPIRV)
-                         ? shader::ShaderFormat::spirv
-                         : shader::ShaderFormat::dxil;
-    pipelines_ = std::make_unique<PipelineCache>(device_, shader_format_);
+    const auto format = (SDL_GetGPUShaderFormats(device_) & formats & SDL_GPU_SHADERFORMAT_SPIRV)
+                            ? shader::ShaderFormat::spirv
+                            : shader::ShaderFormat::dxil;
+    pipelines_ = std::make_unique<PipelineCache>(device_, format);
+    materials_ = std::make_unique<material::MaterialRegistry>(resolver, shader_registry_, format);
+
     const auto offscreen = [this](std::string_view shader, material::BlendState blend = opaque) {
       return pipelines_->get(shader_registry_.find(shader), blend, scene_format);
     };
     particle_pipeline_ = offscreen("shader:particle", alpha);
-    post_composite_pipeline_ = pipelines_->get(
-        shader_registry_.find("shader:post/composite"),
-        opaque,
-        SDL_GetGPUSwapchainTextureFormat(device_, window_)
-    );
+    post_composite_pipeline_ =
+        pipelines_->get(fullscreen, opaque, SDL_GetGPUSwapchainTextureFormat(device_, window_));
     sanitize_pipeline_ = offscreen("shader:post/sanitize");
     bloom_pipeline_ = offscreen("shader:post/bloom");
     smaa_edge_pipeline_ = offscreen("shader:post/smaa/edge");
@@ -145,40 +176,24 @@ Renderer::Renderer(
     smaa_blend_pipeline_ = offscreen("shader:post/smaa/blend");
     point_light_pipeline_ = offscreen("shader:point_light", add);
     normal_pipeline_ = offscreen("shader:craft/normal", alpha);
-    {
-      const auto recipe = load_craft_sprite_recipe(resolver);
-      if (recipe.shader != craft_sprite_recipe.shader)
-        throw std::runtime_error("assets/shared/shaders/craft/sprite.yaml: unexpected shader ID");
-      try {
-        craft_bindings_ = resolve_craft_sprite_bindings(
-            recipe.view(),
-            craft_shader.stage(shader::Stage::vertex, shader_format_),
-            craft_shader.stage(shader::Stage::fragment, shader_format_)
-        );
-        craft_pipeline_ = pipelines_->get(craft_shader, alpha, scene_format);
-      } catch (const std::exception &error) {
-        throw std::runtime_error(
-            std::string("assets/shared/shaders/craft/sprite.yaml: ") + error.what()
-        );
-      }
 
-      SDL_GPUSamplerCreateInfo sampler{};
-      sampler.min_filter = SDL_GPU_FILTER_NEAREST;
-      sampler.mag_filter = SDL_GPU_FILTER_NEAREST;
-      sampler.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
-      sampler.address_mode_u = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
-      sampler.address_mode_v = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
-      sampler.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
-      sprite_sampler_ = SDL_CreateGPUSampler(device_, &sampler);
-      if (!sprite_sampler_) throw failure("SDL_CreateGPUSampler");
-      sampler.min_filter = SDL_GPU_FILTER_LINEAR;
-      sampler.mag_filter = SDL_GPU_FILTER_LINEAR;
-      post_sampler_ = SDL_CreateGPUSampler(device_, &sampler);
-      if (!post_sampler_) throw failure("SDL_CreateGPUSampler (post)");
-    }
+    SDL_GPUSamplerCreateInfo sampler{};
+    sampler.min_filter = SDL_GPU_FILTER_NEAREST;
+    sampler.mag_filter = SDL_GPU_FILTER_NEAREST;
+    sampler.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
+    sampler.address_mode_u = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
+    sampler.address_mode_v = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
+    sampler.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
+    sprite_sampler_ = SDL_CreateGPUSampler(device_, &sampler);
+    if (!sprite_sampler_) throw failure("SDL_CreateGPUSampler");
+    sampler.min_filter = SDL_GPU_FILTER_LINEAR;
+    sampler.mag_filter = SDL_GPU_FILTER_LINEAR;
+    post_sampler_ = SDL_CreateGPUSampler(device_, &sampler);
+    if (!post_sampler_) throw failure("SDL_CreateGPUSampler (post)");
 
     textures_ = std::make_unique<TextureCache>(device_, resolver);
   } catch (...) {
+    textures_.reset();
     pipelines_.reset();
     if (post_sampler_) SDL_ReleaseGPUSampler(device_, post_sampler_);
     if (sprite_sampler_) SDL_ReleaseGPUSampler(device_, sprite_sampler_);
@@ -192,6 +207,7 @@ Renderer::Renderer(
 Renderer::~Renderer() {
   if (device_) {
     SDL_WaitForGPUIdle(device_);
+    sprites_.clear();
     pipelines_.reset();
     textures_.reset();
     if (light_texture_) SDL_ReleaseGPUTexture(device_, light_texture_);
@@ -212,60 +228,40 @@ Renderer::~Renderer() {
   }
 }
 
+const Renderer::PreparedMaterial &Renderer::prepare_sprite(
+    const std::shared_ptr<const craft::plugin::SpriteConfig> &visual
+) {
+  if (!visual) throw std::runtime_error("Sprite draw has no configuration");
+  if (const auto existing = sprites_.find(visual); existing != sprites_.end())
+    return *existing->second;
+  auto sprite = materials_->prepare(visual->material, *textures_, sprite_sampler_);
+  for (const auto &buffer : sprite.resources().cbuffers)
+    uniform_scratch_.reserve(buffer.bytes.size());
+  auto *pipeline = pipelines_->get(sprite.shader(), sprite.blend(), scene_format);
+  auto prepared = std::make_unique<PreparedMaterial>(PreparedMaterial{std::move(sprite), pipeline});
+  return *sprites_.emplace(visual, std::move(prepared)).first->second;
+}
+
+void Renderer::prepare_scene(const world::Universe &universe) {
+  std::erase_if(sprites_, [](const auto &entry) { return entry.first.expired(); });
+  for (const auto craft_id : universe.craft_ids()) {
+    for (const auto &part : universe.craft(craft_id).parts()) {
+      for (const auto &plugin : part.installed_plugins()) {
+        if (const auto *sprite = dynamic_cast<const craft::plugin::SpritePlugin *>(plugin.get()))
+          static_cast<void>(prepare_sprite(sprite->visual()));
+      }
+    }
+  }
+}
+
 void Renderer::present(const view::FrameDrawData &frame) {
   auto *smaa_area = textures_->get_embedded("smaa area", smaa::area, sizeof(smaa::area));
   auto *smaa_search = textures_->get_embedded("smaa search", smaa::search, sizeof(smaa::search));
 
-  struct SpriteTextures {
-    SDL_GPUTexture *albedo{}, *normal{}, *emission{};
-    bool lit{};
-  };
-
-  std::vector<SpriteTextures> sprite_textures;
-  sprite_textures.reserve(frame.sprites.size());
-  for (const auto &sprite : frame.sprites) {
-    const auto &material = sprite.visual.material;
-    // The current sprite pipelines are fixed until material registry integration.
-    const bool lit = material.material_id == "material:craft/lit_sprite";
-    if (!lit && material.material_id != "material:craft/sprite")
-      throw std::runtime_error("unsupported sprite material '" + material.material_id + "'");
-    if (lit && !lit_pipeline_) {
-      const auto loaded = load_craft_lit_sprite_recipe(resolver_);
-      const auto &program = shader_registry_.find("shader:craft/lit_sprite");
-      lit_bindings_ = resolve_craft_lit_sprite_bindings(
-          loaded.view(),
-          program.stage(shader::Stage::vertex, shader_format_),
-          program.stage(shader::Stage::fragment, shader_format_)
-      );
-      lit_pipeline_ = pipelines_->get(program, alpha, scene_format);
-    }
-    SpriteTextures maps{};
-    maps.lit = lit;
-    const auto &textures = material.settings.resources.textures;
-    const auto load_map = [&](const char *name) -> SDL_GPUTexture * {
-      const auto binding = textures.find(name);
-      if (binding == textures.end()) return nullptr;
-      const auto &texture = binding->second;
-      const auto *file = std::get_if<config::AssetReference>(&texture.source);
-      if (!file)
-        throw std::runtime_error(std::string("solid sprite texture is not supported: ") + name);
-      try {
-        return textures_->get(file->path.address(), texture.color_space);
-      } catch (const std::exception &error) {
-        throw config::ConfigError(file->source_address, file->key_path, file->mark, error.what());
-      }
-    };
-    maps.albedo = load_map("albedo");
-    if (!maps.albedo)
-      throw std::runtime_error("missing sprite albedo for '" + material.material_id + "'");
-    if (lit) {
-      maps.normal = load_map("normal_map");
-      if (!maps.normal) maps.normal = textures_->get_default(DefaultTexture::flat_normal);
-      maps.emission = load_map("emission_map");
-      if (!maps.emission) maps.emission = textures_->get_default(DefaultTexture::transparent);
-    }
-    sprite_textures.push_back(maps);
-  }
+  std::vector<const PreparedMaterial *> sprites;
+  sprites.reserve(frame.sprites.size());
+  for (const auto &sprite : frame.sprites)
+    sprites.push_back(&prepare_sprite(sprite.visual));
 
   SDL_GPUCommandBuffer *commands = SDL_AcquireGPUCommandBuffer(device_);
   if (!commands) {
@@ -414,11 +410,15 @@ void Renderer::present(const view::FrameDrawData &frame) {
     SDL_BindGPUGraphicsPipeline(normal_pass, normal_pipeline_);
     if (frame.camera.viewport_width > 0 && frame.camera.viewport_height > 0) {
       for (std::size_t i = 0; i < frame.sprites.size(); ++i) {
-        const auto &maps = sprite_textures[i];
-        if (!maps.lit) continue;
+        const auto &resources = sprites[i]->material.resources();
+        if (!resources.albedo || !resources.normal_map) continue;
         const auto &sprite = frame.sprites[i];
+        auto quad = pack_sprite_geometry(sprite, frame.camera);
+        if (resources.origin_viewport_override)
+          quad.origin_viewport = *resources.origin_viewport_override;
+        if (resources.xy_axis_override) quad.xy_axis = *resources.xy_axis_override;
         const NormalGeometry geometry{
-            pack_sprite_geometry(sprite, frame.camera),
+            quad,
             {static_cast<float>(std::cos(sprite.angle_rad)),
              static_cast<float>(std::sin(sprite.angle_rad)),
              0,
@@ -426,7 +426,7 @@ void Renderer::present(const view::FrameDrawData &frame) {
         };
         SDL_PushGPUVertexUniformData(commands, 0, &geometry, sizeof(geometry));
         SDL_GPUTextureSamplerBinding bindings[]{
-            {maps.albedo, sprite_sampler_}, {maps.normal, sprite_sampler_}
+            {resources.albedo, sprite_sampler_}, {resources.normal_map, sprite_sampler_}
         };
         SDL_BindGPUFragmentSamplers(normal_pass, 0, bindings, 2);
         SDL_DrawGPUPrimitives(normal_pass, 4, 1, 0, 0);
@@ -504,30 +504,26 @@ void Renderer::present(const view::FrameDrawData &frame) {
         SDL_DrawGPUPrimitives(pass, 4, 1, 0, 0);
       }
       for (std::size_t i = 0; i < frame.sprites.size(); ++i) {
-        const auto &maps = sprite_textures[i];
-        SDL_BindGPUGraphicsPipeline(pass, maps.lit ? lit_pipeline_ : craft_pipeline_);
-        const auto geometry = pack_sprite_geometry(frame.sprites[i], frame.camera);
-        const auto &bindings = maps.lit ? lit_bindings_.geometry : craft_bindings_;
-        SDL_PushGPUVertexUniformData(commands, bindings.uniform_slot, &geometry, sizeof(geometry));
-        SDL_GPUTextureSamplerBinding binding{maps.albedo, sprite_sampler_};
-        SDL_BindGPUFragmentSamplers(pass, bindings.texture_slot, &binding, 1);
-        if (maps.lit) {
-          SDL_GPUTextureSamplerBinding normal{maps.normal, sprite_sampler_};
-          SDL_GPUTextureSamplerBinding emission{maps.emission, sprite_sampler_};
-          SDL_GPUTextureSamplerBinding local_light{light_texture_, sprite_sampler_};
-          SDL_BindGPUFragmentSamplers(pass, lit_bindings_.normal_slot, &normal, 1);
-          SDL_BindGPUFragmentSamplers(pass, lit_bindings_.emission_slot, &emission, 1);
-          SDL_BindGPUFragmentSamplers(pass, lit_bindings_.local_light_slot, &local_light, 1);
-          const auto &sun = frame.sprites[i].sun;
-          struct Lighting {
-            std::array<float, 4> direction, color, shine_direction, shine_color;
-          };
-          const auto &shine = frame.sprites[i].planet_shine;
-          const Lighting light{sun.direction, sun.color, shine.direction_and_spread, shine.color};
-          SDL_PushGPUFragmentUniformData(
-              commands, lit_bindings_.light_uniform_slot, &light, sizeof(light)
-          );
-        }
+        const auto &draw = frame.sprites[i];
+        const auto &prepared = *sprites[i];
+        SDL_BindGPUGraphicsPipeline(pass, prepared.pipeline);
+        const auto geometry = pack_sprite_geometry(draw, frame.camera);
+        shader::DrawUniforms uniforms{};
+        using enum shader::UniformInput;
+        uniforms[origin_viewport] = geometry.origin_viewport;
+        uniforms[xy_axis] = geometry.xy_axis;
+        uniforms[sun_direction] = draw.sun.direction;
+        uniforms[sun_color] = draw.sun.color;
+        uniforms[planet_shine_direction_and_spread] = draw.planet_shine.direction_and_spread;
+        uniforms[planet_shine_color] = draw.planet_shine.color;
+        bind_material(
+            commands,
+            pass,
+            prepared.material.resources(),
+            uniforms,
+            light_texture_,
+            uniform_scratch_
+        );
         SDL_DrawGPUPrimitives(pass, 4, 1, 0, 0);
       }
     }

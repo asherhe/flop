@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <utility>
 
 #include "flop/craft/control.hpp"
@@ -55,14 +56,17 @@ private:
 class SpritePlugin : public PartPlugin {
 public:
   SpritePlugin(SpriteConfig config, bool enabled) :
-      PartPlugin(enabled), config_(std::move(config)) {}
+      PartPlugin(enabled), config_(std::make_shared<const SpriteConfig>(std::move(config))) {}
 
   void tick(CraftContext & /*ctx*/, double /*dt_sec*/) override {}
 
-  [[nodiscard]] const SpriteConfig &config() const noexcept { return config_; }
+  [[nodiscard]] const SpriteConfig &config() const noexcept { return *config_; }
+  [[nodiscard]] const std::shared_ptr<const SpriteConfig> &visual() const noexcept {
+    return config_;
+  }
 
 private:
-  SpriteConfig config_;
+  std::shared_ptr<const SpriteConfig> config_;
 };
 
 // render-only in the full game; a no-op in the headless simulation

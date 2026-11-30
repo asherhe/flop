@@ -5,9 +5,11 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include <SDL3/SDL.h>
 
@@ -101,32 +103,18 @@ int main() {
   try {
     TempDirectory temp;
     const auto assets = temp.path / "assets";
-    std::filesystem::create_directories(assets / "shared" / "shaders" / "craft");
+    std::filesystem::create_directories(assets / "materials" / "craft");
     {
-      std::ofstream out(assets / "shared" / "shaders" / "craft" / "sprite.yaml");
-      out << "shader: shader:craft/sprite\nproperties:\n"
-             "  albedo: {stage: fragment, type: texture_2d}\n"
-             "  origin_viewport: {stage: vertex, type: float4, auto: "
-             "sprite.projected_origin_viewport}\n"
-             "  xy_axis: {stage: vertex, type: float4, auto: sprite.projected_xy_axis}\n";
+      std::ofstream out(assets / "materials" / "craft" / "sprite.yaml");
+      out << "shader: shader:craft/sprite\nblend: alpha\n";
     }
     {
-      std::ofstream out(assets / "shared" / "shaders" / "craft" / "lit_sprite.yaml");
-      out << "shader: shader:craft/lit_sprite\nproperties:\n"
-             "  albedo: {stage: fragment, type: texture_2d}\n"
-             "  normal_map: {stage: fragment, type: texture_2d}\n"
-             "  emission_map: {stage: fragment, type: texture_2d}\n"
-             "  local_light: {stage: fragment, type: texture_2d, auto: local_light.texture}\n"
-             "  origin_viewport: {stage: vertex, type: float4, auto: "
-             "sprite.projected_origin_viewport}\n"
-             "  xy_axis: {stage: vertex, type: float4, auto: sprite.projected_xy_axis}\n"
-             "  sun_direction: {stage: fragment, type: float4, auto: sun.direction}\n"
-             "  sun_color: {stage: fragment, type: float4, auto: sun.color}\n"
-             "  planet_shine_direction_and_spread: {stage: fragment, type: float4, auto: "
-             "planet_shine.direction_and_spread}\n"
-             "  planet_shine_color: {stage: fragment, type: float4, auto: planet_shine.color}\n";
+      std::ofstream out(assets / "materials" / "craft" / "lit_sprite.yaml");
+      out << "shader: shader:craft/lit_sprite\nblend: alpha\nresources:\n  textures:\n"
+             "    albedo: {path: assets/unused.png, color_space: srgb}\n"
+             "    normal_map: {solid: [0.5, 0.5, 1, 1], color_space: linear}\n"
+             "    emission_map: {solid: [0, 0, 0, 0], color_space: linear}\n";
     }
-
     write_png(assets / "opaque.png", opaque);
     write_png(assets / "half.png", half);
     write_png(assets / "transparent.png", transparent);
@@ -250,11 +238,26 @@ int main() {
 
       frame.particles.clear();
       flop::view::SpriteDraw sprite{};
-      sprite.visual.material.material_id = "material:craft/sprite";
+      auto visual = std::make_shared<flop::craft::plugin::SpriteConfig>();
+      visual->material.material_id = "material:craft/sprite";
+      sprite.visual = visual;
       sprite.corners_pixels = {{{0, 1}, {1, 1}, {1, 0}, {0, 0}}};
       frame.sprites.push_back(sprite);
+      const auto edit_visual = [&]() -> flop::craft::plugin::SpriteConfig & {
+        auto copy =
+            std::make_shared<flop::craft::plugin::SpriteConfig>(*frame.sprites.front().visual);
+        frame.sprites.front().visual = copy;
+        return *copy;
+      };
       const auto sprite_textures = [&]() -> auto & {
-        return frame.sprites.front().visual.material.settings.resources.textures;
+        return edit_visual().material.settings.resources.textures;
+      };
+      const auto select_material = [&](const char *id) {
+        auto &material = edit_visual().material;
+        material.material_id = id;
+        auto albedo = material.settings.resources.textures.extract("albedo");
+        material.settings = {};
+        if (!albedo.empty()) material.settings.resources.textures.insert(std::move(albedo));
       };
       const auto set_texture = [&](const std::string &name, const std::string &path) {
         const auto space = name == "normal_map" ? flop::ColorSpace::linear : flop::ColorSpace::srgb;
@@ -296,7 +299,7 @@ int main() {
         throw std::runtime_error("craft sprite should draw over particles");
 
       frame.particles.clear();
-      frame.sprites[0].visual.material.material_id = "material:craft/lit_sprite";
+      select_material("material:craft/lit_sprite");
       set_texture("albedo", "assets/opaque.png");
       frame.sprites[0].sun.direction = {1, 0, 0, 0};
       frame.sprites[0].sun.color = {0, 0, 0, 0};
@@ -340,7 +343,7 @@ int main() {
         throw std::runtime_error("resized normal clear mismatch");
       frame.camera.viewport_width = frame.camera.viewport_height = 1;
       frame.sprites.push_back(sprite);
-      frame.sprites[0].visual.material.material_id = "material:craft/lit_sprite";
+      select_material("material:craft/lit_sprite");
       set_texture("albedo", "assets/opaque.png");
       frame.sprites[0].sun.direction = {1, 0, 0, 0};
       frame.sprites[0].sun.color = {0, 0, 0, 0};
@@ -407,7 +410,7 @@ int main() {
         throw std::runtime_error("local light alpha mismatch");
       set_texture("albedo", "assets/opaque.png");
 
-      frame.sprites[0].visual.material.material_id = "material:craft/sprite";
+      select_material("material:craft/sprite");
       pixel = renderer.readback_pixel(frame);
       if (std::abs(int(pixel[0]) - 200) > 2 || std::abs(int(pixel[1]) - 100) > 2)
         throw std::runtime_error("unlit sprite should ignore local lights");
@@ -420,7 +423,7 @@ int main() {
 
       frame.particles.clear();
       frame.sprites.push_back(sprite);
-      frame.sprites[0].visual.material.material_id = "material:craft/lit_sprite";
+      select_material("material:craft/lit_sprite");
       set_texture("albedo", "assets/opaque.png");
       frame.sprites[0].sun.direction = {1, 0, 0, 0};
       frame.sprites[0].sun.color = {0, 0, 0, 0};
@@ -544,7 +547,25 @@ int main() {
         throw std::runtime_error("zero alpha control mismatch");
       std::cout << "lit default maps, emission and sunlight: passed\n";
 
-      frame.sprites[0].visual.material.material_id = "material:craft/sprite";
+      set_texture("albedo", "assets/opaque.png");
+      set_texture("normal_map", "assets/normal_x.png");
+      set_texture("emission_map", "assets/opaque.png");
+      frame.sprites[0].angle_rad = 0;
+      if (renderer.readback_normal(frame)[0] < 0x3bf0 || renderer.readback_pixel(frame)[0] < 100)
+        throw std::runtime_error("uniform override control sprite missed the sample");
+      edit_visual().material.settings.resources.cbuffers["SpriteGeometry"].emplace(
+          "origin_viewport",
+          flop::config::MaterialUniformConfig{
+              std::vector<std::string>{"8", "8", "1", "1"},
+              "assets/test_part.yaml",
+              "material.resources.cbuffers.SpriteGeometry.origin_viewport",
+              YAML::Mark::null_mark()
+          }
+      );
+      if (renderer.readback_normal(frame)[0] != 0x3800 || renderer.readback_pixel(frame)[0] > 2)
+        throw std::runtime_error("sprite geometry override must apply to scene and normal draws");
+
+      select_material("material:craft/sprite");
       set_texture("albedo", "assets/invalid.png");
       try {
         renderer.readback_pixel(frame);

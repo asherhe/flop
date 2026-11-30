@@ -13,8 +13,6 @@ struct SDL_GPUTexture;
 
 namespace flop::render {
 
-enum class DefaultTexture : std::uint8_t { flat_normal, transparent };
-
 // owns uploaded GPU textures
 class TextureCache {
 public:
@@ -24,7 +22,6 @@ public:
   ~TextureCache();
 
   SDL_GPUTexture *get(const std::string &address, ColorSpace color_space);
-  SDL_GPUTexture *get_default(DefaultTexture kind);
   SDL_GPUTexture *get_solid(Color color, ColorSpace color_space);
   SDL_GPUTexture *get_embedded(
       const std::string &name, const unsigned char *bytes, std::size_t size

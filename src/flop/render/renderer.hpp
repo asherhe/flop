@@ -1,12 +1,14 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
+#include <map>
 #include <memory>
+#include <vector>
 #ifdef FLOP_RENDER_TESTING
 #include <cstdint>
 #endif
 #include "flop/config/asset_path.hpp"
-#include "flop/render/material_recipe.hpp"
 #include "flop/render/shader/registry.hpp"
 
 struct SDL_GPUDevice;
@@ -21,10 +23,19 @@ struct FrameDrawData;
 namespace flop::config {
 class AssetResolver;
 }
+namespace flop::craft::plugin {
+struct SpriteConfig;
+}
+namespace flop::world {
+class Universe;
+}
 
 namespace flop::render {
 class TextureCache;
 class PipelineCache;
+namespace material {
+class MaterialRegistry;
+}
 
 // owns the GPU device and its claim on the platform window. The platform must
 // outlive this object. Construction and presentation report failures by exception.
@@ -39,6 +50,7 @@ public:
   Renderer &operator=(const Renderer &) = delete;
   ~Renderer();
 
+  void prepare_scene(const world::Universe &universe);
   void present(const view::FrameDrawData &frame);
 #ifdef FLOP_RENDER_TESTING
   std::array<std::uint8_t, 4> readback_pixel(const view::FrameDrawData &frame);
@@ -48,10 +60,13 @@ public:
 #endif
 
 private:
+  struct PreparedMaterial;
+  const PreparedMaterial &prepare_sprite(
+      const std::shared_ptr<const craft::plugin::SpriteConfig> &visual
+  );
+
   SDL_Window *window_{};
   SDL_GPUDevice *device_{};
-  SDL_GPUGraphicsPipeline *craft_pipeline_{};
-  SDL_GPUGraphicsPipeline *lit_pipeline_{};
   SDL_GPUGraphicsPipeline *particle_pipeline_{};
   SDL_GPUGraphicsPipeline *point_light_pipeline_{};
   SDL_GPUGraphicsPipeline *normal_pipeline_{};
@@ -74,13 +89,16 @@ private:
   unsigned light_width_{}, light_height_{};
   SDL_GPUSampler *sprite_sampler_{};
   SDL_GPUSampler *post_sampler_{};
-  CraftSpriteBindings craft_bindings_{};
-  CraftLitSpriteBindings lit_bindings_{};
-  config::AssetResolver resolver_;
   shader::ShaderRegistry shader_registry_;
   std::unique_ptr<TextureCache> textures_;
   std::unique_ptr<PipelineCache> pipelines_;
-  shader::ShaderFormat shader_format_{};
+  std::unique_ptr<material::MaterialRegistry> materials_;
+  std::map<
+      std::weak_ptr<const craft::plugin::SpriteConfig>,
+      std::unique_ptr<PreparedMaterial>,
+      std::owner_less<>>
+      sprites_;
+  std::vector<std::byte> uniform_scratch_;
 #ifdef FLOP_RENDER_TESTING
   bool capture_{};
   bool capture_normal_{};

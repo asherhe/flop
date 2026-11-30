@@ -33,7 +33,6 @@ target_link_libraries(flop_core PUBLIC yaml-cpp::yaml-cpp)
 
 if(FLOP_BUILD_GAME)
     add_executable(flop
-        flop/render/material_recipe.cpp
         flop/app/app.cpp
         flop/app/main.cpp
         flop/input/pilot_control.cpp

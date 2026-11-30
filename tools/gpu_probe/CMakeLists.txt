@@ -10,7 +10,7 @@ if(WIN32)
 endif()
 
 set(flop_gpu_renderer_sources
-    "${flop_source_dir}/render/material_recipe.cpp"
+    "${flop_source_dir}/render/material/registry.cpp"
     "${flop_source_dir}/render/pipeline_cache.cpp"
     "${flop_source_dir}/render/renderer.cpp"
     "${flop_source_dir}/render/shader/registry.cpp"
