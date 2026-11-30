@@ -8,6 +8,7 @@ namespace {
 using namespace flop::render::shader;
 constexpr unsigned char vertex_bytes[] = {1, 2};
 constexpr unsigned char fragment_bytes[] = {3};
+constexpr ReflectedTexture dxil_textures[] = {{"albedo", 0}};
 constexpr Entry mock_manifest[] = {
     {"mock.program", "vertex", "spirv", "vertex", vertex_bytes, sizeof(vertex_bytes), 0, 0, 0, 0},
     {"mock.program",
@@ -26,10 +27,12 @@ constexpr Entry mock_manifest[] = {
      "fragment",
      fragment_bytes,
      sizeof(fragment_bytes),
+     1,
      0,
      0,
      0,
-     0},
+     {},
+     {dxil_textures, {}}},
     {"other.program", "vertex", "dxil", "vertex", vertex_bytes, sizeof(vertex_bytes), 0, 0, 0, 0},
 };
 } // namespace
@@ -43,6 +46,9 @@ TEST_CASE("Shader library selects entries by ID, stage, and format") {
   const auto &entry = shader.stage(Stage::fragment, ShaderFormat::dxil);
   REQUIRE(entry.code == fragment_bytes);
   REQUIRE(entry.entrypoint == "fragment");
+  REQUIRE(entry.reflection.textures.size() == 1);
+  CHECK(entry.reflection.textures.data() == dxil_textures);
+  CHECK(shader.stage(Stage::fragment, ShaderFormat::spirv).reflection.textures.empty());
 }
 
 TEST_CASE("Shader library reports a missing shader") {

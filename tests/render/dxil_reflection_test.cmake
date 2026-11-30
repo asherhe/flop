@@ -49,7 +49,9 @@ if(DEFINED COMPARE AND DEFINED SPIRV_REFLECT)
     message(FATAL_ERROR "SPIR-V reflection failed: ${error}")
   endif()
   file(WRITE "${OUTPUT_DIR}/compare-spv.json" "${spv}")
-  file(WRITE "${OUTPUT_DIR}/compare-dxil.json" "${output}")
+  # Simulate trailing padding while keeping the actual reflected member layout.
+  string(JSON padded SET "${output}" uniform_buffers 0 size 32)
+  file(WRITE "${OUTPUT_DIR}/compare-dxil.json" "${padded}")
   execute_process(COMMAND "${CMAKE_COMMAND}" "-DSPIRV=${OUTPUT_DIR}/compare-spv.json"
     "-DDXIL=${OUTPUT_DIR}/compare-dxil.json" -P "${COMPARE}" RESULT_VARIABLE result ERROR_VARIABLE error)
   if(NOT result EQUAL 0)
@@ -57,16 +59,32 @@ if(DEFINED COMPARE AND DEFINED SPIRV_REFLECT)
   endif()
   if(DEFINED EMBED)
     set(records "${OUTPUT_DIR}/dxil-embed-record.txt")
-    set(header "${OUTPUT_DIR}/dxil-embed-fixture.hpp")
-    file(WRITE "${records}" "fixture|fragment|dxil|fragment|${OUTPUT_DIR}/dxil-reflection-fixture.dxil|${OUTPUT_DIR}/compare-spv.json|FALSE|${OUTPUT_DIR}/compare-dxil.json\n")
-    execute_process(COMMAND "${CMAKE_COMMAND}" "-DINPUT=${records}" "-DOUTPUT=${header}" -P "${EMBED}"
+    set(source "${OUTPUT_DIR}/dxil-embed-fixture.cpp")
+    file(WRITE "${records}"
+      "fixture|fragment|spirv|fragment|${OUTPUT_DIR}/dxil-comparison.spirv|${OUTPUT_DIR}/compare-spv.json|FALSE|${OUTPUT_DIR}/compare-dxil.json\n"
+      "fixture|fragment|dxil|fragment|${OUTPUT_DIR}/dxil-reflection-fixture.dxil|${OUTPUT_DIR}/compare-spv.json|FALSE|${OUTPUT_DIR}/compare-dxil.json\n")
+    execute_process(COMMAND "${CMAKE_COMMAND}" "-DINPUT=${records}" "-DOUTPUT=${source}" -P "${EMBED}"
       RESULT_VARIABLE result ERROR_VARIABLE error)
     if(NOT result EQUAL 0)
       message(FATAL_ERROR "DXIL embedding failed: ${error}")
     endif()
-    file(READ "${header}" embedded)
-    if(NOT embedded MATCHES "sizeof\\(bytes_0\\),1,0,0,1," OR NOT embedded MATCHES "albedo_sampler")
-      message(FATAL_ERROR "DXIL counts or backend metadata missing from manifest")
+    file(READ "${source}" embedded)
+    if(NOT embedded MATCHES "sizeof\\(bytes_1\\),1,0,0,1," OR
+       NOT embedded MATCHES "[{]\"Material\", 0, 16, members_0_0[}]" OR
+       NOT embedded MATCHES "[{]\"Material\", 0, 32, members_1_0[}]" OR
+       NOT embedded MATCHES "members_1_0\\[\\] = [{]\n  [{]\"tint\", ScalarType::float32, 4, 0, 16[}]" OR
+       NOT embedded MATCHES "textures_1\\[\\] = [{]\n  [{]\"albedo\", 0[}]" OR
+       embedded MATCHES "[{]\"albedo_sampler\", 0[}]")
+      message(FATAL_ERROR "DXIL counts or typed backend metadata missing from manifest")
+    endif()
+
+    string(JSON duplicated SET "${output}" resources ${count}
+      "{\"name\":\"Material\",\"type\":\"uniform_buffer\",\"space\":3,\"binding\":0}")
+    file(WRITE "${OUTPUT_DIR}/compare-dxil.json" "${duplicated}")
+    execute_process(COMMAND "${CMAKE_COMMAND}" "-DINPUT=${records}" "-DOUTPUT=${source}" -P "${EMBED}"
+      RESULT_VARIABLE result ERROR_VARIABLE error)
+    if(result EQUAL 0 OR NOT error MATCHES "has 2 binding[ \r\n]+matches")
+      message(FATAL_ERROR "Duplicate DXIL buffer binding was not rejected: ${error}")
     endif()
   endif()
   string(JSON bad SET "${output}" uniform_buffers 0 members 0 offset 4)

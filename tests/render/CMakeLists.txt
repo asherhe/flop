@@ -22,7 +22,7 @@ endif()
 
 add_executable(flop_shader_package_test shader_package_test.cpp)
 target_include_directories(flop_shader_package_test PRIVATE "${PROJECT_SOURCE_DIR}/src")
-target_link_libraries(flop_shader_package_test PRIVATE flop_shader_package Catch2::Catch2WithMain yaml-cpp::yaml-cpp)
+target_link_libraries(flop_shader_package_test PRIVATE flop_shader_package Catch2::Catch2WithMain)
 target_compile_definitions(flop_shader_package_test PRIVATE
   FLOP_TEST_EXPECT_DXIL=$<TARGET_EXISTS:flop_dxil_reflect>)
 add_test(NAME craft_shader_package COMMAND flop_shader_package_test)

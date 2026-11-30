@@ -6,6 +6,8 @@
 #include <string_view>
 #include <utility>
 
+#include "flop/render/shader/reflection.hpp"
+
 namespace flop::render::shader {
 
 enum class Stage : std::uint8_t { vertex, fragment };
@@ -19,6 +21,7 @@ struct ShaderStage {
   std::size_t size;
   unsigned samplers, storage_textures, storage_buffers, uniform_buffers;
   std::string_view reflection_json;
+  StageReflection reflection{};
 };
 
 class Shader {

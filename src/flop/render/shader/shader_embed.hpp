@@ -3,6 +3,8 @@
 #include <span>
 #include <string_view>
 
+#include "flop/render/shader/reflection.hpp"
+
 namespace flop::render::shader {
 
 struct Entry {
@@ -11,6 +13,7 @@ struct Entry {
   std::size_t size;
   unsigned samplers, storage_textures, storage_buffers, uniform_buffers;
   std::string_view reflection_json;
+  StageReflection reflection{};
 };
 
 // get manifest of embedded shaders

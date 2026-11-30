@@ -32,6 +32,7 @@ ShaderRegistry::ShaderRegistry(std::span<const Entry> entries) {
             entry.storage_buffers,
             entry.uniform_buffers,
             entry.reflection_json,
+            entry.reflection,
         }
     );
   }
