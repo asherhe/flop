@@ -26,9 +26,8 @@ EnginePlugin::EnginePlugin(EngineConfig config, const ResourceRegistry &registry
     PartPlugin(enabled), config_(std::move(config)) {
   propellants_.reserve(config_.propellant_ratio.size());
   for (const auto &[resource_id, ratio] : config_.propellant_ratio) {
-    const double kg_per_unit = registry.at(resource_id).kg_per_unit;
-    propellants_.push_back({resource_id, ratio, kg_per_unit});
-    prop_ratio_mass_ += ratio * kg_per_unit;
+    propellants_.push_back({resource_id, ratio});
+    mixture_mass_kg_ += ratio * registry.at(resource_id).kg_per_unit;
   }
 }
 
@@ -52,7 +51,7 @@ void EnginePlugin::tick(CraftContext &ctx, double dt_sec) {
   }
   // an engine with no isp or no usable propellant mixture can produce no
   // meaningful flow; treat it as flamed out rather than dividing by zero
-  if (!(config_.isp_sec > 0.0) || !(prop_ratio_mass_ > 0.0)) {
+  if (!(config_.isp_sec > 0.0) || !(mixture_mass_kg_ > 0.0)) {
     set_enabled(false);
     return;
   }
@@ -62,29 +61,28 @@ void EnginePlugin::tick(CraftContext &ctx, double dt_sec) {
     craft_thrust_direction_ = config_.thrust_direction.rotate(part.angle_rad);
   }
 
-  double thrust = config_.thrust_newtons * throttle;
-  // propellant mass the engine wants to consume this step, from the rocket
-  // equation, then the mass per unit of configured ratio
-  const double prop_flow = dt_sec * thrust / (config_.isp_sec * standard_gravity_m_per_s2);
-  double prop_coeff = prop_flow / prop_ratio_mass_;
+  double thrust_newtons = config_.thrust_newtons * throttle;
+  const double propellant_mass_kg =
+      dt_sec * thrust_newtons / (config_.isp_sec * standard_gravity_m_per_s2);
+  double mixture_scale = propellant_mass_kg / mixture_mass_kg_;
 
   // scale thrust by the propellant the engine can actually draw: the most
   // limiting propellant caps the whole burn
   double prop_factor = 1.0;
   for (const auto &propellant : propellants_) {
-    const double required = prop_coeff * propellant.ratio;
-    if (!(required > 0.0)) {
+    const double required_units = mixture_scale * propellant.ratio;
+    if (!(required_units > 0.0)) {
       continue;
     }
-    const double available =
-        ctx.resources().read(ctx, part_index(), propellant.resource_id) * propellant.kg_per_unit;
-    prop_factor = std::min(prop_factor, available / required);
+    const double available_units = ctx.resources().read(ctx, part_index(), propellant.resource_id);
+    prop_factor = std::min(prop_factor, available_units / required_units);
   }
   prop_factor = std::max(prop_factor, 0.0);
-  thrust *= prop_factor;
-  prop_coeff *= prop_factor;
+  thrust_newtons *= prop_factor;
+  mixture_scale *= prop_factor;
 
-  const double output = config_.thrust_newtons > 0.0 ? thrust / config_.thrust_newtons : 0.0;
+  const double output =
+      config_.thrust_newtons > 0.0 ? thrust_newtons / config_.thrust_newtons : 0.0;
   // todo: bind an explicit plugin id when authored multi-instance references exist
   if (auto *emitter = part.get_plugin<ParticlePlugin>(); emitter && emitter->enabled())
     emitter->set_emission_strength(output);
@@ -107,10 +105,10 @@ void EnginePlugin::tick(CraftContext &ctx, double dt_sec) {
   }
 
   for (const auto &propellant : propellants_) {
-    const double units = prop_coeff * propellant.ratio / propellant.kg_per_unit;
+    const double units = mixture_scale * propellant.ratio;
     ctx.resources().drain(ctx, part_index(), propellant.resource_id, units);
   }
-  ctx.newtonian().apply_force(thrust * *craft_thrust_direction_, part.position_meters);
+  ctx.newtonian().apply_force(thrust_newtons * *craft_thrust_direction_, part.position_meters);
 }
 
 } // namespace flop::craft::plugin

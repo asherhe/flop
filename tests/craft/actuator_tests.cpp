@@ -406,10 +406,9 @@ TEST_CASE("EnginePlugin draws a propellant mixture in its configured ratio") {
 
   engine_of(parts).tick(ctx, 1.0);
 
-  // prop_ratio_mass = 1*1 + 1*2 = 3 kg per unit of ratio burned
-  const double prop_flow = 1000.0 / (200.0 * standard_gravity);
-  const double prop_coeff = prop_flow / 3.0;
-  // units drained per propellant = prop_coeff * ratio / density
-  CHECK(propellant_units(parts, "NTO") == Approx(1000.0 - prop_coeff * 1.0 / 1.0));
-  CHECK(propellant_units(parts, "Fuel") == Approx(1000.0 - prop_coeff * 1.0 / 2.0));
+  // one unit of each propellant weighs 3 kg
+  const double propellant_mass_kg = 1000.0 / (200.0 * standard_gravity);
+  const double units_per_propellant = propellant_mass_kg / 3.0;
+  CHECK(propellant_units(parts, "NTO") == Approx(1000.0 - units_per_propellant));
+  CHECK(propellant_units(parts, "Fuel") == Approx(1000.0 - units_per_propellant));
 }

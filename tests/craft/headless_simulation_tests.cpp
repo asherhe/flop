@@ -480,7 +480,7 @@ TEST_CASE("Headless partial final burn scales thrust and latches flame-out on th
   }
 }
 
-TEST_CASE("Headless mixed-density burn drains per the inherited mixture formula") {
+TEST_CASE("Headless mixed-density burn preserves the configured unit ratio") {
   // two stage-flow propellants with densities 1 and 2 kg/unit, ratio 1:1
   flop::testing::StubUniverseContext context(
       frames(),
@@ -529,23 +529,15 @@ TEST_CASE("Headless mixed-density burn drains per the inherited mixture formula"
   Craft craft(config, context, types);
   craft.control().set_throttle(1.0);
 
+  const double mass_before_kg = craft.mass_properties().total_mass_kg;
   const auto seed_before = craft.orbit_state();
   const flop::orbit::UniversalPropagator coast(mu_hamswell, seed_before);
   const auto coast_state = coast.state_at(1.0);
 
   craft.step(1.0, 1.0);
 
-  // R = 1*1 + 1*2 = 3; c = dt*thrust/(isp*g0)/R = 980/(100*9.8)/3 = 1/3.
-  // f = min(1, available_i * density_i / (c * ratio_i)).
-  //   NTO:  10 * 1 / (1/3) = 30  -> not limiting.
-  //   UDMH: (1/24) * 2 / (1/3) = 1/4 -> limiting, so f = 1/4.
-  const double c = 1.0 / 3.0;
-  const double f = 1.0 / 4.0;
-  const double nto_drained = c * f * 1.0 / 1.0;  // 1/12
-  const double udmh_drained = c * f * 1.0 / 2.0; // 1/24
-  CHECK(nto_drained == Catch::Approx(1.0 / 12.0).epsilon(1e-12));
-  CHECK(udmh_drained == Catch::Approx(1.0 / 24.0).epsilon(1e-12));
-
+  // full thrust for one second needs 1 kg, or 1/3 unit of each propellant.
+  // the available UDMH limits the burn to 1/24 unit of each, or 1/8 kg total.
   double nto_live = 0.0;
   double udmh_live = 0.0;
   for (const auto &plugin : craft.part("tank").installed_plugins()) {
@@ -554,18 +546,16 @@ TEST_CASE("Headless mixed-density burn drains per the inherited mixture formula"
       udmh_live = container->find_slot("UDMH")->amount_units;
     }
   }
-  CHECK(nto_live == Catch::Approx(nto_start - nto_drained).epsilon(1e-12));
+  CHECK(nto_live == Catch::Approx(nto_start - 1.0 / 24.0).epsilon(1e-12));
   CHECK(udmh_live == Catch::Approx(0.0).margin(1e-12));
 
-  // remaining wet mass from live quantities times densities
-  const double fuel_mass = nto_live * 1.0 + udmh_live * 2.0;
-  const double expected_total = pod_dry_kg + tank_dry_kg + engine_dry_kg + fuel_mass;
-  CHECK(craft.mass_properties().total_mass_kg == Catch::Approx(expected_total).epsilon(1e-9));
+  const double expected_mass_kg = mass_before_kg - 1.0 / 8.0;
+  CHECK(craft.mass_properties().total_mass_kg == Catch::Approx(expected_mass_kg).epsilon(1e-9));
 
-  // scaled impulse: effective thrust = thrust * f = 245 N
-  const Vec2d craft_force = f * engine_thrust_newtons * craft_thrust_unit();
+  // the limiting propellant supports 1/8 of the requested 980 N
+  const Vec2d craft_force = 122.5 * craft_thrust_unit();
   const double angle = craft.newtonian().angle_rad();
-  const Vec2d kick = craft_force.rotate(angle) * 1.0 / expected_total;
+  const Vec2d kick = craft_force.rotate(angle) * 1.0 / expected_mass_kg;
   CHECK((craft.orbit_state().state.velocity - coast_state.velocity).approx(kick, 1e-9, 1e-8));
 
   // flame-out on the next step despite NTO leftovers (UDMH is gone)

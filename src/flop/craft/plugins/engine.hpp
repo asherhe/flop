@@ -34,20 +34,16 @@ private:
   void on_enabled() noexcept override;
   void on_disabled() noexcept override;
   void clear_effect_strengths() noexcept;
-  // one propellant in the mixture: its resource id, its relative ratio, and its
-  // mass per unit, kept so the per-step draw and the limiting-propellant scaling
-  // avoid repeated registry lookups
+  // one propellant in the mixture, with its ratio expressed in resource units
   struct Propellant {
     std::string resource_id;
     double ratio;
-    double kg_per_unit;
   };
 
   EngineConfig config_;
   std::vector<Propellant> propellants_;
-  // total propellant mass consumed if the configured ratios are burned once, in
-  // kg. zero when the engine has no usable propellant mixture.
-  double prop_ratio_mass_{};
+  // total propellant mass consumed if the configured ratios are burned once
+  double mixture_mass_kg_{};
   // thrust direction in craft space, rotated from the part-space configuration
   // by the owning part's mounting angle. resolved on the first tick, once the
   // owning part is reachable through the context.
