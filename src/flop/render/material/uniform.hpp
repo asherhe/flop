@@ -1,6 +1,5 @@
 #pragma once
 
-#include <string>
 #include <string_view>
 
 #include "flop/render/shader/resource.hpp"
@@ -13,21 +12,11 @@ namespace flop::render::material {
 
 enum class DrawKind { sprite, particle };
 
-struct UniformField {
-  std::string name;
-  shader::ScalarType type;
-  unsigned components, offset;
-};
-
-UniformField read_uniform_field(
-    const shader::ReflectedUniformMember &member, std::string_view buffer, unsigned buffer_size
-);
-
 void prepare_uniform_field(
     shader::ShaderResources &resources,
     shader::ShaderCBuffer &buffer,
     std::string_view buffer_name,
-    const UniformField &field,
+    const shader::ReflectedUniformMember &field,
     DrawKind draw_kind,
     const config::MaterialUniformConfig *value
 );

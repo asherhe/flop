@@ -56,7 +56,9 @@ public:
   void prepare_scene(const world::Universe &universe);
   void present(const view::FrameDrawData &frame);
 #ifdef FLOP_RENDER_TESTING
-  std::array<std::uint8_t, 4> readback_pixel(const view::FrameDrawData &frame);
+  std::array<std::uint8_t, 4> readback_pixel(
+      const view::FrameDrawData &frame, std::array<unsigned, 2> output_extent = {}
+  );
   std::array<std::uint16_t, 4> readback_normal(const view::FrameDrawData &frame);
   std::array<std::uint16_t, 4> readback_scene(const view::FrameDrawData &frame);
   std::array<std::uint16_t, 4> readback_sanitized(const view::FrameDrawData &frame);
@@ -85,7 +87,7 @@ private:
   SDL_GPUTexture *light_texture_{};
   SDL_GPUTexture *normal_texture_{};
   SDL_GPUTexture *scene_texture_{};
-  unsigned light_width_{}, light_height_{};
+  unsigned scene_width_{}, scene_height_{};
   SDL_GPUSampler *sprite_sampler_{};
   shader::ShaderRegistry shader_registry_;
   std::unique_ptr<TextureCache> textures_;
@@ -100,6 +102,7 @@ private:
   bool capture_normal_{};
   bool capture_scene_{};
   bool capture_sanitized_{};
+  std::array<unsigned, 2> capture_output_extent_{};
   std::array<std::uint8_t, 4> captured_{};
   std::array<std::uint16_t, 4> captured_normal_{};
 #endif

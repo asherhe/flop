@@ -39,15 +39,15 @@ struct NormalInputs {
 };
 
 struct PointLightInputs {
-  shader::Float4 center_radii, viewport_falloff, color;
+  shader::Float4 center_radii;
+  shader::Float2 falloff_z_offset;
+  shader::Float4 color;
 };
 
-shader::QuadGeometry pack_sprite_geometry(
-    const view::SpriteDraw &sprite, const view::CameraState &camera
-) {
+shader::QuadGeometry pack_sprite_geometry(const view::SpriteDraw &sprite) {
   const auto &corners = sprite.corners_pixels;
   return {
-      {corners[0].x, corners[0].y, float(camera.viewport_width), float(camera.viewport_height)},
+      {corners[0].x, corners[0].y},
       {corners[1].x - corners[0].x,
        corners[1].y - corners[0].y,
        corners[3].x - corners[0].x,
@@ -98,11 +98,13 @@ void bind_material(
 struct Renderer::LightingPasses {
   struct {
     shader::UniformBuffer<NormalInputs> uniforms;
+    shader::UniformBuffer<shader::CameraUniforms> camera;
     shader::TextureSlot albedo, normal_map;
     SDL_GPUGraphicsPipeline *pipeline;
   } normal;
   struct {
     shader::UniformBuffer<PointLightInputs> uniforms;
+    shader::UniformBuffer<shader::CameraUniforms> camera;
     shader::TextureSlot normal_texture;
     SDL_GPUGraphicsPipeline *pipeline;
   } point_light;
@@ -174,16 +176,27 @@ Renderer::Renderer(
 
     const auto &normal = shader_registry_.find("shader:craft/normal");
     const auto &point_light = shader_registry_.find("shader:point_light");
+    const auto prepare_camera = [format](const shader::Shader &shader) {
+      return shader::prepare_uniform_buffer<shader::CameraUniforms>(
+          shader,
+          format,
+          "Camera",
+          {{"pixel_to_clip",
+            shader::uniform_source<
+                shader::CameraUniforms,
+                &shader::CameraUniforms::pixel_to_clip>()}}
+      );
+    };
     lighting_passes_ = std::make_unique<LightingPasses>(LightingPasses{
         {shader::prepare_uniform_buffer<NormalInputs>(
              normal,
              format,
              "NormalGeometry",
-             {{"origin_viewport",
+             {{"origin_pixels",
                shader::uniform_source<
                    NormalInputs,
                    [](const NormalInputs &inputs) -> const auto & {
-                     return inputs.quad.origin_viewport;
+                     return inputs.quad.origin_pixels;
                    }>()},
               {"xy_axis",
                shader::uniform_source<
@@ -193,6 +206,7 @@ Renderer::Renderer(
                    }>()},
               {"rotation", shader::uniform_source<NormalInputs, &NormalInputs::rotation>()}}
          ),
+         prepare_camera(normal),
          shader::find_texture_slot(normal, format, "albedo"),
          shader::find_texture_slot(normal, format, "normal_map"),
          pipelines_->get(normal, alpha, scene_format)},
@@ -202,10 +216,11 @@ Renderer::Renderer(
              "LightGeometry",
              {{"center_radii",
                shader::uniform_source<PointLightInputs, &PointLightInputs::center_radii>()},
-              {"viewport_falloff",
-               shader::uniform_source<PointLightInputs, &PointLightInputs::viewport_falloff>()},
+              {"falloff_z_offset",
+               shader::uniform_source<PointLightInputs, &PointLightInputs::falloff_z_offset>()},
               {"light_color", shader::uniform_source<PointLightInputs, &PointLightInputs::color>()}}
          ),
+         prepare_camera(point_light),
          shader::find_texture_slot(point_light, format, "normal_texture"),
          pipelines_->get(point_light, add, scene_format)}
     });
@@ -341,8 +356,12 @@ void Renderer::present(const view::FrameDrawData &frame) {
   if (!commands) {
     throw failure("SDL_AcquireGPUCommandBuffer");
   }
-  Uint32 width = 0, height = 0;
-  if (!SDL_WaitAndAcquireGPUSwapchainTexture(commands, window_, &swapchain, &width, &height)) {
+  const auto frame_width = static_cast<Uint32>(std::max(0, frame.camera.viewport_width));
+  const auto frame_height = static_cast<Uint32>(std::max(0, frame.camera.viewport_height));
+  Uint32 output_width = 0, output_height = 0;
+  if (!SDL_WaitAndAcquireGPUSwapchainTexture(
+          commands, window_, &swapchain, &output_width, &output_height
+      )) {
     throw failure("SDL_WaitAndAcquireGPUSwapchainTexture");
   }
   auto *output = swapchain;
@@ -352,10 +371,12 @@ void Renderer::present(const view::FrameDrawData &frame) {
     info.type = SDL_GPU_TEXTURETYPE_2D;
     info.format = SDL_GetGPUSwapchainTextureFormat(device_, window_);
     info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
-    width = static_cast<Uint32>(std::max(1, frame.camera.viewport_width));
-    height = static_cast<Uint32>(std::max(1, frame.camera.viewport_height));
-    info.width = width;
-    info.height = height;
+    output_width =
+        capture_output_extent_[0] ? capture_output_extent_[0] : std::max(1u, frame_width);
+    output_height =
+        capture_output_extent_[1] ? capture_output_extent_[1] : std::max(1u, frame_height);
+    info.width = output_width;
+    info.height = output_height;
     info.layer_count_or_depth = info.num_levels = 1;
     info.sample_count = SDL_GPU_SAMPLECOUNT_1;
     capture.texture = SDL_CreateGPUTexture(device_, &info);
@@ -369,8 +390,15 @@ void Renderer::present(const view::FrameDrawData &frame) {
   }
 #endif
 
-  if (output) {
-    if (!light_texture_ || width != light_width_ || height != light_height_) {
+  const bool output_available = output && output_width > 0 && output_height > 0;
+  const bool draw_geometry = frame_width > 0 && frame_height > 0;
+  if (output_available && (draw_geometry || !scene_texture_)) {
+    // keep the projected extent through lighting and scale only the final composite
+    const Uint32 width = std::max(1u, frame_width), height = std::max(1u, frame_height);
+    const shader::CameraUniforms camera{
+        {2.0f / static_cast<float>(width), -2.0f / static_cast<float>(height), -1.0f, 1.0f}
+    };
+    if (!scene_texture_ || width != scene_width_ || height != scene_height_) {
       SDL_GPUTextureCreateInfo info{};
       info.type = SDL_GPU_TEXTURETYPE_2D;
       info.format = scene_format;
@@ -400,8 +428,8 @@ void Renderer::present(const view::FrameDrawData &frame) {
       light_texture_ = replacement;
       normal_texture_ = normal_replacement;
       scene_texture_ = scene_replacement;
-      light_width_ = width;
-      light_height_ = height;
+      scene_width_ = width;
+      scene_height_ = height;
     }
 
     SDL_GPUColorTargetInfo normal_target{};
@@ -413,14 +441,23 @@ void Renderer::present(const view::FrameDrawData &frame) {
     if (!normal_pass) throw failure("begin normal render pass");
     const auto &normal = lighting_passes_->normal;
     SDL_BindGPUGraphicsPipeline(normal_pass, normal.pipeline);
-    if (frame.camera.viewport_width > 0 && frame.camera.viewport_height > 0) {
+    if (draw_geometry) {
+      auto bound_camera = camera;
+      shader::push_uniforms(commands, normal.camera, bound_camera, uniform_scratch_);
       for (std::size_t i = 0; i < frame.sprites.size(); ++i) {
         const auto &resources = sprites[i]->material.resources();
         if (!resources.albedo || !resources.normal_map) continue;
         const auto &sprite = frame.sprites[i];
-        auto quad = pack_sprite_geometry(sprite, frame.camera);
-        if (const auto &value = resources.origin_viewport_override)
-          std::copy_n(value->value.begin(), value->components, quad.origin_viewport.begin());
+        auto sprite_camera = camera;
+        if (const auto &value = resources.pixel_to_clip_override)
+          std::copy_n(value->value.begin(), value->components, sprite_camera.pixel_to_clip.begin());
+        if (sprite_camera.pixel_to_clip != bound_camera.pixel_to_clip) {
+          shader::push_uniforms(commands, normal.camera, sprite_camera, uniform_scratch_);
+          bound_camera = sprite_camera;
+        }
+        auto quad = pack_sprite_geometry(sprite);
+        if (const auto &value = resources.origin_pixels_override)
+          std::copy_n(value->value.begin(), value->components, quad.origin_pixels.begin());
         if (const auto &value = resources.xy_axis_override)
           std::copy_n(value->value.begin(), value->components, quad.xy_axis.begin());
         const NormalInputs inputs{
@@ -448,7 +485,8 @@ void Renderer::present(const view::FrameDrawData &frame) {
     const auto &point_light = lighting_passes_->point_light;
     SDL_BindGPUGraphicsPipeline(light_pass, point_light.pipeline);
     shader::bind_texture(light_pass, point_light.normal_texture, normal_texture_, sprite_sampler_);
-    if (frame.camera.viewport_width > 0 && frame.camera.viewport_height > 0) {
+    if (draw_geometry) {
+      shader::push_uniforms(commands, point_light.camera, camera, uniform_scratch_);
       for (const auto &light : frame.lights) {
         if (!(light.outer_radius_pixels > 0.0f)) continue;
         const PointLightInputs inputs{
@@ -456,10 +494,7 @@ void Renderer::present(const view::FrameDrawData &frame) {
              light.center_pixels.y,
              light.inner_radius_pixels,
              light.outer_radius_pixels},
-            {static_cast<float>(width),
-             static_cast<float>(height),
-             light.falloff,
-             light.z_offset_pixels},
+            {light.falloff, light.z_offset_pixels},
             {light.color[0], light.color[1], light.color[2], 0}
         };
         shader::push_uniforms(commands, point_light.uniforms, inputs, uniform_scratch_);
@@ -478,30 +513,29 @@ void Renderer::present(const view::FrameDrawData &frame) {
     );
     auto *pass = scene_pass.get();
     if (!pass) throw failure("SDL_BeginGPURenderPass");
-    if (frame.camera.viewport_width > 0 && frame.camera.viewport_height > 0) {
-      SDL_GPUGraphicsPipeline *particle_pipeline = nullptr;
+    if (draw_geometry) {
+      SDL_GPUGraphicsPipeline *pipeline = nullptr;
+      const auto bind_pipeline = [&](const PreparedMaterial &prepared) {
+        if (pipeline == prepared.pipeline) return;
+        pipeline = prepared.pipeline;
+        SDL_BindGPUGraphicsPipeline(pass, pipeline);
+      };
       for (std::size_t i = 0; i < frame.particles.size(); ++i) {
         const auto &particle = frame.particles[i];
         const auto &prepared = *particles[i];
-        if (particle_pipeline != prepared.pipeline) {
-          particle_pipeline = prepared.pipeline;
-          SDL_BindGPUGraphicsPipeline(pass, particle_pipeline);
-        }
+        bind_pipeline(prepared);
         const float size = particle.size_pixels;
         const float c = std::cos(particle.angle_rad) * size;
         const float s = std::sin(particle.angle_rad) * size;
         const shader::QuadGeometry geometry{
-            {particle.center_pixels.x - 0.5f * (c + s),
-             particle.center_pixels.y - 0.5f * (c - s),
-             static_cast<float>(frame.camera.viewport_width),
-             static_cast<float>(frame.camera.viewport_height)},
+            {particle.center_pixels.x - 0.5f * (c + s), particle.center_pixels.y - 0.5f * (c - s)},
             {c, -s, s, c}
         };
         bind_material(
             commands,
             pass,
             prepared.material.resources(),
-            {.quad = geometry, .particle_color = &particle.color},
+            {.quad = geometry, .camera = camera, .particle_color = &particle.color},
             light_texture_,
             uniform_scratch_
         );
@@ -510,14 +544,14 @@ void Renderer::present(const view::FrameDrawData &frame) {
       for (std::size_t i = 0; i < frame.sprites.size(); ++i) {
         const auto &draw = frame.sprites[i];
         const auto &prepared = *sprites[i];
-        SDL_BindGPUGraphicsPipeline(pass, prepared.pipeline);
-        const auto geometry = pack_sprite_geometry(draw, frame.camera);
+        bind_pipeline(prepared);
+        const auto geometry = pack_sprite_geometry(draw);
         const shader::SpriteLightingInputs lighting{draw.sun, draw.planet_shine};
         bind_material(
             commands,
             pass,
             prepared.material.resources(),
-            {.quad = geometry, .sprite_lighting = &lighting},
+            {.quad = geometry, .camera = camera, .sprite_lighting = &lighting},
             light_texture_,
             uniform_scratch_
         );
@@ -525,8 +559,12 @@ void Renderer::present(const view::FrameDrawData &frame) {
       }
     }
     scene_pass.reset();
-    post_processor_->record(commands, scene_texture_, output, width, height, frame.post_process);
   }
+  // an empty viewport can occur just before restore; reuse the last scene until a valid frame
+  if (output_available)
+    post_processor_->record(
+        commands, scene_texture_, output, scene_width_, scene_height_, frame.post_process
+    );
 #ifdef FLOP_RENDER_TESTING
 
   if (capture_) {
@@ -570,16 +608,21 @@ void Renderer::present(const view::FrameDrawData &frame) {
   }
 }
 #ifdef FLOP_RENDER_TESTING
-std::array<std::uint8_t, 4> Renderer::readback_pixel(const view::FrameDrawData &frame) {
+std::array<std::uint8_t, 4> Renderer::readback_pixel(
+    const view::FrameDrawData &frame, std::array<unsigned, 2> output_extent
+) {
   capture_ = true;
+  capture_output_extent_ = output_extent;
 
   try {
     present(frame);
   } catch (...) {
     capture_ = false;
+    capture_output_extent_ = {};
     throw;
   }
   capture_ = false;
+  capture_output_extent_ = {};
   return captured_;
 }
 std::array<std::uint16_t, 4> Renderer::readback_normal(const view::FrameDrawData &frame) {

@@ -152,6 +152,12 @@ int main() {
       frame.camera.viewport_width = frame.camera.viewport_height = 1;
       frame.particles.push_back(draw_particle({0.5f, 0.5f}, 1.0f, {0.2f, 0.2f, 0.2f, 1}));
       const auto flat_without_smaa = renderer.readback_pixel(frame);
+      if (flat_without_smaa[0] == 0 || renderer.readback_pixel(frame, {3, 2}) != flat_without_smaa)
+        throw std::runtime_error("resize must present the scene projected at the previous size");
+      frame.camera.viewport_width = frame.camera.viewport_height = 0;
+      if (renderer.readback_pixel(frame, {3, 2}) != flat_without_smaa)
+        throw std::runtime_error("restore must present the last scene until a valid frame");
+      frame.camera.viewport_width = frame.camera.viewport_height = 1;
       frame.post_process.antialiasing = true;
       const auto flat_with_smaa = renderer.readback_pixel(frame);
       if (flat_without_smaa != flat_with_smaa)
@@ -592,17 +598,56 @@ int main() {
       frame.sprites[0].angle_rad = 0;
       if (renderer.readback_normal(frame)[0] < 0x3bf0 || renderer.readback_pixel(frame)[0] < 100)
         throw std::runtime_error("uniform override control sprite missed the sample");
+      const auto default_sprite = frame.sprites.front();
+      constexpr auto legacy_key = "material.resources.cbuffers.SpriteGeometry.origin_viewport";
       edit_visual().material.settings.resources.cbuffers["SpriteGeometry"].emplace(
           "origin_viewport",
           flop::config::MaterialUniformConfig{
               std::vector<std::string>{"8", "8", "1", "1"},
               "assets/test_part.yaml",
-              "material.resources.cbuffers.SpriteGeometry.origin_viewport",
+              legacy_key,
+              YAML::Mark::null_mark()
+          }
+      );
+      try {
+        renderer.readback_pixel(frame);
+        throw std::runtime_error("removed uniform accepted");
+      } catch (const std::exception &error) {
+        const std::string text = error.what();
+        if (text.find("assets/test_part.yaml") == std::string::npos ||
+            text.find(legacy_key) == std::string::npos ||
+            text.find("Unknown uniform field") == std::string::npos)
+          throw;
+      }
+      edit_visual().material.settings.resources.cbuffers.erase("SpriteGeometry");
+      edit_visual().material.settings.resources.cbuffers["SpriteGeometry"].emplace(
+          "origin_pixels",
+          flop::config::MaterialUniformConfig{
+              std::vector<std::string>{"8", "8"},
+              "assets/test_part.yaml",
+              "material.resources.cbuffers.SpriteGeometry.origin_pixels",
               YAML::Mark::null_mark()
           }
       );
       if (renderer.readback_normal(frame)[0] != 0x3800 || renderer.readback_pixel(frame)[0] > 2)
         throw std::runtime_error("sprite geometry override must apply to scene and normal draws");
+
+      frame.sprites.front() = default_sprite;
+      edit_visual().material.settings.resources.cbuffers["Camera"].emplace(
+          "pixel_to_clip",
+          flop::config::MaterialUniformConfig{
+              std::vector<std::string>{"2", "-2", "3", "1"},
+              "assets/test_part.yaml",
+              "material.resources.cbuffers.Camera.pixel_to_clip",
+              YAML::Mark::null_mark()
+          }
+      );
+      if (renderer.readback_normal(frame)[0] != 0x3800 || renderer.readback_pixel(frame)[0] > 2)
+        throw std::runtime_error("authored camera uniform must apply to scene and normal draws");
+      frame.sprites.push_back(default_sprite);
+      if (renderer.readback_normal(frame)[0] < 0x3bf0 || renderer.readback_pixel(frame)[0] < 100)
+        throw std::runtime_error("subsequent sprite must use its own camera uniform");
+      frame.sprites.pop_back();
 
       select_material("material:craft/sprite");
       set_texture("albedo", "assets/invalid.png");

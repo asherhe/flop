@@ -43,12 +43,16 @@ AutomaticUniform automatic_uniform_from(
 std::optional<AutomaticUniform> automatic_uniform(
     Stage stage, std::string_view buffer, std::string_view field
 ) {
+  if (buffer == "Camera" && field == "pixel_to_clip")
+    return automatic_uniform_from<[](const UniformProviders &inputs) -> const auto & {
+      return inputs.camera.pixel_to_clip;
+    }>(std::nullopt, &ShaderResources::pixel_to_clip_override);
   const bool particle_geometry = stage == Stage::vertex && buffer == "ParticleGeometry";
   if (buffer == "SpriteGeometry" || particle_geometry) {
-    if (field == "origin_viewport")
+    if (field == "origin_pixels")
       return automatic_uniform_from<[](const UniformProviders &inputs) -> const auto & {
-        return inputs.quad.origin_viewport;
-      }>(std::nullopt, &ShaderResources::origin_viewport_override);
+        return inputs.quad.origin_pixels;
+      }>(std::nullopt, &ShaderResources::origin_pixels_override);
     if (field == "xy_axis")
       return automatic_uniform_from<[](const UniformProviders &inputs) -> const auto & {
         return inputs.quad.xy_axis;
@@ -115,38 +119,28 @@ std::array<T, 4> decode_uniform(const config::MaterialUniformConfig &value, unsi
 
 } // namespace
 
-UniformField read_uniform_field(
-    const shader::ReflectedUniformMember &member, std::string_view buffer, unsigned buffer_size
-) {
-  if (member.components < 1 || member.components > 4 || member.offset > buffer_size ||
-      member.size > buffer_size - member.offset ||
-      member.size < member.components * sizeof(std::uint32_t) ||
-      (member.type != ScalarType::float32 && member.type != ScalarType::int32 &&
-       member.type != ScalarType::uint32)) {
-    throw std::runtime_error(
-        "Unsupported uniform layout for " + std::string(buffer) + "." + std::string(member.name)
-    );
-  }
-  return {std::string(member.name), member.type, member.components, member.offset};
-}
-
 void prepare_uniform_field(
     shader::ShaderResources &resources,
     shader::ShaderCBuffer &buffer,
     std::string_view buffer_name,
-    const UniformField &field,
+    const shader::ReflectedUniformMember &field,
     DrawKind draw_kind,
     const config::MaterialUniformConfig *value
 ) {
   const auto automatic = automatic_uniform(buffer.stage, buffer_name, field.name);
+  if (automatic && automatic->geometry_override && field.components > automatic->source.components)
+    throw std::runtime_error(
+        "Uniform " + std::string(field.name) + " exceeds the supported geometry size"
+    );
   if (!value) {
-    if (!automatic) throw std::runtime_error("Missing uniform value for " + field.name);
+    if (!automatic)
+      throw std::runtime_error("Missing uniform value for " + std::string(field.name));
     // The template's zero bytes supply recognized inputs absent from this draw.
     if (automatic->draw_kind && *automatic->draw_kind != draw_kind) return;
     const auto &source = automatic->source;
     if (source.type != field.type || source.components < field.components)
       throw std::runtime_error(
-          "Automatic uniform " + field.name +
+          "Automatic uniform " + std::string(field.name) +
           " does not match its reflected type or component count"
       );
     buffer.writes.push_back({field.offset, field.components * sizeof(std::uint32_t), source.read});

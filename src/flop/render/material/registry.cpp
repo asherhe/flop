@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <set>
+#include <span>
 #include <stdexcept>
 #include <utility>
 
@@ -20,7 +21,7 @@ struct UniformLayout {
   std::string name;
   Stage stage;
   unsigned slot, size;
-  std::vector<UniformField> fields;
+  std::span<const shader::ReflectedUniformMember> fields;
 };
 
 struct TextureLayout {
@@ -40,24 +41,18 @@ Layout read_layout(const Shader &shader, ShaderFormat format) {
     const auto &code = shader.stage(stage, format);
     if (code.storage_textures || code.storage_buffers)
       throw std::runtime_error("Material shaders require sampled textures or uniform buffers");
-    std::set<unsigned> uniform_slots, texture_slots;
-    for (const auto &buffer : code.reflection.uniform_buffers) {
-      if (buffer.slot >= code.uniform_buffers || !uniform_slots.insert(buffer.slot).second ||
-          buffer.size == 0)
-        throw std::runtime_error("Invalid uniform buffer layout for " + std::string(buffer.name));
-      UniformLayout uniforms{std::string(buffer.name), stage, buffer.slot, buffer.size, {}};
-      uniforms.fields.reserve(buffer.members.size());
-      for (const auto &member : buffer.members)
-        uniforms.fields.push_back(read_uniform_field(member, uniforms.name, buffer.size));
-      layout.buffers.push_back(std::move(uniforms));
-    }
+    for (const auto &buffer : code.reflection.uniform_buffers)
+      layout.buffers.push_back(
+          {std::string(buffer.name), stage, buffer.slot, buffer.size, buffer.members}
+      );
+    std::set<unsigned> texture_slots;
     for (const auto &texture : code.reflection.textures) {
       if (texture.slot >= code.samplers || !texture_slots.insert(texture.slot).second)
         throw std::runtime_error("Invalid texture slot for " + std::string(texture.name));
       layout.textures.push_back({std::string(texture.name), stage, texture.slot});
     }
-    if (uniform_slots.size() != code.uniform_buffers || texture_slots.size() != code.samplers)
-      throw std::runtime_error("Shader resource counts do not match reflection");
+    if (texture_slots.size() != code.samplers)
+      throw std::runtime_error("Shader texture count does not match reflection");
   }
   return layout;
 }
@@ -67,10 +62,11 @@ void validate_names(const config::MaterialResourcesConfig &resources, const Layo
     if (std::ranges::find(layout.buffers, name, &UniformLayout::name) == layout.buffers.end())
       throw std::runtime_error("Unknown uniform buffer " + name);
     for (const auto &[field, value] : fields) {
-      const UniformField *first = nullptr;
+      const shader::ReflectedUniformMember *first = nullptr;
       for (const auto &buffer : layout.buffers) {
         if (buffer.name != name) continue;
-        const auto member = std::ranges::find(buffer.fields, field, &UniformField::name);
+        const auto member =
+            std::ranges::find(buffer.fields, field, &shader::ReflectedUniformMember::name);
         if (member == buffer.fields.end()) continue;
         if (first && (first->type != member->type || first->components != member->components))
           throw config::ConfigError(
@@ -191,8 +187,9 @@ Material MaterialRegistry::prepare(
     for (const auto &entry : layout.buffers) {
       shader::ShaderCBuffer buffer{entry.stage, entry.slot, std::vector<std::byte>(entry.size), {}};
       for (const auto &field : entry.fields) {
-        const auto *value = find_field(overrides, entry.name, field.name);
-        if (!value) value = find_field(defaults, entry.name, field.name);
+        const std::string name(field.name);
+        const auto *value = find_field(overrides, entry.name, name);
+        if (!value) value = find_field(defaults, entry.name, name);
         prepare_uniform_field(resources, buffer, entry.name, field, draw_kind, value);
       }
       resources.cbuffers.push_back(std::move(buffer));

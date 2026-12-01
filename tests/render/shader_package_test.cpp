@@ -12,32 +12,77 @@ using namespace flop::render::shader;
 constexpr std::string_view sprite_textures[] = {
     "albedo", "normal_map", "emission_map", "local_light"
 };
-constexpr std::string_view geometry_members[] = {"origin_viewport", "xy_axis"};
-constexpr std::string_view lighting_members[] = {
-    "sun_direction", "sun_color", "planet_shine_direction_and_spread", "planet_shine_color"
+struct UniformMember {
+  std::string_view name;
+  unsigned components{4};
+};
+constexpr UniformMember camera_members[] = {{"pixel_to_clip"}};
+constexpr UniformMember geometry_members[] = {{"origin_pixels", 2}, {"xy_axis"}};
+constexpr UniformMember normal_members[] = {{"origin_pixels", 2}, {"xy_axis"}, {"rotation"}};
+constexpr UniformMember particle_members[] = {{"origin_pixels", 2}, {"xy_axis"}, {"color"}};
+constexpr UniformMember light_members[] = {
+    {"center_radii"}, {"falloff_z_offset", 2}, {"light_color"}
+};
+constexpr UniformMember lighting_members[] = {
+    {"sun_direction"}, {"sun_color"}, {"planet_shine_direction_and_spread"}, {"planet_shine_color"}
 };
 
-void check_buffer(
-    const Entry &entry, std::string_view name, std::span<const std::string_view> names
+unsigned check_buffer(
+    const Entry &entry, std::string_view name, std::span<const UniformMember> members
 ) {
-  REQUIRE(entry.uniform_buffers == 1);
-  REQUIRE(entry.reflection.uniform_buffers.size() == 1);
-  const auto &buffer = entry.reflection.uniform_buffers.front();
-  CHECK(buffer.name == name);
-  CHECK(buffer.slot == 0);
-  CHECK(buffer.size == names.size() * 16);
-  REQUIRE(buffer.members.size() == names.size());
-  for (std::size_t i = 0; i < names.size(); ++i) {
-    CAPTURE(names[i]);
-    const auto member = std::ranges::find(buffer.members, names[i], &ReflectedUniformMember::name);
-    REQUIRE(member != buffer.members.end());
+  const auto buffers = entry.reflection.uniform_buffers;
+  const auto buffer = std::ranges::find(buffers, name, &ReflectedUniformBuffer::name);
+  REQUIRE(buffer != buffers.end());
+  CHECK(buffer->slot < entry.uniform_buffers);
+  CHECK(buffer->size == members.size() * 16);
+  REQUIRE(buffer->members.size() == members.size());
+  for (std::size_t i = 0; i < members.size(); ++i) {
+    const auto &[member_name, components] = members[i];
+    CAPTURE(member_name);
+    const auto member =
+        std::ranges::find(buffer->members, member_name, &ReflectedUniformMember::name);
+    REQUIRE(member != buffer->members.end());
     CHECK(member->type == ScalarType::float32);
-    CHECK(member->components == 4);
+    CHECK(member->components == components);
     CHECK(member->offset == i * 16);
-    CHECK(member->size == 16);
+    CHECK(member->size == components * sizeof(float));
   }
+  return buffer->slot;
 }
 } // namespace
+
+TEST_CASE("Scene geometry shaders use one shared vertex camera uniform") {
+  struct GeometryShader {
+    std::string_view id, buffer;
+    std::span<const UniformMember> members;
+  };
+  const GeometryShader shaders[] = {
+      {"shader:craft/sprite", "SpriteGeometry", geometry_members},
+      {"shader:craft/lit_sprite", "SpriteGeometry", geometry_members},
+      {"shader:craft/normal", "NormalGeometry", normal_members},
+      {"shader:particle", "ParticleGeometry", particle_members},
+      {"shader:point_light", "LightGeometry", light_members},
+  };
+  const auto manifest = embedded_manifest();
+  for (const auto &shader : shaders) {
+    for (const std::string_view format : {"spirv", "dxil"}) {
+      CAPTURE(shader.id, format);
+      const auto matches = [&](const Entry &entry) {
+        return entry.id == shader.id && entry.stage == "vertex" && entry.format == format;
+      };
+      const bool expected = format == "spirv" || FLOP_TEST_EXPECT_DXIL;
+      REQUIRE(std::ranges::count_if(manifest, matches) == (expected ? 1 : 0));
+      if (!expected) continue;
+
+      const auto &entry = *std::ranges::find_if(manifest, matches);
+      CHECK(entry.uniform_buffers == 2);
+      CHECK(entry.reflection.uniform_buffers.size() == 2);
+      const auto geometry_slot = check_buffer(entry, shader.buffer, shader.members);
+      const auto camera_slot = check_buffer(entry, "Camera", camera_members);
+      CHECK(geometry_slot != camera_slot);
+    }
+  }
+}
 
 TEST_CASE("The linked shader package contains reflected craft sprite variants") {
   const auto manifest = embedded_manifest();
@@ -60,7 +105,6 @@ TEST_CASE("The linked shader package contains reflected craft sprite variants") 
         if (stage == "vertex") {
           CHECK(entry.samplers == 0);
           CHECK(entry.reflection.textures.empty());
-          check_buffer(entry, "SpriteGeometry", geometry_members);
         } else {
           const auto textures = entry.reflection.textures;
           const unsigned texture_count = lit ? 4 : 1;
@@ -72,6 +116,8 @@ TEST_CASE("The linked shader package contains reflected craft sprite variants") 
             CHECK(texture->name == sprite_textures[slot]);
           }
           if (lit) {
+            CHECK(entry.uniform_buffers == 1);
+            CHECK(entry.reflection.uniform_buffers.size() == 1);
             check_buffer(entry, "SpriteLighting", lighting_members);
           } else {
             CHECK(entry.uniform_buffers == 0);

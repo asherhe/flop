@@ -17,10 +17,16 @@ struct SpritePlanetShine;
 
 namespace flop::render::shader {
 
+using Float2 = std::array<float, 2>;
 using Float4 = std::array<float, 4>;
 
+struct CameraUniforms {
+  Float4 pixel_to_clip;
+};
+
 struct QuadGeometry {
-  Float4 origin_viewport, xy_axis;
+  Float2 origin_pixels;
+  Float4 xy_axis;
 };
 
 struct SpriteLightingInputs {
@@ -30,6 +36,7 @@ struct SpriteLightingInputs {
 
 struct UniformProviders {
   const QuadGeometry &quad;
+  const CameraUniforms &camera;
   const SpriteLightingInputs *sprite_lighting{};
   const Float4 *particle_color{};
 };
@@ -67,8 +74,8 @@ struct GeometryOverride {
 struct ShaderResources {
   std::vector<ShaderCBuffer> cbuffers;
   std::vector<ShaderTexture> textures;
-  // Shared by the sprite scene draw and its normal prepass.
-  std::optional<GeometryOverride> origin_viewport_override, xy_axis_override;
+  // position overrides shared by the sprite scene draw and normal prepass
+  std::optional<GeometryOverride> origin_pixels_override, xy_axis_override, pixel_to_clip_override;
   SDL_GPUTexture *albedo{};
   SDL_GPUTexture *normal_map{};
 };

@@ -54,3 +54,36 @@ TEST_CASE("Shader library reports a missing shader") {
   ShaderRegistry registry{mock_manifest};
   CHECK_THROWS_AS(registry.find("missing.program"), std::out_of_range);
 }
+
+TEST_CASE("Shader library validates uniform reflection when loading a shader") {
+  ReflectedUniformMember geometry{"origin_pixels", ScalarType::float32, 2, 0, 8};
+  ReflectedUniformMember transform{"pixel_to_clip", ScalarType::float32, 4, 0, 16};
+  ReflectedUniformBuffer buffers[] = {
+      {"Camera", 0, 16, {&transform, 1}},
+      {"QuadGeometry", 1, 16, {&geometry, 1}},
+  };
+  auto entry = mock_manifest[0];
+  entry.uniform_buffers = 2;
+  entry.reflection.uniform_buffers = buffers;
+
+  SECTION("uniform slots come from reflection") {
+    const ShaderRegistry registry{{&entry, 1}};
+    const auto reflection =
+        registry.find(entry.id).stage(Stage::vertex, ShaderFormat::spirv).reflection;
+    REQUIRE(reflection.uniform_buffers.size() == 2);
+    CHECK(reflection.uniform_buffers[0].slot == 0);
+    CHECK(reflection.uniform_buffers[1].slot == 1);
+  }
+  SECTION("a mismatch in the uniform buffer count is rejected") {
+    entry.uniform_buffers = 3;
+    CHECK_THROWS_AS(ShaderRegistry({&entry, 1}), std::runtime_error);
+  }
+  SECTION("duplicate uniform slots are rejected") {
+    buffers[1].slot = 0;
+    CHECK_THROWS_AS(ShaderRegistry({&entry, 1}), std::runtime_error);
+  }
+  SECTION("a draw uniform that extends past its buffer is rejected") {
+    geometry.offset = 12;
+    CHECK_THROWS_AS(ShaderRegistry({&entry, 1}), std::runtime_error);
+  }
+}

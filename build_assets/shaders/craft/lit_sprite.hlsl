@@ -1,8 +1,12 @@
 #include "../quad_geometry.hlsli"
 // geometry and uv conventions match the unlit sprite shader
 cbuffer SpriteGeometry : register(b0, space1) {
-  float4 origin_viewport;
+  float2 origin_pixels;
   float4 xy_axis;
+};
+
+cbuffer Camera : register(b1, space1) {
+  float4 pixel_to_clip;
 };
 
 cbuffer SpriteLighting : register(b0, space3) {
@@ -28,8 +32,8 @@ struct VertexOutput {
 
 VertexOutput vertex(uint id : SV_VertexID) {
   VertexOutput result;
-  result.position = project_quad_vertex(id, origin_viewport, xy_axis);
-  result.uv_transform = quad_uv_transform(origin_viewport.xy, xy_axis);
+  result.position = project_quad_vertex(id, origin_pixels, xy_axis, pixel_to_clip);
+  result.uv_transform = quad_uv_transform(origin_pixels, xy_axis);
   return result;
 }
 

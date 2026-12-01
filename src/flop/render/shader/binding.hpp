@@ -105,6 +105,8 @@ void push_uniform_data(
     SDL_GPUCommandBuffer *commands, Stage stage, unsigned slot, std::span<const std::byte> bytes
 );
 
+// route runtime uniforms through shared reflected buffers, using typed inputs or material
+// UniformProviders
 template <class Inputs>
 void push_uniforms(
     SDL_GPUCommandBuffer *commands,

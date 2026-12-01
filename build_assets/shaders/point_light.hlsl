@@ -3,8 +3,12 @@
 // screen-space point light bounds and parameters, in drawable pixels
 cbuffer LightGeometry : register(b0, space1) {
   float4 center_radii; // center xy, inner radius, outer radius
-  float4 viewport_falloff; // viewport xy, falloff, z offset in pixels
+  float2 falloff_z_offset; // falloff, z offset in pixels
   float4 light_color; // linear rgb, reserved
+};
+
+cbuffer Camera : register(b1, space1) {
+  float4 pixel_to_clip;
 };
 
 [[vk::combinedImageSampler]] Texture2D normal_texture : register(t0, space2);
@@ -21,15 +25,14 @@ struct VertexOutput {
 VertexOutput vertex(uint id : SV_VertexID) {
 
   float r = center_radii.w;
-  float4 origin_viewport = float4(center_radii.xy - r, viewport_falloff.xy);
   float4 xy_axis = float4(2.0 * r, 0.0, 0.0, 2.0 * r);
   VertexOutput result;
-  result.position = project_quad_vertex(id, origin_viewport, xy_axis);
+  result.position = project_quad_vertex(id, center_radii.xy - r, xy_axis, pixel_to_clip);
 
   result.center_radii = center_radii;
-  result.falloff = viewport_falloff.z;
+  result.falloff = falloff_z_offset.x;
   result.color = light_color.rgb;
-  result.z_offset = viewport_falloff.w;
+  result.z_offset = falloff_z_offset.y;
   return result;
 }
 
