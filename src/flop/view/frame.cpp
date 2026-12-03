@@ -6,6 +6,7 @@
 #include <type_traits>
 
 #include "flop/craft/plugins/plugins.hpp"
+#include "flop/view/orthographic_projection.hpp"
 #include "flop/view/particle_scene.hpp"
 
 namespace flop::view {
@@ -30,14 +31,6 @@ FramePosition focus_position(const world::Universe &world, const Focus &focus, d
       focus
   );
 }
-PointF project(Vec2d relative, const CameraState &camera) {
-  return {
-      static_cast<float>(camera.viewport_width * 0.5 + relative.x * camera.pixels_per_meter),
-      static_cast<float>(camera.viewport_height * 0.5 - relative.y * camera.pixels_per_meter),
-  };
-}
-
-
 } // namespace
 
 void CameraState::update(
@@ -60,6 +53,13 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
   const auto &universe = context.universe;
   const auto &visuals = context.body_visuals;
   const CameraState &camera = *this;
+  const OrthographicProjection projection{
+      camera.viewport_width, camera.viewport_height, camera.pixels_per_meter
+  };
+  const auto project = [&projection](Vec2d position) {
+    const Vec2d pixels = projection.project(position);
+    return PointF{static_cast<float>(pixels.x), static_cast<float>(pixels.y)};
+  };
   FrameDrawData result;
   result.ut_sec = universe.ut_sec();
   result.camera = camera;
@@ -85,7 +85,7 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
     result.planets.push_back({
         body.name(),
         pos,
-        project(pos, camera),
+        project(pos),
         body.config().radius_meters,
         static_cast<float>(body.config().radius_meters * camera.pixels_per_meter),
         *visual,
@@ -152,7 +152,7 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
               part.part_id(),
               plugin->id(),
               pos,
-              project(pos, camera),
+              project(pos),
               angle + part.angle_rad,
               sprite->visual(),
           });
@@ -186,7 +186,7 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
           }};
           for (std::size_t i = 0; i < corners.size(); ++i)
             result.sprites.back().corners_pixels[i] =
-                project(pos + corners[i].rotate(sprite_angle), camera);
+                project(pos + corners[i].rotate(sprite_angle));
         } else if (
             const auto *light = dynamic_cast<const craft::plugin::LightPlugin *>(plugin.get())
         ) {
