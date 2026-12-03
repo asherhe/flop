@@ -36,6 +36,7 @@ struct CameraState {
 
   Vec2d position_meters{};
   double lens_span_meters{14.4};
+  double orientation_rad{};
 
   // pan input uses logical pixels; the viewport uses drawable pixels
   void update(

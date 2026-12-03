@@ -12,7 +12,7 @@
 TEST_CASE("Orthographic projection round trips at multiple zooms") {
   const flop::Vec2d position{3.123456789, -7.987654321};
   for (const double pixels_per_meter : {0.125, 5.0, 256.0}) {
-    const flop::view::OrthographicProjection projection{{1279, 721}, pixels_per_meter};
+    const flop::view::OrthographicProjection projection{{1279, 721}, pixels_per_meter, 0.35};
     CHECK(projection.unproject(projection.project(position)).approx(position));
   }
 }
@@ -33,6 +33,8 @@ TEST_CASE("Flight picking follows pan, zoom, resize, and pixel scaling") {
   check_pick({0, 0, std::log(2.0) / 0.15}, {800, 600}, {800, 600}, {550, 80});
   check_pick({}, {901, 701}, {901, 701}, {600.5, 130.5});
   check_pick({}, {901, 701}, {1802, 2103}, {525.5, 831.5 / 3});
+  camera.orientation_rad = std::numbers::pi / 2;
+  check_pick({20, -10, 0}, {800, 600}, {800, 600}, {640, 440});
 }
 
 TEST_CASE("Flight projection and picking stay aligned when the anchor frame changes") {
@@ -186,6 +188,16 @@ TEST_CASE("Focus relative projection preserves metre offsets at 1e11 metres") {
   CHECK(rotated[1].x - rotated[0].x == Catch::Approx(0).margin(0.001));
   CHECK(rotated[1].y - rotated[0].y == Catch::Approx(-100));
   CHECK(frame.lights[0].camera_relative_meters.x == Catch::Approx(0));
+
+  camera.orientation_rad = std::numbers::pi / 2;
+  const auto turned = camera.build_frame({world, {{"Root", "white", {}, {}, {}}}});
+  REQUIRE(turned.sprites.size() == 2);
+  const auto &turned_sprite = turned.sprites.front();
+  CHECK(turned_sprite.angle_rad == Catch::Approx(-std::numbers::pi / 2));
+  CHECK(turned_sprite.corners_pixels[1].x == Catch::Approx(turned_sprite.corners_pixels[0].x));
+  CHECK(
+      turned_sprite.corners_pixels[1].y - turned_sprite.corners_pixels[0].y == Catch::Approx(100)
+  );
 }
 
 TEST_CASE("Point lights use part and craft transforms and resolve linear color") {
@@ -223,6 +235,13 @@ TEST_CASE("Point lights use part and craft transforms and resolve linear color")
   CHECK(draw.color[0] == Catch::Approx(0.214041).margin(1e-5));
   CHECK(draw.color[1] == Catch::Approx(1));
   CHECK(draw.color[2] == 0);
+
+  camera.orientation_rad = std::numbers::pi / 2;
+  const auto turned = camera.build_frame(context);
+  REQUIRE(turned.lights.size() == 1);
+  CHECK(turned.lights[0].center_pixels.x == Catch::Approx(50));
+  CHECK(turned.lights[0].center_pixels.y == Catch::Approx(20));
+  camera.orientation_rad = 0;
 
   camera.lens_span_meters = 36;
   const auto zoomed = camera.build_frame(context);
@@ -301,6 +320,7 @@ TEST_CASE("Sprite sunlight is local to each part and independent of the camera")
   CHECK(b.direction[2] == Catch::Approx(a.direction[2]));
   camera.position_meters = {12345, -6789};
   camera.lens_span_meters = 360;
+  camera.orientation_rad = 0.75;
   const auto moved = camera.build_frame({world, {{"Sun", "white", {}, {}, {}}}});
   CHECK(moved.sprites[0].sun.direction == a.direction);
   CHECK(moved.sprites[0].sun.color == a.color);

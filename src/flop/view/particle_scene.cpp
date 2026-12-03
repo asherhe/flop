@@ -107,7 +107,7 @@ void ParticleScene::append_draw_data(
         {{static_cast<float>(x), static_cast<float>(y)},
          static_cast<float>(size * projection.pixels_per_meter),
          {color.r, color.g, color.b, static_cast<float>(color.a * alpha)},
-         static_cast<float>(particle.angle_rad),
+         static_cast<float>(particle.angle_rad - projection.orientation_rad),
          particle.config}
     );
   }

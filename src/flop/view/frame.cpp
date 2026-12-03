@@ -51,7 +51,9 @@ void CameraState::update(
   const Viewport drawable{pixel_width, pixel_height};
   const auto delta =
       drawable_pixels({input.pan_x, input.pan_y}, {logical_width, logical_height}, drawable);
-  position_meters += Vec2d{-delta.x, delta.y} / projection(drawable).pixels_per_meter;
+  const auto transform = projection(drawable);
+  position_meters +=
+      transform.to_anchor_axes(Vec2d{-delta.x, delta.y} / transform.pixels_per_meter);
   lens_span_meters = std::clamp(
       lens_span_meters / std::exp(input.zoom * 0.15),
       LENS_REFERENCE_HEIGHT / 1e12,
@@ -60,7 +62,7 @@ void CameraState::update(
 }
 
 OrthographicProjection CameraState::projection(Viewport drawable) const {
-  return {drawable, LENS_REFERENCE_HEIGHT / lens_span_meters};
+  return {drawable, LENS_REFERENCE_HEIGHT / lens_span_meters, orientation_rad};
 }
 
 std::optional<Vec2d> CameraState::pick(Vec2d pixels, Viewport logical, Viewport drawable) const {
@@ -167,20 +169,20 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
         if (!plugin->enabled()) continue;
         if (const auto *sprite = dynamic_cast<const craft::plugin::SpritePlugin *>(plugin.get())) {
           const Vec2d pos = center + (part.position_meters - com).rotate(angle);
+          const double sprite_angle = angle + part.angle_rad;
           result.sprites.push_back({
               id,
               part.part_id(),
               plugin->id(),
               pos,
               project(pos),
-              angle + part.angle_rad,
+              sprite_angle - orientation_rad,
               sprite->visual(),
           });
 
           const auto &visual = sprite->config();
           const auto size = visual.size_meters;
           const auto pivot = visual.pivot;
-          const double sprite_angle = angle + part.angle_rad;
           result.sprites.back().sun = to_sprite_local(sunlight, sprite_angle);
           const float a = static_cast<float>(sprite_angle);
           const float c = std::cos(a), s = std::sin(a);

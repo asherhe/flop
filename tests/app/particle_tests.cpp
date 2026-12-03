@@ -126,6 +126,16 @@ TEST_CASE("shipped engine emits particles on world steps and focus changes clear
   CHECK(frame.particles[0].size_pixels > 0);
   CHECK(frame.particles[0].color[3] > 0);
   CHECK(frame.particles[0].angle_rad == Catch::Approx(particles.system().particles()[0].angle_rad));
+  camera.orientation_rad = std::numbers::pi / 2;
+  const auto turned = camera.build_frame({world, scene.body_visuals, &particles});
+  REQUIRE(turned.particles.size() == count);
+  const auto &original = frame.particles.front();
+  const auto &rotated = turned.particles.front();
+  const double center_x = frame.viewport.width * 0.5;
+  const double center_y = frame.viewport.height * 0.5;
+  CHECK(rotated.angle_rad == Catch::Approx(original.angle_rad - camera.orientation_rad));
+  CHECK(rotated.center_pixels.x == Catch::Approx(center_x + center_y - original.center_pixels.y));
+  CHECK(rotated.center_pixels.y == Catch::Approx(center_y + original.center_pixels.x - center_x));
   particles.set_focus(std::string("Sun"));
   CHECK(particles.system().particles().empty());
 }
