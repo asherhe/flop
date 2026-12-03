@@ -15,7 +15,9 @@ public:
   void begin_step(const world::Universe &universe, const Focus &focus);
   void end_step(const world::Universe &universe, const Focus &focus, double dt_sec);
   void set_focus(const Focus &focus);
-  void append_draw_data(FrameDrawData &frame) const;
+  void append_draw_data(
+      FrameDrawData &frame, const OrthographicProjection &projection, Vec2d camera_position
+  ) const;
   [[nodiscard]] const ParticleSystem &system() const { return particles_; }
 
 private:

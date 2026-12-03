@@ -11,7 +11,7 @@
 TEST_CASE("Orthographic projection round trips at multiple zooms") {
   const flop::Vec2d position{3.123456789, -7.987654321};
   for (const double pixels_per_meter : {0.125, 5.0, 256.0}) {
-    const flop::view::OrthographicProjection projection{1279, 721, pixels_per_meter};
+    const flop::view::OrthographicProjection projection{{1279, 721}, pixels_per_meter};
     CHECK(projection.unproject(projection.project(position)).approx(position));
   }
 }

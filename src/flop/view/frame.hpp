@@ -12,6 +12,7 @@
 #include "flop/math/vec2.hpp"
 #include "flop/platform/frame_input.hpp"
 #include "flop/view/lighting.hpp"
+#include "flop/view/orthographic_projection.hpp"
 #include "flop/world/universe.hpp"
 
 namespace flop::view {
@@ -112,7 +113,7 @@ struct PostProcessSettings {
 };
 struct FrameDrawData {
   double ut_sec{};
-  CameraState camera;
+  Viewport viewport{};
   PostProcessSettings post_process;
   std::vector<PlanetDraw> planets;
   std::vector<SpriteDraw> sprites;

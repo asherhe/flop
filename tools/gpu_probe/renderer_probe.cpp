@@ -149,15 +149,15 @@ int main() {
       frame.post_process.antialiasing = false;
       frame.post_process.tonemapping = false;
       frame.post_process.vignette_intensity = 0;
-      frame.camera.viewport_width = frame.camera.viewport_height = 1;
+      frame.viewport = {1, 1};
       frame.particles.push_back(draw_particle({0.5f, 0.5f}, 1.0f, {0.2f, 0.2f, 0.2f, 1}));
       const auto flat_without_smaa = renderer.readback_pixel(frame);
       if (flat_without_smaa[0] == 0 || renderer.readback_pixel(frame, {3, 2}) != flat_without_smaa)
         throw std::runtime_error("resize must present the scene projected at the previous size");
-      frame.camera.viewport_width = frame.camera.viewport_height = 0;
+      frame.viewport = {0, 0};
       if (renderer.readback_pixel(frame, {3, 2}) != flat_without_smaa)
         throw std::runtime_error("restore must present the last scene until a valid frame");
-      frame.camera.viewport_width = frame.camera.viewport_height = 1;
+      frame.viewport = {1, 1};
       frame.post_process.antialiasing = true;
       const auto flat_with_smaa = renderer.readback_pixel(frame);
       if (flat_without_smaa != flat_with_smaa)
@@ -165,7 +165,7 @@ int main() {
       frame.post_process.antialiasing = false;
 
       frame.particles.clear();
-      frame.camera.viewport_width = frame.camera.viewport_height = 16;
+      frame.viewport = {16, 16};
       frame.particles.push_back(draw_particle({3.0f, 3.0f}, 6.0f, {0.3f, 0.3f, 0.3f, 1}, 0.5f));
       bool smoothed_edge = false;
       for (int i = 0; i < 12 && !smoothed_edge; ++i) {
@@ -180,7 +180,7 @@ int main() {
       frame.post_process.antialiasing = false;
 
       frame.particles.clear();
-      frame.camera.viewport_width = frame.camera.viewport_height = 1;
+      frame.viewport = {1, 1};
       frame.particles.push_back(draw_particle({0.5f, 0.5f}, 1.0f, {0.1f, 0.2f, 0.3f, 1}));
       frame.post_process.tonemapping = true;
       for (const float exposure : {0.0f, 1.0f}) {
@@ -192,7 +192,7 @@ int main() {
       }
       frame.post_process.tonemapping = false;
       frame.post_process.exposure_stops = 0;
-      frame.camera.viewport_width = frame.camera.viewport_height = 9;
+      frame.viewport = {9, 9};
       frame.particles[0] = draw_particle({4.5f, 4.5f}, 9.0f, {0.2f, 0.2f, 0.2f, 1});
       const auto unvignetted = renderer.readback_pixel(frame);
       frame.post_process.vignette_intensity = 0.308f;
@@ -202,7 +202,7 @@ int main() {
       frame.post_process.vignette_intensity = 0;
 
       frame.particles.clear();
-      frame.camera.viewport_width = frame.camera.viewport_height = 9;
+      frame.viewport = {9, 9};
       frame.particles.push_back(draw_particle({2.5f, 2.5f}, 3.0f, {0.2f, 0.2f, 0.2f, 1}));
       const auto dim_halo = renderer.readback_pixel(frame);
       if (dim_halo[0] != 0 || dim_halo[1] != 0 || dim_halo[2] != 0)
@@ -214,7 +214,7 @@ int main() {
         throw std::runtime_error("HDR particle did not produce bloom outside its bounds");
 
       frame.particles.clear();
-      frame.camera.viewport_width = frame.camera.viewport_height = 1;
+      frame.viewport = {1, 1};
       frame.particles.push_back(draw_particle({0.5f, 0.5f}, 1.0f, hdr_red));
       const auto hdr = renderer.readback_scene(frame);
       if (hdr != hdr_red_half)
@@ -380,13 +380,13 @@ int main() {
       normal_pixel = renderer.readback_normal(frame);
       if (normal_pixel[0] != 0x3800 || normal_pixel[2] != 0x3c00)
         throw std::runtime_error("transparent normal clear mismatch");
-      frame.camera.viewport_width = frame.camera.viewport_height = 2;
+      frame.viewport = {2, 2};
 
       frame.sprites.clear();
       normal_pixel = renderer.readback_normal(frame);
       if (normal_pixel[0] != 0x3800 || normal_pixel[2] != 0x3c00)
         throw std::runtime_error("resized normal clear mismatch");
-      frame.camera.viewport_width = frame.camera.viewport_height = 1;
+      frame.viewport = {1, 1};
       frame.sprites.push_back(sprite);
       select_material("material:craft/lit_sprite");
       set_texture("albedo", "assets/opaque.png");
@@ -484,12 +484,12 @@ int main() {
       frame.lights[0] = local;
       frame.lights[0].color = {0, 1, 0};
       frame.lights.push_back(frame.lights[0]);
-      frame.camera.viewport_width = frame.camera.viewport_height = 2;
+      frame.viewport = {2, 2};
       frame.sprites[0].corners_pixels = {{{0, 2}, {2, 2}, {2, 0}, {0, 0}}};
       pixel = renderer.readback_pixel(frame);
       if (std::abs(int(pixel[1]) - lit_expected(100, 2.0)) > 3)
         throw std::runtime_error("resized light texture mismatch");
-      frame.camera.viewport_width = frame.camera.viewport_height = 1;
+      frame.viewport = {1, 1};
       frame.sprites[0].corners_pixels = {{{0, 1}, {1, 1}, {1, 0}, {0, 0}}};
       frame.lights.clear();
       pixel = renderer.readback_pixel(frame);

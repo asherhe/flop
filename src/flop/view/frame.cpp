@@ -6,7 +6,6 @@
 #include <type_traits>
 
 #include "flop/craft/plugins/plugins.hpp"
-#include "flop/view/orthographic_projection.hpp"
 #include "flop/view/particle_scene.hpp"
 
 namespace flop::view {
@@ -54,7 +53,7 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
   const auto &visuals = context.body_visuals;
   const CameraState &camera = *this;
   const OrthographicProjection projection{
-      camera.viewport_width, camera.viewport_height, camera.pixels_per_meter
+      {camera.viewport_width, camera.viewport_height}, camera.pixels_per_meter
   };
   const auto project = [&projection](Vec2d position) {
     const Vec2d pixels = projection.project(position);
@@ -62,7 +61,7 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
   };
   FrameDrawData result;
   result.ut_sec = universe.ut_sec();
-  result.camera = camera;
+  result.viewport = projection.viewport;
 
   const auto sun = std::ranges::find_if(universe.bodies(), [](const auto &body) {
     return body.name() == "Sun";
@@ -199,8 +198,7 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
           const Vec2d local =
               part.position_meters + visual.light_position_meters.rotate(part.angle_rad);
           const Vec2d pos = center + (local - com).rotate(angle);
-          const double x = camera.viewport_width * 0.5 + pos.x * camera.pixels_per_meter;
-          const double y = camera.viewport_height * 0.5 - pos.y * camera.pixels_per_meter;
+          const auto [x, y] = projection.project(pos);
           const double radius = visual.outer_radius_meters * camera.pixels_per_meter;
           const double closest_x = std::clamp(x, 0.0, static_cast<double>(camera.viewport_width));
           const double closest_y = std::clamp(y, 0.0, static_cast<double>(camera.viewport_height));
@@ -225,7 +223,7 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
     }
   }
 
-  if (context.particles) context.particles->append_draw_data(result);
+  if (context.particles) context.particles->append_draw_data(result, projection, camera.pan_meters);
 
   result.text.push_back({"UT: " + std::to_string(result.ut_sec), {10.0f, 10.0f}});
   return result;

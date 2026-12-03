@@ -356,8 +356,8 @@ void Renderer::present(const view::FrameDrawData &frame) {
   if (!commands) {
     throw failure("SDL_AcquireGPUCommandBuffer");
   }
-  const auto frame_width = static_cast<Uint32>(std::max(0, frame.camera.viewport_width));
-  const auto frame_height = static_cast<Uint32>(std::max(0, frame.camera.viewport_height));
+  const auto frame_width = static_cast<Uint32>(std::max(0, frame.viewport.width));
+  const auto frame_height = static_cast<Uint32>(std::max(0, frame.viewport.height));
   Uint32 output_width = 0, output_height = 0;
   if (!SDL_WaitAndAcquireGPUSwapchainTexture(
           commands, window_, &swapchain, &output_width, &output_height

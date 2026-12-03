@@ -90,7 +90,9 @@ void ParticleScene::end_step(const world::Universe &universe, const Focus &focus
   }
 }
 
-void ParticleScene::append_draw_data(FrameDrawData &frame) const {
+void ParticleScene::append_draw_data(
+    FrameDrawData &frame, const OrthographicProjection &projection, Vec2d camera_position
+) const {
   for (const auto &particle : particles_.particles()) {
     const auto &config = *particle.config;
     if (config.color.empty() || config.alpha.empty() || config.size.empty()) continue;
@@ -99,15 +101,10 @@ void ParticleScene::append_draw_data(FrameDrawData &frame) const {
     const double alpha = config.alpha.evaluate(t);
     const double intensity = config.intensity.evaluate(t);
     const auto color = config.color.evaluate(t).srgb_to_linear().scale_rgb(intensity);
-    const auto relative = particle.position_meters - frame.camera.pan_meters;
+    const auto [x, y] = projection.project(particle.position_meters - camera_position);
     frame.particles.push_back(
-        {{static_cast<float>(
-              frame.camera.viewport_width * 0.5 + relative.x * frame.camera.pixels_per_meter
-          ),
-          static_cast<float>(
-              frame.camera.viewport_height * 0.5 - relative.y * frame.camera.pixels_per_meter
-          )},
-         static_cast<float>(size * frame.camera.pixels_per_meter),
+        {{static_cast<float>(x), static_cast<float>(y)},
+         static_cast<float>(size * projection.pixels_per_meter),
          {color.r, color.g, color.b, static_cast<float>(color.a * alpha)},
          static_cast<float>(particle.angle_rad),
          particle.config}
