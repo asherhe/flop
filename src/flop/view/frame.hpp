@@ -23,14 +23,13 @@ struct FrameBuildContext {
   const world::Universe &universe;
   const std::vector<config::BodyVisualConfig> &body_visuals;
   const ParticleScene *particles{};
+  Viewport viewport{1280, 720};
 };
 struct FrameDrawData;
 struct CameraState {
   Focus focus{std::string{}};
   Vec2d position_meters{};
   double lens_span_meters{14.4};
-  int viewport_width{1280};
-  int viewport_height{720};
 
   // pan input uses logical pixels; the viewport uses drawable pixels
   void update(
@@ -42,13 +41,13 @@ struct CameraState {
   );
 
   // return the picked position relative to the focus, in metres
-  [[nodiscard]] std::optional<Vec2d> pick(Vec2d logical_pixels, Viewport logical) const;
+  [[nodiscard]] std::optional<Vec2d> pick(Vec2d pixels, Viewport logical, Viewport drawable) const;
 
   // collect all presentation data from the world and optional particle scene
   [[nodiscard]] FrameDrawData build_frame(const FrameBuildContext &context) const;
 
 private:
-  [[nodiscard]] OrthographicProjection projection() const;
+  [[nodiscard]] OrthographicProjection projection(Viewport drawable) const;
 };
 enum class ViewMode : std::uint8_t { flight, map, minimap };
 struct ViewState {

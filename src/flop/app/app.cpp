@@ -203,8 +203,9 @@ bool present_frame(AppState &state, const platform::FrameInput &frame) {
   state.views.flight.update(
       frame.camera, logical_width, logical_height, pixel_width, pixel_height
   );
-  auto draw_data =
-      state.views.flight.build_frame({universe, state.scene.body_visuals, &state.particles});
+  auto draw_data = state.views.flight.build_frame(
+      {universe, state.scene.body_visuals, &state.particles, {pixel_width, pixel_height}}
+  );
   draw_data.post_process = state.post_process;
   try {
     state.renderer->present(draw_data);

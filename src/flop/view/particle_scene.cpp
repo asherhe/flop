@@ -51,13 +51,14 @@ void ParticleScene::set_focus(const Focus &focus) {
 
 void ParticleScene::begin_step(const world::Universe &universe, const Focus &focus) {
   set_focus(focus);
-  focus_before_ = focus_position(universe, focus);
+  origin_meters_ = focus_position(universe, focus);
 }
 
 void ParticleScene::end_step(const world::Universe &universe, const Focus &focus, double dt_sec) {
   set_focus(focus);
   const auto focus_after = focus_position(universe, focus);
-  particles_.advance(dt_sec, focus_after - focus_before_);
+  particles_.advance(dt_sec, focus_after - origin_meters_);
+  origin_meters_ = focus_after;
   const double ut = universe.ut_sec();
   for (const auto id : universe.craft_ids()) {
     const auto &craft = universe.craft(id);

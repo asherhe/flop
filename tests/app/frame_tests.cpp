@@ -1,3 +1,4 @@
+#include <cmath>
 #include <filesystem>
 #include <numbers>
 
@@ -14,6 +15,24 @@ TEST_CASE("Orthographic projection round trips at multiple zooms") {
     const flop::view::OrthographicProjection projection{{1279, 721}, pixels_per_meter};
     CHECK(projection.unproject(projection.project(position)).approx(position));
   }
+}
+
+TEST_CASE("Flight picking follows pan, zoom, resize, and pixel scaling") {
+  using namespace flop;
+  view::CameraState camera;
+  const auto check_pick = [&](platform::CameraInput input,
+                              view::Viewport logical,
+                              view::Viewport drawable,
+                              Vec2d pixels) {
+    camera.update(input, logical.width, logical.height, drawable.width, drawable.height);
+    const auto picked = camera.pick(pixels, logical, drawable);
+    REQUIRE(picked);
+    CHECK(picked->approx({1, 2}));
+  };
+  check_pick({25, -10, 0}, {800, 600}, {800, 600}, {475, 190});
+  check_pick({0, 0, std::log(2.0) / 0.15}, {800, 600}, {800, 600}, {550, 80});
+  check_pick({}, {901, 701}, {901, 701}, {600.5, 130.5});
+  check_pick({}, {901, 701}, {1802, 2103}, {525.5, 831.5 / 3});
 }
 
 TEST_CASE("Parent body shadow yields sun disk visibility") {
@@ -79,7 +98,7 @@ TEST_CASE("Frame extraction tracks camera and enabled visual plugins without adv
                             .rotate(craft.newtonian().angle_rad());
   CHECK(first.sprites.front().camera_relative_meters.approx(expected));
   camera.update({10, 0, 0}, 1280, 720, 2560, 1440);
-  const auto panned = camera.build_frame({world, scene.body_visuals});
+  const auto panned = camera.build_frame({world, scene.body_visuals, nullptr, {2560, 1440}});
   CHECK(
       panned.sprites.front().center_pixels.x ==
       Catch::Approx(first.sprites.front().center_pixels.x + 640 + 20)
@@ -150,11 +169,10 @@ TEST_CASE("Point lights use part and craft transforms and resolve linear color")
   const auto id = world.add_craft(config, {{"Pod", "Pod", 1, true, {}}});
   view::CameraState camera;
   camera.focus = id;
-  camera.viewport_width = 100;
-  camera.viewport_height = 80;
   camera.lens_span_meters = 72;
   const std::vector<config::BodyVisualConfig> visuals{{"Root", "white", {}, {}, {}}};
-  const auto frame = camera.build_frame({world, visuals});
+  view::FrameBuildContext context{world, visuals, nullptr, {100, 80}};
+  const auto frame = camera.build_frame(context);
   REQUIRE(frame.lights.size() == 1);
   const auto &draw = frame.lights[0];
   CHECK(draw.camera_relative_meters.x == Catch::Approx(-2));
@@ -170,7 +188,7 @@ TEST_CASE("Point lights use part and craft transforms and resolve linear color")
   CHECK(draw.color[2] == 0);
 
   camera.lens_span_meters = 36;
-  const auto zoomed = camera.build_frame({world, visuals});
+  const auto zoomed = camera.build_frame(context);
   REQUIRE(zoomed.lights.size() == 1);
   CHECK(zoomed.lights[0].outer_radius_pixels == Catch::Approx(40));
   CHECK(zoomed.lights[0].z_offset_pixels == Catch::Approx(30));
@@ -178,26 +196,26 @@ TEST_CASE("Point lights use part and craft transforms and resolve linear color")
   camera.lens_span_meters = 72;
 
   camera.position_meters.x = -9;
-  CHECK(camera.build_frame({world, visuals}).lights.size() == 1); // tangent to right edge
+  CHECK(camera.build_frame(context).lights.size() == 1); // tangent to right edge
   camera.position_meters.x = -9.01;
-  CHECK(camera.build_frame({world, visuals}).lights.empty());
+  CHECK(camera.build_frame(context).lights.empty());
   camera.position_meters = {5.01, 0};
-  CHECK(camera.build_frame({world, visuals}).lights.empty()); // left
+  CHECK(camera.build_frame(context).lights.empty()); // left
   camera.position_meters = {0, 6.01};
-  CHECK(camera.build_frame({world, visuals}).lights.empty()); // bottom
+  CHECK(camera.build_frame(context).lights.empty()); // bottom
   camera.position_meters = {0, -6.01};
-  CHECK(camera.build_frame({world, visuals}).lights.empty()); // top
-  camera.position_meters = {-8.5, 5.5}; // center is 15 pixels beyond each edge
-  CHECK(camera.build_frame({world, visuals}).lights.empty());
+  CHECK(camera.build_frame(context).lights.empty()); // top
+  camera.position_meters = {-8.5, 5.5};              // center is 15 pixels beyond each edge
+  CHECK(camera.build_frame(context).lights.empty());
   camera.position_meters = {};
-  camera.viewport_width = 0;
-  CHECK(camera.build_frame({world, visuals}).lights.empty());
-  camera.viewport_width = 100;
+  context.viewport.width = 0;
+  CHECK(camera.build_frame(context).lights.empty());
+  context.viewport.width = 100;
   world.controls().submit(
       world::ControlManager::SetPluginEnabled{{id, draw.part, draw.plugin}, false}
   );
   (void)world.controls().apply_commands();
-  CHECK(camera.build_frame({world, visuals}).lights.empty());
+  CHECK(camera.build_frame(context).lights.empty());
 }
 
 TEST_CASE("Point light falloff respects its authored boundaries") {

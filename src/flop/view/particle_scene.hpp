@@ -27,7 +27,7 @@ private:
   };
   ParticleSystem particles_;
   std::optional<Focus> focus_;
-  Vec2d focus_before_{};
+  Vec2d origin_meters_{};
   std::vector<Entry> emitters_;
 };
 

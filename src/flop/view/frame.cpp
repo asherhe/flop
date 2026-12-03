@@ -48,12 +48,10 @@ void CameraState::update(
     int pixel_width,
     int pixel_height
 ) {
-  viewport_width = std::max(0, pixel_width);
-  viewport_height = std::max(0, pixel_height);
-  const auto delta = drawable_pixels(
-      {input.pan_x, input.pan_y}, {logical_width, logical_height}, {pixel_width, pixel_height}
-  );
-  position_meters += Vec2d{-delta.x, delta.y} / projection().pixels_per_meter;
+  const Viewport drawable{pixel_width, pixel_height};
+  const auto delta =
+      drawable_pixels({input.pan_x, input.pan_y}, {logical_width, logical_height}, drawable);
+  position_meters += Vec2d{-delta.x, delta.y} / projection(drawable).pixels_per_meter;
   lens_span_meters = std::clamp(
       lens_span_meters / std::exp(input.zoom * 0.15),
       LENS_REFERENCE_HEIGHT / 1e12,
@@ -61,23 +59,22 @@ void CameraState::update(
   );
 }
 
-OrthographicProjection CameraState::projection() const {
-  return {{viewport_width, viewport_height}, LENS_REFERENCE_HEIGHT / lens_span_meters};
+OrthographicProjection CameraState::projection(Viewport drawable) const {
+  return {drawable, LENS_REFERENCE_HEIGHT / lens_span_meters};
 }
 
-std::optional<Vec2d> CameraState::pick(Vec2d logical_pixels, Viewport logical) const {
-  const auto transform = projection();
-  if (logical.width <= 0 || logical.height <= 0 || viewport_width <= 0 || viewport_height <= 0)
+std::optional<Vec2d> CameraState::pick(Vec2d pixels, Viewport logical, Viewport drawable) const {
+  if (logical.width <= 0 || logical.height <= 0 || drawable.width <= 0 || drawable.height <= 0)
     return std::nullopt;
   return position_meters +
-         transform.unproject(drawable_pixels(logical_pixels, logical, transform.viewport));
+         projection(drawable).unproject(drawable_pixels(pixels, logical, drawable));
 }
 
 FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
   const auto &universe = context.universe;
   const auto &visuals = context.body_visuals;
   const CameraState &camera = *this;
-  const auto projection = camera.projection();
+  const auto projection = camera.projection(context.viewport);
   const double pixels_per_meter = projection.pixels_per_meter;
   const auto project = [&projection](Vec2d position) {
     const Vec2d pixels = projection.project(position);
@@ -214,8 +211,8 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
             const auto *light = dynamic_cast<const craft::plugin::LightPlugin *>(plugin.get())
         ) {
           const auto &visual = light->config();
-          if (!(visual.outer_radius_meters > 0.0) || camera.viewport_width <= 0 ||
-              camera.viewport_height <= 0 || !(pixels_per_meter > 0.0) ||
+          if (!(visual.outer_radius_meters > 0.0) || result.viewport.width <= 0 ||
+              result.viewport.height <= 0 || !(pixels_per_meter > 0.0) ||
               !std::isfinite(pixels_per_meter))
             continue;
 
@@ -224,8 +221,8 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
           const Vec2d pos = center + (local - com).rotate(angle);
           const auto [x, y] = projection.project(pos);
           const double radius = visual.outer_radius_meters * pixels_per_meter;
-          const double closest_x = std::clamp(x, 0.0, static_cast<double>(camera.viewport_width));
-          const double closest_y = std::clamp(y, 0.0, static_cast<double>(camera.viewport_height));
+          const double closest_x = std::clamp(x, 0.0, static_cast<double>(result.viewport.width));
+          const double closest_y = std::clamp(y, 0.0, static_cast<double>(result.viewport.height));
           if (std::hypot(x - closest_x, y - closest_y) > radius) continue;
 
           const auto rgb =
