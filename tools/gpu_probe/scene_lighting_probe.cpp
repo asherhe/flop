@@ -30,19 +30,17 @@ int main(int argc, char **argv) {
     {
       flop::render::Renderer renderer(window, resolver, flop::render::shader::embedded_manifest());
       renderer.prepare_scene(world);
-      flop::view::CameraState camera;
-      camera.focus = id;
-      camera.viewport_width = camera.viewport_height = 1;
-      camera.pixels_per_meter = 50;
+      flop::view::CameraState camera{id};
+      const flop::view::FrameBuildContext context{world, scene.body_visuals, nullptr, {1, 1}};
       const auto sample = [&] {
-        camera.pan_meters = {};
-        auto frame = camera.build_frame({world, scene.body_visuals});
+        camera.position_meters = {};
+        auto frame = camera.build_frame(context);
         const auto engine = std::ranges::find_if(frame.sprites, [](const auto &sprite) {
           return sprite.part.value() == "TestingEngine_3";
         });
         if (engine == frame.sprites.end()) throw std::runtime_error("engine sprite missing");
-        camera.pan_meters = engine->camera_relative_meters;
-        frame = camera.build_frame({world, scene.body_visuals});
+        camera.position_meters = engine->camera_relative_meters;
+        frame = camera.build_frame(context);
         // isolate local lights while retaining the shipped geometry and materials
         for (auto &sprite : frame.sprites) {
           sprite.sun.color = {};

@@ -116,8 +116,7 @@ TEST_CASE("shipped engine emits particles on world steps and focus changes clear
   particles.end_step(world, focus, 0.02);
   REQUIRE_FALSE(particles.system().particles().empty());
   const auto count = particles.system().particles().size();
-  flop::view::CameraState camera;
-  camera.focus = focus;
+  flop::view::CameraState camera{focus};
   const auto frame = camera.build_frame({world, scene.body_visuals, &particles});
   REQUIRE(frame.particles.size() == count);
   for (const auto &draw : frame.particles)
@@ -140,8 +139,7 @@ TEST_CASE("shipped engine light uses world time and remains stable between ticks
       world.craft(id).part("TestingEngine_3").get_plugin<flop::craft::plugin::LightPlugin>();
   REQUIRE(light);
   CHECK(light->strength() == 0.0);
-  flop::view::CameraState camera;
-  camera.focus = id;
+  flop::view::CameraState camera{id};
   const auto before = camera.build_frame({world, scene.body_visuals});
   const auto dormant = std::ranges::find_if(before.lights, [](const auto &item) {
     return item.part.value() == "TestingEngine_3";

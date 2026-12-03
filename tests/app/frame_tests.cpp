@@ -35,6 +35,46 @@ TEST_CASE("Flight picking follows pan, zoom, resize, and pixel scaling") {
   check_pick({}, {901, 701}, {1802, 2103}, {525.5, 831.5 / 3});
 }
 
+TEST_CASE("Flight projection and picking stay aligned when the anchor frame changes") {
+  using namespace flop;
+  const std::vector<world::BodyConfig> bodies{
+      {"Root", 3e6, 9.8, 86400, {}},
+      {"Child", 1e5, 1, 86400, world::BodyOrbitConfig{"Root", 1e11, 0, 0, 0, 0}}
+  };
+  world::Universe before(bodies), after(bodies);
+  const auto offset = before.reference_frames().offset(
+      before.frame_id("Child"), before.frame_id("Root"), before.ut_sec()
+  );
+  craft::CraftConfig config{
+      "Test",
+      craft::CraftOrbitState{
+          "Root", {offset.position + Vec2d{4, 2}, offset.velocity + Vec2d{0, 1}}, 0
+      },
+      {},
+      {{"Pod", "a", "A", {}, 0, {}, {}}},
+      true
+  };
+  const std::vector<craft::PartTypeConfig> parts{{"Pod", "Pod", 1, true, {}}};
+  const auto id = before.add_craft(config, parts);
+  config.orbit = craft::CraftOrbitState{"Child", {{4, 2}, {0, 1}}, 0};
+  REQUIRE(after.add_craft(config, parts) == id);
+  REQUIRE(before.craft(id).frame_id() != after.craft(id).frame_id());
+  view::CameraState camera{id};
+  camera.position_meters = {1, -1};
+  const std::vector<config::BodyVisualConfig> visuals{
+      {"Root", "white", {}, {}, {}}, {"Child", "white", {}, {}, {}}
+  };
+  for (const auto *world : {&before, &after}) {
+    const auto frame = camera.build_frame({*world, visuals});
+    const auto pixels = frame.planets.back().center_pixels;
+    CHECK(pixels.x == 390);
+    CHECK(pixels.y == 410);
+    const auto picked = camera.pick({pixels.x, pixels.y}, frame.viewport, frame.viewport);
+    REQUIRE(picked);
+    CHECK(picked->approx({-4, -2}));
+  }
+}
+
 TEST_CASE("Parent body shadow yields sun disk visibility") {
   using flop::view::sun_visibility;
   CHECK(sun_visibility({1000, 0}, {10, 0}, 10, 2) == 1.0f);
@@ -79,8 +119,7 @@ TEST_CASE("Frame extraction tracks camera and enabled visual plugins without adv
       flop::config::AssetResolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT))
   );
   auto &world = *scene.universe;
-  flop::view::CameraState camera;
-  camera.focus = scene.craft.front();
+  flop::view::CameraState camera{scene.craft.front()};
   const auto first = camera.build_frame({world, scene.body_visuals});
   REQUIRE(first.sprites.size() == 3);
   for (const auto &sprite : first.sprites) {
@@ -130,8 +169,7 @@ TEST_CASE("Focus relative projection preserves metre offsets at 1e11 metres") {
       true
   };
   const auto id = world.add_craft(config, {{"Pod", "Pod", 1, true, {}}});
-  view::CameraState camera;
-  camera.focus = id;
+  view::CameraState camera{id};
   const auto frame = camera.build_frame({world, {{"Root", "white", {}, {}, {}}}});
   REQUIRE(frame.sprites.size() == 2);
   REQUIRE(frame.lights.size() == 1);
@@ -167,8 +205,7 @@ TEST_CASE("Point lights use part and craft transforms and resolve linear color")
   zero.outer_radius_meters = 0;
   config.parts[0].plugins.push_back({"ZeroLight", true, zero});
   const auto id = world.add_craft(config, {{"Pod", "Pod", 1, true, {}}});
-  view::CameraState camera;
-  camera.focus = id;
+  view::CameraState camera{id};
   camera.lens_span_meters = 72;
   const std::vector<config::BodyVisualConfig> visuals{{"Root", "white", {}, {}, {}}};
   view::FrameBuildContext context{world, visuals, nullptr, {100, 80}};
@@ -248,8 +285,7 @@ TEST_CASE("Sprite sunlight is local to each part and independent of the camera")
       true
   };
   const auto id = world.add_craft(config, {{"Pod", "Pod", 1, true, {}}});
-  view::CameraState camera;
-  camera.focus = id;
+  view::CameraState camera{id};
   const auto frame = camera.build_frame({world, {{"Sun", "white", {}, {}, {}}}});
   REQUIRE(frame.sprites.size() == 2);
   const auto &a = frame.sprites[0].sun;

@@ -87,7 +87,7 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
   const auto sun = std::ranges::find_if(universe.bodies(), [](const auto &body) {
     return body.name() == "Sun";
   });
-  const FramePosition focus = focus_position(universe, camera.focus, result.ut_sec);
+  const FramePosition focus = focus_position(universe, anchor_, result.ut_sec);
 
   // get the current location of an orbit, relative to the location of the focused object
   const auto relative = [&](orbit::FrameId frame, Vec2d position) {

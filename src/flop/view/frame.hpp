@@ -5,6 +5,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -27,7 +28,12 @@ struct FrameBuildContext {
 };
 struct FrameDrawData;
 struct CameraState {
-  Focus focus{std::string{}};
+  explicit CameraState(Focus anchor = {}) : anchor_(std::move(anchor)) {}
+  CameraState(CameraState &&) noexcept = default;
+  CameraState &operator=(CameraState &&) noexcept = default;
+
+  [[nodiscard]] const Focus &anchor() const { return anchor_; }
+
   Vec2d position_meters{};
   double lens_span_meters{14.4};
 
@@ -47,6 +53,7 @@ struct CameraState {
   [[nodiscard]] FrameDrawData build_frame(const FrameBuildContext &context) const;
 
 private:
+  Focus anchor_;
   [[nodiscard]] OrthographicProjection projection(Viewport drawable) const;
 };
 enum class ViewMode : std::uint8_t { flight, map, minimap };

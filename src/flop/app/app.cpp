@@ -1,5 +1,6 @@
 #include "flop/app/app.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <exception>
@@ -114,9 +115,11 @@ std::optional<AppState> App::setup(int argc, char **argv, int &exit_code) {
     return std::nullopt;
   }
 
-  state.views.flight.focus = state.scene.craft.empty()
-                                 ? view::Focus{state.scene.body_visuals.front().name}
-                                 : view::Focus{state.scene.craft.front()};
+  const auto frames = state.scene.universe->reference_frames().frames();
+  const auto root = std::ranges::find_if(frames, [](const auto &frame) { return !frame.parent; });
+  state.views.flight = view::CameraState{
+      state.scene.craft.empty() ? view::Focus{root->name} : view::Focus{state.scene.craft.front()}
+  };
 
   return state;
 }
@@ -179,16 +182,17 @@ void run_fixed_steps(
   const double real_dt = TickScheduler::REAL_TIME_STEP_SEC;
   const double sim_dt = TickScheduler::REAL_TIME_STEP_SEC * schedule.warp;
   // focus changes also clear particles on paused and other no-tick frames
-  state.particles.set_focus(state.views.flight.focus);
+  const auto &anchor = state.views.flight.anchor();
+  state.particles.set_focus(anchor);
   for (int step = 0; step < schedule.fixed_step_count; ++step) {
     const double current_throttle = active != nullptr ? active->control().throttle() : 0.0;
     state.pilot_control.update(frame.pilot, current_throttle, real_dt);
     univ_controls.set_pilot_sample(state.pilot_control.sample());
     // apply held input immediately before each world step
     univ_controls.apply_pilot_sample();
-    state.particles.begin_step(universe, state.views.flight.focus);
+    state.particles.begin_step(universe, anchor);
     universe.tick(sim_dt);
-    state.particles.end_step(universe, state.views.flight.focus, sim_dt);
+    state.particles.end_step(universe, anchor, sim_dt);
   }
 }
 
