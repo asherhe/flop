@@ -152,7 +152,7 @@ TEST_CASE("Point lights use part and craft transforms and resolve linear color")
   camera.focus = id;
   camera.viewport_width = 100;
   camera.viewport_height = 80;
-  camera.pixels_per_meter = 10;
+  camera.lens_span_meters = 72;
   const std::vector<config::BodyVisualConfig> visuals{{"Root", "white", {}, {}, {}}};
   const auto frame = camera.build_frame({world, visuals});
   REQUIRE(frame.lights.size() == 1);
@@ -169,27 +169,27 @@ TEST_CASE("Point lights use part and craft transforms and resolve linear color")
   CHECK(draw.color[1] == Catch::Approx(1));
   CHECK(draw.color[2] == 0);
 
-  camera.pixels_per_meter = 20;
+  camera.lens_span_meters = 36;
   const auto zoomed = camera.build_frame({world, visuals});
   REQUIRE(zoomed.lights.size() == 1);
   CHECK(zoomed.lights[0].outer_radius_pixels == Catch::Approx(40));
   CHECK(zoomed.lights[0].z_offset_pixels == Catch::Approx(30));
   CHECK(zoomed.lights[0].color == draw.color);
-  camera.pixels_per_meter = 10;
+  camera.lens_span_meters = 72;
 
-  camera.pan_meters.x = -9;
+  camera.position_meters.x = -9;
   CHECK(camera.build_frame({world, visuals}).lights.size() == 1); // tangent to right edge
-  camera.pan_meters.x = -9.01;
+  camera.position_meters.x = -9.01;
   CHECK(camera.build_frame({world, visuals}).lights.empty());
-  camera.pan_meters = {5.01, 0};
+  camera.position_meters = {5.01, 0};
   CHECK(camera.build_frame({world, visuals}).lights.empty()); // left
-  camera.pan_meters = {0, 6.01};
+  camera.position_meters = {0, 6.01};
   CHECK(camera.build_frame({world, visuals}).lights.empty()); // bottom
-  camera.pan_meters = {0, -6.01};
+  camera.position_meters = {0, -6.01};
   CHECK(camera.build_frame({world, visuals}).lights.empty()); // top
-  camera.pan_meters = {-8.5, 5.5}; // center is 15 pixels beyond each edge
+  camera.position_meters = {-8.5, 5.5}; // center is 15 pixels beyond each edge
   CHECK(camera.build_frame({world, visuals}).lights.empty());
-  camera.pan_meters = {};
+  camera.position_meters = {};
   camera.viewport_width = 0;
   CHECK(camera.build_frame({world, visuals}).lights.empty());
   camera.viewport_width = 100;
@@ -245,8 +245,8 @@ TEST_CASE("Sprite sunlight is local to each part and independent of the camera")
   CHECK(b.direction[0] == Catch::Approx(0).margin(1e-6));
   CHECK(b.direction[1] == Catch::Approx(-a.direction[0]).epsilon(1e-5));
   CHECK(b.direction[2] == Catch::Approx(a.direction[2]));
-  camera.pan_meters = {12345, -6789};
-  camera.pixels_per_meter = 2;
+  camera.position_meters = {12345, -6789};
+  camera.lens_span_meters = 360;
   const auto moved = camera.build_frame({world, {{"Sun", "white", {}, {}, {}}}});
   CHECK(moved.sprites[0].sun.direction == a.direction);
   CHECK(moved.sprites[0].sun.color == a.color);

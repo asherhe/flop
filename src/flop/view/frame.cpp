@@ -10,6 +10,15 @@
 
 namespace flop::view {
 namespace {
+constexpr double LENS_REFERENCE_HEIGHT = 720.0;
+
+Vec2d drawable_pixels(Vec2d pixels, Viewport logical, Viewport drawable) {
+  const double sx = logical.width > 0 ? static_cast<double>(drawable.width) / logical.width : 1.0;
+  const double sy =
+      logical.height > 0 ? static_cast<double>(drawable.height) / logical.height : 1.0;
+  return {pixels.x * sx, pixels.y * sy};
+}
+
 // A focus can be a craft or a body. This is its position expressed in an
 // orbital frame, not its identity; craft need not be reference frames.
 struct FramePosition {
@@ -41,20 +50,35 @@ void CameraState::update(
 ) {
   viewport_width = std::max(0, pixel_width);
   viewport_height = std::max(0, pixel_height);
-  const double sx = logical_width > 0 ? static_cast<double>(pixel_width) / logical_width : 1.0;
-  const double sy = logical_height > 0 ? static_cast<double>(pixel_height) / logical_height : 1.0;
-  pan_meters.x -= input.pan_x * sx / pixels_per_meter;
-  pan_meters.y += input.pan_y * sy / pixels_per_meter;
-  pixels_per_meter = std::clamp(pixels_per_meter * std::exp(input.zoom * 0.15), 1e-12, 1e12);
+  const auto delta = drawable_pixels(
+      {input.pan_x, input.pan_y}, {logical_width, logical_height}, {pixel_width, pixel_height}
+  );
+  position_meters += Vec2d{-delta.x, delta.y} / projection().pixels_per_meter;
+  lens_span_meters = std::clamp(
+      lens_span_meters / std::exp(input.zoom * 0.15),
+      LENS_REFERENCE_HEIGHT / 1e12,
+      LENS_REFERENCE_HEIGHT / 1e-12
+  );
+}
+
+OrthographicProjection CameraState::projection() const {
+  return {{viewport_width, viewport_height}, LENS_REFERENCE_HEIGHT / lens_span_meters};
+}
+
+std::optional<Vec2d> CameraState::pick(Vec2d logical_pixels, Viewport logical) const {
+  const auto transform = projection();
+  if (logical.width <= 0 || logical.height <= 0 || viewport_width <= 0 || viewport_height <= 0)
+    return std::nullopt;
+  return position_meters +
+         transform.unproject(drawable_pixels(logical_pixels, logical, transform.viewport));
 }
 
 FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
   const auto &universe = context.universe;
   const auto &visuals = context.body_visuals;
   const CameraState &camera = *this;
-  const OrthographicProjection projection{
-      {camera.viewport_width, camera.viewport_height}, camera.pixels_per_meter
-  };
+  const auto projection = camera.projection();
+  const double pixels_per_meter = projection.pixels_per_meter;
   const auto project = [&projection](Vec2d position) {
     const Vec2d pixels = projection.project(position);
     return PointF{static_cast<float>(pixels.x), static_cast<float>(pixels.y)};
@@ -72,7 +96,7 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
   const auto relative = [&](orbit::FrameId frame, Vec2d position) {
     const Vec2d offset =
         universe.reference_frames().offset(frame, focus.frame, result.ut_sec).position;
-    return (offset - focus.position) + position - camera.pan_meters;
+    return (offset - focus.position) + position - camera.position_meters;
   };
 
   for (const auto &body : universe.bodies()) {
@@ -86,7 +110,7 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
         pos,
         project(pos),
         body.config().radius_meters,
-        static_cast<float>(body.config().radius_meters * camera.pixels_per_meter),
+        static_cast<float>(body.config().radius_meters * pixels_per_meter),
         *visual,
     });
   }
@@ -191,15 +215,15 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
         ) {
           const auto &visual = light->config();
           if (!(visual.outer_radius_meters > 0.0) || camera.viewport_width <= 0 ||
-              camera.viewport_height <= 0 || !(camera.pixels_per_meter > 0.0) ||
-              !std::isfinite(camera.pixels_per_meter))
+              camera.viewport_height <= 0 || !(pixels_per_meter > 0.0) ||
+              !std::isfinite(pixels_per_meter))
             continue;
 
           const Vec2d local =
               part.position_meters + visual.light_position_meters.rotate(part.angle_rad);
           const Vec2d pos = center + (local - com).rotate(angle);
           const auto [x, y] = projection.project(pos);
-          const double radius = visual.outer_radius_meters * camera.pixels_per_meter;
+          const double radius = visual.outer_radius_meters * pixels_per_meter;
           const double closest_x = std::clamp(x, 0.0, static_cast<double>(camera.viewport_width));
           const double closest_y = std::clamp(y, 0.0, static_cast<double>(camera.viewport_height));
           if (std::hypot(x - closest_x, y - closest_y) > radius) continue;
@@ -212,18 +236,19 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
                plugin->id(),
                pos,
                {static_cast<float>(x), static_cast<float>(y)},
-               static_cast<float>(visual.inner_radius_meters * camera.pixels_per_meter),
+               static_cast<float>(visual.inner_radius_meters * pixels_per_meter),
                static_cast<float>(radius),
                static_cast<float>(visual.falloff),
                {rgb.r, rgb.g, rgb.b},
-               static_cast<float>(visual.z_offset_meters * camera.pixels_per_meter)}
+               static_cast<float>(visual.z_offset_meters * pixels_per_meter)}
           );
         }
       }
     }
   }
 
-  if (context.particles) context.particles->append_draw_data(result, projection, camera.pan_meters);
+  if (context.particles)
+    context.particles->append_draw_data(result, projection, camera.position_meters);
 
   result.text.push_back({"UT: " + std::to_string(result.ut_sec), {10.0f, 10.0f}});
   return result;

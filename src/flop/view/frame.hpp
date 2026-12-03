@@ -17,7 +17,6 @@
 
 namespace flop::view {
 
-// coordinates are metres relative to the focus; zoom is drawable pixels per metre
 using Focus = std::variant<std::string, world::CraftId>;
 class ParticleScene;
 struct FrameBuildContext {
@@ -28,8 +27,8 @@ struct FrameBuildContext {
 struct FrameDrawData;
 struct CameraState {
   Focus focus{std::string{}};
-  Vec2d pan_meters{};
-  double pixels_per_meter{50.0};
+  Vec2d position_meters{};
+  double lens_span_meters{14.4};
   int viewport_width{1280};
   int viewport_height{720};
 
@@ -42,8 +41,14 @@ struct CameraState {
       int pixel_height
   );
 
+  // return the picked position relative to the focus, in metres
+  [[nodiscard]] std::optional<Vec2d> pick(Vec2d logical_pixels, Viewport logical) const;
+
   // collect all presentation data from the world and optional particle scene
   [[nodiscard]] FrameDrawData build_frame(const FrameBuildContext &context) const;
+
+private:
+  [[nodiscard]] OrthographicProjection projection() const;
 };
 enum class ViewMode : std::uint8_t { flight, map, minimap };
 struct ViewState {
