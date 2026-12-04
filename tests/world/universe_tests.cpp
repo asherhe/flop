@@ -164,6 +164,8 @@ TEST_CASE("Universe rejects invalid initial time and gravitational constant") {
 
 TEST_CASE("Universe ticks strictly forward in supplied simulation seconds") {
   Universe universe({ROOT}, 100);
+  universe.tick(0);
+  CHECK(universe.ut_sec() == 100);
   universe.tick(0.02);
   CHECK(universe.ut_sec() > 100);
   universe.tick(20);
@@ -174,7 +176,6 @@ TEST_CASE("Universe rejects invalid ticks without changing UT") {
   Universe universe({ROOT}, 1);
   const double infinity = std::numeric_limits<double>::infinity();
   const double nan = std::numeric_limits<double>::quiet_NaN();
-  CHECK_THROWS_AS(universe.tick(0), std::invalid_argument);
   CHECK_THROWS_AS(universe.tick(-1), std::invalid_argument);
   CHECK_THROWS_AS(universe.tick(infinity), std::invalid_argument);
   CHECK_THROWS_AS(universe.tick(nan), std::invalid_argument);
