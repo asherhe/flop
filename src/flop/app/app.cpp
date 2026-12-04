@@ -117,7 +117,7 @@ std::optional<AppState> App::setup(int argc, char **argv, int &exit_code) {
 
   const auto frames = state.scene.universe->reference_frames().frames();
   const auto root = std::ranges::find_if(frames, [](const auto &frame) { return !frame.parent; });
-  state.views.flight = view::CameraState{
+  state.views.flight.camera = view::CameraState{
       state.scene.craft.empty() ? view::Focus{root->name} : view::Focus{state.scene.craft.front()}
   };
 
@@ -182,17 +182,18 @@ void run_fixed_steps(
   const double real_dt = TickScheduler::REAL_TIME_STEP_SEC;
   const double sim_dt = TickScheduler::REAL_TIME_STEP_SEC * schedule.warp;
   // focus changes also clear particles on paused and other no-tick frames
-  const auto &anchor = state.views.flight.anchor();
-  state.particles.set_focus(anchor);
+  auto &flight = state.views.flight;
+  const auto &anchor = flight.camera.anchor();
+  flight.particles.set_focus(anchor);
   for (int step = 0; step < schedule.fixed_step_count; ++step) {
     const double current_throttle = active != nullptr ? active->control().throttle() : 0.0;
     state.pilot_control.update(frame.pilot, current_throttle, real_dt);
     univ_controls.set_pilot_sample(state.pilot_control.sample());
     // apply held input immediately before each world step
     univ_controls.apply_pilot_sample();
-    state.particles.begin_step(universe, anchor);
+    flight.particles.begin_step(universe, anchor);
     universe.tick(sim_dt);
-    state.particles.end_step(universe, anchor, sim_dt);
+    flight.particles.end_step(universe, anchor, sim_dt);
   }
 }
 
@@ -204,13 +205,12 @@ bool present_frame(AppState &state, const platform::FrameInput &frame) {
   int logical_width = 0, logical_height = 0, pixel_width = 0, pixel_height = 0;
   state.platform->logical_size(logical_width, logical_height);
   state.platform->drawable_size(pixel_width, pixel_height);
-  state.views.flight.update(
-      frame.camera, logical_width, logical_height, pixel_width, pixel_height
+  auto &flight = state.views.flight;
+  flight.camera.update(frame.camera, logical_width, logical_height, pixel_width, pixel_height);
+  auto draw_data = flight.camera.build_frame(
+      {universe, state.scene.body_visuals, &flight.particles, {pixel_width, pixel_height}}
   );
-  auto draw_data = state.views.flight.build_frame(
-      {universe, state.scene.body_visuals, &state.particles, {pixel_width, pixel_height}}
-  );
-  draw_data.post_process = state.post_process;
+  draw_data.post_process = flight.post_process;
   try {
     state.renderer->present(draw_data);
   } catch (const std::exception &error) {
@@ -248,8 +248,7 @@ int App::run(int argc, char **argv) {
     return exit_code;
   }
 
-  while (loop_once(*state)) {
-  }
+  while (loop_once(*state)) {}
 
   // teardown, in reverse order from setup: renderer releases its claim on the
   // window before the platform destroys it

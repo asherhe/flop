@@ -1,0 +1,31 @@
+#pragma once
+
+#include <cstdint>
+#include <optional>
+
+#include "flop/view/frame.hpp"
+#include "flop/view/particle_scene.hpp"
+
+namespace flop::view {
+
+enum class ViewMode : std::uint8_t { flight, map };
+
+struct FlightViewState {
+  CameraState camera;
+  ParticleScene particles;
+  PostProcessSettings post_process;
+};
+
+struct MapViewState {
+  CameraState camera;
+  PostProcessSettings post_process;
+  std::optional<Focus> target;
+};
+
+struct ViewState {
+  ViewMode active{ViewMode::flight};
+  FlightViewState flight;
+  MapViewState map;
+};
+
+} // namespace flop::view

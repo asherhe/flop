@@ -10,8 +10,7 @@
 #include "flop/platform/input_mapper.hpp"
 #include "flop/platform/sdl_platform.hpp"
 #include "flop/render/renderer.hpp"
-#include "flop/view/frame.hpp"
-#include "flop/view/particle_scene.hpp"
+#include "flop/view/view_state.hpp"
 
 namespace flop::app {
 
@@ -33,8 +32,6 @@ struct AppState {
   TickScheduler scheduler;
   input::PilotControl pilot_control;
   view::ViewState views;
-  view::ParticleScene particles;
-  view::PostProcessSettings post_process;
 
   // wall-clock mark used to measure elapsed real time between frames
   std::chrono::steady_clock::time_point last_time{std::chrono::steady_clock::now()};

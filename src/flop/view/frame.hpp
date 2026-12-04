@@ -1,7 +1,6 @@
 #pragma once
 
 #include <array>
-#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -57,15 +56,6 @@ private:
   Focus anchor_;
   [[nodiscard]] OrthographicProjection projection(Viewport drawable) const;
 };
-enum class ViewMode : std::uint8_t { flight, map, minimap };
-struct ViewState {
-  CameraState flight;
-  CameraState map;
-  CameraState minimap;
-  ViewMode active{ViewMode::flight};
-  std::optional<Focus> map_target;
-};
-
 struct PointF {
   float x{}, y{};
 };
