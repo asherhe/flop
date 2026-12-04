@@ -154,6 +154,22 @@ fs::path AssetResolver::resolve(const AssetPath &path) const {
   return entry;
 }
 
+std::vector<AssetPath> AssetResolver::list_subdirectories(const AssetPath &directory) const {
+  const auto path = resolve_entry(directory);
+  std::vector<AssetPath> result;
+  try {
+    for (const auto &entry : fs::directory_iterator(path)) {
+      if (!entry.is_directory() || canonical_path(entry.path()) != entry.path()) continue;
+      const auto name = entry.path().filename().u8string();
+      result.emplace_back(directory.address() + "/" + std::string(name.begin(), name.end()));
+    }
+  } catch (const fs::filesystem_error &error) {
+    throw AssetError(directory.address() + ": " + error.what());
+  }
+  std::ranges::sort(result, {}, &AssetPath::address);
+  return result;
+}
+
 std::vector<AssetPath> AssetResolver::list_yaml(const AssetPath &directory) const {
   const auto path = resolve_entry(directory);
   std::vector<AssetPath> result;

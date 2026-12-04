@@ -3,8 +3,7 @@
 #include <utility>
 #include <vector>
 
-#include "flop/config/decode/body.hpp"
-#include "flop/config/decode/body_visual.hpp"
+#include "flop/config/body_catalog.hpp"
 #include "flop/config/decode/part.hpp"
 #include "flop/config/decode/resources.hpp"
 #include "flop/config/decode/save.hpp"
@@ -16,15 +15,14 @@
 namespace flop::app {
 
 GameScene load_game_scene(const config::AssetResolver &resolver) {
-  const auto body_paths = scene_body_paths();
-
+  auto body_definitions = config::load_body_catalog(resolver);
   std::vector<world::BodyConfig> bodies;
-  std::vector<config::BodyVisualConfig> body_visuals;
-  bodies.reserve(body_paths.size());
-  body_visuals.reserve(body_paths.size());
-  for (const auto &path : body_paths) {
-    bodies.push_back(config::load_config<world::BodyConfig>(resolver, path));
-    body_visuals.push_back(config::load_config<config::BodyVisualConfig>(resolver, path));
+  GameScene scene;
+  bodies.reserve(body_definitions.size());
+  scene.body_visuals.reserve(body_definitions.size());
+  for (auto &definition : body_definitions) {
+    bodies.push_back(std::move(definition.physical));
+    scene.body_visuals.push_back(std::move(definition.visual));
   }
 
   const auto resources = config::load_config<std::vector<craft::ResourceTypeConfig>>(
@@ -38,9 +36,7 @@ GameScene load_game_scene(const config::AssetResolver &resolver) {
 
   // construct the Universe at its final heap address before any craft, since
   // craft retain it as their UniverseContext and it is non-movable
-  GameScene scene;
   scene.universe = std::make_unique<world::Universe>(std::move(bodies), resources);
-  scene.body_visuals = std::move(body_visuals);
 
   const auto saved = config::load_save(resolver, scene_save_path(), part_types);
   for (const auto &craft : saved) {

@@ -10,6 +10,7 @@ add_library(flop_core STATIC
     flop/craft/plugins/engine.cpp
     flop/craft/plugins/resource.cpp
     flop/config/asset_path.cpp
+    flop/config/body_catalog.cpp
     flop/config/decode/material.cpp
     flop/config/load.cpp
     flop/orbit/ref_frame.cpp

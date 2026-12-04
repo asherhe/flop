@@ -26,6 +26,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include "flop/config/body_catalog.hpp"
 #include "flop/config/load.hpp"
 
 namespace {
@@ -452,6 +453,44 @@ TEST_CASE("Asset resolution rejects links outside the asset root") {
       ContainsSubstring("assets/External/config.yaml") &&
           ContainsSubstring("outside the asset root")
   );
+}
+
+TEST_CASE("Body catalog reads only the same-name YAML in each immediate folder") {
+  const TempDirectory temp;
+  const auto bodies = temp.path() / "celestialbodies";
+  constexpr std::string_view root = R"(
+name: Root
+radius: 1
+surface_gravity: 1
+day_length: 1
+orbit: false
+color: '#ffffff'
+surface_material: {path: assets/surface.mat}
+atmosphere: false
+)";
+  write_file(bodies / "Root" / "Root.yaml", root);
+  write_file(bodies / "Root" / "Nested" / "Nested.yaml", "wrong: value\n");
+  write_file(bodies / "Unrelated.yaml", "wrong: value\n");
+  const AssetResolver resolver(temp.path());
+
+  SECTION("load one physical and visual pair") {
+    const auto catalog = load_body_catalog(resolver);
+    REQUIRE(catalog.size() == 1);
+    CHECK(catalog.front().physical.name == "Root");
+    CHECK(catalog.front().physical.radius_meters == 1000);
+    CHECK(catalog.front().visual.name == "Root");
+    CHECK(catalog.front().visual.color == "#ffffff");
+  }
+
+  SECTION("identify a body folder missing its same-name file") {
+    write_file(bodies / "Missing" / "Other.yaml", root);
+    try {
+      (void)load_body_catalog(resolver);
+      FAIL("expected missing body configuration");
+    } catch (const ConfigError &error) {
+      CHECK(error.address() == "assets/celestialbodies/Missing/Missing.yaml");
+    }
+  }
 }
 
 TEST_CASE("Asset startup selects an explicit or bundled root independently of working directory") {
