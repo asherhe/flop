@@ -21,6 +21,7 @@ struct FrameActions {
 // requests to tick scheduler after handling frame inputs
 struct FrameSchedule {
   int fixed_step_count{0};
+  // warp selected when this frame was scheduled
   double warp{1.0};
   bool paused{false};
   // real time seconds dropped this frame because the catch-up cap was hit. reported
@@ -45,14 +46,15 @@ public:
   // max_warp is the current ceiling that the selected warp may not exceed
   FrameSchedule advance(double real_dt, FrameActions actions, double max_warp);
 
+  // clamp the selected warp and return the effective factor. recheck before a tick
+  // if input can change the ceiling after scheduling the frame
+  [[nodiscard]] double clamp_warp(double max_warp) noexcept;
+
   [[nodiscard]] bool paused() const noexcept { return paused_; }
   [[nodiscard]] double warp() const noexcept;
   [[nodiscard]] std::size_t warp_index() const noexcept { return warp_index_; }
 
 private:
-  // clamp the warp index down so its factor does not exceed max_warp
-  void clamp_to_ceiling(double max_warp) noexcept;
-
   bool paused_{false};
   std::size_t warp_index_{0};
   // real time seconds not yet consumed by a fixed step

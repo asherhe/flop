@@ -27,9 +27,10 @@ double TickScheduler::warp() const noexcept {
   return WARP_LADDER.at(warp_index_);
 }
 
-void TickScheduler::clamp_to_ceiling(double max_warp) noexcept {
-  while (warp_index_ > 0 && WARP_LADDER.at(warp_index_) > max_warp)
+double TickScheduler::clamp_warp(double max_warp) noexcept {
+  while (warp_index_ > 0 && warp() > max_warp)
     --warp_index_;
+  return warp();
 }
 
 FrameSchedule TickScheduler::advance(double real_dt, FrameActions actions, double max_warp) {
@@ -45,10 +46,8 @@ FrameSchedule TickScheduler::advance(double real_dt, FrameActions actions, doubl
     else warp_index_ = std::min(warp_index_ + actions.warp_steps, WARP_LADDER.size() - 1);
   }
 
-  clamp_to_ceiling(max_warp);
-
   FrameSchedule schedule;
-  schedule.warp = warp();
+  schedule.warp = clamp_warp(max_warp);
   schedule.paused = paused_;
 
   if (paused_) {

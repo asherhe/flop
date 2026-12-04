@@ -130,3 +130,20 @@ TEST_CASE("The warp ceiling clamps the selected warp down") {
   // once the ceiling lifts, warp can climb again
   CHECK(scheduler.advance(0.0, up, NO_CEILING).warp == 50.0);
 }
+
+TEST_CASE("A powered warp ceiling can be applied after scheduling fixed steps") {
+  TickScheduler scheduler;
+  FrameActions up;
+  up.warp_steps = 5;
+  const auto schedule = scheduler.advance(2 * STEP, up, NO_CEILING);
+  REQUIRE(schedule.fixed_step_count == 2);
+  REQUIRE(schedule.warp == 50.0);
+
+  // held throttle can turn on after scheduling, before the first due step
+  CHECK(STEP * scheduler.clamp_warp(20.0) == Approx(0.4));
+  CHECK(scheduler.warp() == 20.0);
+
+  // releasing the ceiling leaves the selection clamped without replaying time
+  CHECK(scheduler.clamp_warp(NO_CEILING) == 20.0);
+  CHECK(scheduler.advance(0.0, {}, NO_CEILING).fixed_step_count == 0);
+}
