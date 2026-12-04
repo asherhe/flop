@@ -4,12 +4,14 @@
 #include <cstddef>
 #include <map>
 #include <memory>
+#include <optional>
 #include <vector>
 #ifdef FLOP_RENDER_TESTING
 #include <cstdint>
 #endif
 #include "flop/config/asset_path.hpp"
 #include "flop/render/shader/registry.hpp"
+#include "flop/view/map_viewport.hpp"
 
 struct SDL_GPUDevice;
 struct SDL_GPUSampler;
@@ -18,7 +20,9 @@ struct SDL_Window;
 
 namespace flop::view {
 struct FrameDrawData;
-}
+struct MapDrawData;
+struct PostProcessSettings;
+} // namespace flop::view
 namespace flop::config {
 class AssetResolver;
 struct MaterialOverrideConfig;
@@ -35,6 +39,7 @@ namespace flop::render {
 class TextureCache;
 class PipelineCache;
 class PostProcessor;
+class MapPass;
 namespace material {
 class MaterialRegistry;
 enum class DrawKind;
@@ -55,6 +60,9 @@ public:
 
   void prepare_scene(const world::Universe &universe);
   void present(const view::FrameDrawData &frame);
+  [[nodiscard]] std::optional<view::MapViewport> present_map(
+      const view::MapDrawData &map, const view::PostProcessSettings &settings
+  );
 #ifdef FLOP_RENDER_TESTING
   std::array<std::uint8_t, 4> readback_pixel(
       const view::FrameDrawData &frame, std::array<unsigned, 2> output_extent = {}
@@ -88,11 +96,13 @@ private:
   std::unique_ptr<FlightTargets> flight_targets_;
   SDL_GPUSampler *sprite_sampler_{};
   shader::ShaderRegistry shader_registry_;
+  shader::ShaderFormat shader_format_{};
   std::unique_ptr<TextureCache> textures_;
   std::unique_ptr<PipelineCache> pipelines_;
   std::unique_ptr<LightingPasses> lighting_passes_;
   std::unique_ptr<material::MaterialRegistry> materials_;
   std::unique_ptr<PostProcessor> post_processor_;
+  std::unique_ptr<MapPass> map_pass_;
   PreparedMaterialCache sprite_materials_, particle_materials_;
   std::vector<std::byte> uniform_scratch_;
 #ifdef FLOP_RENDER_TESTING

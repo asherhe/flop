@@ -13,6 +13,7 @@
 #include <SDL3/SDL.h>
 
 #include "flop/craft/plugins/plugins.hpp"
+#include "flop/render/map_pass.hpp"
 #include "flop/render/material/registry.hpp"
 #include "flop/render/pipeline_cache.hpp"
 #include "flop/render/post_processor.hpp"
@@ -20,6 +21,7 @@
 #include "flop/render/texture_cache.hpp"
 #include "flop/utils/color.hpp"
 #include "flop/view/frame.hpp"
+#include "flop/view/map_draw_data.hpp"
 
 namespace flop::render {
 namespace {
@@ -58,6 +60,39 @@ shader::QuadGeometry pack_sprite_geometry(const view::SpriteDraw &sprite) {
 std::runtime_error failure(const char *operation) {
   return std::runtime_error(std::string(operation) + ": " + SDL_GetError());
 }
+
+class WindowFrame {
+public:
+  WindowFrame(SDL_GPUDevice *device, SDL_Window *window) :
+      commands(SDL_AcquireGPUCommandBuffer(device)) {
+    if (!commands) throw failure("SDL_AcquireGPUCommandBuffer");
+    if (!SDL_WaitAndAcquireGPUSwapchainTexture(commands, window, &output, &width, &height)) {
+      const auto error = failure("SDL_WaitAndAcquireGPUSwapchainTexture");
+      finish();
+      throw error;
+    }
+  }
+  WindowFrame(const WindowFrame &) = delete;
+  WindowFrame &operator=(const WindowFrame &) = delete;
+  ~WindowFrame() { finish(); }
+
+  void submit() {
+    if (!SDL_SubmitGPUCommandBuffer(take())) throw failure("SDL_SubmitGPUCommandBuffer");
+  }
+  SDL_GPUCommandBuffer *take() { return std::exchange(commands, nullptr); }
+
+  SDL_GPUCommandBuffer *commands;
+  SDL_GPUTexture *output{};
+  Uint32 width{}, height{};
+
+private:
+  void finish() {
+    if (!commands) return;
+    // an acquired swapchain image is returned by submitting its command buffer
+    if (output) SDL_SubmitGPUCommandBuffer(take());
+    else SDL_CancelGPUCommandBuffer(take());
+  }
+};
 
 #ifdef FLOP_RENDER_TESTING
 struct CaptureResources {
@@ -215,6 +250,7 @@ Renderer::Renderer(
     const auto format = (SDL_GetGPUShaderFormats(device_) & formats & SDL_GPU_SHADERFORMAT_SPIRV)
                             ? shader::ShaderFormat::spirv
                             : shader::ShaderFormat::dxil;
+    shader_format_ = format;
     pipelines_ = std::make_unique<PipelineCache>(device_, format);
     materials_ = std::make_unique<material::MaterialRegistry>(resolver, shader_registry_, format);
 
@@ -310,6 +346,7 @@ Renderer::~Renderer() {
     SDL_WaitForGPUIdle(device_);
     sprite_materials_.clear();
     particle_materials_.clear();
+    map_pass_.reset();
     post_processor_.reset();
     pipelines_.reset();
     textures_.reset();
@@ -383,31 +420,12 @@ void Renderer::present(const view::FrameDrawData &frame) {
 #ifdef FLOP_RENDER_TESTING
   CaptureResources capture{device_};
 #endif
-  SDL_GPUTexture *swapchain = nullptr;
-  const auto finish_commands = [&swapchain](SDL_GPUCommandBuffer *commands) {
-    // SDL requires submission once a swapchain texture has been acquired.
-    if (swapchain) {
-      SDL_SubmitGPUCommandBuffer(commands);
-    } else {
-      SDL_CancelGPUCommandBuffer(commands);
-    }
-  };
-  std::unique_ptr<SDL_GPUCommandBuffer, decltype(finish_commands)> submission(
-      SDL_AcquireGPUCommandBuffer(device_), finish_commands
-  );
-  auto *commands = submission.get();
-  if (!commands) {
-    throw failure("SDL_AcquireGPUCommandBuffer");
-  }
+  WindowFrame window_frame(device_, window_);
+  auto *commands = window_frame.commands;
   const auto frame_width = static_cast<Uint32>(std::max(0, frame.viewport.width));
   const auto frame_height = static_cast<Uint32>(std::max(0, frame.viewport.height));
-  Uint32 output_width = 0, output_height = 0;
-  if (!SDL_WaitAndAcquireGPUSwapchainTexture(
-          commands, window_, &swapchain, &output_width, &output_height
-      )) {
-    throw failure("SDL_WaitAndAcquireGPUSwapchainTexture");
-  }
-  auto *output = swapchain;
+  Uint32 output_width = window_frame.width, output_height = window_frame.height;
+  auto *output = window_frame.output;
 #ifdef FLOP_RENDER_TESTING
   if (capture_) {
     SDL_GPUTextureCreateInfo info{};
@@ -596,7 +614,7 @@ void Renderer::present(const view::FrameDrawData &frame) {
     destination.transfer_buffer = capture.download;
     SDL_DownloadFromGPUTexture(copy, &region, &destination);
     SDL_EndGPUCopyPass(copy);
-    capture.fence = SDL_SubmitGPUCommandBufferAndAcquireFence(submission.release());
+    capture.fence = SDL_SubmitGPUCommandBufferAndAcquireFence(window_frame.take());
     if (!capture.fence || !SDL_WaitForGPUFences(device_, true, &capture.fence, 1))
       throw failure("capture submission");
     const auto *pixels = static_cast<const std::uint8_t *>(
@@ -615,9 +633,32 @@ void Renderer::present(const view::FrameDrawData &frame) {
   }
 #endif
 
-  if (!SDL_SubmitGPUCommandBuffer(submission.release())) {
-    throw failure("SDL_SubmitGPUCommandBuffer");
+  window_frame.submit();
+}
+
+std::optional<view::MapViewport> Renderer::present_map(
+    const view::MapDrawData &map, const view::PostProcessSettings &settings
+) {
+  if (map.viewport.width <= 0 || map.viewport.height <= 0) return std::nullopt;
+  if (!map_pass_) {
+    map_pass_ = std::make_unique<MapPass>(
+        device_,
+        shader_registry_,
+        shader_format_,
+        *pipelines_,
+        SDL_GetGPUSwapchainTextureFormat(device_, window_),
+        sprite_sampler_
+    );
   }
+  map_pass_->prepare(*textures_);
+  WindowFrame frame(device_, window_);
+  if (!frame.output || frame.width == 0 || frame.height == 0) return std::nullopt;
+  const auto viewport = view::MapViewport::full(
+      {static_cast<int>(frame.width), static_cast<int>(frame.height)}, map.viewport
+  );
+  map_pass_->record(frame.commands, frame.output, map, viewport, settings);
+  frame.submit();
+  return viewport;
 }
 #ifdef FLOP_RENDER_TESTING
 std::array<std::uint8_t, 4> Renderer::readback_pixel(

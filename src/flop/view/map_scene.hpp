@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "flop/view/frame.hpp"
+#include "flop/view/map_draw_data.hpp"
 
 namespace flop::view {
 
@@ -16,18 +17,6 @@ struct MapSample {
   orbit::StateVectors state;
   std::optional<orbit::FrameId> primary;
   double radius_meters;
-};
-
-struct MapDiscDraw {
-  Vec2d center_pixels;
-  double radius_pixels;
-  bool root;
-};
-
-struct MapDrawData {
-  Viewport viewport{};
-  std::vector<MapDiscDraw> bodies;
-  std::vector<Vec2d> craft_symbols;
 };
 
 struct MapFrame {

@@ -25,6 +25,7 @@
 #include "flop/render/shader/registry.hpp"
 #include "flop/render/shader/shader_embed.hpp"
 #include "flop/view/frame.hpp"
+#include "flop/view/map_scene.hpp"
 #include "flop/view/particle_scene.hpp"
 #include "flop/world/control_manager.hpp"
 #include "flop/world/universe.hpp"
@@ -120,6 +121,9 @@ std::optional<AppState> App::setup(int argc, char **argv, int &exit_code) {
   state.views.flight.camera = view::CameraState{
       state.scene.craft.empty() ? view::Focus{root->name} : view::Focus{state.scene.craft.front()}
   };
+  view::Viewport drawable{};
+  state.platform->drawable_size(drawable.width, drawable.height);
+  state.views.map.camera = view::make_map_camera(universe, drawable);
 
   return state;
 }
@@ -205,13 +209,30 @@ bool present_frame(AppState &state, const platform::FrameInput &frame) {
   int logical_width = 0, logical_height = 0, pixel_width = 0, pixel_height = 0;
   state.platform->logical_size(logical_width, logical_height);
   state.platform->drawable_size(pixel_width, pixel_height);
-  auto &flight = state.views.flight;
-  flight.camera.update(frame.camera, logical_width, logical_height, pixel_width, pixel_height);
-  auto draw_data = flight.camera.build_frame(
-      {universe, state.scene.body_visuals, &flight.particles, {pixel_width, pixel_height}}
-  );
-  draw_data.post_process = flight.post_process;
   try {
+    if (state.views.active == view::ViewMode::map) {
+      auto &map = state.views.map;
+      map.camera.update(frame.camera, logical_width, logical_height, pixel_width, pixel_height);
+      const auto snapshot =
+          view::build_map_frame(universe, map.camera, {pixel_width, pixel_height});
+      const auto viewport = state.renderer->present_map(snapshot.draw, map.post_process);
+      map.presented.reset();
+      if (viewport) {
+        map.presented = view::PresentedMap{
+            *viewport,
+            view::Viewport{logical_width, logical_height},
+            snapshot.projection,
+            snapshot.camera_position_meters
+        };
+      }
+      return true;
+    }
+    auto &flight = state.views.flight;
+    flight.camera.update(frame.camera, logical_width, logical_height, pixel_width, pixel_height);
+    auto draw_data = flight.camera.build_frame(
+        {universe, state.scene.body_visuals, &flight.particles, {pixel_width, pixel_height}}
+    );
+    draw_data.post_process = flight.post_process;
     state.renderer->present(draw_data);
   } catch (const std::exception &error) {
     std::fprintf(stderr, "flop: rendering failed: %s\n", error.what());

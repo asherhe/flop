@@ -40,6 +40,7 @@ if(FLOP_BUILD_GAME)
         flop/input/pilot_control.cpp
         flop/platform/input_mapper.cpp
         flop/platform/sdl_platform.cpp
+        flop/render/map_pass.cpp
         flop/render/material/registry.cpp
         flop/render/material/uniform.cpp
         flop/render/pipeline_cache.cpp

@@ -1,0 +1,50 @@
+#pragma once
+
+#include <memory>
+
+#include "flop/render/post_processor.hpp"
+#include "flop/render/shader/shader.hpp"
+#include "flop/view/orthographic_projection.hpp"
+
+namespace flop::view {
+struct MapDrawData;
+struct MapViewport;
+} // namespace flop::view
+
+namespace flop::render {
+
+class MapPass {
+public:
+  MapPass(
+      SDL_GPUDevice *device,
+      const shader::ShaderRegistry &shaders,
+      shader::ShaderFormat format,
+      PipelineCache &pipelines,
+      SDL_GPUTextureFormat output_format,
+      SDL_GPUSampler *nearest_sampler
+  );
+  MapPass(const MapPass &) = delete;
+  MapPass &operator=(const MapPass &) = delete;
+  ~MapPass();
+
+  void prepare(TextureCache &textures);
+  void record(
+      SDL_GPUCommandBuffer *commands,
+      SDL_GPUTexture *output,
+      const view::MapDrawData &map,
+      const view::MapViewport &viewport,
+      const view::PostProcessSettings &settings
+  );
+
+private:
+  struct Drawing;
+  void resize(view::Viewport viewport);
+
+  SDL_GPUDevice *device_;
+  std::unique_ptr<Drawing> drawing_;
+  PostProcessor post_process_;
+  SDL_GPUTexture *scene_{};
+  view::Viewport extent_{};
+};
+
+} // namespace flop::render

@@ -10,6 +10,7 @@ if(WIN32)
 endif()
 
 set(flop_gpu_renderer_sources
+    "${flop_source_dir}/render/map_pass.cpp"
     "${flop_source_dir}/render/material/registry.cpp"
     "${flop_source_dir}/render/material/uniform.cpp"
     "${flop_source_dir}/render/pipeline_cache.cpp"

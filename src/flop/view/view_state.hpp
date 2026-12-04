@@ -4,6 +4,7 @@
 #include <optional>
 
 #include "flop/view/frame.hpp"
+#include "flop/view/map_viewport.hpp"
 #include "flop/view/particle_scene.hpp"
 
 namespace flop::view {
@@ -20,6 +21,7 @@ struct MapViewState {
   CameraState camera;
   PostProcessSettings post_process;
   std::optional<Focus> target;
+  std::optional<PresentedMap> presented;
 };
 
 struct ViewState {
