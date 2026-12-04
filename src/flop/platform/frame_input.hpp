@@ -4,6 +4,7 @@
 
 #include "flop/app/tick_scheduler.hpp"
 #include "flop/input/pilot_control.hpp"
+#include "flop/platform/input_event.hpp"
 #include "flop/world/control_manager.hpp"
 
 namespace flop::platform {
@@ -19,6 +20,8 @@ struct CameraInput {
 
 // ALL input from SDL, partitioned by responsibility
 struct FrameInput {
+  std::vector<InputEvent> events;
+
   // forwarded to PilotControl
   input::PilotActions pilot;
 
