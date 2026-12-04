@@ -92,8 +92,8 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
     });
   }
 
-  for (const auto id : universe.craft_ids()) {
-    const auto &craft = universe.craft(id);
+  for (const auto &craft : universe.crafts()) {
+    const auto id = static_cast<world::CraftId>(craft.runtime_id());
     const Vec2d craft_position = craft.state_at(result.ut_sec).position;
     const Vec2d center = relative(craft.frame_id(), craft_position);
     // assume position within craft has negligible effect
