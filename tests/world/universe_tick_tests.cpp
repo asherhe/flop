@@ -267,3 +267,78 @@ TEST_CASE("Every craft steps from the same pre-tick UT") {
   CHECK(universe.craft(second).orbit_state().epoch == Approx(10.0));
   CHECK(universe.ut_sec() == Approx(10.4));
 }
+
+TEST_CASE("Live craft queries publish the completed tick's UT and seed revision") {
+  const flop::world::BodyConfig moon{
+      "moon", 10, 1, 100, flop::world::BodyOrbitConfig{"Hamswell", 1e7, 0, 0, 0, 0}
+  };
+  Universe universe({root_body(), moon}, resource_types(), 10.0);
+  const auto id = universe.add_craft(burn_craft(), craft_types());
+  const auto &craft = universe.craft(id);
+  const auto initial = universe.sample_live_craft(id);
+  REQUIRE(initial);
+  REQUIRE(initial->craft);
+  CHECK(initial->ut_sec == 10.0);
+  CHECK(initial->output_frame_id == craft.frame_id());
+  CHECK(initial->craft->primary_frame_id == craft.frame_id());
+  CHECK(initial->craft->seed_revision == craft.seed_revision());
+
+  universe.controls().submit(ControlManager::SelectCraft{id});
+  universe.controls().submit(ControlManager::SetThrottle{0.5});
+  universe.tick(0.4);
+
+  const auto burned = universe.sample_live_craft(id);
+  REQUIRE(burned);
+  REQUIRE(burned->craft);
+  CHECK(burned->ut_sec == universe.ut_sec());
+  CHECK(burned->ut_sec == Approx(10.4));
+  CHECK(burned->craft->seed_revision == initial->craft->seed_revision + 1);
+  const auto mu = universe.reference_frames().frame(craft.frame_id()).gravitational_parameter;
+  const flop::orbit::UniversalPropagator orbit_after_burn(mu, craft.orbit_state());
+  CHECK(burned->state.approx(orbit_after_burn.state_at(burned->ut_sec)));
+
+  const auto moon_frame = universe.frame_id("moon");
+  const auto relative = universe.sample_live_craft(id, moon_frame);
+  REQUIRE(relative);
+  REQUIRE(relative->craft);
+  CHECK(relative->output_frame_id == moon_frame);
+  CHECK(relative->craft->primary_frame_id == craft.frame_id());
+  CHECK(relative->ut_sec == burned->ut_sec);
+  const auto moon_state = universe.body_state("moon", relative->ut_sec);
+  CHECK(relative->state.position.approx(burned->state.position - moon_state.position));
+  CHECK(relative->state.velocity.approx(burned->state.velocity - moon_state.velocity));
+
+  universe.controls().submit(ControlManager::SetThrottle{0});
+  universe.tick(0.4);
+  const auto coast = universe.sample_live_craft(id);
+  REQUIRE(coast);
+  REQUIRE(coast->craft);
+  CHECK(coast->ut_sec == Approx(10.8));
+  CHECK(coast->craft->seed_revision == burned->craft->seed_revision);
+  CHECK(coast->state.approx(orbit_after_burn.state_at(coast->ut_sec)));
+}
+
+TEST_CASE("A failed world tick leaves the last committed orbit readable") {
+  Universe universe({root_body()}, resource_types(), 10.0);
+  const auto first = universe.add_craft(burn_craft(), craft_types());
+  auto overflowing = burn_craft();
+  // finite components whose orbital radius cannot be represented
+  const double largest = std::numeric_limits<double>::max();
+  overflowing.orbit->state.position = {largest, largest};
+  universe.add_craft(overflowing, craft_types());
+
+  const auto before = universe.sample_live_craft(first);
+  REQUIRE(before);
+  REQUIRE(before->craft);
+  universe.controls().submit(ControlManager::SelectCraft{first});
+  universe.controls().submit(ControlManager::SetThrottle{0.5});
+  CHECK_THROWS_AS(universe.tick(0.4), std::domain_error);
+
+  const auto after = universe.sample_live_craft(first);
+  REQUIRE(after);
+  REQUIRE(after->craft);
+  CHECK(universe.ut_sec() == before->ut_sec);
+  CHECK(after->ut_sec == before->ut_sec);
+  CHECK(after->craft->seed_revision == before->craft->seed_revision);
+  CHECK(after->state == before->state);
+}

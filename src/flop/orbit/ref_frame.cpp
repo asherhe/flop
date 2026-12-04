@@ -89,12 +89,16 @@ RefFrameManager &RefFrameManager::operator=(RefFrameManager other) noexcept {
   return *this;
 }
 
-std::size_t RefFrameManager::frame_index(FrameId id) const {
+bool RefFrameManager::has_frame(FrameId id) const noexcept {
   const auto number = static_cast<std::uint32_t>(id);
-  if (number == 0 || number > frames_.size()) {
+  return number != 0 && number <= frames_.size();
+}
+
+std::size_t RefFrameManager::frame_index(FrameId id) const {
+  if (!has_frame(id)) {
     throw std::invalid_argument("Unknown orbital frame");
   }
-  return number - 1;
+  return static_cast<std::uint32_t>(id) - 1;
 }
 
 FrameId RefFrameManager::frame_id(std::string_view name) const {

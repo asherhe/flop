@@ -2,15 +2,22 @@
 
 #include "flop/orbit/ref_frame.hpp"
 #include "flop/world/body_config.hpp"
+#include "flop/world/body_id.hpp"
 #include "flop/world/universe_context.hpp"
 
 namespace flop::world {
 
 class CelestialBody {
 public:
-  CelestialBody(BodyConfig config, double gravitational_constant, const UniverseContext &context);
+  CelestialBody(
+      BodyConfig config,
+      double gravitational_constant,
+      const UniverseContext &context,
+      BodyId id = BodyId::invalid
+  );
 
   [[nodiscard]] const BodyConfig &config() const noexcept { return config_; }
+  [[nodiscard]] BodyId id() const noexcept { return id_; }
   [[nodiscard]] const std::string &name() const noexcept { return config_.name; }
   [[nodiscard]] double gravitational_parameter() const noexcept { return gravitational_parameter_; }
   [[nodiscard]] double mass_kg() const noexcept { return mass_kg_; }
@@ -28,6 +35,7 @@ private:
   // being built.
   const UniverseContext *context_;
   BodyConfig config_;
+  BodyId id_;
   double gravitational_parameter_;
   double mass_kg_;
 };
