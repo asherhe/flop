@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <optional>
+#include <string>
 #include <variant>
 #include <vector>
 #include <yaml-cpp/yaml.h>
@@ -151,8 +153,9 @@ TEST_CASE("light initial strength is configurable and rejects invalid overrides"
 }
 
 TEST_CASE("light z offset is required, nonnegative and overrideable") {
-  const char *without_distance = "light_position: {x: 0, y: 0}\ncolor: '#ffffff'\nintensity: 1\n"
-                                 "inner_radius: 0\nouter_radius: 1\nfalloff: 0.5\n";
+  const std::string without_distance =
+      "light_position: {x: 0, y: 0}\ncolor: '#ffffff'\nintensity: 1\n"
+      "inner_radius: 0\nouter_radius: 1\nfalloff: 0.5\n";
   CHECK_THROWS_WITH(
       flop::config::decode_part_plugin(
           "LightPlugin",
@@ -161,10 +164,12 @@ TEST_CASE("light z offset is required, nonnegative and overrideable") {
       ContainsSubstring("z_offset")
   );
 
-  const AssetResolver resolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT));
-  const auto pod = load_part_type(resolver, "TestingCommandPod");
-  const auto original =
-      *std::ranges::find(pod.plugins, "LightPlugin", &flop::craft::plugin::PartPluginConfig::name);
+  const auto original = flop::config::decode_part_plugin(
+      "LightPlugin",
+      ConfigView(
+          YAML::Load(without_distance + "z_offset: 1.5\n"), "part.yaml", "plugins.LightPlugin"
+      )
+  );
   for (const auto *invalid : {"z_offset: -1", "z_offset: .nan", "z_offset: .inf"}) {
     auto light = original;
     CHECK_THROWS_WITH(
@@ -190,12 +195,33 @@ TEST_CASE("light z offset is required, nonnegative and overrideable") {
 }
 
 TEST_CASE("Visual plugin overrides update their own config types") {
-  const AssetResolver resolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT));
-  const auto pod = load_part_type(resolver, "TestingCommandPod");
-  auto sprite =
-      *std::ranges::find(pod.plugins, "SpritePlugin", &flop::craft::plugin::PartPluginConfig::name);
-  auto light =
-      *std::ranges::find(pod.plugins, "LightPlugin", &flop::craft::plugin::PartPluginConfig::name);
+  auto sprite = flop::config::decode_part_plugin(
+      "SpritePlugin",
+      ConfigView(
+          YAML::Load(R"(
+size_meters: {x: 1, y: 2}
+pivot: {x: 0.5, y: 0.5}
+material:
+  id: material:craft/lit_sprite
+  resources:
+    textures:
+      albedo: {path: assets/original.png, color_space: srgb}
+      normal_map: {path: assets/normal.png, color_space: linear}
+      emission_map: {path: assets/emission.png, color_space: linear}
+)"),
+          "part.yaml"
+      )
+  );
+  auto light = flop::config::decode_part_plugin(
+      "LightPlugin",
+      ConfigView(
+          YAML::Load(
+              "light_position: {x: 0, y: 0}\ncolor: '#ffecb1'\nintensity: 1\nz_offset: 1\n"
+              "inner_radius: 0\nouter_radius: 1\nfalloff: 0.5\n"
+          ),
+          "part.yaml"
+      )
+  );
   flop::config::apply_part_plugin_fields(
       sprite,
       ConfigView(
@@ -410,10 +436,16 @@ TEST_CASE("Sprite patches merge authored fields and reset them when switching ma
 }
 
 TEST_CASE("Sprite geometry rejects invalid dimensions and pivots") {
-  const AssetResolver resolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT));
-  const auto pod = load_part_type(resolver, "TestingCommandPod");
-  auto sprite =
-      *std::ranges::find(pod.plugins, "SpritePlugin", &flop::craft::plugin::PartPluginConfig::name);
+  auto sprite = flop::config::decode_part_plugin(
+      "SpritePlugin",
+      ConfigView(
+          YAML::Load(
+              "size_meters: {x: 1, y: 2}\npivot: {x: 0.5, y: 0.5}\n"
+              "material: {id: material:test/sprite}\n"
+          ),
+          "part.yaml"
+      )
+  );
   CHECK_THROWS_WITH(
       flop::config::apply_part_plugin_fields(
           sprite, ConfigView(YAML::Load("size_meters: {x: 0, y: 2}"), "part.yaml")
@@ -562,40 +594,35 @@ TEST_CASE("A saved craft instance assembles its three decoded part types") {
 }
 
 TEST_CASE("Craft plugin fields override matching part type fields") {
-  const AssetResolver resolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT));
-  auto pod = load_part_type(resolver, "TestingCommandPod");
-  const ConfigView part_view(
-      YAML::Load(
-          "type: TestingCommandPod\nid: pod_1\nname: Pod\n"
-          "transform: {pos: {x: 0, y: 0}, rot: 0}\nattachments: []\n"
-          "plugins: {ReactionWheelPlugin: {enabled: false, torque: 7}}\n"
-      ),
-      "assets/spacecraft/test.yaml",
-      "parts[0]"
-  );
-  auto placement = ConfigDecoder<flop::craft::PartConfig>::decode(part_view);
-  placement.plugins = pod.plugins;
-  auto wheel_config = std::ranges::find(
-      placement.plugins, "ReactionWheelPlugin", &flop::craft::plugin::PartPluginConfig::name
-  );
-  REQUIRE(wheel_config != placement.plugins.end());
-  flop::config::apply_part_plugin_fields(
-      *wheel_config, part_view.required("plugins").required("ReactionWheelPlugin")
-  );
-  const auto sun = load_config<flop::world::BodyConfig>(
-      resolver, AssetPath("assets/celestialbodies/Sun/Sun.yaml")
-  );
-  const auto hamswell = load_config<flop::world::BodyConfig>(
-      resolver, AssetPath("assets/celestialbodies/Hamswell/Hamswell.yaml")
-  );
-  const flop::world::Universe universe({sun, hamswell});
-  flop::craft::CraftConfig config{
-      "Test",
-      flop::craft::CraftOrbitState{"Hamswell", {{3.0e6, 0}, {0, 5000}}, 0},
-      {0, 0},
-      {placement},
-      true
+  const PartTypeConfig pod{
+      "Pod",
+      "Pod",
+      800,
+      true,
+      {},
+      {flop::config::decode_part_plugin(
+          "ReactionWheelPlugin",
+          ConfigView(YAML::Load("torque: 5"), "part.yaml", "plugins.ReactionWheelPlugin")
+      )}
   };
+  const ConfigView craft_view(
+      YAML::Load(R"(
+name: Test
+rotation: {angle: 0, momentum: 0}
+orbit: {parent: Primary, pos: {x: 3000, y: 0}, vel: {x: 0, y: 10}, t0: 0}
+parts:
+  - type: Pod
+    id: pod_1
+    name: Pod
+    transform: {pos: {x: 0, y: 0}, rot: 0}
+    attachments: []
+    plugins: {ReactionWheelPlugin: {enabled: false, torque: 7}}
+)"),
+      "assets/spacecraft/test.yaml"
+  );
+  auto config = ConfigDecoder<flop::craft::CraftConfig>::decode(craft_view);
+  flop::config::resolve_craft_plugins(config, craft_view, {&pod, 1});
+  const flop::world::Universe universe({{"Primary", 1000, 1, 3600, std::nullopt}});
   const flop::craft::Craft craft(config, universe, {pod});
   const auto &plugins = craft.part("pod_1").plugins;
   const auto wheel = std::ranges::find(
