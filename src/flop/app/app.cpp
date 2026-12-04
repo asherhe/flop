@@ -171,9 +171,8 @@ FrameSchedule schedule_ticks(AppState &state, const platform::FrameInput &frame,
   return state.scheduler.advance(real_dt, frame.scheduler, warp_ceiling(*state.scene.universe));
 }
 
-// sim phase: advance the world by schedule.fixed_step_count fixed steps, each
-// covering sim_dt of simulation time at the current warp. integrates held pilot
-// input immediately before each world step.
+// sim phase: advance the world by schedule.fixed_step_count fixed steps.
+// apply held input before clamping warp so a new burn limits its first step.
 void run_fixed_steps(
     AppState &state, const platform::FrameInput &frame, const FrameSchedule &schedule
 ) {
@@ -184,7 +183,6 @@ void run_fixed_steps(
   const craft::Craft *active = universe.find_craft(univ_controls.active_craft_id());
 
   const double real_dt = TickScheduler::REAL_TIME_STEP_SEC;
-  const double sim_dt = TickScheduler::REAL_TIME_STEP_SEC * schedule.warp;
   // focus changes also clear particles on paused and other no-tick frames
   auto &flight = state.views.flight;
   const auto &anchor = flight.camera.anchor();
@@ -193,8 +191,8 @@ void run_fixed_steps(
     const double current_throttle = active != nullptr ? active->control().throttle() : 0.0;
     state.pilot_control.update(frame.pilot, current_throttle, real_dt);
     univ_controls.set_pilot_sample(state.pilot_control.sample());
-    // apply held input immediately before each world step
     univ_controls.apply_pilot_sample();
+    const double sim_dt = real_dt * state.scheduler.clamp_warp(warp_ceiling(universe));
     flight.particles.begin_step(universe, anchor);
     universe.tick(sim_dt);
     flight.particles.end_step(universe, anchor, sim_dt);
