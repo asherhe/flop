@@ -84,11 +84,12 @@ public:
   // powered limit, so the check spans all craft, not only the active one.
   [[nodiscard]] bool any_craft_powered() const noexcept;
 
-  // external commands and pilot input are managed separately from world stepping
+  // submit simulation commands and apply held pilot input
   [[nodiscard]] ControlManager &controls() noexcept { return controls_; }
   [[nodiscard]] const ControlManager &controls() const noexcept { return controls_; }
 
-  // step every craft at the pre-tick UT, then publish the new UT
+  // drain commands in submission order. a zero duration applies commands only.
+  // a positive duration steps every craft at the pre-tick UT, then publishes the new UT.
   void tick(double dt_sec);
 
 private:

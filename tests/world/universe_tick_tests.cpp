@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <limits>
+#include <stdexcept>
 #include <vector>
 
 #include <catch2/catch_approx.hpp>
@@ -95,12 +96,54 @@ TEST_CASE("tick advances UT by the simulation duration") {
   CHECK(universe.ut_sec() == Approx(0.8));
 }
 
-TEST_CASE("tick rejects nonpositive or nonfinite simulation durations") {
-  Universe universe({root_body()}, resource_types());
+TEST_CASE("A zero-duration tick drains commands in order without stepping craft") {
+  Universe universe({root_body()}, resource_types(), 10.0);
   ControlManager &controls = universe.controls();
-  CHECK_THROWS(universe.tick(0.0));
-  CHECK_THROWS(universe.tick(-0.4));
-  CHECK_THROWS(universe.tick(std::numeric_limits<double>::infinity()));
+  const CraftId id = universe.add_craft(burn_craft(), craft_types());
+  const auto &craft = universe.craft(id);
+  const auto seed_before = craft.orbit_state();
+  const double fuel_before = tank_fuel(craft);
+  const double angle_before_rad = craft.newtonian().angle_rad();
+
+  controls.submit(ControlManager::SelectCraft{id});
+  controls.submit(ControlManager::SetThrottle{0.25});
+  controls.submit(ControlManager::SetThrottle{0.75});
+  universe.tick(0.0);
+
+  CHECK(controls.active_craft_id() == id);
+  CHECK(craft.control().throttle() == 0.75);
+  CHECK_FALSE(controls.has_pending());
+  CHECK(universe.ut_sec() == 10.0);
+  CHECK(craft.orbit_state().epoch == seed_before.epoch);
+  CHECK(craft.orbit_state().state == seed_before.state);
+  CHECK(craft.orbit_state().frame_id == seed_before.frame_id);
+  CHECK(craft.newtonian().angle_rad() == angle_before_rad);
+  CHECK(tank_fuel(craft) == fuel_before);
+}
+
+TEST_CASE("Invalid tick durations leave queued commands untouched") {
+  Universe universe({root_body()}, resource_types(), 1.0);
+  ControlManager &controls = universe.controls();
+  const CraftId id = universe.add_craft(burn_craft(), craft_types());
+  controls.submit(ControlManager::SelectCraft{id});
+  controls.submit(ControlManager::SetThrottle{0.5});
+
+  for (double dt_sec :
+       {-0.4,
+        std::numeric_limits<double>::infinity(),
+        std::numeric_limits<double>::quiet_NaN(),
+        std::numeric_limits<double>::denorm_min()}) {
+    CAPTURE(dt_sec);
+    CHECK_THROWS_AS(universe.tick(dt_sec), std::invalid_argument);
+    CHECK(controls.has_pending());
+    CHECK(controls.active_craft_id() == CraftId::invalid);
+    CHECK(universe.ut_sec() == 1.0);
+  }
+
+  universe.tick(0.0);
+  CHECK(controls.active_craft_id() == id);
+  CHECK(universe.craft(id).control().throttle() == 0.5);
+  CHECK_FALSE(controls.has_pending());
 }
 
 TEST_CASE("The pilot throttle is written to the craft before the step and burns over the step") {
@@ -217,8 +260,9 @@ TEST_CASE("Every craft steps from the same pre-tick UT") {
   controls.submit(ControlManager::SetThrottle{0.5});
   controls.submit(ControlManager::SelectCraft{second});
   controls.submit(ControlManager::SetThrottle{0.5});
-  (void)controls.apply_commands();
   universe.tick(0.4);
+  CHECK_FALSE(controls.has_pending());
+  CHECK(controls.active_craft_id() == second);
   CHECK(universe.craft(first).orbit_state().epoch == Approx(10.0));
   CHECK(universe.craft(second).orbit_state().epoch == Approx(10.0));
   CHECK(universe.ut_sec() == Approx(10.4));

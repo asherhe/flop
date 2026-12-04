@@ -159,12 +159,17 @@ craft::Craft *Universe::mutable_craft(CraftId id) noexcept {
 }
 
 void Universe::tick(double dt_sec) {
-  if (!std::isfinite(dt_sec) || dt_sec <= 0) {
-    throw std::invalid_argument("Universe tick must be finite and positive");
+  if (!std::isfinite(dt_sec) || dt_sec < 0) {
+    throw std::invalid_argument("Universe tick must be finite and nonnegative");
   }
   const double next_ut_sec = ut_sec_ + dt_sec;
-  if (!std::isfinite(next_ut_sec) || next_ut_sec <= ut_sec_) {
+  if (dt_sec > 0 && (!std::isfinite(next_ut_sec) || next_ut_sec <= ut_sec_)) {
     throw std::invalid_argument("Universe tick must advance to a finite UT");
+  }
+
+  (void)controls_.apply_commands();
+  if (dt_sec == 0) {
+    return;
   }
 
   // step every craft from the same pre-tick UT so stepping order does not change
