@@ -1,0 +1,34 @@
+#pragma once
+
+#include <optional>
+
+#include "flop/view/orthographic_projection.hpp"
+
+namespace flop::view {
+
+struct PixelRect {
+  int x{}, y{}, width{}, height{};
+};
+
+struct MapViewport {
+  Viewport drawable{};
+  Viewport target{};
+  PixelRect destination;
+  PixelRect source;
+
+  [[nodiscard]] static MapViewport full(Viewport drawable, Viewport target);
+  [[nodiscard]] std::optional<Vec2d> to_target(Vec2d pixels, Viewport logical) const;
+  [[nodiscard]] std::optional<Vec2d> to_drawable(Vec2d pixels) const;
+};
+
+struct PresentedMap {
+  MapViewport viewport;
+  Viewport logical;
+  OrthographicProjection projection;
+  Vec2d camera_position_meters;
+
+  // return anchor-relative metres for a logical pixel in the displayed map
+  [[nodiscard]] std::optional<Vec2d> pick(Vec2d logical_pixels) const;
+};
+
+} // namespace flop::view

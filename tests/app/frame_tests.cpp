@@ -8,6 +8,7 @@
 #include "flop/app/game_scene.hpp"
 #include "flop/view/frame.hpp"
 #include "flop/view/map_scene.hpp"
+#include "flop/view/map_viewport.hpp"
 #include "flop/view/orthographic_projection.hpp"
 
 TEST_CASE("Orthographic projection round trips at multiple zooms") {
@@ -80,6 +81,52 @@ TEST_CASE("Flight picking follows pan, zoom, resize, and pixel scaling") {
   check_pick({}, {901, 701}, {1802, 2103}, {525.5, 831.5 / 3});
   camera.orientation_rad = std::numbers::pi / 2;
   check_pick({20, -10, 0}, {800, 600}, {800, 600}, {640, 440});
+}
+
+TEST_CASE("Map viewport maps a cropped display rectangle in both directions") {
+  using namespace flop;
+  const view::MapViewport layout{
+      {2000, 1200}, {1000, 600}, {200, 120, 1600, 960}, {100, 60, 800, 480}
+  };
+  const view::Viewport logical{1000, 400};
+  const auto pixel = layout.to_target({250, 100}, logical);
+  REQUIRE(pixel);
+  CHECK(pixel->approx({250, 150}));
+  const auto drawable = layout.to_drawable(*pixel);
+  REQUIRE(drawable);
+  CHECK(drawable->approx({500, 300}));
+  CHECK_FALSE(layout.to_target({99, 100}, logical));
+  CHECK_FALSE(layout.to_target({900, 100}, logical));
+  CHECK_FALSE(layout.to_target({250, 360}, logical));
+  CHECK_FALSE(layout.to_drawable({900, 150}));
+}
+
+TEST_CASE("Map picking uses the presented camera across pan zoom resize and pixel scaling") {
+  using namespace flop;
+  const view::Viewport logical{401, 301};
+  const view::Viewport drawable{802, 903};
+  const view::Viewport target{799, 601};
+  const auto layout = view::MapViewport::full(drawable, target);
+  view::CameraState camera;
+  camera.update({20, -10, 2}, logical.width, logical.height, drawable.width, drawable.height);
+  camera.orientation_rad = 0.25;
+  const view::PresentedMap shown{
+      layout, logical, camera.projection(target), camera.position_meters
+  };
+  const Vec2d position{2, -1};
+  const auto pixels = shown.projection.project(position - shown.camera_position_meters);
+  const auto display = layout.to_drawable(pixels);
+  REQUIRE(display);
+  const Vec2d pointer{display->x / 2, display->y / 3};
+  REQUIRE(shown.pick(pointer));
+  CHECK(shown.pick(pointer)->approx(position));
+  camera.update({19, 5, -1}, 951, 581, 951, 581);
+  CHECK(shown.pick(pointer)->approx(position));
+  const view::PresentedMap empty{
+      view::MapViewport::full({}, target), logical, shown.projection, shown.camera_position_meters
+  };
+  CHECK_FALSE(empty.pick(pointer));
+  CHECK(shown.pick(pointer)->approx(position));
 }
 
 TEST_CASE("Flight projection and picking stay aligned when the anchor frame changes") {
