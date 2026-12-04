@@ -83,7 +83,7 @@ std::optional<AppState> App::setup(int argc, char **argv, int &exit_code) {
   // select active craft, using first defined craft
   if (!state.scene.craft.empty()) {
     univ_controls.submit(world::ControlManager::SelectCraft{state.scene.craft.front()});
-    (void)univ_controls.apply_commands();
+    universe.tick(0.0);
   }
 
   // shader registry is scaffolding: built here, moved into the renderer, then
@@ -130,7 +130,7 @@ std::optional<AppState> App::setup(int argc, char **argv, int &exit_code) {
 
 // --- frame phases ---------------------------------------------------------
 // One frame is a fixed sequence of phases, each mutating one piece of loop
-// state and threading per-frame transients (the FrameInput, the FrameSchedule)
+// state and threading per-frame transients (the RoutedInput, the FrameSchedule)
 // to the next. loop_once expresses the sequence; the order is load-bearing and
 // documented there. Each phase reads and writes only what it needs, so a
 // misplaced call shows up as a reordered statement rather than a line lost in a
@@ -140,41 +140,37 @@ namespace {
 // input phase: drain this frame's SDL events into one FrameInput. returns
 // nullopt when the app should quit (a quit request this frame).
 std::optional<platform::FrameInput> gather_input(AppState &state) {
-  world::ControlManager &univ_controls = state.scene.universe->controls();
-  state.input.set_active_craft(univ_controls.active_craft_id());
-  state.input.begin_frame();
   SDL_Event event;
   while (state.platform->poll_event(event)) {
     state.input.handle_event(event);
   }
-  platform::FrameInput frame = state.input.build_frame(*state.platform);
+  platform::FrameInput frame = state.input.take_frame();
   if (frame.quit) {
     return std::nullopt;
   }
   return frame;
 }
 
-// command phase: queue this frame's craft commands and drain them. absolute
-// throttle requests apply here, before the pilot integrates in the sim phase.
-void apply_frame_commands(AppState &state, const platform::FrameInput &frame) {
-  world::ControlManager &univ_controls = state.scene.universe->controls();
-  for (const auto &command : frame.commands) {
+// command phase: commit pending commands at the current UT before scheduling.
+void apply_frame_commands(world::Universe &universe, const view::RoutedInput &input) {
+  world::ControlManager &univ_controls = universe.controls();
+  for (const auto &command : input.commands) {
     univ_controls.submit(command);
   }
-  (void)univ_controls.apply_commands();
+  if (univ_controls.has_pending()) universe.tick(0.0);
 }
 
 // schedule phase: turn elapsed real time plus scheduler input into a tick plan.
 // reads the warp ceiling, which depends on whether any craft is powered, so it
 // must run after the command phase has applied any absolute throttle change.
-FrameSchedule schedule_ticks(AppState &state, const platform::FrameInput &frame, double real_dt) {
-  return state.scheduler.advance(real_dt, frame.scheduler, warp_ceiling(*state.scene.universe));
+FrameSchedule schedule_ticks(AppState &state, FrameActions actions, double real_dt) {
+  return state.scheduler.advance(real_dt, actions, warp_ceiling(*state.scene.universe));
 }
 
 // sim phase: advance the world by schedule.fixed_step_count fixed steps.
 // apply held input before clamping warp so a new burn limits its first step.
 void run_fixed_steps(
-    AppState &state, const platform::FrameInput &frame, const FrameSchedule &schedule
+    AppState &state, const input::PilotActions &pilot, const FrameSchedule &schedule
 ) {
   world::Universe &universe = *state.scene.universe;
   world::ControlManager &univ_controls = universe.controls();
@@ -189,7 +185,7 @@ void run_fixed_steps(
   flight.particles.set_focus(anchor);
   for (int step = 0; step < schedule.fixed_step_count; ++step) {
     const double current_throttle = active != nullptr ? active->control().throttle() : 0.0;
-    state.pilot_control.update(frame.pilot, current_throttle, real_dt);
+    state.pilot_control.update(pilot, current_throttle, real_dt);
     univ_controls.set_pilot_sample(state.pilot_control.sample());
     univ_controls.apply_pilot_sample();
     const double sim_dt = real_dt * state.scheduler.clamp_warp(warp_ceiling(universe));
@@ -201,24 +197,28 @@ void run_fixed_steps(
 
 // render phase: update the camera from this frame's input and present the
 // world. returns false on a rendering failure, setting state.exit_code.
-bool present_frame(AppState &state, const platform::FrameInput &frame) {
+bool present_frame(
+    AppState &state, const view::RoutedInput &input, view::Viewport logical, view::Viewport drawable
+) {
   world::Universe &universe = *state.scene.universe;
 
-  int logical_width = 0, logical_height = 0, pixel_width = 0, pixel_height = 0;
-  state.platform->logical_size(logical_width, logical_height);
-  state.platform->drawable_size(pixel_width, pixel_height);
   try {
+    for (const auto &gesture : input.camera) {
+      auto &camera = gesture.view == view::ViewMode::map ? state.views.map.camera
+                                                        : state.views.flight.camera;
+      camera.update(
+          gesture.input, gesture.logical.width, gesture.logical.height, gesture.drawable.width,
+          gesture.drawable.height
+      );
+    }
     if (state.views.active == view::ViewMode::map) {
       auto &map = state.views.map;
-      map.camera.update(frame.camera, logical_width, logical_height, pixel_width, pixel_height);
-      const auto snapshot =
-          view::build_map_frame(universe, map.camera, {pixel_width, pixel_height});
+      const auto snapshot = view::build_map_frame(universe, map.camera, drawable);
       const auto viewport = state.renderer->present_map(snapshot.draw, map.post_process);
-      map.presented.reset();
       if (viewport) {
         map.presented = view::PresentedMap{
             *viewport,
-            view::Viewport{logical_width, logical_height},
+            logical,
             snapshot.projection,
             snapshot.camera_position_meters
         };
@@ -226,9 +226,8 @@ bool present_frame(AppState &state, const platform::FrameInput &frame) {
       return true;
     }
     auto &flight = state.views.flight;
-    flight.camera.update(frame.camera, logical_width, logical_height, pixel_width, pixel_height);
     auto draw_data = flight.camera.build_frame(
-        {universe, state.scene.body_visuals, &flight.particles, {pixel_width, pixel_height}}
+        {universe, state.scene.body_visuals, &flight.particles, drawable}
     );
     draw_data.post_process = flight.post_process;
     state.renderer->present(draw_data);
@@ -254,10 +253,19 @@ bool App::loop_once(AppState &state) {
   if (!frame) {
     return false;
   }
-  apply_frame_commands(state, *frame);
-  const FrameSchedule schedule = schedule_ticks(state, *frame, real_elapsed);
-  run_fixed_steps(state, *frame, schedule);
-  return present_frame(state, *frame);
+  view::Viewport logical{}, drawable{};
+  state.platform->logical_size(logical.width, logical.height);
+  state.platform->drawable_size(drawable.width, drawable.height);
+  auto &presented = state.views.map.presented;
+  const auto input = state.input_router.route(
+      frame->events, {state.views.active, logical, drawable, presented ? &*presented : nullptr}
+  );
+  state.views.active = input.active;
+  if (input.invalidate_map) presented.reset();
+  apply_frame_commands(*state.scene.universe, input);
+  const FrameSchedule schedule = schedule_ticks(state, input.scheduler, real_elapsed);
+  run_fixed_steps(state, input.pilot, schedule);
+  return present_frame(state, input, logical, drawable);
 }
 
 int App::run(int argc, char **argv) {

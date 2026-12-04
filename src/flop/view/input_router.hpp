@@ -5,8 +5,11 @@
 #include <variant>
 #include <vector>
 
+#include "flop/app/tick_scheduler.hpp"
+#include "flop/input/pilot_control.hpp"
 #include "flop/platform/frame_input.hpp"
 #include "flop/view/view_state.hpp"
+#include "flop/world/control_manager.hpp"
 
 namespace flop::view {
 

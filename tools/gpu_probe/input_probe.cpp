@@ -5,12 +5,17 @@
 
 #include "flop/platform/input_mapper.hpp"
 #include "flop/platform/sdl_platform.hpp"
+#include "flop/view/input_router.hpp"
 
 int main() {
   try {
     SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
     flop::platform::SDLPlatform platform("input probe", 64, 64);
     flop::platform::InputMapper mapper;
+    flop::view::InputRouter router;
+    flop::view::InputRouteContext context;
+    platform.logical_size(context.logical.width, context.logical.height);
+    platform.drawable_size(context.drawable.width, context.drawable.height);
     const auto key = [&](SDL_EventType type, SDL_Keycode code) {
       SDL_Event event{};
       event.type = type;
@@ -18,7 +23,8 @@ int main() {
       mapper.handle_event(event);
     };
     const auto expect = [&](double value) {
-      if (mapper.build_frame(platform).pilot.throttle_rate != value)
+      const auto frame = mapper.take_frame();
+      if (router.route(frame.events, context).pilot.throttle_rate != value)
         throw std::runtime_error("unexpected throttle rate");
     };
     expect(0);
