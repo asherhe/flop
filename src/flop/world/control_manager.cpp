@@ -39,7 +39,8 @@ std::vector<ControlManager::Result> ControlManager::apply_commands() {
             }
             active->control().set_throttle(std::clamp(value.throttle, 0.0, 1.0));
             return ControlManager::Status::applied;
-          } else if constexpr (std::is_same_v<T, ControlManager::SetPluginEnabled>) {
+          } else {
+            static_assert(std::is_same_v<T, ControlManager::SetPluginEnabled>, "unhandled command");
             craft::Craft *target = access_->mutable_craft(value.target.craft);
             if (target == nullptr) {
               return ControlManager::Status::missing_target;
@@ -55,7 +56,6 @@ std::vector<ControlManager::Result> ControlManager::apply_commands() {
             plugin->set_enabled(value.enabled);
             return ControlManager::Status::applied;
           }
-          return ControlManager::Status::unsupported;
         },
         command
     );
