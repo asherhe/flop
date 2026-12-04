@@ -95,6 +95,50 @@ void bind_material(
 
 } // namespace
 
+struct Renderer::FlightTargets {
+  explicit FlightTargets(SDL_GPUDevice *device) : device(device) {}
+  FlightTargets(const FlightTargets &) = delete;
+  FlightTargets &operator=(const FlightTargets &) = delete;
+  ~FlightTargets() {
+    if (light) SDL_ReleaseGPUTexture(device, light);
+    if (normal) SDL_ReleaseGPUTexture(device, normal);
+    if (scene) SDL_ReleaseGPUTexture(device, scene);
+  }
+
+  void resize(Uint32 new_width, Uint32 new_height) {
+    if (scene && width == new_width && height == new_height) return;
+    SDL_GPUTextureCreateInfo info{};
+    info.type = SDL_GPU_TEXTURETYPE_2D;
+    info.format = scene_format;
+    info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    info.width = new_width;
+    info.height = new_height;
+    info.layer_count_or_depth = info.num_levels = 1;
+    info.sample_count = SDL_GPU_SAMPLECOUNT_1;
+    const auto create = [&](const char *operation) {
+      auto *texture = SDL_CreateGPUTexture(device, &info);
+      if (!texture) throw failure(operation);
+      return texture;
+    };
+
+    FlightTargets replacement(device);
+    replacement.light = create("create light texture");
+    replacement.normal = create("create normal texture");
+    replacement.scene = create("create scene texture");
+    std::swap(light, replacement.light);
+    std::swap(normal, replacement.normal);
+    std::swap(scene, replacement.scene);
+    width = new_width;
+    height = new_height;
+  }
+
+  SDL_GPUDevice *device;
+  SDL_GPUTexture *light{};
+  SDL_GPUTexture *normal{};
+  SDL_GPUTexture *scene{};
+  Uint32 width{}, height{};
+};
+
 struct Renderer::LightingPasses {
   struct {
     shader::UniformBuffer<NormalInputs> uniforms;
@@ -242,6 +286,7 @@ Renderer::Renderer(
     if (!sprite_sampler_) throw failure("SDL_CreateGPUSampler");
 
     textures_ = std::make_unique<TextureCache>(device_, resolver);
+    flight_targets_ = std::make_unique<FlightTargets>(device_);
     post_processor_ = std::make_unique<PostProcessor>(
         device_,
         shader_registry_,
@@ -268,9 +313,7 @@ Renderer::~Renderer() {
     post_processor_.reset();
     pipelines_.reset();
     textures_.reset();
-    if (light_texture_) SDL_ReleaseGPUTexture(device_, light_texture_);
-    if (normal_texture_) SDL_ReleaseGPUTexture(device_, normal_texture_);
-    if (scene_texture_) SDL_ReleaseGPUTexture(device_, scene_texture_);
+    flight_targets_.reset();
     if (sprite_sampler_) SDL_ReleaseGPUSampler(device_, sprite_sampler_);
     SDL_ReleaseWindowFromGPUDevice(device_, window_);
     SDL_DestroyGPUDevice(device_);
@@ -392,48 +435,17 @@ void Renderer::present(const view::FrameDrawData &frame) {
 
   const bool output_available = output && output_width > 0 && output_height > 0;
   const bool draw_geometry = frame_width > 0 && frame_height > 0;
-  if (output_available && (draw_geometry || !scene_texture_)) {
+  auto &targets = *flight_targets_;
+  if (output_available && (draw_geometry || !targets.scene)) {
     // keep the projected extent through lighting and scale only the final composite
     const Uint32 width = std::max(1u, frame_width), height = std::max(1u, frame_height);
     const shader::CameraUniforms camera{
         {2.0f / static_cast<float>(width), -2.0f / static_cast<float>(height), -1.0f, 1.0f}
     };
-    if (!scene_texture_ || width != scene_width_ || height != scene_height_) {
-      SDL_GPUTextureCreateInfo info{};
-      info.type = SDL_GPU_TEXTURETYPE_2D;
-      info.format = scene_format;
-      info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
-      info.width = width;
-      info.height = height;
-      info.layer_count_or_depth = info.num_levels = 1;
-      info.sample_count = SDL_GPU_SAMPLECOUNT_1;
-      auto *replacement = SDL_CreateGPUTexture(device_, &info);
-      if (!replacement) throw failure("create light texture");
-      auto *normal_replacement = SDL_CreateGPUTexture(device_, &info);
-      if (!normal_replacement) {
-        const auto error = failure("create normal texture");
-        SDL_ReleaseGPUTexture(device_, replacement);
-        throw error;
-      }
-      auto *scene_replacement = SDL_CreateGPUTexture(device_, &info);
-      if (!scene_replacement) {
-        const auto error = failure("create scene texture");
-        SDL_ReleaseGPUTexture(device_, normal_replacement);
-        SDL_ReleaseGPUTexture(device_, replacement);
-        throw error;
-      }
-      if (light_texture_) SDL_ReleaseGPUTexture(device_, light_texture_);
-      if (normal_texture_) SDL_ReleaseGPUTexture(device_, normal_texture_);
-      if (scene_texture_) SDL_ReleaseGPUTexture(device_, scene_texture_);
-      light_texture_ = replacement;
-      normal_texture_ = normal_replacement;
-      scene_texture_ = scene_replacement;
-      scene_width_ = width;
-      scene_height_ = height;
-    }
+    targets.resize(width, height);
 
     SDL_GPUColorTargetInfo normal_target{};
-    normal_target.texture = normal_texture_;
+    normal_target.texture = targets.normal;
     normal_target.clear_color = SDL_FColor{0.5f, 0.5f, 1.0f, 1.0f};
     normal_target.load_op = SDL_GPU_LOADOP_CLEAR;
     normal_target.store_op = SDL_GPU_STOREOP_STORE;
@@ -476,7 +488,7 @@ void Renderer::present(const view::FrameDrawData &frame) {
     SDL_EndGPURenderPass(normal_pass);
 
     SDL_GPUColorTargetInfo light_target{};
-    light_target.texture = light_texture_;
+    light_target.texture = targets.light;
     light_target.clear_color = SDL_FColor{0, 0, 0, 0};
     light_target.load_op = SDL_GPU_LOADOP_CLEAR;
     light_target.store_op = SDL_GPU_STOREOP_STORE;
@@ -484,7 +496,7 @@ void Renderer::present(const view::FrameDrawData &frame) {
     if (!light_pass) throw failure("begin light render pass");
     const auto &point_light = lighting_passes_->point_light;
     SDL_BindGPUGraphicsPipeline(light_pass, point_light.pipeline);
-    shader::bind_texture(light_pass, point_light.normal_texture, normal_texture_, sprite_sampler_);
+    shader::bind_texture(light_pass, point_light.normal_texture, targets.normal, sprite_sampler_);
     if (draw_geometry) {
       shader::push_uniforms(commands, point_light.camera, camera, uniform_scratch_);
       for (const auto &light : frame.lights) {
@@ -504,7 +516,7 @@ void Renderer::present(const view::FrameDrawData &frame) {
     SDL_EndGPURenderPass(light_pass);
 
     SDL_GPUColorTargetInfo target{};
-    target.texture = scene_texture_;
+    target.texture = targets.scene;
     target.clear_color = SDL_FColor{0.0f, 0.0f, 0.0f, 1.0f};
     target.load_op = SDL_GPU_LOADOP_CLEAR;
     target.store_op = SDL_GPU_STOREOP_STORE;
@@ -536,7 +548,7 @@ void Renderer::present(const view::FrameDrawData &frame) {
             pass,
             prepared.material.resources(),
             {.quad = geometry, .camera = camera, .particle_color = &particle.color},
-            light_texture_,
+            targets.light,
             uniform_scratch_
         );
         SDL_DrawGPUPrimitives(pass, 4, 1, 0, 0);
@@ -552,7 +564,7 @@ void Renderer::present(const view::FrameDrawData &frame) {
             pass,
             prepared.material.resources(),
             {.quad = geometry, .camera = camera, .sprite_lighting = &lighting},
-            light_texture_,
+            targets.light,
             uniform_scratch_
         );
         SDL_DrawGPUPrimitives(pass, 4, 1, 0, 0);
@@ -563,7 +575,7 @@ void Renderer::present(const view::FrameDrawData &frame) {
   // an empty viewport can occur just before restore; reuse the last scene until a valid frame
   if (output_available)
     post_processor_->record(
-        commands, scene_texture_, output, scene_width_, scene_height_, frame.post_process
+        commands, targets.scene, output, targets.width, targets.height, frame.post_process
     );
 #ifdef FLOP_RENDER_TESTING
 
@@ -573,9 +585,9 @@ void Renderer::present(const view::FrameDrawData &frame) {
     SDL_GPUTextureRegion region{};
     region.texture = capture.texture;
     if (capture_normal_) {
-      region.texture = normal_texture_;
+      region.texture = targets.normal;
     } else if (capture_scene_) {
-      region.texture = scene_texture_;
+      region.texture = targets.scene;
     } else if (capture_sanitized_) {
       region.texture = post_processor_->sanitized_texture();
     }

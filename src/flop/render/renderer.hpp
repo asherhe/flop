@@ -66,6 +66,7 @@ public:
 
 private:
   struct LightingPasses;
+  struct FlightTargets;
   struct PreparedMaterial;
   using PreparedMaterialCache = std::map<
       std::weak_ptr<const config::MaterialOverrideConfig>,
@@ -84,10 +85,7 @@ private:
 
   SDL_Window *window_{};
   SDL_GPUDevice *device_{};
-  SDL_GPUTexture *light_texture_{};
-  SDL_GPUTexture *normal_texture_{};
-  SDL_GPUTexture *scene_texture_{};
-  unsigned scene_width_{}, scene_height_{};
+  std::unique_ptr<FlightTargets> flight_targets_;
   SDL_GPUSampler *sprite_sampler_{};
   shader::ShaderRegistry shader_registry_;
   std::unique_ptr<TextureCache> textures_;
