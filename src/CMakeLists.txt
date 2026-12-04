@@ -20,6 +20,7 @@ add_library(flop_core STATIC
     flop/orbit/prediction/soi_intercept.cpp
     flop/orbit/propagators/universal.cpp
     flop/view/frame.cpp
+    flop/view/input_router.cpp
     flop/view/lighting.cpp
     flop/view/map_scene.cpp
     flop/view/map_viewport.cpp

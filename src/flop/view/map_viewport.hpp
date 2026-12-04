@@ -18,6 +18,7 @@ struct MapViewport {
 
   [[nodiscard]] static MapViewport full(Viewport drawable, Viewport target);
   [[nodiscard]] std::optional<Vec2d> to_target(Vec2d pixels, Viewport logical) const;
+  [[nodiscard]] std::optional<Vec2d> delta_to_target(Vec2d delta, Viewport logical) const;
   [[nodiscard]] std::optional<Vec2d> to_drawable(Vec2d pixels) const;
 };
 

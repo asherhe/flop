@@ -45,6 +45,19 @@ std::optional<Vec2d> MapViewport::to_drawable(Vec2d pixels) const {
   return remap(pixels, source, destination);
 }
 
+std::optional<Vec2d> MapViewport::delta_to_target(Vec2d delta, Viewport logical) const {
+  if (logical.width <= 0 || logical.height <= 0 || !fits(destination, drawable) ||
+      !fits(source, target))
+    return std::nullopt;
+  const auto drawable_delta =
+      remap(delta, {0, 0, logical.width, logical.height}, {0, 0, drawable.width, drawable.height});
+  return remap(
+      drawable_delta,
+      {0, 0, destination.width, destination.height},
+      {0, 0, source.width, source.height}
+  );
+}
+
 std::optional<Vec2d> PresentedMap::pick(Vec2d logical_pixels) const {
   const auto pixels = viewport.to_target(logical_pixels, logical);
   if (!pixels) return std::nullopt;
