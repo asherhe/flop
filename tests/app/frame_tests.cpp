@@ -7,6 +7,7 @@
 
 #include "flop/app/game_scene.hpp"
 #include "flop/view/frame.hpp"
+#include "flop/view/map_scene.hpp"
 #include "flop/view/orthographic_projection.hpp"
 
 TEST_CASE("Orthographic projection round trips at multiple zooms") {
@@ -15,6 +16,50 @@ TEST_CASE("Orthographic projection round trips at multiple zooms") {
     const flop::view::OrthographicProjection projection{{1279, 721}, pixels_per_meter, 0.35};
     CHECK(projection.unproject(projection.project(position)).approx(position));
   }
+}
+
+TEST_CASE("Map samples the current world and projects nearby objects with an independent camera") {
+  using namespace flop;
+  world::Universe world(
+      {{"Root", 3e6, 9.8, 86400, {}},
+       {"Child", 1e5, 1, 86400, world::BodyOrbitConfig{"Root", 1e11, 0, 0, 0, 0}}}
+  );
+  const auto id = world.add_craft(
+      {"Test",
+       craft::CraftOrbitState{"Child", {{4, 2}, {0, 1}}, 0},
+       {},
+       {{"Pod", "a", "A", {}, 0, {}, {}}},
+       true},
+      {{"Pod", "Pod", 1, true, {}}}
+  );
+  world.controls().submit(world::ControlManager::SelectCraft{id});
+  (void)world.controls().apply_commands();
+  const view::Viewport viewport{800, 600};
+  view::CameraState flight{id};
+  auto map = view::make_map_camera(world, viewport);
+  REQUIRE(map.anchor() == view::Focus{id});
+  const auto initial = view::build_map_frame(world, map, viewport);
+  REQUIRE(initial.draw.bodies.size() == 2);
+  CHECK(initial.draw.bodies[1].radius_pixels < viewport.height * 0.5);
+  map.lens_span_meters = 14.4;
+  map.position_meters = {1, -1};
+  const auto frame = view::build_map_frame(world, map, viewport);
+  const auto flight_frame =
+      flight.build_frame({world, {{"Root", "white", {}, {}, {}}, {"Child", "white", {}, {}, {}}}});
+  CHECK(frame.ut_sec == flight_frame.ut_sec);
+  CHECK(flight.position_meters == Vec2d{});
+  REQUIRE(frame.samples.size() == 3);
+  const auto &root = frame.samples.front();
+  CHECK(root.id == view::Focus{std::string("Root")});
+  CHECK_FALSE(root.primary);
+  const auto &craft = frame.samples.back();
+  CHECK(craft.ut_sec == frame.ut_sec);
+  CHECK(craft.frame == world.frame_id("Child"));
+  CHECK(craft.primary == craft.frame);
+  CHECK(craft.state.velocity.approx({0, 1}));
+  CHECK(frame.draw.bodies[1].center_pixels.approx({150, 350}));
+  REQUIRE(frame.draw.craft_symbols.size() == 1);
+  CHECK(frame.draw.craft_symbols[0].approx({350, 250}));
 }
 
 TEST_CASE("Flight picking follows pan, zoom, resize, and pixel scaling") {

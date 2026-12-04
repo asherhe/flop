@@ -48,13 +48,13 @@ struct CameraState {
 
   // return the picked position relative to the focus, in metres
   [[nodiscard]] std::optional<Vec2d> pick(Vec2d pixels, Viewport logical, Viewport drawable) const;
+  [[nodiscard]] OrthographicProjection projection(Viewport drawable) const;
 
   // collect all presentation data from the world and optional particle scene
   [[nodiscard]] FrameDrawData build_frame(const FrameBuildContext &context) const;
 
 private:
   Focus anchor_;
-  [[nodiscard]] OrthographicProjection projection(Viewport drawable) const;
 };
 struct PointF {
   float x{}, y{};
