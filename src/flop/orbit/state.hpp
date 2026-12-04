@@ -38,6 +38,8 @@ struct OrbitState {
   StateVectors state;
   // frame in which the state vectors are expressed
   FrameId frame_id{};
+
+  friend constexpr bool operator==(const OrbitState &, const OrbitState &) = default;
 };
 
 struct ConicSample {
