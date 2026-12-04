@@ -1,7 +1,6 @@
 #pragma once
 
 #include <memory>
-#include <string>
 #include <vector>
 
 #include "flop/config/asset_path.hpp"
@@ -20,19 +19,14 @@ struct GameScene {
   std::vector<world::CraftId> craft;
 };
 
-// the part type folder names this build ships
-[[nodiscard]] inline std::vector<std::string> scene_part_type_ids() {
-  return {"TestingCommandPod", "TestingTank", "TestingEngine"};
-}
-
 // the save loaded at startup. a later menu can choose among saves; for now the
 // first scene always loads the orbital test save.
 [[nodiscard]] inline config::AssetPath scene_save_path() {
   return config::AssetPath("assets/saves/orbital_test.yaml");
 }
 
-// discover body definitions, load resources and part types, construct the Universe
-// at its final address, then load the save and add every craft.
+// Discover bodies and load resources, then load the save with its referenced
+// part types and add every craft to the Universe.
 [[nodiscard]] GameScene load_game_scene(const config::AssetResolver &resolver);
 
 } // namespace flop::app

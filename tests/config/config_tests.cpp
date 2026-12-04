@@ -27,6 +27,7 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "flop/config/body_catalog.hpp"
+#include "flop/config/decode/save.hpp"
 #include "flop/config/load.hpp"
 
 namespace {
@@ -489,6 +490,73 @@ atmosphere: false
       FAIL("expected missing body configuration");
     } catch (const ConfigError &error) {
       CHECK(error.address() == "assets/celestialbodies/Missing/Missing.yaml");
+    }
+  }
+}
+
+TEST_CASE("Save loading reuses a referenced part type across craft") {
+  const TempDirectory temp;
+  const auto root = temp.path();
+  write_file(root / "save.yaml", R"(
+craft:
+  - name: First
+    orbit: {parent: Root, pos: {x: 1, y: 0}, vel: {x: 0, y: 1}, t0: 0}
+    rotation: {angle: 0, momentum: 0}
+    parts:
+      - type: CustomTank
+        id: tank
+        name: Tank
+        transform: {pos: {x: 0, y: 0}, rot: 0}
+        attachments: []
+        plugins: {ResourceContainerPlugin: {amount: {Fuel: 2}}}
+  - name: Second
+    orbit: {parent: Root, pos: {x: 2, y: 0}, vel: {x: 0, y: 1}, t0: 0}
+    rotation: {angle: 0, momentum: 0}
+    parts:
+      - type: CustomTank
+        id: tank
+        name: Tank
+        transform: {pos: {x: 0, y: 0}, rot: 0}
+        attachments: []
+        plugins: {ResourceContainerPlugin: {amount: {Fuel: 7}}}
+)");
+  write_file(root / "parts" / "Unused" / "Unused.yaml", "invalid: [\n");
+  const AssetResolver resolver(root);
+  const AssetPath save_path("assets/save.yaml");
+
+  SECTION("use the same defaults with independent overrides") {
+    write_file(root / "parts" / "CustomTank" / "CustomTank.yaml", R"(
+name: Tank
+mass: 1
+crossfeed: true
+attachment_nodes: []
+plugins: {ResourceContainerPlugin: {max_amount: {Fuel: 10}, amount: {Fuel: 1}}}
+)");
+    const auto saved = load_save(resolver, save_path);
+    REQUIRE(saved.part_types.size() == 1);
+    CHECK(saved.part_types.front().type_id == "CustomTank");
+    REQUIRE(saved.crafts.size() == 2);
+
+    const auto resource = [](const auto &plugins) -> const flop::craft::plugin::ResourceConfig & {
+      REQUIRE(plugins.size() == 1);
+      return std::get<flop::craft::plugin::ResourceConfig>(plugins.front().values);
+    };
+    const auto &defaults = resource(saved.part_types.front().plugins);
+    const auto &first = resource(saved.crafts[0].parts.at(0).plugins);
+    const auto &second = resource(saved.crafts[1].parts.at(0).plugins);
+    CHECK(defaults.amount_units.at("Fuel") == 1);
+    CHECK(first.max_amount_units.at("Fuel") == 10);
+    CHECK(second.max_amount_units.at("Fuel") == 10);
+    CHECK(first.amount_units.at("Fuel") == 2);
+    CHECK(second.amount_units.at("Fuel") == 7);
+  }
+
+  SECTION("report the missing definition at its asset address") {
+    try {
+      (void)load_save(resolver, save_path);
+      FAIL("expected missing part definition");
+    } catch (const ConfigError &error) {
+      CHECK(error.address() == "assets/parts/CustomTank/CustomTank.yaml");
     }
   }
 }
