@@ -29,6 +29,13 @@ struct SOITransitionSearchResult {
   double searched_through;
 };
 
+struct ForecastSample {
+  double ut_sec;
+  FrameId output_frame_id;
+  FrameId native_frame_id;
+  StateVectors state;
+};
+
 // the first conic patch is the current orbit, followed by each predicted patch in time order
 struct OrbitPatchSegments {
   std::vector<OrbitPatch> patches;
@@ -40,6 +47,11 @@ struct OrbitPatchSegments {
   // at a transition UT use the last patch reached at that time.
   // the final patch includes its end UT if the endpoint is resolved.
   [[nodiscard]] const OrbitPatch *patch_at(double ut) const;
+
+  // sample existing coverage with the catalog that supplied the patch frames
+  [[nodiscard]] std::optional<ForecastSample> sample_at(
+      double ut_sec, FrameId output_frame_id, const RefFrameManager &frames
+  ) const;
 };
 
 // check the current frame's escape and each child SOI intercept. the earliest

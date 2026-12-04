@@ -27,7 +27,37 @@ const OrbitPatch *OrbitPatchSegments::patch_at(double ut) const {
     return nullptr;
   }
   const auto next = std::ranges::upper_bound(patches, ut, {}, &OrbitPatch::begin_ut);
-  return next == patches.begin() ? nullptr : &*std::prev(next);
+  if (next == patches.begin()) {
+    return nullptr;
+  }
+  const auto &patch = *std::prev(next);
+  return ut <= patch.end_ut ? &patch : nullptr;
+}
+
+std::optional<ForecastSample> OrbitPatchSegments::sample_at(
+    double ut_sec, FrameId output_frame_id, const RefFrameManager &frames
+) const {
+  if (!std::isfinite(ut_sec)) {
+    throw std::invalid_argument("Invalid forecast sample time");
+  }
+  const auto *patch = patch_at(ut_sec);
+  if (patch == nullptr) {
+    return std::nullopt;
+  }
+
+  const FrameId native_frame_id = patch->orbit.frame_id;
+  const auto &native_frame = frames.frame(native_frame_id);
+  auto state =
+      UniversalPropagator(native_frame.gravitational_parameter, patch->orbit).state_at(ut_sec);
+  if (native_frame_id != output_frame_id) {
+    const auto offset = frames.offset(native_frame_id, output_frame_id, ut_sec);
+    state.position += offset.position;
+    state.velocity += offset.velocity;
+    if (!is_finite(state.position) || !is_finite(state.velocity)) {
+      throw std::domain_error("Forecast sample exceeds the representable domain");
+    }
+  }
+  return ForecastSample{ut_sec, output_frame_id, native_frame_id, state};
 }
 
 SOITransitionSearchResult next_soi_transition(

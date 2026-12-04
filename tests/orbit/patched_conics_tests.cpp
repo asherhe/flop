@@ -1,5 +1,6 @@
 #include <array>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 
 #include <catch2/catch_approx.hpp>
@@ -121,6 +122,13 @@ TEST_CASE("Patched conics predict entry and escape with continuous state") {
     const auto inertial_after = add(after.orbit.state, after_offset);
     CHECK((inertial_before.position - inertial_after.position).length() < 1e-8);
     CHECK((inertial_before.velocity - inertial_after.velocity).length() < 1e-10);
+
+    const auto sample = result.sample_at(ut, planet, frames);
+    REQUIRE(sample);
+    CHECK(sample->ut_sec == ut);
+    CHECK(sample->output_frame_id == planet);
+    CHECK(sample->native_frame_id == after.orbit.frame_id);
+    CHECK(sample->state.approx(inertial_before));
   }
 }
 
@@ -145,6 +153,11 @@ TEST_CASE("A candidate transition waits for other searches to reach its time") {
   CHECK(partial.searched_through < *escape.crossing_ut);
   CHECK(partial.patches.front().end_ut == partial.searched_through);
   CHECK(partial.patch_at(*escape.crossing_ut) == nullptr);
+  const auto sample = partial.sample_at(partial.searched_through, planet, frames);
+  REQUIRE(sample);
+  const auto expected = UniversalPropagator(3, initial).state_at(partial.searched_through);
+  CHECK(sample->state.approx(expected));
+  CHECK_FALSE(partial.sample_at(*escape.crossing_ut, planet, frames));
 
   const auto resumed = next_soi_transition(frames, initial, partial.searched_through, 10);
   REQUIRE(resumed.transition.has_value());
@@ -207,7 +220,30 @@ TEST_CASE("Patch prediction follows a chain of SOI transitions at the same UT") 
     CHECK(result.patches.back().orbit.state.position.x == 1);
     CHECK(result.patches.back().orbit.state.velocity.x == -0.5);
     CHECK(result.patches.back().orbit.state.velocity.y == 0);
+
+    const auto sample = result.sample_at(0, star, frames);
+    REQUIRE(sample);
+    CHECK(sample->native_frame_id == moon);
+    CHECK(sample->state.approx(initial.state));
   }
+}
+
+TEST_CASE("Forecast sampling respects gaps and unresolved endpoints") {
+  const RefFrameManager frames({{"planet", PLANET_MU, {}, {}, 0}});
+  const auto planet = frames.frame_id("planet");
+  const OrbitState initial{0, APPROACH, planet};
+  const OrbitPatchSegments forecast{{{initial, 1, 2}, {initial, 3, 4}}, 4, false};
+  CHECK_FALSE(forecast.sample_at(0, planet, frames));
+  CHECK(forecast.sample_at(2, planet, frames).has_value());
+  CHECK_FALSE(forecast.sample_at(2.5, planet, frames));
+  CHECK(forecast.sample_at(3, planet, frames).has_value());
+  CHECK_FALSE(forecast.sample_at(4, planet, frames));
+  CHECK_FALSE(forecast.sample_at(5, planet, frames));
+  CHECK_THROWS_AS(forecast.sample_at(2, FrameId{}, frames), std::invalid_argument);
+  CHECK_THROWS_AS(
+      forecast.sample_at(std::numeric_limits<double>::infinity(), planet, frames),
+      std::invalid_argument
+  );
 }
 
 TEST_CASE("Patch prediction validates inputs and retains the seed over a singleton interval") {
