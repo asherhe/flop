@@ -5,9 +5,11 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "flop/craft/config.hpp"
@@ -32,6 +34,40 @@ struct LiveOrbitSample {
   orbit::FrameId output_frame_id;
   orbit::StateVectors state;
   std::optional<CraftOrbitStamp> craft;
+};
+
+struct AppliedSOICrossing {
+  CraftId craft_id;
+  double ut_sec;
+  orbit::FrameId from;
+  orbit::FrameId to;
+};
+
+struct AppliedDeltaV {
+  CraftId craft_id;
+  double ut_sec;
+  Vec2d global_delta_v_m_per_s;
+};
+
+using TickFact = std::variant<AppliedSOICrossing, AppliedDeltaV>;
+
+enum class TickBlockReason : std::uint8_t {
+  incomplete_coverage,
+  unresolved_endpoint,
+  invalid_trajectory,
+};
+
+struct BlockedTick {
+  CraftId craft_id;
+  double requested_ut_sec;
+  std::optional<double> searched_through;
+  TickBlockReason reason;
+  std::string detail;
+};
+
+struct TickResult {
+  std::vector<TickFact> facts; // Chronological, with crossings before impulses at the same UT.
+  std::optional<BlockedTick> blocked;
 };
 
 // describes a fullly simulated game world.
@@ -130,9 +166,10 @@ public:
   [[nodiscard]] ControlManager &controls() noexcept { return controls_; }
   [[nodiscard]] const ControlManager &controls() const noexcept { return controls_; }
 
-  // drain commands in submission order. a zero duration applies commands only.
-  // a positive duration steps every craft at the endpoint, then publishes the new UT.
-  void tick(double dt_sec);
+  // Drain commands ordered by submission. A zero duration applies commands only.
+  // A positive duration preflights every coast, applies crossings and endpoint actuation,
+  // then publishes the new UT. If preflight blocks, drained commands stay applied.
+  TickResult tick(double dt_sec);
 
 private:
   struct CraftEntry {

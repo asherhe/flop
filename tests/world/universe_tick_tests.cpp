@@ -1,6 +1,7 @@
 // world stepping and explicit control handoff
 
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include <stdexcept>
 #include <vector>
@@ -23,6 +24,7 @@
 namespace {
 
 using Catch::Approx;
+using flop::Vec2d;
 using flop::craft::CraftConfig;
 using flop::craft::CraftOrbitState;
 using flop::craft::PartTypeConfig;
@@ -32,9 +34,15 @@ using flop::craft::plugin::CommandConfig;
 using flop::craft::plugin::EngineConfig;
 using flop::craft::plugin::ResourceConfig;
 using flop::craft::plugin::ResourcePlugin;
+using flop::orbit::UniversalPropagator;
+using flop::world::AppliedDeltaV;
+using flop::world::AppliedSOICrossing;
+using flop::world::BodyConfig;
+using flop::world::BodyOrbitConfig;
 using flop::world::ControlManager;
 using flop::world::CraftId;
 using flop::world::PilotSample;
+using flop::world::TickBlockReason;
 using flop::world::Universe;
 
 flop::world::BodyConfig root_body() {
@@ -77,6 +85,21 @@ CraftConfig burn_craft() {
   return config;
 }
 
+BodyConfig crossing_root() {
+  return {"Hamswell", 1000, 100, 100, {}};
+}
+
+BodyConfig crossing_moon() {
+  return {"Moon", 100, 5, 100, BodyOrbitConfig{"Hamswell", 10000, 0, 0, 0, 0}};
+}
+
+CraftConfig approaching_craft(double y) {
+  auto config = burn_craft();
+  config.orbit->state = {{10075, y}, {0, 140}};
+  config.initial_attitude = {0.1, 175.0};
+  return config;
+}
+
 double tank_fuel(const flop::craft::Craft &craft) {
   for (const auto &plugin : craft.part("engine").installed_plugins()) {
     if (auto *tank = dynamic_cast<const ResourcePlugin *>(plugin.get())) {
@@ -109,8 +132,10 @@ TEST_CASE("A zero-duration tick drains commands in order without stepping craft"
   controls.submit(ControlManager::SelectCraft{id});
   controls.submit(ControlManager::SetThrottle{0.25});
   controls.submit(ControlManager::SetThrottle{0.75});
-  universe.tick(0.0);
+  const auto tick = universe.tick(0.0);
 
+  CHECK_FALSE(tick.blocked);
+  CHECK(tick.facts.empty());
   CHECK(controls.active_craft_id() == id);
   CHECK(craft.control().throttle() == 0.75);
   CHECK_FALSE(controls.has_pending());
@@ -301,7 +326,8 @@ TEST_CASE("Live craft queries publish the completed tick's UT and seed revision"
   );
   const auto &forecast = craft.predict_patches(initial->ut_sec, initial->ut_sec + 10.0);
   REQUIRE(forecast.segments.patch_at(initial->ut_sec + DT_SEC));
-  universe.tick(DT_SEC);
+  const auto tick = universe.tick(DT_SEC);
+  CHECK_FALSE(tick.blocked);
 
   const auto burned = universe.sample_live_craft(id);
   REQUIRE(burned);
@@ -314,7 +340,12 @@ TEST_CASE("Live craft queries publish the completed tick's UT and seed revision"
   CHECK(burned->state.position == coast_state.position);
   const auto delta_v =
       flop::Vec2d{490.0, 0}.rotate(coast_angle) * (DT_SEC / craft.mass_properties().total_mass_kg);
-  CHECK(burned->state.velocity.approx(coast_state.velocity + delta_v));
+  CHECK((burned->state.velocity - coast_state.velocity).approx(delta_v, 1e-9, 1e-10));
+  REQUIRE(tick.facts.size() == 1);
+  const auto &kick = std::get<AppliedDeltaV>(tick.facts.front());
+  CHECK(kick.craft_id == id);
+  CHECK(kick.ut_sec == burned->ut_sec);
+  CHECK(kick.global_delta_v_m_per_s == burned->state.velocity - coast_state.velocity);
   CHECK_FALSE(craft.forecast().source_seed_revision);
   CHECK(craft.forecast().segments.patches.empty());
   const flop::orbit::UniversalPropagator orbit_after_burn(mu, craft.orbit_state());
@@ -331,8 +362,13 @@ TEST_CASE("Live craft queries publish the completed tick's UT and seed revision"
   CHECK(relative->state.position.approx(burned->state.position - moon_state.position));
   CHECK(relative->state.velocity.approx(burned->state.velocity - moon_state.velocity));
 
+  const auto seed_after_burn = craft.orbit_state();
   universe.controls().submit(ControlManager::SetThrottle{0});
-  universe.tick(0.4);
+  const auto coast_tick = universe.tick(0.4);
+  CHECK_FALSE(coast_tick.blocked);
+  CHECK(coast_tick.facts.empty());
+  CHECK(craft.orbit_state() == seed_after_burn);
+  CHECK(craft.forecast().source_seed_revision == craft.seed_revision());
   const auto coast = universe.sample_live_craft(id);
   REQUIRE(coast);
   REQUIRE(coast->craft);
@@ -361,8 +397,10 @@ TEST_CASE("Endpoint torque preserves the coasted attitude and exact orbital seed
   universe.tick(0.0);
   universe.controls().set_pilot_sample(PilotSample{0.0, 0.5});
   universe.controls().apply_pilot_sample();
-  universe.tick(DT_SEC);
+  const auto tick = universe.tick(DT_SEC);
 
+  CHECK_FALSE(tick.blocked);
+  CHECK(tick.facts.empty());
   const auto live = universe.sample_live_craft(id);
   REQUIRE(live);
   REQUIRE(live->craft);
@@ -375,21 +413,25 @@ TEST_CASE("Endpoint torque preserves the coasted attitude and exact orbital seed
   CHECK(craft.newtonian().angular_momentum_kg_m2_per_s() == Approx(250 + 20 * DT_SEC));
 }
 
-TEST_CASE("A failed world tick leaves the last committed orbit readable") {
+TEST_CASE("A numerical preflight failure leaves the last committed orbit readable") {
   Universe universe({root_body()}, resource_types(), 10.0);
   const auto first = universe.add_craft(burn_craft(), craft_types());
   auto overflowing = burn_craft();
   // finite components whose orbital radius cannot be represented
   const double largest = std::numeric_limits<double>::max();
   overflowing.orbit->state.position = {largest, largest};
-  universe.add_craft(overflowing, craft_types());
+  const auto bad = universe.add_craft(overflowing, craft_types());
 
   const auto before = universe.sample_live_craft(first);
   REQUIRE(before);
   REQUIRE(before->craft);
   universe.controls().submit(ControlManager::SelectCraft{first});
   universe.controls().submit(ControlManager::SetThrottle{0.5});
-  CHECK_THROWS_AS(universe.tick(0.4), std::domain_error);
+  const auto tick = universe.tick(0.4);
+  REQUIRE(tick.blocked);
+  CHECK(tick.blocked->craft_id == bad);
+  CHECK(tick.blocked->reason == TickBlockReason::invalid_trajectory);
+  CHECK(tick.facts.empty());
 
   const auto after = universe.sample_live_craft(first);
   REQUIRE(after);
@@ -398,4 +440,257 @@ TEST_CASE("A failed world tick leaves the last committed orbit readable") {
   CHECK(after->ut_sec == before->ut_sec);
   CHECK(after->craft->seed_revision == before->craft->seed_revision);
   CHECK(after->state == before->state);
+}
+
+
+TEST_CASE("Coasting crossings use shared forecast coverage and commit in time order") {
+  Universe universe({crossing_root(), crossing_moon()}, resource_types());
+  const auto later_id = universe.add_craft(approaching_craft(-650), craft_types());
+  const auto earlier_id = universe.add_craft(approaching_craft(-600), craft_types());
+  const auto &frames = universe.reference_frames();
+  const auto root = universe.frame_id("Hamswell");
+  const auto moon = universe.frame_id("Moon");
+  const auto initial_later = universe.craft(later_id).orbit_state();
+  const auto initial_earlier = universe.craft(earlier_id).orbit_state();
+  const auto later_revision = universe.craft(later_id).seed_revision();
+  const auto earlier_revision = universe.craft(earlier_id).seed_revision();
+  auto crafts = universe.crafts();
+  auto &later = *crafts.begin();
+  auto &earlier = *std::next(crafts.begin());
+
+  constexpr double HORIZON_SEC = 7;
+  const auto later_forecast = later.predict_patches(0, HORIZON_SEC);
+  const auto earlier_forecast = earlier.predict_patches(0, HORIZON_SEC);
+  REQUIRE(later_forecast.segments.patches.size() == 2);
+  REQUIRE(earlier_forecast.segments.patches.size() == 2);
+  const double later_ut = later_forecast.segments.patches.back().begin_ut;
+  const double earlier_ut = earlier_forecast.segments.patches.back().begin_ut;
+  REQUIRE(earlier_ut < later_ut);
+
+  // Coast within cached coverage before entering either SOI.
+  const auto coast = universe.tick(earlier_ut / 2);
+  CHECK_FALSE(coast.blocked);
+  CHECK(coast.facts.empty());
+  CHECK(earlier.forecast().forecast_revision == earlier_forecast.forecast_revision);
+  CHECK(later.forecast().forecast_revision == later_forecast.forecast_revision);
+  CHECK(earlier.forecast().segments == earlier_forecast.segments);
+  CHECK(earlier.orbit_state() == initial_earlier);
+
+  const auto tick = universe.tick(HORIZON_SEC - universe.ut_sec());
+  CHECK_FALSE(tick.blocked);
+  REQUIRE(tick.facts.size() == 2);
+  const auto &first = std::get<AppliedSOICrossing>(tick.facts[0]);
+  const auto &second = std::get<AppliedSOICrossing>(tick.facts[1]);
+  CHECK(first.craft_id == earlier_id);
+  CHECK(second.craft_id == later_id);
+  CHECK(first.ut_sec == earlier_ut);
+  CHECK(second.ut_sec == later_ut);
+  CHECK(earlier.seed_revision() == earlier_revision + 1);
+  CHECK(later.seed_revision() == later_revision + 1);
+  CHECK_FALSE(earlier.forecast().source_seed_revision);
+  CHECK(earlier.forecast().forecast_revision == earlier_forecast.forecast_revision + 1);
+
+  for (const auto &crossing : {first, second}) {
+    const auto &craft = universe.craft(crossing.craft_id);
+    const auto &initial = crossing.craft_id == earlier_id ? initial_earlier : initial_later;
+    const auto &destination = craft.orbit_state();
+    CHECK(crossing.from == root);
+    CHECK(crossing.to == moon);
+    CHECK(destination.epoch == crossing.ut_sec);
+    CHECK(destination.frame_id == moon);
+    CHECK(tank_fuel(craft) == 100.0);
+    CHECK(craft.newtonian().angular_momentum_kg_m2_per_s() == 175.0);
+    CHECK(
+        craft.newtonian().angle_rad() ==
+        Approx(0.1 + 175.0 / craft.mass_properties().moment_of_inertia_kg_m2 * HORIZON_SEC)
+    );
+    const auto source = UniversalPropagator(frames.frame(root).gravitational_parameter, initial)
+                            .state_at(crossing.ut_sec);
+    const auto offset = frames.offset(moon, root, crossing.ut_sec);
+    CHECK((destination.state.position + offset.position).approx(source.position));
+    CHECK((destination.state.velocity + offset.velocity).approx(source.velocity));
+
+    const auto live = universe.sample_live_craft(crossing.craft_id);
+    REQUIRE(live);
+    CHECK(live->output_frame_id == moon);
+    CHECK(live->ut_sec == HORIZON_SEC);
+    CHECK(live->state.approx(
+        UniversalPropagator(frames.frame(moon).gravitational_parameter, destination)
+            .state_at(HORIZON_SEC)
+    ));
+  }
+}
+
+TEST_CASE("A powered endpoint resolves the entire same-UT crossing chain before the kick") {
+  Universe entry_world({crossing_root(), crossing_moon()}, resource_types());
+  const auto approach = approaching_craft(-600);
+  const auto entry_id = entry_world.add_craft(approach, craft_types());
+  const auto &entry_craft = entry_world.craft(entry_id);
+  const auto entry_moon = entry_world.frame_id("Moon");
+  const auto &entry_frames = entry_world.reference_frames();
+  const auto entry =
+      flop::orbit::next_soi_transition(entry_frames, entry_craft.orbit_state(), 0, 7);
+  REQUIRE(entry.transition);
+  const auto entry_seed = entry.transition->next_orbit;
+  REQUIRE(entry_seed.frame_id == entry_moon);
+  const double endpoint_ut = entry_seed.epoch;
+  const double moonlet_orbit_radius = 0.9 * entry_seed.state.position.length();
+  const double moonlet_phase = std::atan2(entry_seed.state.position.y, entry_seed.state.position.x);
+  const BodyConfig moonlet{
+      "Moonlet",
+      10,
+      5.0,
+      100,
+      BodyOrbitConfig{"Moon", moonlet_orbit_radius, 0, 0, moonlet_phase, endpoint_ut}
+  };
+
+  Universe universe({crossing_root(), crossing_moon(), moonlet}, resource_types());
+  auto config = approach;
+  config.initial_attitude = {0.3, 100};
+  const auto id = universe.add_craft(config, craft_types());
+  const auto &craft = universe.craft(id);
+  const auto &frames = universe.reference_frames();
+  const auto root = universe.frame_id("Hamswell");
+  const auto moon = universe.frame_id("Moon");
+  const auto final_frame = universe.frame_id("Moonlet");
+  const auto seed_revision = craft.seed_revision();
+  const auto mass_before = craft.mass_properties();
+  const auto predicted_endpoint =
+      UniversalPropagator(frames.frame(root).gravitational_parameter, craft.orbit_state())
+          .state_at(endpoint_ut);
+  const auto offset = frames.offset(root, final_frame, endpoint_ut);
+  const auto native_position = predicted_endpoint.position + offset.position;
+  const auto native_velocity = predicted_endpoint.velocity + offset.velocity;
+  const double coast_angle = flop::wrap_angle(
+      config.initial_attitude.angle_rad + config.initial_attitude.angular_momentum_kg_m2_per_s /
+                                              mass_before.moment_of_inertia_kg_m2 * endpoint_ut
+  );
+
+  universe.controls().submit(ControlManager::SelectCraft{id});
+  universe.controls().submit(ControlManager::SetThrottle{0.5});
+  const auto tick = universe.tick(endpoint_ut);
+
+  CHECK_FALSE(tick.blocked);
+  REQUIRE(tick.facts.size() == 3);
+  const auto &entry_fact = std::get<AppliedSOICrossing>(tick.facts[0]);
+  const auto &moonlet_fact = std::get<AppliedSOICrossing>(tick.facts[1]);
+  const auto &kick = std::get<AppliedDeltaV>(tick.facts[2]);
+  CHECK(entry_fact.craft_id == id);
+  CHECK(entry_fact.ut_sec == endpoint_ut);
+  CHECK(entry_fact.from == root);
+  CHECK(entry_fact.to == moon);
+  CHECK(moonlet_fact.craft_id == id);
+  CHECK(moonlet_fact.ut_sec == endpoint_ut);
+  CHECK(moonlet_fact.from == moon);
+  CHECK(moonlet_fact.to == final_frame);
+  CHECK(kick.craft_id == id);
+  CHECK(kick.ut_sec == endpoint_ut);
+
+  const auto expected_delta_v =
+      Vec2d{490, 0}.rotate(coast_angle) * (endpoint_ut / craft.mass_properties().total_mass_kg);
+  CHECK(kick.global_delta_v_m_per_s.approx(expected_delta_v, 1e-9, 1e-10));
+  CHECK(craft.newtonian().angle_rad() == Approx(coast_angle));
+  CHECK(tank_fuel(craft) == Approx(100.0 - 0.5 * endpoint_ut));
+  const auto arm =
+      craft.part("engine").position_meters - craft.mass_properties().center_of_mass_meters;
+  CHECK(
+      craft.newtonian().angular_momentum_kg_m2_per_s() ==
+      Approx(100.0 + arm.cross({490.0, 0}) * endpoint_ut)
+  );
+
+  const auto live = universe.sample_live_craft(id);
+  REQUIRE(live);
+  REQUIRE(live->craft);
+  CHECK(live->ut_sec == endpoint_ut);
+  CHECK(live->craft->primary_frame_id == final_frame);
+  CHECK(live->craft->seed_revision == seed_revision + 3);
+  CHECK(craft.orbit_state().epoch == endpoint_ut);
+  CHECK(live->state.position.approx(native_position));
+  CHECK(live->state.velocity.approx(native_velocity + expected_delta_v));
+
+  const auto global = universe.sample_live_craft(id, root);
+  REQUIRE(global);
+  CHECK(global->state.position.approx(predicted_endpoint.position));
+  CHECK(global->state.velocity.approx(predicted_endpoint.velocity + expected_delta_v));
+}
+
+TEST_CASE("A forecast ending before the live interval cannot backdate a crossing") {
+  constexpr double START_UT = 5.0;
+  Universe universe({crossing_root(), crossing_moon()}, resource_types(), START_UT);
+  const auto id = universe.add_craft(approaching_craft(-600), craft_types());
+  auto crafts = universe.crafts();
+  auto &craft = *crafts.begin();
+  const auto &old_forecast = craft.predict_patches(0, START_UT, 0);
+  REQUIRE(old_forecast.segments.searched_through == 0.0);
+
+  const auto tick = universe.tick(0.1);
+
+  CHECK_FALSE(tick.blocked);
+  REQUIRE(tick.facts.size() == 1);
+  const auto &crossing = std::get<AppliedSOICrossing>(tick.facts.front());
+  CHECK(crossing.craft_id == id);
+  CHECK(crossing.ut_sec == START_UT);
+  CHECK(crossing.from == universe.frame_id("Hamswell"));
+  CHECK(crossing.to == universe.frame_id("Moon"));
+  CHECK(craft.orbit_state().epoch == START_UT);
+}
+
+TEST_CASE("Incomplete coverage for one craft blocks all coast and actuation") {
+  Universe universe({crossing_root(), crossing_moon()}, resource_types());
+  auto ready = burn_craft();
+  ready.initial_attitude = {0.2, 250};
+  ready.orbit->state = {{2000, 0}, {0, std::sqrt(1e8 / 2000)}};
+  const auto ready_id = universe.add_craft(ready, craft_types());
+
+  // Match the Moon's radius at a different phase, so the radial-range check
+  // cannot reject the encounter and the fine bounded scan exhausts its budget.
+  auto distant = approaching_craft(10000);
+  distant.initial_attitude = {0.5, 500};
+  distant.orbit->state = {{0, 10000}, {-100, 0}};
+  const auto distant_id = universe.add_craft(distant, craft_types());
+
+  const auto &ready_craft = universe.craft(ready_id);
+  const auto &distant_craft = universe.craft(distant_id);
+  const auto ready_before = universe.sample_live_craft(ready_id);
+  const auto distant_before = universe.sample_live_craft(distant_id);
+  REQUIRE(ready_before);
+  REQUIRE(distant_before);
+  const auto ready_seed = ready_craft.orbit_state();
+  const auto distant_seed = distant_craft.orbit_state();
+  const auto ready_revision = ready_craft.seed_revision();
+  const auto distant_revision = distant_craft.seed_revision();
+
+  universe.controls().submit(ControlManager::SelectCraft{ready_id});
+  universe.controls().submit(ControlManager::SetThrottle{0.5});
+  universe.controls().submit(ControlManager::SelectCraft{distant_id});
+  universe.controls().submit(ControlManager::SetThrottle{0.75});
+  constexpr double DT_SEC = 1e8;
+  const auto tick = universe.tick(DT_SEC);
+
+  REQUIRE(tick.blocked);
+  CHECK(tick.blocked->craft_id == distant_id);
+  CHECK(tick.blocked->reason == TickBlockReason::incomplete_coverage);
+  CHECK(tick.blocked->requested_ut_sec == DT_SEC);
+  REQUIRE(tick.blocked->searched_through);
+  CHECK(*tick.blocked->searched_through > universe.ut_sec());
+  CHECK(*tick.blocked->searched_through < DT_SEC);
+  CHECK(tick.facts.empty());
+  CHECK(universe.ut_sec() == 0);
+  CHECK(universe.sample_live_craft(ready_id)->state == ready_before->state);
+  CHECK(universe.sample_live_craft(distant_id)->state == distant_before->state);
+  CHECK(ready_craft.orbit_state() == ready_seed);
+  CHECK(distant_craft.orbit_state() == distant_seed);
+  CHECK(ready_craft.seed_revision() == ready_revision);
+  CHECK(distant_craft.seed_revision() == distant_revision);
+  CHECK(ready_craft.newtonian().angle_rad() == 0.2);
+  CHECK(distant_craft.newtonian().angle_rad() == 0.5);
+  CHECK(ready_craft.newtonian().angular_momentum_kg_m2_per_s() == 250);
+  CHECK(distant_craft.newtonian().angular_momentum_kg_m2_per_s() == 500);
+  CHECK(tank_fuel(ready_craft) == 100);
+  CHECK(tank_fuel(distant_craft) == 100);
+  CHECK(ready_craft.forecast().forecast_revision == 0);
+  CHECK(distant_craft.forecast().forecast_revision == 0);
+  CHECK_FALSE(universe.controls().has_pending());
+  CHECK(ready_craft.control().throttle() == 0.5);
+  CHECK(distant_craft.control().throttle() == 0.75);
 }
