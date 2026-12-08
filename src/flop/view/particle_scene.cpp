@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 #include <type_traits>
 
 #include "flop/craft/plugins/plugins.hpp"
@@ -10,28 +11,27 @@
 namespace flop::view {
 namespace {
 
+// TODO(particles): use a dedicated, recentered particle reference frame to avoid
+// subtracting large root-frame positions when locating emitters relative to the focus
 orbit::FrameId root_frame(const world::Universe &universe) {
   const auto frames = universe.reference_frames().frames();
   return std::ranges::find_if(frames, [](const auto &frame) { return !frame.parent; })->id;
 }
 
-orbit::StateVectors root_state(
-    const world::Universe &universe, orbit::FrameId frame, orbit::StateVectors local, double ut
-) {
-  const auto offset = universe.reference_frames().offset(frame, root_frame(universe), ut);
-  return {offset.position + local.position, offset.velocity + local.velocity};
-}
-
-Vec2d focus_position(const world::Universe &universe, const Focus &focus) {
-  const double ut = universe.ut_sec();
+Vec2d focus_position(const world::Universe &universe, const Focus &focus, orbit::FrameId root) {
   return std::visit(
       [&](const auto &id) -> Vec2d {
         using T = std::decay_t<decltype(id)>;
-        if constexpr (std::is_same_v<T, std::string>)
-          return root_state(universe, universe.frame_id(id), {}, ut).position;
-        else {
-          const auto &craft = universe.craft(id);
-          return root_state(universe, craft.frame_id(), craft.state_at(ut), ut).position;
+        if constexpr (std::is_same_v<T, std::string>) {
+          return universe.sample_live_body(universe.body(id).id(), root).value().state.position;
+        } else {
+          const auto sample = universe.sample_live_craft(id, root);
+          if (!sample) {
+            throw std::out_of_range(
+                "Unknown craft id: " + std::to_string(static_cast<std::uint64_t>(id))
+            );
+          }
+          return sample->state.position;
         }
       },
       focus
@@ -51,18 +51,18 @@ void ParticleScene::set_focus(const Focus &focus) {
 
 void ParticleScene::begin_step(const world::Universe &universe, const Focus &focus) {
   set_focus(focus);
-  origin_meters_ = focus_position(universe, focus);
+  origin_meters_ = focus_position(universe, focus, root_frame(universe));
 }
 
 void ParticleScene::end_step(const world::Universe &universe, const Focus &focus, double dt_sec) {
   set_focus(focus);
-  const auto focus_after = focus_position(universe, focus);
+  const auto root = root_frame(universe);
+  const auto focus_after = focus_position(universe, focus, root);
   particles_.advance(dt_sec, focus_after - origin_meters_);
   origin_meters_ = focus_after;
-  const double ut = universe.ut_sec();
   for (const auto id : universe.craft_ids()) {
     const auto &craft = universe.craft(id);
-    const auto state = root_state(universe, craft.frame_id(), craft.state_at(ut), ut);
+    const auto state = universe.sample_live_craft(id, root).value().state;
     const auto com = craft.mass_properties().center_of_mass_meters;
     const double angle = craft.newtonian().angle_rad();
     const double omega = craft.newtonian().angular_velocity_rad_per_s();

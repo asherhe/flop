@@ -61,6 +61,13 @@ TEST_CASE("Flight projection and picking stay aligned when the anchor frame chan
   config.orbit = craft::CraftOrbitState{"Child", {{4, 2}, {0, 1}}, 0};
   REQUIRE(after.add_craft(config, parts) == id);
   REQUIRE(before.craft(id).frame_id() != after.craft(id).frame_id());
+  constexpr double local_offset_meters = 1e-6;
+  config.orbit = craft::CraftOrbitState{"Child", {{local_offset_meters, 5}, {0, 1}}, 0};
+  craft::plugin::SpriteConfig sprite;
+  sprite.size_meters = {1, 1};
+  config.parts.front().plugins.push_back({"Sprite", true, sprite});
+  before.add_craft(config, parts);
+  after.add_craft(config, parts);
   view::CameraState camera{id};
   camera.position_meters = {1, -1};
   const std::vector<config::BodyVisualConfig> visuals{
@@ -74,6 +81,8 @@ TEST_CASE("Flight projection and picking stay aligned when the anchor frame chan
     const auto picked = camera.pick({pixels.x, pixels.y}, frame.viewport, frame.viewport);
     REQUIRE(picked);
     CHECK(picked->approx({-4, -2}));
+    REQUIRE(frame.sprites.size() == 1);
+    CHECK(frame.sprites.front().camera_relative_meters.approx({-5 + local_offset_meters, 4}));
   }
 }
 
