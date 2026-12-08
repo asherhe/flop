@@ -40,6 +40,7 @@ add_executable(flop_app_tests
     app/particle_tests.cpp
     app/tick_scheduler_tests.cpp
     app/trajectory_mesh_tests.cpp
+    app/trajectory_path_tests.cpp
     config/body_decode_tests.cpp
     config/body_orbit_decode_tests.cpp
     config/body_visual_decode_tests.cpp

@@ -27,6 +27,7 @@ add_library(flop_core STATIC
     flop/view/particle_scene.cpp
     flop/view/particles.cpp
     flop/view/trajectory_mesh.cpp
+    flop/view/trajectory_path.cpp
     flop/world/control_manager.cpp
     flop/world/celestial_body.cpp
     flop/world/universe.cpp
