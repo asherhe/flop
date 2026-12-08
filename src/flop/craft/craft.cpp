@@ -30,12 +30,7 @@ Craft::Craft(
     throw std::invalid_argument("Invalid craft configuration");
   }
   const auto frame_id = frames.frame_id(orbit_config.parent_name);
-  // seed the orbit directly from the saved cartesian state, the same shape
-  // reseed_orbit installs after a burn. no element conversion is involved.
-  orbit_state_ = {orbit_config.epoch_sec, orbit_config.state, frame_id};
-  patches_ = {
-      {{orbit_state_, orbit_config.epoch_sec, orbit_config.epoch_sec}}, orbit_config.epoch_sec
-  };
+  install_orbit_seed({orbit_config.epoch_sec, orbit_config.state, frame_id});
 
   if (config.parts.empty()) throw std::invalid_argument("Craft requires at least one part");
 
@@ -136,7 +131,7 @@ Part *Craft::find_part(const PartId &part_id) {
   return found == parts_.end() ? nullptr : &*found;
 }
 
-const orbit::UniversalPropagator &Craft::propagator() {
+const orbit::UniversalPropagator &Craft::propagator() const {
   if (!propagator_.has_value()) {
     const double mu =
         context_->reference_frames().frame(orbit_state_.frame_id).gravitational_parameter;
@@ -145,28 +140,33 @@ const orbit::UniversalPropagator &Craft::propagator() {
   return *propagator_;
 }
 
-orbit::StateVectors Craft::state_at(double ut) const {
-  // reuse the step cache when it is already built from the current seed; a
-  // displayed frame then costs one anomaly solve and no allocation. otherwise
-  // build a throwaway propagator so the query stays const and does not disturb
-  // the next step's cache.
-  if (propagator_.has_value()) {
-    return propagator_->state_at(ut);
+orbit::StateVectors Craft::state_at(double ut_sec) const {
+  if (native_orbit_sample_ && native_orbit_sample_->ut_sec == ut_sec &&
+      native_orbit_sample_->seed_revision == seed_revision_) {
+    return native_orbit_sample_->state;
   }
-  const double mu =
-      context_->reference_frames().frame(orbit_state_.frame_id).gravitational_parameter;
-  return orbit::UniversalPropagator(mu, orbit_state_).state_at(ut);
+  const auto state = propagator().state_at(ut_sec);
+  native_orbit_sample_ = NativeOrbitSample{ut_sec, seed_revision_, state};
+  return state;
 }
 
-void Craft::reseed_orbit(double now_ut, const orbit::StateVectors &state) {
-  orbit_state_ = {now_ut, state, orbit_state_.frame_id};
-  // the cached propagator was built from the previous seed; drop it so the next
-  // propagate rebuilds from the new one
+void Craft::install_orbit_seed(const orbit::OrbitState &seed) {
+  if (seed == orbit_state_) {
+    return;
+  }
+  orbit_state_ = seed;
+  ++seed_revision_;
   propagator_.reset();
+  native_orbit_sample_.reset();
+  if (forecast_.source_seed_revision) {
+    forecast_.segments = {{}, 0, false};
+    forecast_.source_seed_revision.reset();
+    ++forecast_.forecast_revision;
+  }
 }
 
 void Craft::step(double now_ut, double dt_sec) {
-  orbit::StateVectors state = propagator().state_at(now_ut);
+  auto state = state_at(now_ut);
 
   for (auto &part : parts_) {
     for (const auto &plugin : part.installed_plugins())
@@ -186,18 +186,20 @@ void Craft::step(double now_ut, double dt_sec) {
   // a burn changed the linear velocity, so install a new seed at now_ut.
   // coasting keeps the analytical seed exact and reuses the cached propagator.
   if (vel_changed) {
-    reseed_orbit(now_ut, state);
+    install_orbit_seed({now_ut, state, orbit_state_.frame_id});
   }
 }
 
-// replaces patches_ only; independent of the step propagator cache, which tracks
-// orbit_state_. this does not reseed the orbit.
-void Craft::predict_patches(const orbit::RefFrameManager &frames, double begin_ut, double end_ut) {
-  auto prediction = orbit::build_patches(frames, orbit_state_, begin_ut, end_ut);
-  if (!prediction.endpoint_resolved || prediction.searched_through < end_ut) {
-    throw std::runtime_error("Craft patch prediction did not cover the requested interval");
+const orbit::OrbitForecast &Craft::predict_patches(
+    double begin_ut_sec, double end_ut_sec, std::size_t step_limit
+) {
+  auto segments = orbit::build_patches(
+      context_->reference_frames(), orbit_state_, begin_ut_sec, end_ut_sec, step_limit
+  );
+  if (forecast_.source_seed_revision != seed_revision_ || forecast_.segments != segments) {
+    forecast_ = {std::move(segments), forecast_.forecast_revision + 1, seed_revision_};
   }
-  patches_ = std::move(prediction);
+  return forecast_;
 }
 
 } // namespace flop::craft

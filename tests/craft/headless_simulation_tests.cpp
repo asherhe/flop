@@ -247,6 +247,7 @@ TEST_CASE("Headless burn integrates fresh mass, combined torque, and reseeds eac
     const auto seed_before = craft.orbit_state();
     const flop::orbit::UniversalPropagator coast(mu, seed_before);
     const auto coast_state = coast.state_at(now_ut);
+    CHECK(craft.state_at(now_ut).approx(coast_state));
 
     craft.step(now_ut, dt);
 
@@ -293,6 +294,7 @@ TEST_CASE("Headless burn integrates fresh mass, combined torque, and reseeds eac
     CHECK(seed_after.frame_id == seed_before.frame_id);
     CHECK(seed_after.state.position.approx(coast_state.position, 1e-9, 1e-6));
     CHECK((seed_after.state.velocity - coast_state.velocity).approx(kick, 1e-9, 1e-8));
+    CHECK(craft.state_at(now_ut) == seed_after.state);
 
     // equal thrust against a lightening craft gives a growing kick
     const double kick_magnitude = kick.length();
@@ -408,12 +410,17 @@ TEST_CASE("Headless throttle cut stops the burn and holds the seed while coastin
 
   // from here the craft coasts: the seed must be preserved exactly
   const auto coasting_seed = craft.orbit_state();
+  const auto coasting_revision = craft.seed_revision();
+  const auto forecast_revision = craft.predict_patches(2.0, 20.0).forecast_revision;
   const double fuel_coasting = fuel_units_of(craft);
   for (double ut = 3.0; ut <= 8.0; ut += 1.0) {
     craft.step(ut, 1.0);
     CHECK(craft.orbit_state().epoch == coasting_seed.epoch);
     CHECK(craft.orbit_state().state == coasting_seed.state);
     CHECK(craft.orbit_state().frame_id == coasting_seed.frame_id);
+    CHECK(craft.seed_revision() == coasting_revision);
+    CHECK(craft.forecast().forecast_revision == forecast_revision);
+    CHECK(craft.forecast().source_seed_revision == coasting_revision);
     CHECK(fuel_units_of(craft) == fuel_coasting);
   }
   CHECK(fuel_after_cut == Catch::Approx(fuel_after_burn).epsilon(1e-12));

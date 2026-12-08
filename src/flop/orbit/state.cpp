@@ -7,10 +7,17 @@
 #include <numeric>
 #include <stdexcept>
 
+#include "flop/orbit/ref_frame.hpp"
 #include "flop/orbit/scale.hpp"
 
 namespace flop::orbit {
 namespace {
+
+// scale before taking a norm or cross product so the vector's units do not limit its direction
+Vec2d scale_for_direction(Vec2d vector) {
+  const double scale = std::max(std::abs(vector.x), std::abs(vector.y));
+  return scale > 0 ? vector / scale : vector;
+}
 
 template <class Equation> double increasing_root(double lower, double upper, Equation equation) {
   for (int iteration = 0; iteration < 256; ++iteration) {
@@ -167,6 +174,25 @@ OrbitState state_at_epoch_from_elements(
     throw std::domain_error("Orbital elements exceed the representable domain");
   }
   return {epoch, {position, velocity}, frame_id};
+}
+
+ConicSample sample_conic(const RefFrameManager &frames, const OrbitState &seed, double ut_sec) {
+  const double mu = frames.frame(seed.frame_id).gravitational_parameter;
+  const auto state = UniversalPropagator(mu, seed).state_at(ut_sec);
+  ConicSample sample{ut_sec, seed.frame_id, state, {}, {}};
+  const auto scaled_velocity = scale_for_direction(state.velocity);
+  if (scaled_velocity == Vec2d{}) {
+    return sample;
+  }
+
+  const auto prograde = scaled_velocity / scaled_velocity.length();
+  sample.prograde = prograde;
+  const double orientation =
+      scale_for_direction(seed.state.position).cross(scale_for_direction(seed.state.velocity));
+  if (orientation != 0) {
+    sample.radial_out = orientation > 0 ? -prograde.perpendicular() : prograde.perpendicular();
+  }
+  return sample;
 }
 
 OrbitGeometry geometry(double mu, const OrbitState &orbit) {

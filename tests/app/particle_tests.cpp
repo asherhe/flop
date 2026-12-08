@@ -136,6 +136,26 @@ TEST_CASE("shipped engine emits particles on world steps and focus changes clear
   CHECK(rotated.angle_rad == Catch::Approx(original.angle_rad - camera.orientation_rad));
   CHECK(rotated.center_pixels.x == Catch::Approx(center_x + center_y - original.center_pixels.y));
   CHECK(rotated.center_pixels.y == Catch::Approx(center_y + original.center_pixels.x - center_x));
+
+  const auto root = world.frame_id("Sun");
+  const auto focus_before = world.sample_live_craft(id, root);
+  REQUIRE(focus_before);
+  const auto first_particle = particles.system().particles().front();
+  constexpr double dt_sec = 0.02;
+  world.controls().submit(flop::world::ControlManager::SetThrottle{0});
+  particles.begin_step(world, focus);
+  world.tick(dt_sec);
+  particles.end_step(world, focus, dt_sec);
+  REQUIRE(particles.system().particles().size() == count);
+  const auto focus_after = world.sample_live_craft(id, root);
+  REQUIRE(focus_after);
+  const auto &advanced = particles.system().particles().front();
+  const auto focus_displacement = focus_after->state.position - focus_before->state.position;
+  CHECK(advanced.velocity_m_per_s == first_particle.velocity_m_per_s);
+  CHECK(advanced.position_meters.approx(
+      first_particle.position_meters + first_particle.velocity_m_per_s * dt_sec - focus_displacement
+  ));
+
   particles.set_focus(std::string("Sun"));
   CHECK(particles.system().particles().empty());
 }

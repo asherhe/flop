@@ -2,8 +2,11 @@
 // clean failure for stale ids. These exercise the boundary added for the SDL
 // application build, not the simulation stepping (covered elsewhere).
 
+#include <concepts>
 #include <limits>
+#include <ranges>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -85,6 +88,34 @@ TEST_CASE("Craft keep their address and id as storage grows") {
   CHECK(universe.craft_count() == 65);
 }
 
+TEST_CASE("Universe craft views yield live references in insertion order") {
+  Universe universe({root_body()}, resource_types());
+  CHECK(universe.crafts().empty());
+
+  const auto first = universe.add_craft(craft_config("First"), {pod_type()});
+  const auto second = universe.add_craft(craft_config("Second"), {pod_type()});
+
+  auto editable = universe.crafts();
+  auto observed = std::as_const(universe).crafts();
+  static_assert(
+      std::same_as<std::ranges::range_reference_t<decltype(editable)>, flop::craft::Craft &>
+  );
+  static_assert(
+      std::same_as<std::ranges::range_reference_t<decltype(observed)>, const flop::craft::Craft &>
+  );
+
+  REQUIRE(observed.size() == 2);
+  auto entry = observed.begin();
+  CHECK(&*entry++ == &universe.craft(first));
+  CHECK(&*entry == &universe.craft(second));
+
+  for (auto &craft : editable) {
+    craft.control().set_throttle(0.25);
+  }
+  CHECK(universe.craft(first).control().throttle() == 0.25);
+  CHECK(universe.craft(second).control().throttle() == 0.25);
+}
+
 TEST_CASE("Universe rejects stale and never-assigned craft ids") {
   Universe universe({root_body()}, resource_types());
   const CraftId valid = universe.add_craft(craft_config("Only"), {pod_type()});
@@ -94,6 +125,9 @@ TEST_CASE("Universe rejects stale and never-assigned craft ids") {
   const auto future = static_cast<CraftId>(static_cast<std::uint64_t>(valid) + 1000);
   CHECK(universe.find_craft(future) == nullptr);
   CHECK(universe.find_craft(CraftId::invalid) == nullptr);
+  CHECK_FALSE(universe.sample_live_craft(future));
+  CHECK_FALSE(universe.sample_live_craft(CraftId::invalid, universe.frame_id("Hamswell")));
+  CHECK_FALSE(universe.sample_live_craft(valid, flop::orbit::FrameId{}));
   CHECK_THROWS_AS(universe.craft(future), std::out_of_range);
   CHECK_THROWS_AS(universe.craft(CraftId::invalid), std::out_of_range);
 }

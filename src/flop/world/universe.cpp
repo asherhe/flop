@@ -39,7 +39,8 @@ std::vector<CelestialBody> make_bodies(
         }) != bodies.end()) {
       throw std::invalid_argument("Duplicate celestial body name: " + config.name);
     }
-    bodies.emplace_back(config, gravitational_constant, context);
+    const auto id = static_cast<BodyId>(bodies.size() + 1);
+    bodies.emplace_back(config, gravitational_constant, context, id);
   }
   return bodies;
 }
@@ -72,6 +73,17 @@ orbit::RefFrameManager make_frames(const std::vector<CelestialBody> &bodies) {
   return orbit::RefFrameManager(std::move(definitions));
 }
 
+std::vector<orbit::FrameId> make_body_frame_ids(
+    const std::vector<CelestialBody> &bodies, const orbit::RefFrameManager &frames
+) {
+  std::vector<orbit::FrameId> ids;
+  ids.reserve(bodies.size());
+  for (const auto &body : bodies) {
+    ids.push_back(frames.frame_id(body.name()));
+  }
+  return ids;
+}
+
 orbit::FrameId root_frame_id(const orbit::RefFrameManager &frames) {
   const auto all = frames.frames();
   const auto root =
@@ -94,25 +106,91 @@ Universe::Universe(
     ut_sec_(valid_ut(initial_ut_sec)),
     gravitational_constant_(valid_gravitational_constant(gravitational_constant)),
     bodies_(make_bodies(std::move(configs), gravitational_constant_, *this)),
-    frames_(make_frames(bodies_)), root_frame_id_(root_frame_id(frames_)),
-    resources_(std::move(resource_configs)) {}
+    frames_(make_frames(bodies_)), body_frame_ids_(make_body_frame_ids(bodies_, frames_)),
+    root_frame_id_(root_frame_id(frames_)), resources_(std::move(resource_configs)) {}
 
-const CelestialBody &Universe::body(std::string_view name) const {
+std::optional<BodyId> Universe::find_body_id(std::string_view name) const noexcept {
   const auto found = std::ranges::find_if(bodies_, [name](const CelestialBody &candidate) {
     return candidate.name() == name;
   });
-  if (found == bodies_.end()) {
+  return found == bodies_.end() ? std::nullopt : std::optional{found->id()};
+}
+
+const CelestialBody &Universe::body(std::string_view name) const {
+  const auto id = find_body_id(name);
+  if (!id) {
     throw std::invalid_argument("Unknown celestial body: " + std::string(name));
   }
-  return *found;
+  return bodies_[static_cast<std::uint32_t>(*id) - 1];
 }
 
 orbit::FrameId Universe::frame_id(std::string_view name) const {
-  return frames_.frame_id(body(name).name());
+  return body_frame_ids_[static_cast<std::uint32_t>(body(name).id()) - 1];
 }
 
 orbit::StateVectors Universe::body_state(std::string_view name, double ut_sec) const {
   return frames_.offset(frame_id(name), root_frame_id_, ut_sec);
+}
+
+std::optional<LiveOrbitSample> Universe::sample_live_body(
+    BodyId id, orbit::FrameId output_frame_id
+) const {
+  const auto number = static_cast<std::uint32_t>(id);
+  if (number == 0 || number > body_frame_ids_.size() || !frames_.has_frame(output_frame_id)) {
+    return std::nullopt;
+  }
+  const auto body_frame_id = body_frame_ids_[number - 1];
+  const auto state = body_frame_id == output_frame_id
+                         ? orbit::StateVectors{}
+                         : frames_.offset(body_frame_id, output_frame_id, ut_sec_);
+  return LiveOrbitSample{ut_sec_, output_frame_id, state, std::nullopt};
+}
+
+std::optional<LiveOrbitSample> Universe::sample_live_craft(
+    CraftId id, orbit::FrameId output_frame_id
+) const {
+  const auto found = craft_.find(id);
+  if (found == craft_.end() || !frames_.has_frame(output_frame_id)) {
+    return std::nullopt;
+  }
+  return sample_craft_orbit(found->second, output_frame_id);
+}
+
+std::optional<LiveOrbitSample> Universe::sample_live_craft(CraftId id) const {
+  const auto found = craft_.find(id);
+  if (found == craft_.end()) {
+    return std::nullopt;
+  }
+  return sample_craft_orbit(found->second, found->second.published_seed.frame_id);
+}
+
+LiveOrbitSample Universe::sample_craft_orbit(
+    const CraftEntry &entry, orbit::FrameId output_frame_id
+) const {
+  const auto &seed = entry.published_seed;
+  const auto primary_frame_id = seed.frame_id;
+  orbit::StateVectors state;
+  if (entry.craft->seed_revision() == entry.published_seed_revision) {
+    state = entry.craft->state_at(ut_sec_);
+  } else {
+    // a failed step can leave a working seed newer than the published one
+    const auto mu = frames_.frame(primary_frame_id).gravitational_parameter;
+    state = orbit::UniversalPropagator(mu, seed).state_at(ut_sec_);
+  }
+  if (primary_frame_id != output_frame_id) {
+    const auto offset = frames_.offset(primary_frame_id, output_frame_id, ut_sec_);
+    state.position += offset.position;
+    state.velocity += offset.velocity;
+    if (!is_finite(state.position) || !is_finite(state.velocity)) {
+      throw std::domain_error("Live orbit sample exceeds the representable domain");
+    }
+  }
+  return {
+      ut_sec_,
+      output_frame_id,
+      state,
+      CraftOrbitStamp{primary_frame_id, entry.published_seed_revision}
+  };
 }
 
 CraftId Universe::add_craft(
@@ -124,8 +202,15 @@ CraftId Universe::add_craft(
   auto craft = std::make_unique<craft::Craft>(
       std::move(config), *this, std::move(part_types), static_cast<std::uint64_t>(id)
   );
-  craft_.emplace(id, std::move(craft));
+  const auto seed = craft->orbit_state();
+  const auto seed_revision = craft->seed_revision();
   craft_order_.push_back(id);
+  try {
+    craft_.emplace(id, CraftEntry{std::move(craft), seed, seed_revision});
+  } catch (...) {
+    craft_order_.pop_back();
+    throw;
+  }
   ++next_craft_id_;
   return id;
 }
@@ -139,23 +224,31 @@ const craft::Craft &Universe::craft(CraftId id) const {
   if (found == craft_.end()) {
     throw std::out_of_range("Unknown craft id: " + std::to_string(static_cast<std::uint64_t>(id)));
   }
-  return *found->second;
+  return *found->second.craft;
 }
 
 const craft::Craft *Universe::find_craft(CraftId id) const noexcept {
   const auto found = craft_.find(id);
-  return found == craft_.end() ? nullptr : found->second.get();
+  return found == craft_.end() ? nullptr : found->second.craft.get();
 }
 
 bool Universe::any_craft_powered() const noexcept {
   return std::ranges::any_of(craft_order_, [this](const CraftId id) {
-    return craft_.at(id)->control().throttle() > 0.0;
+    return craft_.at(id).craft->control().throttle() > 0.0;
   });
 }
 
 craft::Craft *Universe::mutable_craft(CraftId id) noexcept {
   const auto found = craft_.find(id);
-  return found == craft_.end() ? nullptr : found->second.get();
+  return found == craft_.end() ? nullptr : found->second.craft.get();
+}
+
+void Universe::publish_tick(double ut_sec) noexcept {
+  for (auto &[id, entry] : craft_) {
+    entry.published_seed = entry.craft->orbit_state();
+    entry.published_seed_revision = entry.craft->seed_revision();
+  }
+  ut_sec_ = ut_sec;
 }
 
 void Universe::tick(double dt_sec) {
@@ -176,7 +269,7 @@ void Universe::tick(double dt_sec) {
   // the world time each craft reads
   const double now_ut = ut_sec_;
   for (const auto id : craft_order_) {
-    craft_.at(id)->step(now_ut, dt_sec);
+    craft_.at(id).craft->step(now_ut, dt_sec);
   }
 
   // TODO(soi): apply any SOI crossings whose crossing UT falls within this step,
@@ -184,7 +277,7 @@ void Universe::tick(double dt_sec) {
   // destination frame before publishing UT. Deferred to a focused SOI unit; no
   // shipped body has a finite SOI child yet, so no crossing is due here.
 
-  ut_sec_ = next_ut_sec;
+  publish_tick(next_ut_sec);
 }
 
 

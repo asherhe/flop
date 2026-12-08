@@ -8,6 +8,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "flop/orbit/propagators/universal.hpp"
+#include "flop/orbit/ref_frame.hpp"
 
 using Catch::Approx;
 using namespace flop;
@@ -95,6 +96,42 @@ TEST_CASE("Universal propagation matches analytic conics independently of epoch 
       check_state(seeded_propagator.state_at(EPOCH - target.elapsed_from_periapsis), initial.state);
     }
   }
+}
+
+TEST_CASE("Conic samples use the seed frame gravity and signed steering basis") {
+  const RefFrameManager frames({
+      {"root", 32, {}, {}, 0},
+      {"child", 16, "root", OrbitState{0, {{8, 0}, {0, 2}}}, 6},
+  });
+  const auto child = frames.frame_id("child");
+  constexpr double EPOCH_SEC = 12;
+  constexpr double UT_SEC = EPOCH_SEC + std::numbers::pi;
+  for (double orientation : {-1.0, 1.0}) {
+    CAPTURE(orientation);
+    const OrbitState seed{EPOCH_SEC, {{4, 0}, {0, orientation * 2}}, child};
+    const auto sample = sample_conic(frames, seed, UT_SEC);
+    CHECK(sample.ut_sec == UT_SEC);
+    CHECK(sample.native_frame_id == child);
+    check_state(sample.state, {{0, orientation * 4}, {-2, 0}});
+    REQUIRE(sample.prograde);
+    REQUIRE(sample.radial_out);
+    CHECK(sample.prograde->approx({-1, 0}));
+    CHECK(sample.radial_out->approx({0, orientation}));
+  }
+}
+
+TEST_CASE("Conic samples report undefined steering directions independently") {
+  const RefFrameManager frames({{"root", 16, {}, {}, 0}});
+  const auto root = frames.frame_id("root");
+  const auto radial = sample_conic(frames, {0, {{4, 0}, {2, 0}}, root}, 0);
+  REQUIRE(radial.prograde);
+  CHECK(*radial.prograde == Vec2d{1, 0});
+  CHECK_FALSE(radial.radial_out);
+
+  const auto stationary = sample_conic(frames, {0, {{4, 0}, {0, 0}}, root}, 0);
+  CHECK_FALSE(stationary.prograde);
+  CHECK_FALSE(stationary.radial_out);
+  CHECK_THROWS_AS(sample_conic(frames, {0, {{4, 0}, {0, 2}}, FrameId{}}, 0), std::invalid_argument);
 }
 
 TEST_CASE("Circular phase is retained over many periods and signed elements rotate correctly") {

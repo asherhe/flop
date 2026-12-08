@@ -2,14 +2,18 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
+#include <ranges>
 #include <span>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "flop/craft/config.hpp"
 #include "flop/craft/craft.hpp"
 #include "flop/craft/resource_registry.hpp"
+#include "flop/world/body_id.hpp"
 #include "flop/world/celestial_body.hpp"
 #include "flop/world/control_manager.hpp"
 #include "flop/world/craft_access.hpp"
@@ -17,6 +21,18 @@
 #include "flop/world/universe_context.hpp"
 
 namespace flop::world {
+
+struct CraftOrbitStamp {
+  orbit::FrameId primary_frame_id;
+  std::uint64_t seed_revision;
+};
+
+struct LiveOrbitSample {
+  double ut_sec;
+  orbit::FrameId output_frame_id;
+  orbit::StateVectors state;
+  std::optional<CraftOrbitStamp> craft;
+};
 
 // describes a fullly simulated game world.
 // owns universal time (UT), celestial bodies, all universal Manager instances, and every craft in
@@ -51,6 +67,7 @@ public:
   }
 
   [[nodiscard]] std::span<const CelestialBody> bodies() const noexcept { return bodies_; }
+  [[nodiscard]] std::optional<BodyId> find_body_id(std::string_view name) const noexcept;
   // get CelestialBody by name
   [[nodiscard]] const CelestialBody &body(std::string_view name) const;
 
@@ -63,6 +80,16 @@ public:
   // position and velocity of a body's center relative to the root at the requested UT
   [[nodiscard]] orbit::StateVectors body_state(std::string_view name, double ut_sec) const;
 
+  // sample at committed world UT. unknown object or output frame IDs are unavailable.
+  [[nodiscard]] std::optional<LiveOrbitSample> sample_live_body(
+      BodyId id, orbit::FrameId output_frame_id
+  ) const;
+  [[nodiscard]] std::optional<LiveOrbitSample> sample_live_craft(
+      CraftId id, orbit::FrameId output_frame_id
+  ) const;
+  // sample in the craft's committed primary frame
+  [[nodiscard]] std::optional<LiveOrbitSample> sample_live_craft(CraftId id) const;
+
   // build a craft from its configuration and take ownership of it, returning a stable id assigned
   // in increasing order and never reused during this world's lifetime. the craft is stored behind
   // an owning pointer, so adding more craft never relocates existing ones and outstanding ids and
@@ -71,8 +98,23 @@ public:
 
   // number of craft currently in the world
   [[nodiscard]] std::size_t craft_count() const noexcept { return craft_order_.size(); }
-  // ids of every craft, in the order they were added
+  // an owning snapshot of craft ids, in the order they were added
   [[nodiscard]] std::vector<CraftId> craft_ids() const;
+
+  // Borrow craft in insertion order. Keep the view alive while using its iterators.
+  // Do not add or remove craft during traversal.
+  [[nodiscard]] auto crafts() & {
+    return std::views::transform(std::as_const(craft_order_), [this](CraftId id) -> craft::Craft & {
+      return *mutable_craft(id);
+    });
+  }
+  [[nodiscard]] auto crafts() const & {
+    return std::views::transform(craft_order_, [this](CraftId id) -> const craft::Craft & {
+      return craft(id);
+    });
+  }
+  void crafts() const && = delete;
+
   // the craft with the given id. throws std::out_of_range for an unknown or stale id, so a retired
   // or never-assigned id fails rather than aliasing.
   [[nodiscard]] const craft::Craft &craft(CraftId id) const;
@@ -93,6 +135,17 @@ public:
   void tick(double dt_sec);
 
 private:
+  struct CraftEntry {
+    std::unique_ptr<craft::Craft> craft;
+    orbit::OrbitState published_seed;
+    std::uint64_t published_seed_revision;
+  };
+
+  [[nodiscard]] LiveOrbitSample sample_craft_orbit(
+      const CraftEntry &entry, orbit::FrameId output_frame_id
+  ) const;
+  void publish_tick(double ut_sec) noexcept;
+
   // mutable lookup is available to the control component through CraftAccess
   [[nodiscard]] craft::Craft *mutable_craft(CraftId id) noexcept override;
 
@@ -100,11 +153,12 @@ private:
   double gravitational_constant_;
   std::vector<CelestialBody> bodies_;
   orbit::RefFrameManager frames_;
+  std::vector<orbit::FrameId> body_frame_ids_;
   orbit::FrameId root_frame_id_;
   craft::ResourceRegistry resources_;
   // owning craft storage keyed by id. owning pointers keep each craft at a stable address as the
   // map grows. craft_order_ preserves insertion order for deterministic enumeration.
-  std::unordered_map<CraftId, std::unique_ptr<craft::Craft>> craft_;
+  std::unordered_map<CraftId, CraftEntry> craft_;
   std::vector<CraftId> craft_order_;
   // next craft id to assign; increments on every add and is never reset
   std::uint64_t next_craft_id_{1};

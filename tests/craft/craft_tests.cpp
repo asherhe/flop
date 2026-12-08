@@ -36,7 +36,7 @@ std::vector<flop::craft::PartTypeConfig> basic_types() {
 
 } // namespace
 
-TEST_CASE("Craft owns its resolved orbital state and initial patch") {
+TEST_CASE("Craft owns its resolved orbital state and publishes verified forecasts") {
   auto config = basic_config();
   const flop::testing::StubUniverseContext context(frames());
   const auto &reference_frames = context.reference_frames();
@@ -46,12 +46,47 @@ TEST_CASE("Craft owns its resolved orbital state and initial patch") {
   CHECK(craft.name() == "Test Craft");
   CHECK(craft.orbit_state().frame_id == reference_frames.frame_id("Hamswell"));
   CHECK(craft.orbit_state().epoch == 0);
-  REQUIRE(craft.patches().patches.size() == 1);
-  CHECK(craft.patches().patches.front().orbit.frame_id == craft.orbit_state().frame_id);
+  const auto seed_revision = craft.seed_revision();
+  CHECK(seed_revision > 0);
+  CHECK_FALSE(craft.forecast().source_seed_revision);
+  CHECK(craft.forecast().segments.patch_at(0) == nullptr);
 
-  craft.predict_patches(reference_frames, 0, 60);
-  CHECK(craft.patches().searched_through == 60);
-  CHECK(craft.patches().patch_at(60) != nullptr);
+  const auto &forecast = craft.predict_patches(0, 60);
+  const auto forecast_revision = forecast.forecast_revision;
+  CHECK(forecast.source_seed_revision == seed_revision);
+  REQUIRE(forecast.segments.patches.size() == 1);
+  CHECK(forecast.segments.patches.front().orbit == craft.orbit_state());
+  CHECK(forecast.segments.searched_through == 60);
+  CHECK(forecast.segments.patch_at(60) != nullptr);
+
+  CHECK(craft.predict_patches(0, 60).forecast_revision == forecast_revision);
+  CHECK(craft.predict_patches(0, 120).forecast_revision == forecast_revision + 1);
+  CHECK_THROWS_AS(craft.predict_patches(120, 0), std::invalid_argument);
+  CHECK(craft.forecast().segments.searched_through == 120);
+  CHECK(craft.seed_revision() == seed_revision);
+}
+
+TEST_CASE("Craft publishes the verified prefix of a bounded forecast") {
+  using flop::orbit::OrbitState;
+  const flop::testing::StubUniverseContext context(
+      flop::orbit::RefFrameManager({
+          {"star", 1, {}, {}, 0},
+          {"Hamswell", 3, "star", OrbitState{0, {{1, 0}, {0, 1}}}, 4},
+          {"moon", 1e-4, "Hamswell", OrbitState{0, {{-3, 0}, {0, -1}}}, 0.1},
+      })
+  );
+  auto config = basic_config();
+  config.orbit->state = {{2, 0}, {0, 1.5}};
+  flop::craft::Craft craft(config, context, basic_types());
+
+  const auto &forecast = craft.predict_patches(0, 10, 1);
+  CHECK(forecast.source_seed_revision == craft.seed_revision());
+  REQUIRE(forecast.segments.searched_through > 0);
+  REQUIRE(forecast.segments.searched_through < 10);
+  CHECK(forecast.segments.sample_at(
+      forecast.segments.searched_through, craft.frame_id(), context.reference_frames()
+  ));
+  CHECK_FALSE(forecast.segments.sample_at(10, craft.frame_id(), context.reference_frames()));
 }
 
 TEST_CASE("Craft validates parent reference and typed orbital inputs") {
@@ -310,6 +345,10 @@ TEST_CASE("Craft burn reseeds the orbit while thrusting and holds the seed when 
       frames(), {{"NTO", "N2O4", 1.0, flop::craft::ResourceFlow::stage}}
   );
   flop::craft::Craft craft(burn_config(), context, burn_types());
+  const auto seed_revision = craft.seed_revision();
+  const auto &forecast = craft.predict_patches(0, 10);
+  REQUIRE(forecast.segments.patch_at(1.0));
+  const auto forecast_revision = forecast.forecast_revision;
 
   craft.control().set_throttle(1.0);
 
@@ -317,11 +356,17 @@ TEST_CASE("Craft burn reseeds the orbit while thrusting and holds the seed when 
   // the step's UT rather than staying at the epoch
   craft.step(1.0, 1.0);
   CHECK(craft.orbit_state().epoch == 1.0);
+  CHECK(craft.seed_revision() == seed_revision + 1);
+  CHECK(craft.forecast().forecast_revision == forecast_revision + 1);
+  CHECK_FALSE(craft.forecast().source_seed_revision);
+  CHECK(craft.forecast().segments.patch_at(1.0) == nullptr);
   const auto velocity_after_burn = craft.orbit_state().state.velocity;
 
   craft.step(2.0, 1.0);
   CHECK(craft.orbit_state().epoch == 2.0);
   CHECK(craft.orbit_state().state.velocity != velocity_after_burn);
+  CHECK(craft.seed_revision() == seed_revision + 2);
+  CHECK(craft.forecast().forecast_revision == forecast_revision + 1);
 
   // cut the throttle and let it fall to zero, then coast: the seed stops moving
   craft.control().set_throttle(0.0);

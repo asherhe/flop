@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <string>
@@ -19,7 +21,7 @@
 
 namespace flop::craft {
 
-// owns one craft's orbit and prediction. parts and flight behavior follow later.
+// owns one craft's parts, orbit and prediction
 class Craft : public CraftContext {
 public:
   Craft(
@@ -33,7 +35,9 @@ public:
   [[nodiscard]] double ut_sec() const noexcept override { return context_->ut_sec(); }
   [[nodiscard]] std::uint64_t runtime_id() const noexcept override { return runtime_id_; }
   [[nodiscard]] const orbit::OrbitState &orbit_state() const noexcept { return orbit_state_; }
-  [[nodiscard]] const orbit::OrbitPatchSegments &patches() const noexcept { return patches_; }
+  [[nodiscard]] std::uint64_t seed_revision() const noexcept { return seed_revision_; }
+  // patch pointers are valid until the forecast is replaced or invalidated
+  [[nodiscard]] const orbit::OrbitForecast &forecast() const noexcept { return forecast_; }
   [[nodiscard]] std::span<const Part> parts() const noexcept override { return parts_; }
   [[nodiscard]] std::span<Part> mutable_parts() noexcept override { return parts_; }
   [[nodiscard]] const Part &part(std::string_view id) const;
@@ -64,41 +68,41 @@ public:
   // (control, then actuation), then advances CraftNewtonian simulation.
   void step(double now_ut, double dt_sec);
 
-  // position and velocity of the craft at the requested UT, in its current
-  // orbit's frame. a const query for rendering and read-only inspection: it
-  // reuses the cached propagator when one is already built from the current
-  // seed and otherwise builds a throwaway propagator, so calling it every
-  // displayed frame neither rebuilds the step cache nor mutates the craft.
-  [[nodiscard]] orbit::StateVectors state_at(double ut) const;
+  // sample in the current orbit's frame, reusing the last evaluation when possible
+  [[nodiscard]] orbit::StateVectors state_at(double ut_sec) const;
 
   // frame the craft's orbit is currently expressed in
   [[nodiscard]] orbit::FrameId frame_id() const noexcept { return orbit_state_.frame_id; }
 
-  // replace the owned prediction only after the requested interval is covered
-  void predict_patches(const orbit::RefFrameManager &frames, double begin_ut, double end_ut);
+  // publish the verified part of the requested interval, even when the search stops early
+  [[nodiscard]] const orbit::OrbitForecast &predict_patches(
+      double begin_ut_sec,
+      double end_ut_sec,
+      std::size_t step_limit = orbit::DEFAULT_ENCOUNTER_STEP_LIMIT
+  );
 
 private:
-  // propagate the current orbit seed to `ut`, reusing a cached propagator built
-  // from the seed. the cache is rebuilt lazily after reseed_orbit invalidates it.
-  [[nodiscard]] const orbit::UniversalPropagator &propagator();
+  struct NativeOrbitSample {
+    double ut_sec;
+    std::uint64_t seed_revision;
+    orbit::StateVectors state;
+  };
 
-  // install a new orbit seed at `now_ut` and invalidate every orbit-derived
-  // cache. the only place orbit_state_ is reassigned during stepping, so the
-  // propagator cache cannot outlive the seed it was built from.
-  void reseed_orbit(double now_ut, const orbit::StateVectors &state);
+  [[nodiscard]] const orbit::UniversalPropagator &propagator() const;
+  void install_orbit_seed(const orbit::OrbitState &seed);
 
   const world::UniverseContext *context_;
   std::uint64_t runtime_id_{};
   std::string name_;
-  orbit::OrbitState orbit_state_;
-  orbit::OrbitPatchSegments patches_;
+  orbit::OrbitState orbit_state_{};
+  std::uint64_t seed_revision_{};
+  orbit::OrbitForecast forecast_;
   std::vector<Part> parts_;
   CraftControl control_;
   CraftResources resources_;
   CraftNewtonian newtonian_;
-  // propagator for the current orbit seed. empty until first used or after a
-  // reseed; when present it is built from the current orbit_state_.
-  std::optional<orbit::UniversalPropagator> propagator_;
+  mutable std::optional<orbit::UniversalPropagator> propagator_;
+  mutable std::optional<NativeOrbitSample> native_orbit_sample_;
 };
 
 } // namespace flop::craft

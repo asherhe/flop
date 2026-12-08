@@ -50,6 +50,7 @@ public:
   ~RefFrameManager() = default;
 
   [[nodiscard]] FrameId frame_id(std::string_view name) const;
+  [[nodiscard]] bool has_frame(FrameId id) const noexcept;
   [[nodiscard]] const RefFrame &frame(FrameId id) const;
   [[nodiscard]] std::span<const RefFrame> frames() const { return frames_; }
 

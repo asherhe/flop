@@ -1,9 +1,13 @@
 #pragma once
 
+#include <optional>
+
 #include "flop/math/vec2.hpp"
 #include "flop/orbit/frame_id.hpp"
 
 namespace flop::orbit {
+
+class RefFrameManager;
 
 // angular inputs to trigonometric functions use radians
 
@@ -34,7 +38,23 @@ struct OrbitState {
   StateVectors state;
   // frame in which the state vectors are expressed
   FrameId frame_id{};
+
+  friend constexpr bool operator==(const OrbitState &, const OrbitState &) = default;
 };
+
+struct ConicSample {
+  double ut_sec;
+  FrameId native_frame_id;
+  StateVectors state;
+  // dimensionless unit directions, empty when undefined
+  std::optional<Vec2d> prograde;
+  std::optional<Vec2d> radial_out;
+};
+
+// evaluate one seed in its own frame using that frame's gravity
+[[nodiscard]] ConicSample sample_conic(
+    const RefFrameManager &frames, const OrbitState &seed, double ut_sec
+);
 
 // elements used to construct a cartesian orbit state at epoch
 struct OrbitalElements {

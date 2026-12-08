@@ -25,15 +25,20 @@ struct FramePosition {
   orbit::FrameId frame;
   Vec2d position;
 };
-FramePosition focus_position(const world::Universe &world, const Focus &focus, double ut) {
+FramePosition focus_position(const world::Universe &world, const Focus &focus) {
   return std::visit(
       [&](const auto &id) -> FramePosition {
         using T = std::decay_t<decltype(id)>;
         if constexpr (std::is_same_v<T, std::string>) {
           return {world.frame_id(id), {}};
         } else {
-          const auto &craft = world.craft(id);
-          return {craft.frame_id(), craft.state_at(ut).position};
+          const auto sample = world.sample_live_craft(id);
+          if (!sample) {
+            throw std::out_of_range(
+                "Unknown craft id: " + std::to_string(static_cast<std::uint64_t>(id))
+            );
+          }
+          return {sample->output_frame_id, sample->state.position};
         }
       },
       focus
@@ -89,21 +94,15 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
   const auto sun = std::ranges::find_if(universe.bodies(), [](const auto &body) {
     return body.name() == "Sun";
   });
-  const FramePosition focus = focus_position(universe, anchor_, result.ut_sec);
-
-  // get the current location of an orbit, relative to the location of the focused object
-  const auto relative = [&](orbit::FrameId frame, Vec2d position) {
-    const Vec2d offset =
-        universe.reference_frames().offset(frame, focus.frame, result.ut_sec).position;
-    return (offset - focus.position) + position - camera.position_meters;
-  };
+  const FramePosition focus = focus_position(universe, anchor_);
 
   for (const auto &body : universe.bodies()) {
     const auto visual =
         std::ranges::find_if(visuals, [&](const auto &v) { return v.name == body.name(); });
     if (visual == visuals.end())
       throw std::invalid_argument("missing visual for body " + body.name());
-    const Vec2d pos = relative(universe.frame_id(body.name()), {});
+    const auto sample = universe.sample_live_body(body.id(), focus.frame).value();
+    const Vec2d pos = sample.state.position - focus.position - camera.position_meters;
     result.planets.push_back({
         body.name(),
         pos,
@@ -114,24 +113,28 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
     });
   }
 
-  for (const auto id : universe.craft_ids()) {
-    const auto &craft = universe.craft(id);
-    const Vec2d craft_position = craft.state_at(result.ut_sec).position;
-    const Vec2d center = relative(craft.frame_id(), craft_position);
+  for (const auto &craft : universe.crafts()) {
+    const auto id = static_cast<world::CraftId>(craft.runtime_id());
+    const auto sample = universe.sample_live_craft(id).value();
+    const auto primary = sample.output_frame_id;
+    const Vec2d craft_position = sample.state.position;
+    const auto offset = universe.reference_frames().offset(primary, focus.frame, sample.ut_sec);
+    // subtract the focus before adding the local craft position to preserve small offsets
+    const Vec2d center =
+        (offset.position - focus.position) + craft_position - camera.position_meters;
     // assume position within craft has negligible effect
+    Vec2d body_to_sun{};
     Vec2d to_sun{};
     if (sun != universe.bodies().end()) {
       // subtract positions in double before the lighting calculation narrows to float
-      to_sun = universe.reference_frames()
-                   .offset(universe.frame_id("Sun"), craft.frame_id(), result.ut_sec)
-                   .position -
-               craft_position;
+      body_to_sun = universe.sample_live_body(sun->id(), primary).value().state.position;
+      to_sun = body_to_sun - craft_position;
     }
 
     auto sunlight = compute_sunlight(to_sun);
     PlanetShine shine;
     std::array<float, 3> shine_rgb{};
-    const auto &parent = universe.reference_frames().frame(craft.frame_id());
+    const auto &parent = universe.reference_frames().frame(primary);
     if (sun != universe.bodies().end() && parent.parent) {
       const float visibility = sun_visibility(
           to_sun,
@@ -147,10 +150,6 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
           std::ranges::find_if(visuals, [&](const auto &v) { return v.name == parent.name; });
       if (visual != visuals.end() && visual->planet_shine) {
         const auto &body = universe.body(parent.name);
-        const auto body_to_sun =
-            universe.reference_frames()
-                .offset(universe.frame_id("Sun"), craft.frame_id(), result.ut_sec)
-                .position;
         shine = compute_planet_shine(
             {static_cast<float>(body_to_sun.x), static_cast<float>(body_to_sun.y)},
             {static_cast<float>(craft_position.x), static_cast<float>(craft_position.y)},

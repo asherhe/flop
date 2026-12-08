@@ -390,8 +390,8 @@ void Renderer::prepare_scene(const world::Universe &universe) {
   const auto expired = [](const auto &entry) { return entry.first.expired(); };
   std::erase_if(sprite_materials_, expired);
   std::erase_if(particle_materials_, expired);
-  for (const auto craft_id : universe.craft_ids()) {
-    for (const auto &part : universe.craft(craft_id).parts()) {
+  for (const auto &craft : universe.crafts()) {
+    for (const auto &part : craft.parts()) {
       for (const auto &plugin : part.installed_plugins()) {
         if (const auto *sprite = dynamic_cast<const craft::plugin::SpritePlugin *>(plugin.get()))
           static_cast<void>(prepare_sprite(sprite->visual()));

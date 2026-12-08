@@ -13,7 +13,9 @@
 namespace {
 using Catch::Approx;
 using Catch::Matchers::ContainsSubstring;
+using flop::orbit::FrameId;
 using flop::world::BodyConfig;
+using flop::world::BodyId;
 using flop::world::BodyOrbitConfig;
 using flop::world::Universe;
 
@@ -97,6 +99,39 @@ TEST_CASE("Universe body motion queries use the supplied UT") {
   CHECK_THROWS_AS(
       universe.body_state("child", std::numeric_limits<double>::infinity()), std::invalid_argument
   );
+}
+
+TEST_CASE("Live body queries resolve typed IDs in the committed frame catalog") {
+  const double quarter_turn_sec = 100 + 4 * std::numbers::pi / 10;
+  const Universe universe({CHILD, ROOT}, quarter_turn_sec);
+  const auto child = universe.find_body_id("child");
+  const auto root = universe.find_body_id("root");
+  REQUIRE(child);
+  REQUIRE(root);
+  CHECK(*child != *root);
+  CHECK(universe.body("child").id() == *child);
+  CHECK_FALSE(universe.find_body_id("missing"));
+
+  const auto root_frame = universe.frame_id("root");
+  const auto child_frame = universe.frame_id("child");
+  const auto child_sample = universe.sample_live_body(*child, root_frame);
+  REQUIRE(child_sample);
+  CHECK(child_sample->ut_sec == quarter_turn_sec);
+  CHECK(child_sample->output_frame_id == root_frame);
+  CHECK(child_sample->state.approx({{0, 4}, {-5, 0}}));
+  CHECK_FALSE(child_sample->craft);
+
+  const auto root_sample = universe.sample_live_body(*root, child_frame);
+  REQUIRE(root_sample);
+  CHECK(root_sample->state.approx({{0, -4}, {5, 0}}));
+  const auto root_native = universe.sample_live_body(*root, root_frame);
+  REQUIRE(root_native);
+  CHECK(root_native->state == flop::orbit::StateVectors{});
+
+  CHECK_FALSE(universe.sample_live_body(BodyId::invalid, root_frame));
+  CHECK_FALSE(universe.sample_live_body(BodyId{3}, root_frame));
+  CHECK_FALSE(universe.sample_live_body(*root, FrameId{}));
+  CHECK_FALSE(universe.sample_live_body(*root, FrameId{3}));
 }
 
 TEST_CASE("Universe rejects invalid body identities and topology") {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <vector>
 
@@ -14,6 +15,8 @@ struct OrbitPatch {
   OrbitState orbit;
   double begin_ut;
   double end_ut;
+
+  friend constexpr bool operator==(const OrbitPatch &, const OrbitPatch &) = default;
 };
 
 // state on the other end of a predicted SOI transition, at the start of the next orbit
@@ -29,6 +32,13 @@ struct SOITransitionSearchResult {
   double searched_through;
 };
 
+struct ForecastSample {
+  double ut_sec;
+  FrameId output_frame_id;
+  FrameId native_frame_id;
+  StateVectors state;
+};
+
 // the first conic patch is the current orbit, followed by each predicted patch in time order
 struct OrbitPatchSegments {
   std::vector<OrbitPatch> patches;
@@ -37,9 +47,23 @@ struct OrbitPatchSegments {
   // false when a transition cycle or the transition limit leaves the final UT unresolved
   bool endpoint_resolved{true};
 
+  friend bool operator==(const OrbitPatchSegments &, const OrbitPatchSegments &) = default;
+
   // at a transition UT use the last patch reached at that time.
   // the final patch includes its end UT if the endpoint is resolved.
   [[nodiscard]] const OrbitPatch *patch_at(double ut) const;
+
+  // sample existing coverage with the catalog that supplied the patch frames
+  [[nodiscard]] std::optional<ForecastSample> sample_at(
+      double ut_sec, FrameId output_frame_id, const RefFrameManager &frames
+  ) const;
+};
+
+// versioned coverage published by a forecast owner
+struct OrbitForecast {
+  OrbitPatchSegments segments{{}, 0, false};
+  std::uint64_t forecast_revision{};
+  std::optional<std::uint64_t> source_seed_revision;
 };
 
 // check the current frame's escape and each child SOI intercept. the earliest

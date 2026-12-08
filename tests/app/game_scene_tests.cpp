@@ -1,7 +1,8 @@
-// scene loading: the hard-coded bodies/resources/part types plus the craft from
+// scene loading: the body catalog, resources, and part types plus the craft from
 // the save assemble into one populated Universe with matching body visuals.
 // This is the SDL-free assembly the App drives; it is exercised headless here.
 
+#include <algorithm>
 #include <filesystem>
 
 #include <catch2/catch_test_macros.hpp>
@@ -15,20 +16,33 @@ using flop::config::AssetResolver;
 } // namespace
 
 TEST_CASE("The first scene assembles bodies, visuals, and the saved craft") {
-  const AssetResolver resolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT));
+  const std::filesystem::path asset_root(FLOP_TEST_ASSET_ROOT);
+  const AssetResolver resolver(asset_root);
   const auto scene = load_game_scene(resolver);
 
   REQUIRE(scene.universe != nullptr);
-  // Sun + Hamswell are the hard-coded bodies
-  CHECK(scene.universe->bodies().size() == 2);
-  CHECK(scene.universe->body("Sun").name() == "Sun");
-  CHECK(scene.universe->body("Hamswell").name() == "Hamswell");
+  const auto bodies = scene.universe->bodies();
+  const auto folder_count = std::ranges::count_if(
+      std::filesystem::directory_iterator(asset_root / "celestialbodies"),
+      [](const auto &entry) { return entry.is_directory(); }
+  );
+  REQUIRE(bodies.size() == static_cast<std::size_t>(folder_count));
+  REQUIRE(scene.body_visuals.size() == bodies.size());
+  REQUIRE_FALSE(bodies.empty());
+  CHECK(scene.body_visuals.front().name == "Sun");
+  CHECK(std::ranges::is_sorted(bodies.subspan(1), {}, &flop::world::CelestialBody::name));
+  for (std::size_t index = 0; index < bodies.size(); ++index) {
+    CHECK(scene.body_visuals[index].name == bodies[index].name());
+  }
+  const auto hamswell =
+      std::ranges::find(scene.body_visuals, "Hamswell", &flop::config::BodyVisualConfig::name);
+  REQUIRE(hamswell != scene.body_visuals.end());
+  CHECK(hamswell->atmosphere.has_value());
 
-  // one visual config per body, in the same order
-  REQUIRE(scene.body_visuals.size() == 2);
-  CHECK(scene.body_visuals[0].name == "Sun");
-  CHECK(scene.body_visuals[1].name == "Hamswell");
-  CHECK(scene.body_visuals[1].atmosphere.has_value());
+  // This moon's folder sorts before its parent's. Frame links must resolve by name.
+  const auto moon = scene.universe->frame_id("Cratos");
+  const auto parent = scene.universe->frame_id("Discus");
+  CHECK(scene.universe->reference_frames().frame(moon).parent == parent);
 
   // the save's single craft was placed and selectable by its returned id
   REQUIRE(scene.craft.size() == 1);
