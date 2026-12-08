@@ -35,6 +35,7 @@ struct AppState {
   view::ViewState views;
   view::ParticleScene particles;
   view::PostProcessSettings post_process;
+  bool physics_blocked{};
 
   // wall-clock mark used to measure elapsed real time between frames
   std::chrono::steady_clock::time_point last_time{std::chrono::steady_clock::now()};

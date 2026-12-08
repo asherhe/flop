@@ -184,6 +184,10 @@ void run_fixed_steps(
   // focus changes also clear particles on paused and other no-tick frames
   const auto &anchor = state.views.flight.anchor();
   state.particles.set_focus(anchor);
+  if (state.physics_blocked) {
+    return;
+  }
+
   for (int step = 0; step < schedule.fixed_step_count; ++step) {
     const double current_throttle = active != nullptr ? active->control().throttle() : 0.0;
     state.pilot_control.update(frame.pilot, current_throttle, real_dt);
@@ -191,7 +195,20 @@ void run_fixed_steps(
     // apply held input immediately before each world step
     univ_controls.apply_pilot_sample();
     state.particles.begin_step(universe, anchor);
-    universe.tick(sim_dt);
+    const auto tick = universe.tick(sim_dt);
+    if (tick.blocked) {
+      const auto &failure = *tick.blocked;
+      std::fprintf(
+          stderr,
+          "flop: physics stopped at UT %.17g while stepping craft %llu to UT %.17g: %s\n",
+          universe.ut_sec(),
+          static_cast<unsigned long long>(failure.craft_id),
+          failure.requested_ut_sec,
+          failure.detail.c_str()
+      );
+      state.physics_blocked = true;
+      return;
+    }
     state.particles.end_step(universe, anchor, sim_dt);
   }
 }
