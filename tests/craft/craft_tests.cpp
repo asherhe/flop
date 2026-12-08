@@ -59,10 +59,19 @@ TEST_CASE("Craft owns its resolved orbital state and publishes verified forecast
   CHECK(forecast.segments.searched_through == 60);
   CHECK(forecast.segments.patch_at(60) != nullptr);
 
+  const auto original_segments = forecast.segments;
   CHECK(craft.predict_patches(0, 60).forecast_revision == forecast_revision);
-  CHECK(craft.predict_patches(0, 120).forecast_revision == forecast_revision + 1);
+  CHECK(craft.predict_patches(20, 40, 0).forecast_revision == forecast_revision);
+  CHECK(craft.forecast().segments == original_segments);
+  CHECK(craft.predict_patches(20, 120).forecast_revision == forecast_revision + 1);
+  CHECK(craft.forecast().segments.patches.front().begin_ut == 0);
+  CHECK(craft.forecast().source_seed_revision == seed_revision);
   CHECK_THROWS_AS(craft.predict_patches(120, 0), std::invalid_argument);
+  CHECK_THROWS_AS(
+      craft.predict_patches(20, std::numeric_limits<double>::infinity()), std::invalid_argument
+  );
   CHECK(craft.forecast().segments.searched_through == 120);
+  CHECK(craft.forecast().forecast_revision == forecast_revision + 1);
   CHECK(craft.seed_revision() == seed_revision);
 }
 
@@ -87,6 +96,20 @@ TEST_CASE("Craft publishes the verified prefix of a bounded forecast") {
       forecast.segments.searched_through, craft.frame_id(), context.reference_frames()
   ));
   CHECK_FALSE(forecast.segments.sample_at(10, craft.frame_id(), context.reference_frames()));
+
+  const auto prefix = forecast.segments;
+  const auto revision = forecast.forecast_revision;
+  CHECK(craft.predict_patches(0, 10, 0).forecast_revision == revision);
+  CHECK(craft.forecast().segments == prefix);
+
+  const auto &extended = craft.predict_patches(prefix.searched_through, 10, 1);
+  CHECK(extended.forecast_revision == revision + 1);
+  CHECK(extended.source_seed_revision == craft.seed_revision());
+  CHECK(extended.segments.searched_through > prefix.searched_through);
+  CHECK(extended.segments.searched_through < 10);
+  CHECK(extended.segments.patches.front().begin_ut == 0);
+  REQUIRE(extended.segments.patch_at(prefix.searched_through));
+  CHECK(extended.segments.patch_at(prefix.searched_through)->orbit == craft.orbit_state());
 }
 
 TEST_CASE("Craft validates parent reference and typed orbital inputs") {

@@ -36,7 +36,7 @@ public:
   [[nodiscard]] std::uint64_t runtime_id() const noexcept override { return runtime_id_; }
   [[nodiscard]] const orbit::OrbitState &orbit_state() const noexcept { return orbit_state_; }
   [[nodiscard]] std::uint64_t seed_revision() const noexcept { return seed_revision_; }
-  // patch pointers are valid until the forecast is replaced or invalidated
+  // patch pointers are valid until the forecast changes
   [[nodiscard]] const orbit::OrbitForecast &forecast() const noexcept { return forecast_; }
   [[nodiscard]] std::span<const Part> parts() const noexcept override { return parts_; }
   [[nodiscard]] std::span<Part> mutable_parts() noexcept override { return parts_; }
@@ -74,7 +74,8 @@ public:
   // frame the craft's orbit is currently expressed in
   [[nodiscard]] orbit::FrameId frame_id() const noexcept { return orbit_state_.frame_id; }
 
-  // publish the verified part of the requested interval, even when the search stops early
+  // reuse matching coverage and search forward from its end, publishing even a partial extension.
+  // a request starting before cached coverage starts a new search from the live seed.
   [[nodiscard]] const orbit::OrbitForecast &predict_patches(
       double begin_ut_sec,
       double end_ut_sec,

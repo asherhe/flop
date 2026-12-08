@@ -193,9 +193,20 @@ void Craft::step(double now_ut, double dt_sec) {
 const orbit::OrbitForecast &Craft::predict_patches(
     double begin_ut_sec, double end_ut_sec, std::size_t step_limit
 ) {
-  auto segments = orbit::build_patches(
-      context_->reference_frames(), orbit_state_, begin_ut_sec, end_ut_sec, step_limit
-  );
+  if (!std::isfinite(begin_ut_sec) || !std::isfinite(end_ut_sec) || end_ut_sec < begin_ut_sec) {
+    throw std::invalid_argument("Invalid craft forecast interval");
+  }
+  const auto &frames = context_->reference_frames();
+  auto &cached = forecast_.segments;
+  if (forecast_.source_seed_revision == seed_revision_ && !cached.patches.empty() &&
+      cached.patches.front().begin_ut <= begin_ut_sec) {
+    if (orbit::extend_patches(frames, cached, end_ut_sec, step_limit)) {
+      ++forecast_.forecast_revision;
+    }
+    return forecast_;
+  }
+
+  auto segments = orbit::build_patches(frames, orbit_state_, begin_ut_sec, end_ut_sec, step_limit);
   if (forecast_.source_seed_revision != seed_revision_ || forecast_.segments != segments) {
     forecast_ = {std::move(segments), forecast_.forecast_revision + 1, seed_revision_};
   }

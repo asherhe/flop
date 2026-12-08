@@ -115,6 +115,52 @@ SOITransitionSearchResult next_soi_transition(
   };
 }
 
+namespace {
+
+void search_patches(
+    const RefFrameManager &frames,
+    OrbitPatchSegments &prediction,
+    double end_ut,
+    std::size_t step_limit,
+    std::span<const OrbitPatch> earlier_at_start = {}
+) {
+  // current time as we step through patches
+  const double start_ut = prediction.searched_through;
+  double ut = start_ut;
+  std::size_t chain_begin = 0;
+  for (std::size_t count = 0; count < TRANSITION_LIMIT; ++count) {
+    const auto result =
+        next_soi_transition(frames, prediction.patches.back().orbit, ut, end_ut, step_limit);
+    prediction.patches.back().end_ut = result.searched_through;
+    prediction.searched_through = result.searched_through;
+    if (!result.transition) {
+      return;
+    }
+    if (result.searched_through != ut) {
+      chain_begin = prediction.patches.size() - 1;
+    }
+    const auto &next_orbit = result.transition->next_orbit;
+    const auto chain = std::span<const OrbitPatch>(prediction.patches).subspan(chain_begin);
+    // follow every transition at this UT until the craft settles in a frame or repeats one
+    const auto repeats_frame = [&](const OrbitPatch &patch) {
+      return patch.orbit.frame_id == next_orbit.frame_id;
+    };
+    if (std::ranges::any_of(chain, repeats_frame) ||
+        (result.searched_through == start_ut &&
+         std::ranges::any_of(earlier_at_start, repeats_frame))) {
+      prediction.endpoint_resolved = false;
+      return;
+    }
+
+    // advance to the next patch at the transition time
+    ut = result.searched_through;
+    prediction.patches.push_back({next_orbit, ut, ut});
+  }
+  prediction.endpoint_resolved = false;
+}
+
+} // namespace
+
 OrbitPatchSegments build_patches(
     const RefFrameManager &frames,
     const OrbitState &orbit,
@@ -123,36 +169,40 @@ OrbitPatchSegments build_patches(
     std::size_t step_limit
 ) {
   OrbitPatchSegments prediction{{{orbit, begin_ut, begin_ut}}, begin_ut};
-  // current time as we step through patches
-  double ut = begin_ut;
-  std::size_t chain_begin = 0;
-  for (std::size_t count = 0; count < TRANSITION_LIMIT; ++count) {
-    const auto result =
-        next_soi_transition(frames, prediction.patches.back().orbit, ut, end_ut, step_limit);
-    prediction.patches.back().end_ut = result.searched_through;
-    prediction.searched_through = result.searched_through;
-    if (!result.transition) {
-      return prediction;
-    }
-    if (result.searched_through != ut) {
-      chain_begin = prediction.patches.size() - 1;
-    }
-    const auto &next_orbit = result.transition->next_orbit;
-    const auto chain = std::span<const OrbitPatch>(prediction.patches).subspan(chain_begin);
-    // follow every transition at this UT until the craft settles in a frame or repeats one
-    if (std::ranges::any_of(chain, [&](const OrbitPatch &patch) {
-          return patch.orbit.frame_id == next_orbit.frame_id;
-        })) {
-      prediction.endpoint_resolved = false;
-      return prediction;
-    }
-
-    // advance to the next patch at the transition time
-    ut = result.searched_through;
-    prediction.patches.push_back({next_orbit, ut, ut});
-  }
-  prediction.endpoint_resolved = false;
+  search_patches(frames, prediction, end_ut, step_limit);
   return prediction;
+}
+
+bool extend_patches(
+    const RefFrameManager &frames, OrbitPatchSegments &prefix, double end_ut, std::size_t step_limit
+) {
+  if (!std::isfinite(end_ut)) {
+    throw std::invalid_argument("Invalid forecast end time");
+  }
+  const double resume_ut = prefix.searched_through;
+  if (prefix.patches.empty() || !prefix.endpoint_resolved || end_ut <= resume_ut) {
+    return false;
+  }
+
+  const auto tail_index = prefix.patches.size() - 1;
+  const auto earlier = std::span<const OrbitPatch>(prefix.patches).first(tail_index);
+  const auto first = std::ranges::lower_bound(earlier, resume_ut, {}, &OrbitPatch::end_ut);
+  OrbitPatchSegments suffix{{{prefix.patches.back().orbit, resume_ut, resume_ut}}, resume_ut};
+  // preserve cycle detection when a transition chain straddles the extension boundary
+  search_patches(frames, suffix, end_ut, step_limit, {first, earlier.end()});
+  if (suffix.searched_through == resume_ut && suffix.endpoint_resolved &&
+      suffix.patches.size() == 1) {
+    return false;
+  }
+
+  // publish only after the search succeeds and any new patch storage is available
+  prefix.patches.insert(
+      prefix.patches.end(), std::next(suffix.patches.begin()), suffix.patches.end()
+  );
+  prefix.patches[tail_index].end_ut = suffix.patches.front().end_ut;
+  prefix.searched_through = suffix.searched_through;
+  prefix.endpoint_resolved = suffix.endpoint_resolved;
+  return true;
 }
 
 } // namespace flop::orbit

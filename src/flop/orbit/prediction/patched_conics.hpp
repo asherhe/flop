@@ -89,4 +89,13 @@ struct OrbitForecast {
     std::size_t step_limit = DEFAULT_ENCOUNTER_STEP_LIMIT
 );
 
+// extend a nonempty, resolved prefix from build_patches using the same catalog.
+// return whether published coverage or patches changed; an unresolved end stays unavailable.
+[[nodiscard]] bool extend_patches(
+    const RefFrameManager &frames,
+    OrbitPatchSegments &prefix,
+    double end_ut,
+    std::size_t step_limit = DEFAULT_ENCOUNTER_STEP_LIMIT
+);
+
 } // namespace flop::orbit
