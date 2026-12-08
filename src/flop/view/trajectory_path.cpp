@@ -61,16 +61,12 @@ TrajectoryPath sample_patch(const orbit::OrbitPatch &patch, double mu, double be
   for (int span = 1; span <= initial_spans; ++span) {
     const double ut = std::lerp(begin, end, static_cast<double>(span) / initial_spans);
     if (ut <= path.samples.back().ut_sec) continue;
+    const auto position =
+        closed && ut == end ? path.samples.front().position_meters : propagator.position_at(ut);
     append_arc(
-        propagator,
-        path.samples.back(),
-        {ut, propagator.position_at(ut)},
-        tolerance,
-        subdivision_depth,
-        path.samples
+        propagator, path.samples.back(), {ut, position}, tolerance, subdivision_depth, path.samples
     );
   }
-  if (closed) path.samples.pop_back();
   return path;
 }
 
@@ -92,7 +88,7 @@ std::vector<TrajectoryPath> sample_trajectory_paths(
     if (!std::isfinite(begin) || !std::isfinite(end) || end <= begin) continue;
     const double mu = frames.frame(patch.orbit.frame_id).gravitational_parameter;
     auto path = sample_patch(patch, mu, begin, end);
-    if (path.samples.size() >= (path.closed ? 3u : 2u)) paths.push_back(std::move(path));
+    if (path.samples.size() >= (path.closed ? 4u : 2u)) paths.push_back(std::move(path));
   }
   return paths;
 }

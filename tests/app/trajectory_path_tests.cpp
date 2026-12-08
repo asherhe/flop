@@ -58,14 +58,15 @@ TEST_CASE("Adaptive sampling closes a covered orbit once and resolves its curvat
   REQUIRE(paths.front().closed);
   const auto &samples = paths.front().samples;
   REQUIRE(samples.size() > 8);
-  CHECK(samples.size() <= 1024);
-  CHECK(samples.back().ut_sec < period);
-  for (std::size_t i = 0; i < samples.size(); ++i) {
-    const bool last = i + 1 == samples.size();
-    const auto &next = last ? samples.front() : samples[i + 1];
-    const double mid_ut = std::midpoint(samples[i].ut_sec, last ? period : next.ut_sec);
+  CHECK(samples.size() <= 1025);
+  CHECK(std::abs(samples.back().ut_sec - period) < 1e-9);
+  CHECK(samples.back().position_meters == samples.front().position_meters);
+  for (std::size_t i = 1; i < samples.size(); ++i) {
+    const auto &previous = samples[i - 1];
+    const auto &next = samples[i];
+    const double mid_ut = std::midpoint(previous.ut_sec, next.ut_sec);
     const Vec2d true_mid = seed.state.position.rotate(mid_ut * orbit_speed / orbit_radius);
-    const Vec2d chord_mid = (samples[i].position_meters + next.position_meters) * 0.5;
+    const Vec2d chord_mid = (previous.position_meters + next.position_meters) * 0.5;
     CHECK((true_mid - chord_mid).length() <= orbit_radius * 2e-4);
   }
 }

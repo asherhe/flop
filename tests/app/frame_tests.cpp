@@ -1,3 +1,4 @@
+#include <array>
 #include <cmath>
 #include <filesystem>
 #include <numbers>
@@ -61,6 +62,73 @@ TEST_CASE("Map samples the current world and projects nearby objects with an ind
   CHECK(frame.draw.bodies[1].center_pixels.approx({150, 350}));
   REQUIRE(frame.draw.craft_symbols.size() == 1);
   CHECK(frame.draw.craft_symbols[0].approx({350, 250}));
+}
+
+TEST_CASE("Map trajectory patches meet at their timed crossing through camera changes") {
+  using namespace flop;
+  world::Universe world(
+      {{"Root", 3e6, 9.8, 86400, {}},
+       {"Child", 1e5, 1, 86400, world::BodyOrbitConfig{"Root", 1e11, 0, 0, 0, 0}}}
+  );
+  const auto root = world.frame_id("Root");
+  const auto child = world.frame_id("Child");
+  constexpr double crossing_ut = 4500;
+  const Vec2d child_position{1e4, 2e4};
+  const auto origin = world.reference_frames().offset(child, root, crossing_ut).position;
+  const auto crossing = origin + child_position;
+  const std::array paths{
+      view::TrajectoryPath{root, {{0, crossing + Vec2d{2e5, 4e5}}, {crossing_ut, crossing}}, false},
+      view::TrajectoryPath{child, {{crossing_ut, child_position}, {5200, {2e4, 8e4}}}, false},
+  };
+  view::CameraState camera{std::string{"Root"}};
+  camera.position_meters = origin;
+  camera.lens_span_meters = 3e6;
+
+  const auto check_crossing = [&](view::Viewport size) {
+    const auto frame = view::build_map_frame(world, camera, size, paths);
+    const auto &strips = frame.draw.trajectory_strips;
+    REQUIRE(strips.size() == 2);
+    REQUIRE(strips[0].size() == 4);
+    REQUIRE(strips[1].size() == 4);
+    const auto first_end = (strips[0][2] + strips[0][3]) * 0.5;
+    const auto next_start = (strips[1][0] + strips[1][1]) * 0.5;
+    CHECK(first_end.approx(next_start));
+    CHECK(next_start.approx(frame.projection.project(crossing - camera.position_meters)));
+    CHECK((strips[1][0] - strips[1][1]).length() == Catch::Approx(2.0));
+  };
+  check_crossing({800, 600});
+  camera.update({25, -30, 2}, 660, 484, 990, 968);
+  check_crossing({990, 968});
+}
+
+TEST_CASE("Map trajectories preserve separate endpoints for a loop in a moving frame") {
+  using namespace flop;
+  world::Universe world(
+      {{"Root", 3e6, 9.8, 86400, {}},
+       {"Child", 1e5, 1, 86400, world::BodyOrbitConfig{"Root", 1e11, 0, 0, 0, 0}}}
+  );
+  const auto child = world.frame_id("Child");
+  const std::array paths{view::TrajectoryPath{
+      child, {{0, {20, 0}}, {200, {0, 20}}, {400, {-20, 0}}, {800, {20, 0}}}, true
+  }};
+  const view::Viewport size{800, 600};
+  view::CameraState inertial{std::string{"Root"}};
+  inertial.lens_span_meters = 1e9;
+  const auto moving = view::build_map_frame(world, inertial, size, paths);
+  REQUIRE(moving.draw.trajectory_strips.size() == 1);
+  const auto &open_strip = moving.draw.trajectory_strips.front();
+  REQUIRE(open_strip.size() == 8);
+  CHECK_FALSE(
+      ((open_strip[0] + open_strip[1]) * 0.5).approx((open_strip[6] + open_strip[7]) * 0.5)
+  );
+
+  const view::CameraState local{std::string{"Child"}};
+  const auto stationary = view::build_map_frame(world, local, size, paths);
+  REQUIRE(stationary.draw.trajectory_strips.size() == 1);
+  const auto &closed_strip = stationary.draw.trajectory_strips.front();
+  REQUIRE(closed_strip.size() == 8);
+  CHECK(closed_strip[6] == closed_strip[0]);
+  CHECK(closed_strip[7] == closed_strip[1]);
 }
 
 TEST_CASE("Flight picking follows pan, zoom, resize, and pixel scaling") {

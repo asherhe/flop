@@ -2,8 +2,16 @@
 
 #include <algorithm>
 #include <stdexcept>
+#include <utility>
+
+#include "flop/view/trajectory_mesh.hpp"
 
 namespace flop::view {
+namespace {
+
+constexpr double trajectory_width_pixels = 2.0;
+
+} // namespace
 
 CameraState make_map_camera(const world::Universe &universe, Viewport viewport) {
   const auto &frames = universe.reference_frames();
@@ -24,7 +32,10 @@ CameraState make_map_camera(const world::Universe &universe, Viewport viewport) 
 }
 
 MapFrame build_map_frame(
-    const world::Universe &universe, const CameraState &camera, Viewport viewport
+    const world::Universe &universe,
+    const CameraState &camera,
+    Viewport viewport,
+    std::span<const TrajectoryPath> trajectories
 ) {
   const double ut = universe.ut_sec();
   MapFrame result{
@@ -56,10 +67,12 @@ MapFrame build_map_frame(
 
   const auto anchor = std::ranges::find(result.samples, camera.anchor(), &MapSample::id);
   if (anchor == result.samples.end()) throw std::invalid_argument("unknown map camera anchor");
+  const auto camera_relative = [&](orbit::FrameId frame, Vec2d position, double sample_ut) {
+    const auto offset = frames.offset(frame, anchor->frame, sample_ut).position;
+    return (offset - anchor->state.position) + position - camera.position_meters;
+  };
   for (const auto &sample : result.samples) {
-    const auto offset = frames.offset(sample.frame, anchor->frame, ut).position;
-    const auto relative =
-        (offset - anchor->state.position) + sample.state.position - camera.position_meters;
+    const auto relative = camera_relative(sample.frame, sample.state.position, sample.ut_sec);
     const auto pixels = result.projection.project(relative);
     if (sample.radius_meters > 0.0) {
       result.draw.bodies.push_back(
@@ -68,6 +81,20 @@ MapFrame build_map_frame(
     } else {
       result.draw.craft_symbols.push_back(pixels);
     }
+  }
+  result.draw.trajectory_strips.reserve(trajectories.size());
+  std::vector<Vec2d> relative_path;
+  for (const auto &path : trajectories) {
+    relative_path.clear();
+    relative_path.reserve(path.samples.size());
+    for (const auto &sample : path.samples) {
+      relative_path.push_back(camera_relative(path.frame, sample.position_meters, sample.ut_sec));
+    }
+    // a closed local orbit can have separate endpoints in a moving reference frame
+    const bool closed = path.closed && path.frame == anchor->frame;
+    auto mesh =
+        build_trajectory_mesh(relative_path, result.projection, trajectory_width_pixels, closed);
+    if (!mesh.empty()) result.draw.trajectory_strips.push_back(std::move(mesh));
   }
   return result;
 }

@@ -24,7 +24,7 @@ struct TrajectoryPath {
 };
 
 // sample the verified portions at or after begin_ut, keeping each arc in its native frame.
-// a closed path represents one covered revolution without a duplicate endpoint.
+// a closed path represents one covered revolution, including the timed return to its start.
 [[nodiscard]] std::vector<TrajectoryPath> sample_trajectory_paths(
     const orbit::OrbitPatchSegments &coverage, const orbit::RefFrameManager &frames, double begin_ut
 );

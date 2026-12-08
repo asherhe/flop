@@ -1,11 +1,13 @@
 #pragma once
 
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
 #include "flop/view/frame.hpp"
 #include "flop/view/map_draw_data.hpp"
+#include "flop/view/trajectory_path.hpp"
 
 namespace flop::view {
 
@@ -29,7 +31,10 @@ struct MapFrame {
 
 [[nodiscard]] CameraState make_map_camera(const world::Universe &universe, Viewport viewport);
 [[nodiscard]] MapFrame build_map_frame(
-    const world::Universe &universe, const CameraState &camera, Viewport viewport
+    const world::Universe &universe,
+    const CameraState &camera,
+    Viewport viewport,
+    std::span<const TrajectoryPath> trajectories = {}
 );
 
 } // namespace flop::view
