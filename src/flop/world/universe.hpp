@@ -3,9 +3,11 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "flop/craft/config.hpp"
@@ -96,8 +98,23 @@ public:
 
   // number of craft currently in the world
   [[nodiscard]] std::size_t craft_count() const noexcept { return craft_order_.size(); }
-  // ids of every craft, in the order they were added
+  // an owning snapshot of craft ids, in the order they were added
   [[nodiscard]] std::vector<CraftId> craft_ids() const;
+
+  // Borrow craft in insertion order. Keep the view alive while using its iterators.
+  // Do not add or remove craft during traversal.
+  [[nodiscard]] auto crafts() & {
+    return std::views::transform(std::as_const(craft_order_), [this](CraftId id) -> craft::Craft & {
+      return *mutable_craft(id);
+    });
+  }
+  [[nodiscard]] auto crafts() const & {
+    return std::views::transform(craft_order_, [this](CraftId id) -> const craft::Craft & {
+      return craft(id);
+    });
+  }
+  void crafts() const && = delete;
+
   // the craft with the given id. throws std::out_of_range for an unknown or stale id, so a retired
   // or never-assigned id fails rather than aliasing.
   [[nodiscard]] const craft::Craft &craft(CraftId id) const;

@@ -113,8 +113,8 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
     });
   }
 
-  for (const auto id : universe.craft_ids()) {
-    const auto &craft = universe.craft(id);
+  for (const auto &craft : universe.crafts()) {
+    const auto id = static_cast<world::CraftId>(craft.runtime_id());
     const auto sample = universe.sample_live_craft(id).value();
     const auto primary = sample.output_frame_id;
     const Vec2d craft_position = sample.state.position;

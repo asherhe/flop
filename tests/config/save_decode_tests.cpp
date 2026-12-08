@@ -75,9 +75,6 @@ TEST_CASE("The shipped save decodes its placed craft with cartesian state and li
 }
 
 TEST_CASE("A save rejects a craft that omits its orbit") {
-  const AssetResolver resolver(ASSET_ROOT);
-  const auto types = test_part_types(resolver);
-
   // write a save whose single craft has no orbit block, i.e. a bare template
   const auto temp = std::filesystem::temp_directory_path() /
                     ("flop-save-test-" + std::to_string(std::random_device{}()));
@@ -88,12 +85,12 @@ TEST_CASE("A save rejects a craft that omits its orbit") {
            "  - name: Templated\n"
            "    rotation: {angle: 0, momentum: 0}\n"
            "    parts:\n"
-           "      - {type: TestingCommandPod, id: pod_1, name: Pod, "
+           "      - {type: Pod, id: pod_1, name: Pod, "
            "transform: {pos: {x: 0, y: 0}, rot: 0}, attachments: [], plugins: {}}\n";
   }
   const AssetResolver temp_resolver(temp / "assets");
   CHECK_THROWS_WITH(
-      load_save(temp_resolver, AssetPath("assets/no_orbit.yaml"), types),
+      load_save(temp_resolver, AssetPath("assets/no_orbit.yaml"), {}),
       ContainsSubstring("must state its orbit")
   );
   std::error_code error;

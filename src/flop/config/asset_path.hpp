@@ -39,6 +39,7 @@ public:
 
   // resolve an existing regular file without crossing outside the asset root
   [[nodiscard]] std::filesystem::path resolve(const AssetPath &path) const;
+  [[nodiscard]] std::vector<AssetPath> list_subdirectories(const AssetPath &directory) const;
   [[nodiscard]] std::vector<AssetPath> list_yaml(const AssetPath &directory) const;
 
 private:

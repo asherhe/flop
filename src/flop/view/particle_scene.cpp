@@ -60,8 +60,8 @@ void ParticleScene::end_step(const world::Universe &universe, const Focus &focus
   const auto focus_after = focus_position(universe, focus, root);
   particles_.advance(dt_sec, focus_after - origin_meters_);
   origin_meters_ = focus_after;
-  for (const auto id : universe.craft_ids()) {
-    const auto &craft = universe.craft(id);
+  for (const auto &craft : universe.crafts()) {
+    const auto id = static_cast<world::CraftId>(craft.runtime_id());
     const auto state = universe.sample_live_craft(id, root).value().state;
     const auto com = craft.mass_properties().center_of_mass_meters;
     const double angle = craft.newtonian().angle_rad();
