@@ -1,9 +1,12 @@
 #include "flop/render/map_pass.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 #include "flop/render/pipeline_cache.hpp"
 #include "flop/render/shader/binding.hpp"
@@ -36,13 +39,93 @@ shader::CameraUniforms camera_uniforms(view::Viewport pixels) {
   };
 }
 
+shader::CameraUniforms trajectory_camera(const view::MapViewport &viewport) {
+  const auto &source = viewport.source;
+  const auto &destination = viewport.destination;
+  const double sx = 2.0 * destination.width / source.width / viewport.drawable.width;
+  const double sy = -2.0 * destination.height / source.height / viewport.drawable.height;
+  return {{
+      static_cast<float>(sx),
+      static_cast<float>(sy),
+      static_cast<float>(2.0 * destination.x / viewport.drawable.width - 1.0 - sx * source.x),
+      static_cast<float>(1.0 - 2.0 * destination.y / viewport.drawable.height - sy * source.y),
+  }};
+}
+
+using TrajectoryVertex = std::array<float, 2>;
+
+struct TrajectoryBuffers {
+  explicit TrajectoryBuffers(SDL_GPUDevice *device) : device(device) {}
+  TrajectoryBuffers(const TrajectoryBuffers &) = delete;
+  TrajectoryBuffers &operator=(const TrajectoryBuffers &) = delete;
+  ~TrajectoryBuffers() {
+    if (vertices) SDL_ReleaseGPUBuffer(device, vertices);
+    if (transfer) SDL_ReleaseGPUTransferBuffer(device, transfer);
+  }
+
+  void reserve(Uint32 bytes) {
+    if (bytes <= capacity) return;
+    TrajectoryBuffers replacement(device);
+    const SDL_GPUBufferCreateInfo buffer_info{SDL_GPU_BUFFERUSAGE_VERTEX, bytes, 0};
+    replacement.vertices = SDL_CreateGPUBuffer(device, &buffer_info);
+    if (!replacement.vertices) throw failure("create trajectory vertex buffer");
+    const SDL_GPUTransferBufferCreateInfo transfer_info{
+        SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, bytes, 0
+    };
+    replacement.transfer = SDL_CreateGPUTransferBuffer(device, &transfer_info);
+    if (!replacement.transfer) throw failure("create trajectory transfer buffer");
+    std::swap(vertices, replacement.vertices);
+    std::swap(transfer, replacement.transfer);
+    capacity = bytes;
+  }
+
+  bool upload(SDL_GPUCommandBuffer *commands, const std::vector<std::vector<Vec2d>> &strips) {
+    constexpr auto max_vertices = std::numeric_limits<Uint32>::max() / sizeof(TrajectoryVertex);
+    std::size_t count = 0;
+    for (const auto &strip : strips) {
+      if (strip.size() < 3) continue;
+      if (strip.size() > max_vertices - count) throw std::length_error("trajectory vertex buffer");
+      count += strip.size();
+    }
+    if (count == 0) return false;
+    const auto bytes = static_cast<Uint32>(count * sizeof(TrajectoryVertex));
+    reserve(bytes);
+
+    auto *vertex =
+        static_cast<TrajectoryVertex *>(SDL_MapGPUTransferBuffer(device, transfer, true));
+    if (!vertex) throw failure("map trajectory transfer buffer");
+    for (const auto &strip : strips) {
+      if (strip.size() < 3) continue;
+      for (const auto point : strip) {
+        *vertex++ = {static_cast<float>(point.x), static_cast<float>(point.y)};
+      }
+    }
+    SDL_UnmapGPUTransferBuffer(device, transfer);
+    auto *copy = SDL_BeginGPUCopyPass(commands);
+    if (!copy) throw failure("begin trajectory upload");
+    const SDL_GPUTransferBufferLocation source{transfer, 0};
+    const SDL_GPUBufferRegion destination{vertices, 0, bytes};
+    SDL_UploadToGPUBuffer(copy, &source, &destination, true);
+    SDL_EndGPUCopyPass(copy);
+    return true;
+  }
+
+  SDL_GPUDevice *device;
+  SDL_GPUBuffer *vertices{};
+  SDL_GPUTransferBuffer *transfer{};
+  Uint32 capacity{};
+};
+
 } // namespace
 
 struct MapPass::Drawing {
   SDL_GPUGraphicsPipeline *body_pipeline;
   SDL_GPUGraphicsPipeline *ui_pipeline;
+  SDL_GPUGraphicsPipeline *trajectory_pipeline;
   shader::UniformBuffer<shader::CameraUniforms> camera;
+  shader::UniformBuffer<shader::CameraUniforms> trajectory_projection;
   shader::UniformBuffer<Shape> shape;
+  std::unique_ptr<TrajectoryBuffers> trajectory;
   std::vector<std::byte> scratch;
 
   void draw(
@@ -86,18 +169,22 @@ MapPass::MapPass(
     SDL_GPUSampler *nearest_sampler
 ) : device_(device), post_process_(device, shaders, pipelines, output_format, nearest_sampler) {
   const auto &shader = shaders.find("shader:map/shape");
+  const auto &trajectory = shaders.find("shader:map/trajectory");
+  const auto camera_binding = [format](const shader::Shader &program) {
+    return shader::prepare_uniform_buffer<shader::CameraUniforms>(
+        program,
+        format,
+        "Camera",
+        {{"pixel_to_clip",
+          shader::uniform_source<shader::CameraUniforms, &shader::CameraUniforms::pixel_to_clip>()}}
+    );
+  };
   drawing_ = std::make_unique<Drawing>(Drawing{
       pipelines.get(shader, opaque, scene_format),
       pipelines.get(shader, opaque, output_format),
-      shader::prepare_uniform_buffer<shader::CameraUniforms>(
-          shader,
-          format,
-          "Camera",
-          {{"pixel_to_clip",
-            shader::uniform_source<
-                shader::CameraUniforms,
-                &shader::CameraUniforms::pixel_to_clip>()}}
-      ),
+      pipelines.get(trajectory, opaque, output_format, PipelineCache::VertexLayout::position_xy),
+      camera_binding(shader),
+      camera_binding(trajectory),
       shader::prepare_uniform_buffer<Shape>(
           shader,
           format,
@@ -106,6 +193,7 @@ MapPass::MapPass(
            {"silhouette", shader::uniform_source<Shape, &Shape::silhouette>()},
            {"shape_color", shader::uniform_source<Shape, &Shape::color>()}}
       ),
+      std::make_unique<TrajectoryBuffers>(device),
       {}
   });
 }
@@ -174,7 +262,8 @@ void MapPass::record(
       static_cast<Uint32>(extent_.height),
       settings
   );
-  if (map.craft_symbols.empty()) return;
+  const bool has_trajectory = drawing_->trajectory->upload(commands, map.trajectory_strips);
+  if (!has_trajectory && map.craft_symbols.empty()) return;
 
   target.texture = output;
   target.load_op = SDL_GPU_LOADOP_LOAD;
@@ -183,6 +272,26 @@ void MapPass::record(
   const std::unique_ptr<SDL_GPURenderPass, decltype(&SDL_EndGPURenderPass)> overlay{
       ui_pass, SDL_EndGPURenderPass
   };
+  if (has_trajectory) {
+    SDL_BindGPUGraphicsPipeline(ui_pass, drawing_->trajectory_pipeline);
+    shader::push_uniforms(
+        commands, drawing_->trajectory_projection, trajectory_camera(viewport), drawing_->scratch
+    );
+    const auto &destination = viewport.destination;
+    const SDL_Rect clip{destination.x, destination.y, destination.width, destination.height};
+    SDL_SetGPUScissor(ui_pass, &clip);
+    const SDL_GPUBufferBinding binding{drawing_->trajectory->vertices, 0};
+    SDL_BindGPUVertexBuffers(ui_pass, 0, &binding, 1);
+    Uint32 first = 0;
+    for (const auto &strip : map.trajectory_strips) {
+      if (strip.size() < 3) continue;
+      const auto count = static_cast<Uint32>(strip.size());
+      SDL_DrawGPUPrimitives(ui_pass, count, 1, first, 0);
+      first += count;
+    }
+    const SDL_Rect full{0, 0, viewport.drawable.width, viewport.drawable.height};
+    SDL_SetGPUScissor(ui_pass, &full);
+  }
   SDL_BindGPUGraphicsPipeline(ui_pass, drawing_->ui_pipeline);
   shader::push_uniforms(
       commands, drawing_->camera, camera_uniforms(viewport.drawable), drawing_->scratch

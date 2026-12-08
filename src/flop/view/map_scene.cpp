@@ -27,7 +27,9 @@ MapFrame build_map_frame(
     const world::Universe &universe, const CameraState &camera, Viewport viewport
 ) {
   const double ut = universe.ut_sec();
-  MapFrame result{ut, camera.projection(viewport), camera.position_meters, {}, {viewport, {}, {}}};
+  MapFrame result{
+      ut, camera.projection(viewport), camera.position_meters, {}, {viewport, {}, {}, {}}
+  };
   const auto &frames = universe.reference_frames();
   const auto craft_ids = universe.craft_ids();
   result.samples.reserve(universe.bodies().size() + craft_ids.size());

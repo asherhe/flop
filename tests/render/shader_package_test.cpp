@@ -84,6 +84,22 @@ TEST_CASE("Scene geometry shaders use one shared vertex camera uniform") {
   }
 }
 
+TEST_CASE("The map trajectory shader uses the shared camera binding") {
+  const auto manifest = embedded_manifest();
+  for (const std::string_view format : {"spirv", "dxil"}) {
+    CAPTURE(format);
+    const auto vertex = std::ranges::find_if(manifest, [&](const Entry &entry) {
+      return entry.id == "shader:map/trajectory" && entry.stage == "vertex" &&
+             entry.format == format;
+    });
+    const bool expected = format == "spirv" || FLOP_TEST_EXPECT_DXIL;
+    REQUIRE((vertex != manifest.end()) == expected);
+    if (!expected) continue;
+    CHECK(vertex->uniform_buffers == 1);
+    CHECK(check_buffer(*vertex, "Camera", camera_members) == 0);
+  }
+}
+
 TEST_CASE("The linked shader package contains reflected craft sprite variants") {
   const auto manifest = embedded_manifest();
 

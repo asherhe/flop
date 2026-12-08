@@ -16,6 +16,8 @@ struct MapDrawData {
   Viewport viewport{};
   std::vector<MapDiscDraw> bodies;
   std::vector<Vec2d> craft_symbols;
+  // one triangle strip per path segment, in map target pixels
+  std::vector<std::vector<Vec2d>> trajectory_strips;
 };
 
 } // namespace flop::view

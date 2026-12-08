@@ -70,11 +70,14 @@ PipelineCache::~PipelineCache() {
 }
 
 SDL_GPUGraphicsPipeline *PipelineCache::get(
-    const shader::Shader &program, material::BlendState blend, SDL_GPUTextureFormat format
+    const shader::Shader &program,
+    material::BlendState blend,
+    SDL_GPUTextureFormat format,
+    VertexLayout layout
 ) {
   const auto &vertex_entry = program.stage(shader::Stage::vertex, format_);
   if (!blend.enabled) blend = {.enabled = false};
-  const Key key{vertex_entry.id, blend, format};
+  const Key key{vertex_entry.id, blend, format, layout};
   if (const auto existing = pipelines_.find(key); existing != pipelines_.end())
     return existing->second;
 
@@ -101,6 +104,13 @@ SDL_GPUGraphicsPipeline *PipelineCache::get(
   SDL_GPUGraphicsPipelineCreateInfo info{};
   info.vertex_shader = vertex.get();
   info.fragment_shader = fragment.get();
+  const SDL_GPUVertexBufferDescription position_buffer{
+      0, 2 * sizeof(float), SDL_GPU_VERTEXINPUTRATE_VERTEX, 0
+  };
+  const SDL_GPUVertexAttribute position_attribute{0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, 0};
+  if (layout == VertexLayout::position_xy) {
+    info.vertex_input_state = {&position_buffer, 1, &position_attribute, 1};
+  }
   info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP;
   info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
   info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;

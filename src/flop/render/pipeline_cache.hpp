@@ -13,18 +13,24 @@ namespace flop::render {
 
 class PipelineCache {
 public:
+  enum class VertexLayout { procedural, position_xy };
+
   PipelineCache(SDL_GPUDevice *device, shader::ShaderFormat format);
   PipelineCache(const PipelineCache &) = delete;
   PipelineCache &operator=(const PipelineCache &) = delete;
   ~PipelineCache();
 
   [[nodiscard]] SDL_GPUGraphicsPipeline *get(
-      const shader::Shader &shader, material::BlendState blend, SDL_GPUTextureFormat target
+      const shader::Shader &shader,
+      material::BlendState blend,
+      SDL_GPUTextureFormat target,
+      VertexLayout layout = VertexLayout::procedural
   );
 
 private:
   // Shader format and all other fixed pipeline state are constant per cache.
-  using Key = std::tuple<std::string_view, material::BlendState, SDL_GPUTextureFormat>;
+  using Key =
+      std::tuple<std::string_view, material::BlendState, SDL_GPUTextureFormat, VertexLayout>;
   SDL_GPUDevice *device_;
   shader::ShaderFormat format_;
   std::map<Key, SDL_GPUGraphicsPipeline *> pipelines_;
