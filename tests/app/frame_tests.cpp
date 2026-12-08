@@ -62,6 +62,17 @@ TEST_CASE("Map samples the current world and projects nearby objects with an ind
   CHECK(frame.draw.bodies[1].center_pixels.approx({150, 350}));
   REQUIRE(frame.draw.craft_symbols.size() == 1);
   CHECK(frame.draw.craft_symbols[0].approx({350, 250}));
+
+  world.tick(0.02);
+  const auto updated = view::build_map_frame(world, map, viewport);
+  const auto live = world.sample_live_craft(id);
+  REQUIRE(live);
+  REQUIRE(live->craft);
+  CHECK(updated.ut_sec == live->ut_sec);
+  CHECK(updated.samples.back().ut_sec == live->ut_sec);
+  CHECK(updated.samples.back().frame == live->output_frame_id);
+  CHECK(updated.samples.back().primary == live->craft->primary_frame_id);
+  CHECK(updated.samples.back().state == live->state);
 }
 
 TEST_CASE("Map trajectory patches meet at their timed crossing through camera changes") {
