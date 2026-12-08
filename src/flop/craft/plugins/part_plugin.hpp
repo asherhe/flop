@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "flop/craft/ids.hpp"
+#include "flop/orbit/state.hpp"
 
 namespace flop::craft {
 class CraftContext;
@@ -25,6 +26,14 @@ namespace flop::craft::plugin {
 // plugin so a reader never observes stale control within a step.
 enum class TickPhase : std::uint8_t { control, actuation };
 
+// Coasted orbital state supplied to every plugin before the endpoint impulse.
+struct StepState {
+  double ut_sec;
+  double dt_sec;
+  orbit::FrameId frame_id{};
+  orbit::StateVectors state{};
+};
+
 class PartPlugin {
 public:
   PartPlugin(const PartPlugin &) = delete;
@@ -35,7 +44,7 @@ public:
 
   // advance this plugin by one simulation step. only called for enabled
   // plugins. the plugin reads and mutates craft state through the context.
-  virtual void tick(CraftContext &ctx, double dt_sec) = 0;
+  virtual void tick(CraftContext &ctx, const StepState &step) = 0;
 
   // clear per-step outputs even when this plugin is disabled
   virtual void reset_step() {}

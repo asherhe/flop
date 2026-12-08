@@ -44,7 +44,7 @@ ResourcePlugin::ResourcePlugin(
   }
 }
 
-void ResourcePlugin::tick(CraftContext & /*ctx*/, double /*dt_sec*/) {}
+void ResourcePlugin::tick(CraftContext & /*ctx*/, const StepState & /*step*/) {}
 
 const ResourceSlot *ResourcePlugin::find_slot(std::string_view resource_id) const {
   const auto found = std::ranges::find(slots_, resource_id, &ResourceSlot::resource_id);

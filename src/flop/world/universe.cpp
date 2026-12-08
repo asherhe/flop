@@ -265,11 +265,8 @@ void Universe::tick(double dt_sec) {
     return;
   }
 
-  // step every craft from the same pre-tick UT so stepping order does not change
-  // the world time each craft reads
-  const double now_ut = ut_sec_;
   for (const auto id : craft_order_) {
-    craft_.at(id).craft->step(now_ut, dt_sec);
+    craft_.at(id).craft->step(next_ut_sec, dt_sec);
   }
 
   // TODO(soi): apply any SOI crossings whose crossing UT falls within this step,

@@ -4,23 +4,12 @@
 
 #include "flop/craft/resources.hpp"
 #include "flop/math/vec2.hpp"
-#include "flop/orbit/state.hpp"
 
 namespace flop::craft {
 
 struct CraftAttitudeConfig;
-class CraftContext;
 
-// linear and rotational rigid-body state for one craft, integrated from forces
-// and torques accumulated over a step.
-//
-// forces and torques are gathered during a step through apply_force and
-// apply_torque, then actuated once by step(), which is given a single mass
-// snapshot taken at a defined point in the step. the snapshot supplies the
-// total mass used for linear acceleration, the center of mass used as the arm
-// origin for force-induced torque, and the moment of inertia used for angular
-// acceleration. nothing here subscribes to mass changes; each step reads the
-// snapshot fresh.
+// Rigid-body attitude and momentum, with loads accumulated for an endpoint impulse.
 class CraftNewtonian {
 public:
   CraftNewtonian() = default;
@@ -45,13 +34,12 @@ public:
   // accumulate a pure torque about the center of mass, in newton-meters
   void apply_torque(double torque_newton_meters);
 
-  // apply accumulated forces and torques, integrate motion, and clear
-  // accumulators. takes one mass snapshot from the context at the start of the
-  // step and uses it throughout. returns true iff the linear velocity was
-  // changed this step (a nonzero net force applied with positive mass); a
-  // coasting craft returns false, and a changed attitude alone does not count.
-  // the caller uses this to decide whether to re-seed the orbit.
-  bool step(const CraftContext &ctx, orbit::StateVectors &state, double dt_sec);
+  // Coast the attitude using the inertia and angular momentum before actuation.
+  void coast(double moment_of_inertia_kg_m2, double dt_sec) noexcept;
+
+  // Apply the accumulated loads using the post-draw mass and coasted attitude.
+  // Returns the actual change to velocity and clears the loads.
+  Vec2d apply_impulse(const MassProperties &mass, Vec2d &velocity, double dt_sec);
 
 private:
   struct AppliedForce {

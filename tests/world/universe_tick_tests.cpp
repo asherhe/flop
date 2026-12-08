@@ -15,6 +15,7 @@
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/craft/plugins/resource.hpp"
 #include "flop/craft/resource_type_config.hpp"
+#include "flop/math/utils.hpp"
 #include "flop/world/control_manager.hpp"
 #include "flop/world/pilot_sample.hpp"
 #include "flop/world/universe.hpp"
@@ -251,7 +252,7 @@ TEST_CASE("World tick does not apply a held pilot sample") {
   CHECK(universe.craft(id).control().steering() == 0.0);
 }
 
-TEST_CASE("Every craft steps from the same pre-tick UT") {
+TEST_CASE("Every craft actuates at the same endpoint UT") {
   Universe universe({root_body()}, resource_types(), 10.0);
   ControlManager &controls = universe.controls();
   const auto first = universe.add_craft(burn_craft(), craft_types());
@@ -263,8 +264,8 @@ TEST_CASE("Every craft steps from the same pre-tick UT") {
   universe.tick(0.4);
   CHECK_FALSE(controls.has_pending());
   CHECK(controls.active_craft_id() == second);
-  CHECK(universe.craft(first).orbit_state().epoch == Approx(10.0));
-  CHECK(universe.craft(second).orbit_state().epoch == Approx(10.0));
+  CHECK(universe.craft(first).orbit_state().epoch == Approx(10.4));
+  CHECK(universe.craft(second).orbit_state().epoch == Approx(10.4));
   CHECK(universe.ut_sec() == Approx(10.4));
 }
 
@@ -273,8 +274,11 @@ TEST_CASE("Live craft queries publish the completed tick's UT and seed revision"
       "moon", 10, 1, 100, flop::world::BodyOrbitConfig{"Hamswell", 1e7, 0, 0, 0, 0}
   };
   Universe universe({root_body(), moon}, resource_types(), 10.0);
-  const auto id = universe.add_craft(burn_craft(), craft_types());
-  const auto &craft = universe.craft(id);
+  auto config = burn_craft();
+  config.initial_attitude = {0.2, 250};
+  const auto id = universe.add_craft(config, craft_types());
+  auto crafts = universe.crafts();
+  auto &craft = *crafts.begin();
   const auto initial = universe.sample_live_craft(id);
   REQUIRE(initial);
   REQUIRE(initial->craft);
@@ -285,7 +289,19 @@ TEST_CASE("Live craft queries publish the completed tick's UT and seed revision"
 
   universe.controls().submit(ControlManager::SelectCraft{id});
   universe.controls().submit(ControlManager::SetThrottle{0.5});
-  universe.tick(0.4);
+  constexpr double DT_SEC = 0.4;
+  const auto seed_before = craft.orbit_state();
+  const auto mu = universe.reference_frames().frame(craft.frame_id()).gravitational_parameter;
+  const auto coast_state =
+      flop::orbit::UniversalPropagator(mu, seed_before).state_at(initial->ut_sec + DT_SEC);
+  const auto mass_before = craft.mass_properties();
+  const double coast_angle = flop::wrap_angle(
+      config.initial_attitude.angle_rad + config.initial_attitude.angular_momentum_kg_m2_per_s /
+                                              mass_before.moment_of_inertia_kg_m2 * DT_SEC
+  );
+  const auto &forecast = craft.predict_patches(initial->ut_sec, initial->ut_sec + 10.0);
+  REQUIRE(forecast.segments.patch_at(initial->ut_sec + DT_SEC));
+  universe.tick(DT_SEC);
 
   const auto burned = universe.sample_live_craft(id);
   REQUIRE(burned);
@@ -293,7 +309,14 @@ TEST_CASE("Live craft queries publish the completed tick's UT and seed revision"
   CHECK(burned->ut_sec == universe.ut_sec());
   CHECK(burned->ut_sec == Approx(10.4));
   CHECK(burned->craft->seed_revision == initial->craft->seed_revision + 1);
-  const auto mu = universe.reference_frames().frame(craft.frame_id()).gravitational_parameter;
+  CHECK(craft.orbit_state().epoch == burned->ut_sec);
+  CHECK(craft.newtonian().angle_rad() == Approx(coast_angle));
+  CHECK(burned->state.position == coast_state.position);
+  const auto delta_v =
+      flop::Vec2d{490.0, 0}.rotate(coast_angle) * (DT_SEC / craft.mass_properties().total_mass_kg);
+  CHECK(burned->state.velocity.approx(coast_state.velocity + delta_v));
+  CHECK_FALSE(craft.forecast().source_seed_revision);
+  CHECK(craft.forecast().segments.patches.empty());
   const flop::orbit::UniversalPropagator orbit_after_burn(mu, craft.orbit_state());
   CHECK(burned->state.approx(orbit_after_burn.state_at(burned->ut_sec)));
 
@@ -316,6 +339,40 @@ TEST_CASE("Live craft queries publish the completed tick's UT and seed revision"
   CHECK(coast->ut_sec == Approx(10.8));
   CHECK(coast->craft->seed_revision == burned->craft->seed_revision);
   CHECK(coast->state.approx(orbit_after_burn.state_at(coast->ut_sec)));
+}
+
+TEST_CASE("Endpoint torque preserves the coasted attitude and exact orbital seed") {
+  Universe universe({root_body()}, resource_types(), 10.0);
+  auto config = burn_craft();
+  config.initial_attitude = {0.2, 250};
+  config.parts.front().plugins.push_back(
+      {"ReactionWheelPlugin", true, flop::craft::plugin::ReactionWheelConfig{40.0}}
+  );
+  const auto id = universe.add_craft(config, craft_types());
+  const auto &craft = universe.craft(id);
+  const auto seed = craft.orbit_state();
+  const auto seed_revision = craft.seed_revision();
+  const auto mass = craft.mass_properties();
+  const auto fuel = tank_fuel(craft);
+  constexpr double DT_SEC = 0.4;
+  const auto expected_state = craft.state_at(universe.ut_sec() + DT_SEC);
+
+  universe.controls().submit(ControlManager::SelectCraft{id});
+  universe.tick(0.0);
+  universe.controls().set_pilot_sample(PilotSample{0.0, 0.5});
+  universe.controls().apply_pilot_sample();
+  universe.tick(DT_SEC);
+
+  const auto live = universe.sample_live_craft(id);
+  REQUIRE(live);
+  REQUIRE(live->craft);
+  CHECK(live->state == expected_state);
+  CHECK(live->craft->seed_revision == seed_revision);
+  CHECK(craft.orbit_state() == seed);
+  CHECK(craft.seed_revision() == seed_revision);
+  CHECK(tank_fuel(craft) == fuel);
+  CHECK(craft.newtonian().angle_rad() == Approx(0.2 + 250 / mass.moment_of_inertia_kg_m2 * DT_SEC));
+  CHECK(craft.newtonian().angular_momentum_kg_m2_per_s() == Approx(250 + 20 * DT_SEC));
 }
 
 TEST_CASE("A failed world tick leaves the last committed orbit readable") {

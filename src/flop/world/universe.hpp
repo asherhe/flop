@@ -131,7 +131,7 @@ public:
   [[nodiscard]] const ControlManager &controls() const noexcept { return controls_; }
 
   // drain commands in submission order. a zero duration applies commands only.
-  // a positive duration steps every craft at the pre-tick UT, then publishes the new UT.
+  // a positive duration steps every craft at the endpoint, then publishes the new UT.
   void tick(double dt_sec);
 
 private:

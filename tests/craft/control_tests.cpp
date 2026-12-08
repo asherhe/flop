@@ -117,7 +117,7 @@ TEST_CASE("CommandPlugin leaves throttle and steering to the universe") {
   control.set_steering(-0.3);
 
   flop::craft::plugin::CommandPlugin command({}, true);
-  command.tick(ctx, 1.0);
+  command.tick(ctx, {0.0, 1.0});
 
   CHECK(control.throttle() == 0.4);
   CHECK(control.steering() == -0.3);

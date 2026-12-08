@@ -32,7 +32,6 @@ public:
   );
 
   [[nodiscard]] std::string_view name() const noexcept { return name_; }
-  [[nodiscard]] double ut_sec() const noexcept override { return context_->ut_sec(); }
   [[nodiscard]] std::uint64_t runtime_id() const noexcept override { return runtime_id_; }
   [[nodiscard]] const orbit::OrbitState &orbit_state() const noexcept { return orbit_state_; }
   [[nodiscard]] std::uint64_t seed_revision() const noexcept { return seed_revision_; }
@@ -64,9 +63,9 @@ public:
     return resources_.mass_properties(*this);
   }
 
-  // advance Craft simulation by dt_sec. runs PartPlugin steps in two phases
-  // (control, then actuation), then advances CraftNewtonian simulation.
-  void step(double now_ut, double dt_sec);
+  // Coast to the given endpoint, then run controls and actuators over dt_sec.
+  // Returns the velocity change in the parallel global axes.
+  Vec2d step(double endpoint_ut, double dt_sec);
 
   // sample in the current orbit's frame, reusing the last evaluation when possible
   [[nodiscard]] orbit::StateVectors state_at(double ut_sec) const;

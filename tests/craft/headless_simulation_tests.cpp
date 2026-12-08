@@ -279,14 +279,15 @@ TEST_CASE("Headless burn integrates fresh mass, combined torque, and reseeds eac
 
     const double momentum = prev_momentum + net_torque * dt;
     const double omega = momentum / oracle.moment_of_inertia_kg_m2;
-    const double angle = wrap_angle(prev_angle + omega * dt);
+    const double coast_omega = prev_momentum / mass_oracle(fuel_before).moment_of_inertia_kg_m2;
+    const double angle = wrap_angle(prev_angle + coast_omega * dt);
     CHECK(
         craft.newtonian().angular_momentum_kg_m2_per_s() == Catch::Approx(momentum).epsilon(1e-9)
     );
     CHECK(craft.newtonian().angular_velocity_rad_per_s() == Catch::Approx(omega).epsilon(1e-9));
     CHECK(craft.newtonian().angle_rad() == Catch::Approx(angle).epsilon(1e-9));
 
-    // the velocity kick uses the updated attitude and the post-drain mass
+    // the velocity kick uses the coasted attitude and the post-drain mass
     const Vec2d kick = craft_force.rotate(angle) * dt / oracle.total_mass_kg;
 
     const auto seed_after = craft.orbit_state();
@@ -459,8 +460,10 @@ TEST_CASE("Headless partial final burn scales thrust and latches flame-out on th
   const double net_torque = (engine_position - oracle.com).cross(craft_force);
   const double momentum = net_torque * 1.0;
   const double omega = momentum / oracle.moment_of_inertia_kg_m2;
-  const double angle = wrap_angle(initial_attitude_rad + omega * 1.0);
-  const Vec2d kick = craft_force.rotate(angle) / oracle.total_mass_kg;
+  CHECK(craft.newtonian().angular_momentum_kg_m2_per_s() == Catch::Approx(momentum));
+  CHECK(craft.newtonian().angular_velocity_rad_per_s() == Catch::Approx(omega));
+  CHECK(craft.newtonian().angle_rad() == Catch::Approx(initial_attitude_rad));
+  const Vec2d kick = craft_force.rotate(initial_attitude_rad) / oracle.total_mass_kg;
 
   CHECK(craft.orbit_state().epoch == Catch::Approx(1.0));
   CHECK((craft.orbit_state().state.velocity - coast_state.velocity).approx(kick, 1e-9, 1e-8));

@@ -1,7 +1,6 @@
 #include "flop/craft/newtonian.hpp"
 
 #include "flop/craft/config.hpp"
-#include "flop/craft/craft_context.hpp"
 #include "flop/math/utils.hpp"
 
 namespace flop::craft {
@@ -18,10 +17,13 @@ void CraftNewtonian::apply_torque(double torque_newton_meters) {
   accumulated_torque_newton_meters_ += torque_newton_meters;
 }
 
-bool CraftNewtonian::step(const CraftContext &ctx, orbit::StateVectors &state, double dt_sec) {
-  const auto mass = ctx.mass_properties();
+void CraftNewtonian::coast(double moment_of_inertia_kg_m2, double dt_sec) noexcept {
+  angular_velocity_rad_per_s_ =
+      moment_of_inertia_kg_m2 > 0.0 ? angular_momentum_kg_m2_per_s_ / moment_of_inertia_kg_m2 : 0.0;
+  angle_rad_ = wrap_angle(angle_rad_ + angular_velocity_rad_per_s_ * dt_sec);
+}
 
-  // resolve accumulated forces
+Vec2d CraftNewtonian::apply_impulse(const MassProperties &mass, Vec2d &velocity, double dt_sec) {
   Vec2d net_force_N{};
   double net_torque_N_m = accumulated_torque_newton_meters_;
   for (const auto &applied : accumulated_forces_) {
@@ -30,26 +32,21 @@ bool CraftNewtonian::step(const CraftContext &ctx, orbit::StateVectors &state, d
     net_torque_N_m += arm.cross(applied.force_newtons);
   }
 
-  // rotational integration
   if (mass.moment_of_inertia_kg_m2 > 0.0) {
     angular_momentum_kg_m2_per_s_ += net_torque_N_m * dt_sec;
     angular_velocity_rad_per_s_ = angular_momentum_kg_m2_per_s_ / mass.moment_of_inertia_kg_m2;
-    angle_rad_ = wrap_angle(angle_rad_ + angular_velocity_rad_per_s_ * dt_sec);
   } else {
     angular_velocity_rad_per_s_ = 0.0;
   }
 
-  // velocity integration
-  // forces are accumulated in craft space so they need to be converted to world space
-  const bool velocity_changed = mass.total_mass_kg > 0.0 && net_force_N != Vec2d{};
-  if (velocity_changed) {
-    const Vec2d frame_force_N = net_force_N.rotate(angle_rad_);
-    state.velocity += frame_force_N / mass.total_mass_kg * dt_sec;
+  const Vec2d before = velocity;
+  if (mass.total_mass_kg > 0.0 && net_force_N != Vec2d{}) {
+    velocity += net_force_N.rotate(angle_rad_) / mass.total_mass_kg * dt_sec;
   }
 
   accumulated_forces_.clear();
   accumulated_torque_newton_meters_ = 0.0;
-  return velocity_changed;
+  return velocity - before;
 }
 
 } // namespace flop::craft

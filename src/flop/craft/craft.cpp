@@ -165,8 +165,9 @@ void Craft::install_orbit_seed(const orbit::OrbitState &seed) {
   }
 }
 
-void Craft::step(double now_ut, double dt_sec) {
-  auto state = state_at(now_ut);
+Vec2d Craft::step(double endpoint_ut, double dt_sec) {
+  const plugin::StepState step{endpoint_ut, dt_sec, frame_id(), state_at(endpoint_ut)};
+  newtonian_.coast(mass_properties().moment_of_inertia_kg_m2, dt_sec);
 
   for (auto &part : parts_) {
     for (const auto &plugin : part.installed_plugins())
@@ -176,18 +177,18 @@ void Craft::step(double now_ut, double dt_sec) {
   // control-phase plugins (the command pod) write steering before actuation-phase
   // plugins read it, regardless of the order parts were installed in
   for (auto &part : parts_) {
-    part.step_phase(*this, dt_sec, plugin::TickPhase::control);
+    part.step_phase(*this, step, plugin::TickPhase::control);
   }
   for (auto &part : parts_) {
-    part.step_phase(*this, dt_sec, plugin::TickPhase::actuation);
+    part.step_phase(*this, step, plugin::TickPhase::actuation);
   }
 
-  const bool vel_changed = newtonian_.step(*this, state, dt_sec);
-  // a burn changed the linear velocity, so install a new seed at now_ut.
-  // coasting keeps the analytical seed exact and reuses the cached propagator.
-  if (vel_changed) {
-    install_orbit_seed({now_ut, state, orbit_state_.frame_id});
+  auto state = step.state;
+  const Vec2d delta_v = newtonian_.apply_impulse(mass_properties(), state.velocity, dt_sec);
+  if (delta_v != Vec2d{}) {
+    install_orbit_seed({endpoint_ut, state, step.frame_id});
   }
+  return delta_v;
 }
 
 const orbit::OrbitForecast &Craft::predict_patches(
