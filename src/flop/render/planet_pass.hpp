@@ -39,7 +39,7 @@ public:
   ~PlanetPass();
 
   void prepare(TextureCache &textures, std::span<const config::BodyVisualConfig> visuals);
-  [[nodiscard]] bool can_draw(const view::MapDiscDraw &body) const;
+  [[nodiscard]] bool can_draw(const view::MapDiscDraw &body, int texel_pixels) const;
   void record(SDL_GPUCommandBuffer *commands, SDL_GPUTexture *scene, const view::MapDrawData &map);
 
 private:

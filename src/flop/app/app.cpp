@@ -67,6 +67,17 @@ std::optional<StartupOptions> startup_options(int argc, char **argv) {
   };
 }
 
+void update_planet_preview_title(SDL_Window *window, const view::MapViewState &map) {
+  const char *grid = map.planet_grid_preview == view::PlanetGridPreview::fixed_screen
+                         ? "Fixed" : "Power of two";
+  char title[112];
+  std::snprintf(
+      title, sizeof(title), "flop | %s %dx | SMAA %s | G grid, P size, H SMAA",
+      grid, map.planet_texel_pixels, map.post_process.antialiasing ? "on" : "off"
+  );
+  SDL_SetWindowTitle(window, title);
+}
+
 } // namespace
 
 std::optional<AppState> App::setup(int argc, char **argv, int &exit_code) {
@@ -106,8 +117,7 @@ std::optional<AppState> App::setup(int argc, char **argv, int &exit_code) {
   }
 
   try {
-    const char *title = options->planet_grid_preview ? "flop | 2x planet grid (G to switch)" : "flop";
-    state.platform = std::make_unique<platform::SDLPlatform>(title, 1280, 720);
+    state.platform = std::make_unique<platform::SDLPlatform>("flop", 1280, 720);
   } catch (const std::exception &error) {
     std::fprintf(stderr, "flop: %s\n", error.what());
     exit_code = 1;
@@ -138,6 +148,7 @@ std::optional<AppState> App::setup(int argc, char **argv, int &exit_code) {
     state.views.active = view::ViewMode::map;
     state.views.map.planet_grid_preview = view::PlanetGridPreview::fixed_screen;
     state.views.map.post_process.antialiasing = false;
+    update_planet_preview_title(state.platform->window(), state.views.map);
   }
 
   return state;
@@ -246,19 +257,23 @@ bool present_frame(
     if (state.views.active == view::ViewMode::map) {
       auto &map = state.views.map;
       using enum view::PlanetGridPreview;
-      if (input.switch_planet_grid_preview && map.planet_grid_preview != off) {
-        const bool use_body_grid = map.planet_grid_preview == fixed_screen;
-        map.planet_grid_preview = use_body_grid ? body_anchored : fixed_screen;
-        SDL_SetWindowTitle(
-            state.platform->window(),
-            use_body_grid ? "flop | Power-of-two planet grid (G to switch)"
-                          : "flop | 2x planet grid (G to switch)"
-        );
+      if (map.planet_grid_preview != off &&
+          (input.switch_planet_grid_preview || input.planet_preview_size_steps ||
+           input.toggle_planet_preview_smaa)) {
+        if (input.switch_planet_grid_preview)
+          map.planet_grid_preview =
+              map.planet_grid_preview == fixed_screen ? body_anchored : fixed_screen;
+        for (int step = 0; step < input.planet_preview_size_steps; ++step)
+          map.planet_texel_pixels = view::next_planet_preview_texel_pixels(map.planet_texel_pixels);
+        if (input.toggle_planet_preview_smaa)
+          map.post_process.antialiasing = !map.post_process.antialiasing;
+        update_planet_preview_title(state.platform->window(), map);
       }
       const auto paths = map.trajectory.update(universe);
       auto snapshot =
           view::build_map_frame(universe, map.camera, drawable, paths, map.body_orbits);
       snapshot.draw.planet_grid_preview = map.planet_grid_preview;
+      snapshot.draw.planet_texel_pixels = map.planet_texel_pixels;
       const auto viewport =
           state.renderer->present_map(snapshot.draw, map.post_process, state.scene.body_visuals);
       if (viewport) {

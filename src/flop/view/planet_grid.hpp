@@ -10,8 +10,12 @@ namespace flop::view {
 
 enum class PlanetGridPreview { off, fixed_screen, body_anchored };
 
+[[nodiscard]] constexpr int next_planet_preview_texel_pixels(int texel_pixels) {
+  return texel_pixels < 32 ? 2 * texel_pixels : 1;
+}
+
 struct PlanetGrid {
-  static constexpr double fixed_texel_pixels = 2.0;
+  static constexpr int fixed_texel_pixels = 2;
 
   Vec2d origin_pixels;
   Vec2d normalized_origin;
@@ -24,17 +28,18 @@ struct PlanetGrid {
       Vec2d center,
       double radius,
       Viewport viewport,
-      PlanetGridPreview preview = PlanetGridPreview::off
+      PlanetGridPreview preview = PlanetGridPreview::off,
+      int preview_texel_pixels = fixed_texel_pixels
   ) {
-    if (!is_finite(center) || !std::isfinite(radius) || radius < fixed_texel_pixels ||
+    double pitch = preview == PlanetGridPreview::off ? fixed_texel_pixels : preview_texel_pixels;
+    if (!is_finite(center) || !std::isfinite(radius) || pitch <= 0 || radius < pitch ||
         viewport.width <= 0 || viewport.height <= 0)
       return std::nullopt;
 
-    double pitch = fixed_texel_pixels;
     if (preview == PlanetGridPreview::body_anchored) {
       // Hold the number of texels across the disc until the next power of two.
-      const double radius_tier = std::scalbn(1.0, std::ilogb(radius));
-      pitch *= radius / radius_tier;
+      const double radius_texels = std::scalbn(1.0, std::ilogb(radius / pitch));
+      pitch = radius / radius_texels;
     }
     const double left = std::max(-radius, -center.x);
     const double right = std::min(radius, viewport.width - center.x);

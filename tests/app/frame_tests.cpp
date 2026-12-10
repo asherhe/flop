@@ -75,6 +75,40 @@ TEST_CASE("The planet grid preview compares constant screen pitch with power-of-
   CHECK(crop->checker_phase == 1.0);
 }
 
+TEST_CASE(
+    "Planet preview sizes cycle and affect both grid modes independently of normal rendering"
+) {
+  using namespace flop;
+  using enum view::PlanetGridPreview;
+  const view::Viewport size{801, 601};
+  const Vec2d center{400.25, 300.75};
+  int pitch = 1;
+  for (int expected : {1, 2, 4, 8, 16, 32}) {
+    CHECK(pitch == expected);
+    const auto fixed = view::PlanetGrid::visible(center, 96, size, fixed_screen, pitch);
+    REQUIRE(fixed);
+    CHECK(fixed->texel_pixels == expected);
+    pitch = view::next_planet_preview_texel_pixels(pitch);
+  }
+  CHECK(pitch == 1);
+
+  const auto body = view::PlanetGrid::visible(center, 96, size, body_anchored, 8);
+  const auto zoomed = view::PlanetGrid::visible(center, 120, size, body_anchored, 8);
+  const auto next_tier = view::PlanetGrid::visible(center, 128, size, body_anchored, 8);
+  const auto normal = view::PlanetGrid::visible(center, 96, size, off, 8);
+  REQUIRE(body);
+  REQUIRE(zoomed);
+  REQUIRE(next_tier);
+  REQUIRE(normal);
+  CHECK(body->extent.width == 16);
+  CHECK(body->texel_pixels == 12);
+  CHECK(zoomed->extent.width == 16);
+  CHECK(zoomed->texel_pixels == 15);
+  CHECK(next_tier->extent.width == 32);
+  CHECK(next_tier->texel_pixels == 8);
+  CHECK(normal->texel_pixels == 2);
+}
+
 TEST_CASE("The planet surface rotates at committed UT without rotating the camera grid") {
   using namespace flop;
   world::Universe world(

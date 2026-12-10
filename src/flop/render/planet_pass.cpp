@@ -66,10 +66,10 @@ struct PlanetPass::Drawing {
   view::Viewport target_extent{};
   bool prepared{};
 
-  void resize(view::Viewport scene_extent) {
+  void resize(view::Viewport scene_extent, int minimum_pitch) {
     // Allow a partly visible texel at both ends of a fractional crop.
-    const auto capacity = [](int pixels) {
-      return static_cast<int>(std::ceil(pixels / view::PlanetGrid::fixed_texel_pixels)) + 1;
+    const auto capacity = [minimum_pitch](int pixels) {
+      return static_cast<int>(std::ceil(pixels / static_cast<double>(minimum_pitch))) + 1;
     };
     const view::Viewport extent{capacity(scene_extent.width), capacity(scene_extent.height)};
     if (target && target_extent.width == extent.width && target_extent.height == extent.height)
@@ -168,8 +168,8 @@ void PlanetPass::prepare(
   drawing_->prepared = true;
 }
 
-bool PlanetPass::can_draw(const view::MapDiscDraw &body) const {
-  return !body.root && body.radius_pixels >= view::PlanetGrid::fixed_texel_pixels &&
+bool PlanetPass::can_draw(const view::MapDiscDraw &body, int texel_pixels) const {
+  return !body.root && body.radius_pixels >= texel_pixels &&
          drawing_->materials.contains(body.name);
 }
 
@@ -177,13 +177,16 @@ void PlanetPass::record(
     SDL_GPUCommandBuffer *commands, SDL_GPUTexture *scene, const view::MapDrawData &map
 ) {
   auto &drawing = *drawing_;
+  const auto preview = map.planet_grid_preview;
+  const int pitch_limit =
+      preview == view::PlanetGridPreview::off ? view::PlanetGrid::fixed_texel_pixels : 1;
   for (const auto &body : map.bodies) {
-    if (!can_draw(body)) continue;
-    const auto preview = map.planet_grid_preview;
-    const auto grid =
-        view::PlanetGrid::visible(body.center_pixels, body.radius_pixels, map.viewport, preview);
+    if (!can_draw(body, map.planet_texel_pixels)) continue;
+    const auto grid = view::PlanetGrid::visible(
+        body.center_pixels, body.radius_pixels, map.viewport, preview, map.planet_texel_pixels
+    );
     if (!grid) continue;
-    drawing.resize(map.viewport);
+    drawing.resize(map.viewport, pitch_limit);
     const float width = static_cast<float>(grid->extent.width);
     const float height = static_cast<float>(grid->extent.height);
     const float pitch = static_cast<float>(grid->texel_pixels);

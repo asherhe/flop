@@ -39,6 +39,7 @@ struct MapDrawData {
   std::vector<std::vector<Vec2d>> body_orbit_strips{};
   std::vector<MapSoiDraw> spheres_of_influence{};
   PlanetGridPreview planet_grid_preview{PlanetGridPreview::off};
+  int planet_texel_pixels{PlanetGrid::fixed_texel_pixels};
 };
 
 } // namespace flop::view

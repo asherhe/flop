@@ -317,7 +317,7 @@ void MapPass::record(
       commands, drawing_->camera, camera_uniforms(map.viewport), drawing_->scratch
   );
   for (const auto &body : map.bodies) {
-    if (planets_->can_draw(body)) continue;
+    if (planets_->can_draw(body, map.planet_texel_pixels)) continue;
     const shader::Float4 color = body.root ? shader::Float4{2.0f, 1.35f, 0.53f, 1.0f}
                                            : shader::Float4{0.14f, 0.32f, 0.52f, 1.0f};
     drawing_->draw(
