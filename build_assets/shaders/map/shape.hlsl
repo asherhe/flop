@@ -28,9 +28,15 @@ VertexOutput vertex(uint id : SV_VertexID) {
 
 float4 fragment(VertexOutput input) : SV_Target0 {
   float2 offset = (input.position.xy - input.silhouette.xy) / input.silhouette.z;
-  float distance = input.silhouette.w > 0.0
-      ? abs(offset.x) + abs(offset.y)
-      : dot(offset, offset);
+  const float radius_squared = dot(offset, offset);
+  float distance = radius_squared;
+  // ShapeKind values in MapPass.
+  switch ((int)input.silhouette.w) {
+    case 1: distance = abs(offset.x) + abs(offset.y); break;
+    case 2: distance = max(2.0 * abs(offset.x) - offset.y, offset.y); break;
+    case 3: distance = max(2.0 * abs(offset.x) + offset.y, -offset.y); break;
+    case 4: distance = max(radius_squared, 1.4 - radius_squared); break;
+  }
   clip(1.0 - distance);
   return input.color;
 }

@@ -58,13 +58,30 @@ TrajectoryPath sample_patch(const orbit::OrbitPatch &patch, double mu, double be
 
   TrajectoryPath path{patch.orbit.frame_id, {{begin, propagator.position_at(begin)}}, closed};
   const double tolerance = geometry.semilatus_rectum * chord_error_fraction;
+  std::vector<double> knots;
+  knots.reserve(initial_spans + 2);
   for (int span = 1; span <= initial_spans; ++span) {
-    const double ut = std::lerp(begin, end, static_cast<double>(span) / initial_spans);
+    knots.push_back(std::lerp(begin, end, static_cast<double>(span) / initial_spans));
+  }
+  const auto apsides =
+      orbit::next_apsis_times(mu, {begin, propagator.state_at(begin), patch.orbit.frame_id});
+  const auto sample_at = [&](double ut) {
+    return TrajectorySample{
+        ut, closed && ut == end ? path.samples.front().position_meters : propagator.position_at(ut)
+    };
+  };
+  const auto add_apsis = [&](OrbitMarkerKind kind, std::optional<double> time) {
+    if (!time || *time < begin || *time > end) return;
+    path.markers.push_back({kind, sample_at(*time)});
+    knots.push_back(*time);
+  };
+  add_apsis(OrbitMarkerKind::periapsis, apsides.periapsis_ut);
+  add_apsis(OrbitMarkerKind::apoapsis, apsides.apoapsis_ut);
+  std::ranges::sort(knots);
+  for (const double ut : knots) {
     if (ut <= path.samples.back().ut_sec) continue;
-    const auto position =
-        closed && ut == end ? path.samples.front().position_meters : propagator.position_at(ut);
     append_arc(
-        propagator, path.samples.back(), {ut, position}, tolerance, subdivision_depth, path.samples
+        propagator, path.samples.back(), sample_at(ut), tolerance, subdivision_depth, path.samples
     );
   }
   return path;
@@ -82,13 +99,29 @@ std::vector<TrajectoryPath> sample_trajectory_paths(
           : std::nextafter(coverage.searched_through, -std::numeric_limits<double>::infinity());
   std::vector<TrajectoryPath> paths;
   paths.reserve(coverage.patches.size());
-  for (const auto &patch : coverage.patches) {
+  for (std::size_t i = 0; i < coverage.patches.size(); ++i) {
+    const auto &patch = coverage.patches[i];
     const double begin = std::max(patch.begin_ut, begin_ut);
     const double end = std::min(patch.end_ut, verified_end);
     if (!std::isfinite(begin) || !std::isfinite(end) || end <= begin) continue;
     const double mu = frames.frame(patch.orbit.frame_id).gravitational_parameter;
     auto path = sample_patch(patch, mu, begin, end);
-    if (path.samples.size() >= (path.closed ? 4u : 2u)) paths.push_back(std::move(path));
+    if (path.samples.size() < (path.closed ? 4u : 2u)) continue;
+
+    const auto &first = path.samples.front();
+    const auto &last = path.samples.back();
+    if (i > 0 && first.ut_sec == patch.begin_ut && coverage.patches[i - 1].end_ut == first.ut_sec &&
+        (paths.empty() || paths.back().samples.back().ut_sec != first.ut_sec)) {
+      path.markers.push_back({OrbitMarkerKind::soi_crossing, first});
+    }
+    // A same-UT chain is drawn as one marker where the verified path changes frame.
+    if (last.ut_sec == patch.end_ut) {
+      const auto *destination = coverage.patch_at(last.ut_sec);
+      if (destination && destination->orbit.frame_id != patch.orbit.frame_id) {
+        path.markers.push_back({OrbitMarkerKind::soi_crossing, last});
+      }
+    }
+    paths.push_back(std::move(path));
   }
   return paths;
 }

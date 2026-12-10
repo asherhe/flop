@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 #include <numeric>
@@ -12,6 +13,7 @@ namespace {
 
 using flop::Vec2d;
 using namespace flop::orbit;
+using flop::view::OrbitMarkerKind;
 using flop::view::sample_trajectory_paths;
 
 constexpr double planet_mu = 1e8;
@@ -56,6 +58,7 @@ TEST_CASE("Adaptive sampling closes a covered orbit once and resolves its curvat
   const auto paths = sample_trajectory_paths(coverage, frames, 0);
   REQUIRE(paths.size() == 1);
   REQUIRE(paths.front().closed);
+  CHECK(paths.front().markers.empty());
   const auto &samples = paths.front().samples;
   REQUIRE(samples.size() > 8);
   CHECK(samples.size() <= 1025);
@@ -93,5 +96,21 @@ TEST_CASE("Map trajectory paths retain their native frames across predicted SOI 
     REQUIRE(start.ut_sec == end.ut_sec);
     const auto offset = frames.offset(after.frame, before.frame, start.ut_sec).position;
     CHECK((start.position_meters + offset).approx(end.position_meters));
+    const auto crossing = std::ranges::find_if(before.markers, [](const auto &marker) {
+      return marker.kind == OrbitMarkerKind::soi_crossing;
+    });
+    REQUIRE(crossing != before.markers.end());
+    CHECK(crossing->sample.ut_sec == end.ut_sec);
+    CHECK(crossing->sample.position_meters == end.position_meters);
   }
+
+  const auto last_verified = coverage.patches[1].begin_ut;
+  OrbitPatchSegments unresolved{
+      {coverage.patches.front(), coverage.patches[1]}, last_verified, false
+  };
+  const auto prefix = sample_trajectory_paths(unresolved, frames, 1);
+  REQUIRE(prefix.size() == 1);
+  CHECK(std::ranges::none_of(prefix.front().markers, [](const auto &marker) {
+    return marker.kind == OrbitMarkerKind::soi_crossing;
+  }));
 }

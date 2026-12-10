@@ -146,7 +146,23 @@ MapFrame build_map_frame(
     const bool closed = path.closed && path.frame == anchor->frame;
     auto mesh =
         build_trajectory_mesh(relative_path, result.projection, trajectory_width_pixels, closed);
-    if (!mesh.empty()) result.draw.trajectory_strips.push_back(std::move(mesh));
+    if (mesh.empty()) continue;
+    result.draw.trajectory_strips.push_back(std::move(mesh));
+    const auto &primary = frames.frame(path.frame);
+    for (const auto &marker : path.markers) {
+      const auto &sample = marker.sample;
+      const double radius = sample.position_meters.length();
+      if (marker.kind == OrbitMarkerKind::periapsis &&
+          radius < universe.body(primary.name).config().radius_meters) {
+        continue;
+      }
+      if (marker.kind == OrbitMarkerKind::apoapsis && primary.parent &&
+          radius > primary.sphere_of_influence_radius) {
+        continue;
+      }
+      const auto relative = camera_relative(path.frame, sample.position_meters, sample.ut_sec);
+      result.draw.orbit_markers.push_back({marker.kind, result.projection.project(relative)});
+    }
   }
   return result;
 }

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <filesystem>
@@ -88,7 +89,12 @@ TEST_CASE("Map trajectory patches meet at their timed crossing through camera ch
   const auto origin = world.reference_frames().offset(child, root, crossing_ut).position;
   const auto crossing = origin + child_position;
   const std::array paths{
-      view::TrajectoryPath{root, {{0, crossing + Vec2d{2e5, 4e5}}, {crossing_ut, crossing}}, false},
+      view::TrajectoryPath{
+          root,
+          {{0, crossing + Vec2d{2e5, 4e5}}, {crossing_ut, crossing}},
+          false,
+          {{view::OrbitMarkerKind::soi_crossing, {crossing_ut, crossing}}}
+      },
       view::TrajectoryPath{child, {{crossing_ut, child_position}, {5200, {2e4, 8e4}}}, false},
   };
   view::CameraState camera{std::string{"Root"}};
@@ -105,6 +111,8 @@ TEST_CASE("Map trajectory patches meet at their timed crossing through camera ch
     const auto next_start = (strips[1][0] + strips[1][1]) * 0.5;
     CHECK(first_end.approx(next_start));
     CHECK(next_start.approx(frame.projection.project(crossing - camera.position_meters)));
+    REQUIRE(frame.draw.orbit_markers.size() == 1);
+    CHECK(frame.draw.orbit_markers.front().center_pixels.approx(next_start));
     CHECK((strips[1][0] - strips[1][1]).length() == Catch::Approx(2.0));
   };
   check_crossing({800, 600});
@@ -142,6 +150,28 @@ TEST_CASE("Map trajectories preserve separate endpoints for a loop in a moving f
   CHECK(closed_strip[7] == closed_strip[1]);
 }
 
+TEST_CASE("The map hides subterranean periapsis and apoapsis outside the primary SOI") {
+  using namespace flop;
+  world::Universe world(
+      {{"Root", 3e6, 9.8, 86400, {}},
+       {"Child", 1e5, 1, 86400, world::BodyOrbitConfig{"Root", 1e11, 0, 0, 0, 0}}}
+  );
+  const auto child = world.frame_id("Child");
+  const double soi = world.reference_frames().frame(child).sphere_of_influence_radius;
+  const view::TrajectorySample periapsis{0, {5e4, 0}};
+  const view::TrajectorySample apoapsis{100, {-2 * soi, 0}};
+  const std::array paths{view::TrajectoryPath{
+      child,
+      {periapsis, apoapsis},
+      false,
+      {{view::OrbitMarkerKind::periapsis, periapsis}, {view::OrbitMarkerKind::apoapsis, apoapsis}}
+  }};
+  const view::CameraState camera{std::string{"Child"}};
+  const auto frame = view::build_map_frame(world, camera, {800, 600}, paths);
+  REQUIRE(frame.draw.trajectory_strips.size() == 1);
+  CHECK(frame.draw.orbit_markers.empty());
+}
+
 TEST_CASE("The map requests forecast coverage and replaces its trajectory after a burn") {
   using namespace flop;
   const auto scene = app::load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));
@@ -164,6 +194,15 @@ TEST_CASE("The map requests forecast coverage and replaces its trajectory after 
   CHECK(craft.forecast().segments.searched_through == Catch::Approx(world.ut_sec() + period));
   const auto initial = view::build_map_frame(world, camera, size, initial_paths);
   REQUIRE_FALSE(initial.draw.trajectory_strips.empty());
+  REQUIRE(initial.draw.orbit_markers.size() == 2);
+  const auto &strip = initial.draw.trajectory_strips.front();
+  for (const auto &marker : initial.draw.orbit_markers) {
+    bool on_path = false;
+    for (std::size_t i = 0; i + 1 < strip.size(); i += 2) {
+      on_path |= ((strip[i] + strip[i + 1]) * 0.5).approx(marker.center_pixels);
+    }
+    CHECK(on_path);
+  }
   const auto initial_revision = craft.forecast().forecast_revision;
   const double initial_path_start = initial_paths.front().samples.front().ut_sec;
   REQUIRE_FALSE(world.tick(0.4).blocked);

@@ -94,4 +94,12 @@ struct OrbitGeometry {
 // calculate the derived orbital parameters for this seed and gravitational parameter
 [[nodiscard]] OrbitGeometry geometry(double mu, const OrbitState &orbit);
 
+struct OrbitApsisTimes {
+  std::optional<double> periapsis_ut;
+  std::optional<double> apoapsis_ut;
+};
+
+// Find the next apsides at or after the sampled state's epoch.
+[[nodiscard]] OrbitApsisTimes next_apsis_times(double mu, const OrbitState &at_epoch);
+
 } // namespace flop::orbit

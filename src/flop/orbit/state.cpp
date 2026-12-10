@@ -235,4 +235,45 @@ OrbitGeometry geometry(double mu, const OrbitState &orbit) {
   return {momentum, eccentricity, p, periapsis, apoapsis, period};
 }
 
+OrbitApsisTimes next_apsis_times(double mu, const OrbitState &at_epoch) {
+  const auto shape = geometry(mu, at_epoch);
+  constexpr double circular_tolerance = 64 * std::numeric_limits<double>::epsilon();
+  const double e = shape.eccentricity;
+  if (e <= circular_tolerance || shape.periapsis <= 0) return {};
+
+  const auto [position, velocity] = at_epoch.state;
+  const double radius = position.length();
+  const double scale = detail::circular_speed(mu, radius);
+  const double radial_speed = (position / radius).dot(velocity / scale);
+  const double alpha = 2 - detail::relative_speed_squared(velocity, radius, mu);
+  const auto time_at = [&](double elapsed) -> std::optional<double> {
+    const double ut = at_epoch.epoch + elapsed;
+    if (!std::isfinite(ut)) return std::nullopt;
+    return ut;
+  };
+
+  if (alpha > 0) {
+    constexpr double pi = std::numbers::pi;
+    const double eccentric = std::atan2(std::sqrt(alpha) * radial_speed, 1 - alpha);
+    const double one_minus_e = (shape.semilatus_rectum / radius) * alpha / (1 + e);
+    const double mean = one_minus_e * eccentric + e * circular_anomaly_residual(eccentric);
+    const double to_periapsis = mean > 0 ? 2 * pi - mean : -mean;
+    const double to_apoapsis = std::abs(eccentric) == pi ? 0 : pi - mean;
+    return {
+        time_at(shape.period * (to_periapsis / (2 * pi))),
+        time_at(shape.period * (to_apoapsis / (2 * pi)))
+    };
+  }
+
+  if (radial_speed > 0) return {};
+  // Inbound open conics reach periapsis once. Use the parabolic limit at alpha = 0.
+  const double root_alpha = std::sqrt(-alpha);
+  const double anomaly = std::asinh(root_alpha * (-radial_speed / e));
+  const double chi = alpha == 0 ? -radial_speed / e : anomaly / root_alpha;
+  const double cubic = alpha == 0 ? chi * chi * chi / 6
+                                  : hyperbolic_anomaly_residual(anomaly) / (root_alpha * -alpha);
+  const double elapsed = (shape.periapsis / radius) * chi + e * cubic;
+  return {time_at(detail::multiply_divide(elapsed, radius, scale)), std::nullopt};
+}
+
 } // namespace flop::orbit

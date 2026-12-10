@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <vector>
 
 #include "flop/math/vec2.hpp"
@@ -17,10 +18,18 @@ struct TrajectorySample {
   Vec2d position_meters;
 };
 
+enum class OrbitMarkerKind : std::uint8_t { periapsis, apoapsis, soi_crossing };
+
+struct TrajectoryMarker {
+  OrbitMarkerKind kind;
+  TrajectorySample sample;
+};
+
 struct TrajectoryPath {
   orbit::FrameId frame;
   std::vector<TrajectorySample> samples;
   bool closed;
+  std::vector<TrajectoryMarker> markers{};
 };
 
 // sample the verified portions at or after begin_ut, keeping each arc in its native frame.

@@ -20,6 +20,8 @@ namespace {
 constexpr auto scene_format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
 constexpr material::BlendState opaque{{}, {}, false};
 
+enum class ShapeKind { disc, diamond, triangle_up, triangle_down, ring };
+
 struct Shape {
   shader::Float4 bounds;
   shader::Float4 silhouette;
@@ -134,7 +136,7 @@ struct MapPass::Drawing {
       view::Viewport viewport,
       Vec2d center,
       double radius,
-      bool diamond,
+      ShapeKind kind,
       shader::Float4 color
   ) {
     if (!is_finite(center) || !std::isfinite(radius) || radius <= 0) return;
@@ -152,7 +154,7 @@ struct MapPass::Drawing {
         {static_cast<float>(center.x),
          static_cast<float>(center.y),
          static_cast<float>(radius),
-         diamond ? 1.0f : 0.0f},
+         static_cast<float>(kind)},
         color
     };
     shader::push_uniforms(commands, shape, inputs, scratch);
@@ -249,7 +251,13 @@ void MapPass::record(
     const shader::Float4 color = body.root ? shader::Float4{2.0f, 1.35f, 0.53f, 1.0f}
                                            : shader::Float4{0.14f, 0.32f, 0.52f, 1.0f};
     drawing_->draw(
-        commands, body_pass, map.viewport, body.center_pixels, body.radius_pixels, false, color
+        commands,
+        body_pass,
+        map.viewport,
+        body.center_pixels,
+        body.radius_pixels,
+        ShapeKind::disc,
+        color
     );
   }
   bodies.reset();
@@ -263,7 +271,7 @@ void MapPass::record(
       settings
   );
   const bool has_trajectory = drawing_->trajectory->upload(commands, map.trajectory_strips);
-  if (!has_trajectory && map.craft_symbols.empty()) return;
+  if (!has_trajectory && map.craft_symbols.empty() && map.orbit_markers.empty()) return;
 
   target.texture = output;
   target.load_op = SDL_GPU_LOADOP_LOAD;
@@ -272,14 +280,14 @@ void MapPass::record(
   const std::unique_ptr<SDL_GPURenderPass, decltype(&SDL_EndGPURenderPass)> overlay{
       ui_pass, SDL_EndGPURenderPass
   };
+  const auto &destination = viewport.destination;
+  const SDL_Rect clip{destination.x, destination.y, destination.width, destination.height};
+  SDL_SetGPUScissor(ui_pass, &clip);
   if (has_trajectory) {
     SDL_BindGPUGraphicsPipeline(ui_pass, drawing_->trajectory_pipeline);
     shader::push_uniforms(
         commands, drawing_->trajectory_projection, trajectory_camera(viewport), drawing_->scratch
     );
-    const auto &destination = viewport.destination;
-    const SDL_Rect clip{destination.x, destination.y, destination.width, destination.height};
-    SDL_SetGPUScissor(ui_pass, &clip);
     const SDL_GPUBufferBinding binding{drawing_->trajectory->vertices, 0};
     SDL_BindGPUVertexBuffers(ui_pass, 0, &binding, 1);
     Uint32 first = 0;
@@ -289,19 +297,65 @@ void MapPass::record(
       SDL_DrawGPUPrimitives(ui_pass, count, 1, first, 0);
       first += count;
     }
-    const SDL_Rect full{0, 0, viewport.drawable.width, viewport.drawable.height};
-    SDL_SetGPUScissor(ui_pass, &full);
   }
   SDL_BindGPUGraphicsPipeline(ui_pass, drawing_->ui_pipeline);
   shader::push_uniforms(
       commands, drawing_->camera, camera_uniforms(viewport.drawable), drawing_->scratch
   );
+  for (const auto &marker : map.orbit_markers) {
+    const auto display = viewport.to_drawable(marker.center_pixels);
+    if (!display) continue;
+    const Vec2d center{std::floor(display->x) + 0.5, std::floor(display->y) + 0.5};
+    switch (marker.kind) {
+    case view::OrbitMarkerKind::periapsis:
+      drawing_->draw(
+          commands,
+          ui_pass,
+          viewport.drawable,
+          center,
+          5.5,
+          ShapeKind::triangle_down,
+          {0.98f, 0.68f, 0.30f, 1.0f}
+      );
+      break;
+    case view::OrbitMarkerKind::apoapsis:
+      drawing_->draw(
+          commands,
+          ui_pass,
+          viewport.drawable,
+          center,
+          5.5,
+          ShapeKind::triangle_up,
+          {0.98f, 0.68f, 0.30f, 1.0f}
+      );
+      break;
+    case view::OrbitMarkerKind::soi_crossing:
+      drawing_->draw(
+          commands,
+          ui_pass,
+          viewport.drawable,
+          center,
+          6.5,
+          ShapeKind::ring,
+          {0.86f, 0.66f, 1.0f, 1.0f}
+      );
+      break;
+    }
+  }
+  const SDL_Rect full{0, 0, viewport.drawable.width, viewport.drawable.height};
+  SDL_SetGPUScissor(ui_pass, &full);
   for (const auto pixels : map.craft_symbols) {
     const auto display = viewport.to_drawable(pixels);
     if (!display) continue;
     const Vec2d center{std::floor(display->x) + 0.5, std::floor(display->y) + 0.5};
     drawing_->draw(
-        commands, ui_pass, viewport.drawable, center, 4.5, true, {0.55f, 0.93f, 1.0f, 1.0f}
+        commands,
+        ui_pass,
+        viewport.drawable,
+        center,
+        4.5,
+        ShapeKind::diamond,
+        {0.55f, 0.93f, 1.0f, 1.0f}
     );
   }
 }

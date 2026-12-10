@@ -160,6 +160,35 @@ TEST_CASE("Circular phase is retained over many periods and signed elements rota
   CHECK(clockwise.frame_id == CENTER);
 }
 
+TEST_CASE("Apsis queries return the next event in orbital time for both directions") {
+  constexpr double mu = 1e8, p = 8000, epoch = 3200;
+  constexpr double anomaly = 0.6;
+  for (const double e : {0.35, 1.0, 1.7}) {
+    const auto expected = analytical(e, -anomaly, p, mu);
+    for (const double sign : {1.0, -1.0}) {
+      const auto inbound = state_at_epoch_from_elements(
+          mu, epoch, {sign * std::sqrt(mu * p), e, 0.4, expected.mean}
+      );
+      const auto times = next_apsis_times(mu, inbound);
+      REQUIRE(times.periapsis_ut);
+      CHECK(*times.periapsis_ut == Approx(epoch - expected.elapsed_from_periapsis));
+      const auto orbit = UniversalPropagator(mu, inbound);
+      CHECK(orbit.position_at(*times.periapsis_ut).length() == Approx(p / (1 + e)));
+      if (e < 1) {
+        REQUIRE(times.apoapsis_ut);
+        CHECK(*times.apoapsis_ut == Approx(*times.periapsis_ut + geometry(mu, inbound).period / 2));
+        CHECK(orbit.position_at(*times.apoapsis_ut).length() == Approx(p / (1 - e)));
+      } else {
+        CHECK_FALSE(times.apoapsis_ut);
+        const auto outbound = state_at_epoch_from_elements(
+            mu, epoch, {sign * std::sqrt(mu * p), e, 0.4, -expected.mean}
+        );
+        CHECK_FALSE(next_apsis_times(mu, outbound).periapsis_ut);
+      }
+    }
+  }
+}
+
 TEST_CASE("Periapsis at zero mean anomaly is valid for all conics") {
   for (double e : {0.2, 1.0, 1.4}) {
     CAPTURE(e);
