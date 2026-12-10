@@ -1,6 +1,8 @@
 #include "flop/view/map_scene.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <numeric>
 #include <stdexcept>
 #include <utility>
 
@@ -10,8 +12,52 @@ namespace flop::view {
 namespace {
 
 constexpr double trajectory_width_pixels = 2.0;
+constexpr double open_orbit_lookahead_sec = 3600.0;
 
 } // namespace
+
+std::span<const TrajectoryPath> MapTrajectory::update(
+    world::Universe &universe, std::size_t search_steps
+) {
+  const auto id = universe.controls().active_craft_id();
+  const auto committed = universe.sample_live_craft(id);
+  auto crafts = universe.crafts();
+  const auto active = std::ranges::find_if(crafts, [id](const craft::Craft &craft) {
+    return static_cast<world::CraftId>(craft.runtime_id()) == id;
+  });
+  if (!committed || active == crafts.end() ||
+      committed->craft->seed_revision != (*active).seed_revision()) {
+    request_.reset();
+    sampled_revision_.reset();
+    paths_.clear();
+    return {};
+  }
+
+  auto &craft = *active;
+  const double ut = committed->ut_sec;
+  const auto &frames = universe.reference_frames();
+  if (!request_ || request_->craft != id || request_->seed_revision != craft.seed_revision() ||
+      ut >= std::midpoint(request_->begin_ut, request_->end_ut)) {
+    const auto &seed = craft.orbit_state();
+    const double mu = frames.frame(seed.frame_id).gravitational_parameter;
+    const double period = orbit::geometry(mu, seed).period;
+    const double end_ut = ut + (std::isfinite(period) ? period : open_orbit_lookahead_sec);
+    request_ = Request{id, craft.seed_revision(), ut, end_ut};
+    sampled_revision_.reset();
+    paths_.clear();
+    if (!std::isfinite(end_ut) || end_ut <= ut) {
+      request_.reset();
+      return {};
+    }
+  }
+
+  const auto &forecast = craft.predict_patches(ut, request_->end_ut, search_steps);
+  if (forecast.forecast_revision != sampled_revision_) {
+    paths_ = sample_trajectory_paths(forecast.segments, frames, request_->begin_ut);
+    sampled_revision_ = forecast.forecast_revision;
+  }
+  return paths_;
+}
 
 CameraState make_map_camera(const world::Universe &universe, Viewport viewport) {
   const auto &frames = universe.reference_frames();

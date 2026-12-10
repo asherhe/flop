@@ -230,7 +230,8 @@ bool present_frame(
     }
     if (state.views.active == view::ViewMode::map) {
       auto &map = state.views.map;
-      const auto snapshot = view::build_map_frame(universe, map.camera, drawable);
+      const auto paths = map.trajectory.update(universe);
+      const auto snapshot = view::build_map_frame(universe, map.camera, drawable, paths);
       const auto viewport = state.renderer->present_map(snapshot.draw, map.post_process);
       if (viewport) {
         map.presented = view::PresentedMap{

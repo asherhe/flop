@@ -4,6 +4,7 @@
 #include <optional>
 
 #include "flop/view/frame.hpp"
+#include "flop/view/map_scene.hpp"
 #include "flop/view/map_viewport.hpp"
 #include "flop/view/particle_scene.hpp"
 
@@ -20,6 +21,7 @@ struct FlightViewState {
 struct MapViewState {
   CameraState camera;
   PostProcessSettings post_process;
+  MapTrajectory trajectory;
   std::optional<Focus> target;
   std::optional<PresentedMap> presented;
 };

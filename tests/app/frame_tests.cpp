@@ -142,6 +142,86 @@ TEST_CASE("Map trajectories preserve separate endpoints for a loop in a moving f
   CHECK(closed_strip[7] == closed_strip[1]);
 }
 
+TEST_CASE("The map requests forecast coverage and replaces its trajectory after a burn") {
+  using namespace flop;
+  const auto scene = app::load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));
+  auto &world = *scene.universe;
+  REQUIRE_FALSE(scene.craft.empty());
+  const auto id = scene.craft.front();
+  world.controls().submit(world::ControlManager::SelectCraft{id});
+  world.tick(0);
+  const auto &craft = world.craft(id);
+  const auto &seed = craft.orbit_state();
+  const auto mu = world.reference_frames().frame(seed.frame_id).gravitational_parameter;
+  const double period = orbit::geometry(mu, seed).period;
+  REQUIRE(std::isfinite(period));
+  const view::Viewport size{800, 600};
+  const auto camera = view::make_map_camera(world, size);
+  view::MapTrajectory trajectory;
+
+  const auto initial_paths = trajectory.update(world);
+  REQUIRE_FALSE(initial_paths.empty());
+  CHECK(craft.forecast().segments.searched_through == Catch::Approx(world.ut_sec() + period));
+  const auto initial = view::build_map_frame(world, camera, size, initial_paths);
+  REQUIRE_FALSE(initial.draw.trajectory_strips.empty());
+  const auto initial_revision = craft.forecast().forecast_revision;
+  const double initial_path_start = initial_paths.front().samples.front().ut_sec;
+  REQUIRE_FALSE(world.tick(0.4).blocked);
+  const auto coast = trajectory.update(world);
+  REQUIRE_FALSE(coast.empty());
+  CHECK(coast.front().samples.front().ut_sec == initial_path_start);
+  CHECK(craft.forecast().forecast_revision == initial_revision);
+
+  const auto before_burn = craft.seed_revision();
+  world.controls().submit(world::ControlManager::SetThrottle{1.0});
+  REQUIRE_FALSE(world.tick(0.4).blocked);
+  REQUIRE(craft.seed_revision() != before_burn);
+  const auto updated_paths = trajectory.update(world);
+  REQUIRE_FALSE(updated_paths.empty());
+  CHECK(updated_paths.front().samples.front().ut_sec == world.ut_sec());
+  CHECK(craft.forecast().source_seed_revision == craft.seed_revision());
+  const auto live = world.sample_live_craft(id);
+  REQUIRE(live);
+  CHECK(updated_paths.front().samples.front().position_meters.approx(live->state.position));
+  const auto updated = view::build_map_frame(world, camera, size, updated_paths);
+  REQUIRE_FALSE(updated.draw.trajectory_strips.empty());
+  CHECK(updated.draw.trajectory_strips != initial.draw.trajectory_strips);
+}
+
+TEST_CASE("The map draws the verified prefix while its forecast request is incomplete") {
+  using namespace flop;
+  world::Universe world(
+      {{"Planet", 10, 1e6, 86400, {}},
+       {"Moon", 1, 5e4, 86400, world::BodyOrbitConfig{"Planet", 10000, 0, 0, 0, 0}}}
+  );
+  const auto id = world.add_craft(
+      {"Test",
+       craft::CraftOrbitState{"Planet", {{10075, -600}, {0, 140}}, 0},
+       {},
+       {{"Pod", "a", "A", {}, 0, {}, {}}},
+       true},
+      {{"Pod", "Pod", 1, true, {}}}
+  );
+  world.controls().submit(world::ControlManager::SelectCraft{id});
+  world.tick(0);
+  const auto &craft = world.craft(id);
+  const double period =
+      orbit::geometry(world.body("Planet").gravitational_parameter(), craft.orbit_state()).period;
+  view::MapTrajectory trajectory;
+  const auto paths = trajectory.update(world, 1);
+  REQUIRE_FALSE(paths.empty());
+  const auto &coverage = craft.forecast().segments;
+  CHECK(coverage.searched_through < world.ut_sec() + period);
+  CHECK(paths.back().samples.back().ut_sec <= coverage.searched_through);
+  const view::Viewport size{800, 600};
+  const auto map = view::build_map_frame(world, view::make_map_camera(world, size), size, paths);
+  CHECK_FALSE(map.draw.trajectory_strips.empty());
+
+  const double initial_end = coverage.searched_through;
+  REQUIRE_FALSE(trajectory.update(world).empty());
+  CHECK(coverage.searched_through > initial_end);
+}
+
 TEST_CASE("Flight picking follows pan, zoom, resize, and pixel scaling") {
   using namespace flop;
   view::CameraState camera;
