@@ -637,7 +637,9 @@ void Renderer::present(const view::FrameDrawData &frame) {
 }
 
 std::optional<view::MapViewport> Renderer::present_map(
-    const view::MapDrawData &map, const view::PostProcessSettings &settings
+    const view::MapDrawData &map,
+    const view::PostProcessSettings &settings,
+    std::span<const config::BodyVisualConfig> visuals
 ) {
   if (map.viewport.width <= 0 || map.viewport.height <= 0) return std::nullopt;
   if (!map_pass_) {
@@ -650,7 +652,7 @@ std::optional<view::MapViewport> Renderer::present_map(
         sprite_sampler_
     );
   }
-  map_pass_->prepare(*textures_);
+  map_pass_->prepare(*textures_, visuals);
   WindowFrame frame(device_, window_);
   if (!frame.output || frame.width == 0 || frame.height == 0) return std::nullopt;
   const auto viewport = view::MapViewport::full(

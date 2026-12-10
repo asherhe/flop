@@ -1,10 +1,15 @@
 #pragma once
 
 #include <memory>
+#include <span>
 
 #include "flop/render/post_processor.hpp"
 #include "flop/render/shader/shader.hpp"
 #include "flop/view/orthographic_projection.hpp"
+
+namespace flop::config {
+struct BodyVisualConfig;
+}
 
 namespace flop::view {
 struct MapDrawData;
@@ -12,6 +17,8 @@ struct MapViewport;
 } // namespace flop::view
 
 namespace flop::render {
+
+class PlanetPass;
 
 class MapPass {
 public:
@@ -27,7 +34,7 @@ public:
   MapPass &operator=(const MapPass &) = delete;
   ~MapPass();
 
-  void prepare(TextureCache &textures);
+  void prepare(TextureCache &textures, std::span<const config::BodyVisualConfig> visuals);
   void record(
       SDL_GPUCommandBuffer *commands,
       SDL_GPUTexture *output,
@@ -42,6 +49,7 @@ private:
 
   SDL_GPUDevice *device_;
   std::unique_ptr<Drawing> drawing_;
+  std::unique_ptr<PlanetPass> planets_;
   PostProcessor post_process_;
   SDL_GPUTexture *scene_{};
   view::Viewport extent_{};

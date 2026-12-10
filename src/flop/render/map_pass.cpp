@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "flop/render/pipeline_cache.hpp"
+#include "flop/render/planet_pass.hpp"
 #include "flop/render/shader/binding.hpp"
 #include "flop/render/shader/registry.hpp"
 #include "flop/render/texture_cache.hpp"
@@ -207,7 +208,13 @@ MapPass::MapPass(
     PipelineCache &pipelines,
     SDL_GPUTextureFormat output_format,
     SDL_GPUSampler *nearest_sampler
-) : device_(device), post_process_(device, shaders, pipelines, output_format, nearest_sampler) {
+) :
+    device_(device), planets_(
+                         std::make_unique<PlanetPass>(
+                             device, shaders, format, pipelines, scene_format, nearest_sampler
+                         )
+                     ),
+    post_process_(device, shaders, pipelines, output_format, nearest_sampler) {
   const auto &shader = shaders.find("shader:map/shape");
   const auto &trajectory = shaders.find("shader:map/trajectory");
   const auto &icon = shaders.find("shader:ui/sprite");
@@ -263,8 +270,9 @@ MapPass::~MapPass() {
   if (scene_) SDL_ReleaseGPUTexture(device_, scene_);
 }
 
-void MapPass::prepare(TextureCache &textures) {
+void MapPass::prepare(TextureCache &textures, std::span<const config::BodyVisualConfig> visuals) {
   post_process_.prepare(textures);
+  planets_->prepare(textures, visuals);
   if (!drawing_->icon_atlas)
     drawing_->icon_atlas = textures.get("assets/shared/ui/icons.png", ColorSpace::srgb);
 }
@@ -309,6 +317,7 @@ void MapPass::record(
       commands, drawing_->camera, camera_uniforms(map.viewport), drawing_->scratch
   );
   for (const auto &body : map.bodies) {
+    if (planets_->can_draw(body)) continue;
     const shader::Float4 color = body.root ? shader::Float4{2.0f, 1.35f, 0.53f, 1.0f}
                                            : shader::Float4{0.14f, 0.32f, 0.52f, 1.0f};
     drawing_->draw(
@@ -322,6 +331,7 @@ void MapPass::record(
     );
   }
   bodies.reset();
+  planets_->record(commands, scene_, map);
 
   post_process_.record(
       commands,

@@ -5,6 +5,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 #ifdef FLOP_RENDER_TESTING
 #include <cstdint>
@@ -25,6 +26,7 @@ struct PostProcessSettings;
 } // namespace flop::view
 namespace flop::config {
 class AssetResolver;
+struct BodyVisualConfig;
 struct MaterialOverrideConfig;
 } // namespace flop::config
 namespace flop::craft::plugin {
@@ -61,7 +63,9 @@ public:
   void prepare_scene(const world::Universe &universe);
   void present(const view::FrameDrawData &frame);
   [[nodiscard]] std::optional<view::MapViewport> present_map(
-      const view::MapDrawData &map, const view::PostProcessSettings &settings
+      const view::MapDrawData &map,
+      const view::PostProcessSettings &settings,
+      std::span<const config::BodyVisualConfig> visuals
   );
 #ifdef FLOP_RENDER_TESTING
   std::array<std::uint8_t, 4> readback_pixel(

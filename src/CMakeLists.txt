@@ -48,6 +48,7 @@ if(FLOP_BUILD_GAME)
         flop/render/material/registry.cpp
         flop/render/material/uniform.cpp
         flop/render/pipeline_cache.cpp
+        flop/render/planet_pass.cpp
         flop/render/post_processor.cpp
         flop/render/renderer.cpp
         flop/render/shader/binding.cpp

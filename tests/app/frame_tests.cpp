@@ -12,6 +12,7 @@
 #include "flop/view/map_scene.hpp"
 #include "flop/view/map_viewport.hpp"
 #include "flop/view/orthographic_projection.hpp"
+#include "flop/view/planet_grid.hpp"
 
 TEST_CASE("Orthographic projection round trips at multiple zooms") {
   const flop::Vec2d position{3.123456789, -7.987654321};
@@ -19,6 +20,29 @@ TEST_CASE("Orthographic projection round trips at multiple zooms") {
     const flop::view::OrthographicProjection projection{{1279, 721}, pixels_per_meter, 0.35};
     CHECK(projection.unproject(projection.project(position)).approx(position));
   }
+}
+
+TEST_CASE("A planet's 2x grid follows fractional pan and crops to the viewport") {
+  using namespace flop;
+  const view::Viewport size{801, 601};
+  const Vec2d center{400.25, 300.75};
+  const auto grid = view::PlanetGrid::visible(center, 99.5, size);
+  REQUIRE(grid);
+  CHECK(grid->origin_pixels.approx({300.25, 200.75}));
+  CHECK(grid->normalized_step * 99.5 == Catch::Approx(2.0));
+  const Vec2d pan{0.5, -0.25};
+  const auto translated = view::PlanetGrid::visible(center + pan, 99.5, size);
+  REQUIRE(translated);
+  CHECK(translated->origin_pixels.approx(grid->origin_pixels + pan));
+  CHECK(translated->normalized_origin == grid->normalized_origin);
+
+  const auto clipped = view::PlanetGrid::visible(center, 20000.0, size);
+  REQUIRE(clipped);
+  CHECK(clipped->extent.width <= 402);
+  CHECK(clipped->extent.height <= 302);
+  CHECK(clipped->origin_pixels.approx({-1.75, -1.25}));
+  CHECK(clipped->normalized_step * 20000.0 == Catch::Approx(2.0));
+  CHECK_FALSE(view::PlanetGrid::visible({-100.0, 5.0}, 10.0, size));
 }
 
 TEST_CASE("Map samples the current world and projects nearby objects with an independent camera") {

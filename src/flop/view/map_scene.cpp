@@ -139,6 +139,8 @@ MapFrame build_map_frame(
 
   const auto anchor = std::ranges::find(result.samples, camera.anchor(), &MapSample::id);
   if (anchor == result.samples.end()) throw std::invalid_argument("unknown map camera anchor");
+  const auto root =
+      std::ranges::find_if(result.samples, [](const MapSample &sample) { return !sample.primary; });
   const auto camera_relative = [&](orbit::FrameId frame, Vec2d position, double sample_ut) {
     const auto offset = frames.offset(frame, anchor->frame, sample_ut).position;
     return (offset - anchor->state.position) + position - camera.position_meters;
@@ -147,8 +149,18 @@ MapFrame build_map_frame(
     const auto relative = camera_relative(sample.frame, sample.state.position, sample.ut_sec);
     const auto pixels = result.projection.project(relative);
     if (sample.radius_meters > 0.0) {
+      Vec2d sun_direction{};
+      if (sample.primary) {
+        const auto offset = frames.offset(root->frame, sample.frame, ut).position;
+        if (const double distance = offset.length(); distance > 0.0)
+          sun_direction = offset.rotate(-camera.orientation_rad) / distance;
+      }
       result.draw.bodies.push_back(
-          {pixels, sample.radius_meters * result.projection.pixels_per_meter, !sample.primary}
+          {pixels,
+           sample.radius_meters * result.projection.pixels_per_meter,
+           !sample.primary,
+           sample.name,
+           sun_direction}
       );
       if (sample.primary) {
         const double radius = frames.frame(sample.frame).sphere_of_influence_radius *

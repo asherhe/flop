@@ -1,5 +1,6 @@
 #pragma once
 
+#include <string>
 #include <vector>
 
 #include "flop/view/orthographic_projection.hpp"
@@ -11,6 +12,8 @@ struct MapDiscDraw {
   Vec2d center_pixels;
   double radius_pixels;
   bool root;
+  std::string name;
+  Vec2d sun_direction;
 };
 
 struct MapOrbitMarkerDraw {

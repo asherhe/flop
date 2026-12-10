@@ -234,7 +234,8 @@ bool present_frame(
       const auto paths = map.trajectory.update(universe);
       const auto snapshot =
           view::build_map_frame(universe, map.camera, drawable, paths, map.body_orbits);
-      const auto viewport = state.renderer->present_map(snapshot.draw, map.post_process);
+      const auto viewport =
+          state.renderer->present_map(snapshot.draw, map.post_process, state.scene.body_visuals);
       if (viewport) {
         map.presented = view::PresentedMap{
             *viewport,
