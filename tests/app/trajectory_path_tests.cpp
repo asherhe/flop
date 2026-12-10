@@ -3,6 +3,7 @@
 #include <numbers>
 #include <numeric>
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include "flop/orbit/prediction/patched_conics.hpp"
@@ -29,7 +30,7 @@ TEST_CASE("Trajectory samples stop at the verified end of an open patch") {
   auto seed = circular_orbit;
   seed.frame_id = frames.frame_id("planet");
   OrbitPatchSegments coverage{{{seed, 10, 140}}, 120};
-  const auto resolved = sample_trajectory_paths(coverage, frames, 25);
+  const auto resolved = sample_trajectory_paths(coverage, frames, 25).paths;
   REQUIRE(resolved.size() == 1);
   REQUIRE_FALSE(resolved.front().closed);
   const auto &samples = resolved.front().samples;
@@ -43,10 +44,10 @@ TEST_CASE("Trajectory samples stop at the verified end of an open patch") {
   }
 
   coverage.endpoint_resolved = false;
-  const auto unresolved = sample_trajectory_paths(coverage, frames, 25);
+  const auto unresolved = sample_trajectory_paths(coverage, frames, 25).paths;
   REQUIRE(unresolved.size() == 1);
   CHECK(unresolved.front().samples.back().ut_sec == std::nextafter(120.0, 25.0));
-  CHECK(sample_trajectory_paths(coverage, frames, 120).empty());
+  CHECK(sample_trajectory_paths(coverage, frames, 120).paths.empty());
 }
 
 TEST_CASE("Adaptive sampling closes a covered orbit once and resolves its curvature") {
@@ -56,7 +57,7 @@ TEST_CASE("Adaptive sampling closes a covered orbit once and resolves its curvat
   const double period = 2.0 * std::numbers::pi * orbit_radius / orbit_speed;
   const double horizon = 4.0 * period;
   const OrbitPatchSegments coverage{{{seed, 0, horizon}}, horizon};
-  const auto paths = sample_trajectory_paths(coverage, frames, 0);
+  const auto paths = sample_trajectory_paths(coverage, frames, 0).paths;
   REQUIRE(paths.size() == 1);
   REQUIRE(paths.front().closed);
   CHECK(paths.front().markers.empty());
@@ -75,6 +76,117 @@ TEST_CASE("Adaptive sampling closes a covered orbit once and resolves its curvat
   }
 }
 
+TEST_CASE("Clipped retrograde samples stay ordered through apoapsis") {
+  const RefFrameManager frames({{"planet", planet_mu, {}, {}, 0}});
+  const auto planet = frames.frame_id("planet");
+  const auto seed = state_at_epoch_from_elements(planet_mu, 0, {-1e6, 0.6, 0, 0}, planet);
+  const double period = geometry(planet_mu, seed).period;
+  const double begin = 0.43 * period;
+  const double end = 0.55 * period;
+  const UniversalPropagator propagator(planet_mu, seed);
+  const OrbitPatchSegments coverage{{{seed, begin, end}}, end};
+  const auto paths = sample_trajectory_paths(coverage, frames, begin).paths;
+  REQUIRE(paths.size() == 1);
+  const auto &samples = paths.front().samples;
+  REQUIRE(samples.size() > 3);
+  CHECK(samples.front().ut_sec == begin);
+  CHECK(samples.back().ut_sec == end);
+  CHECK(samples.front().position_meters.y < 0);
+  CHECK(samples.back().position_meters.y > 0);
+  for (std::size_t i = 1; i < samples.size(); ++i) {
+    CHECK(samples[i - 1].ut_sec < samples[i].ut_sec);
+    CHECK(samples[i - 1].position_meters.cross(samples[i].position_meters) < 0);
+    CHECK((samples[i].position_meters - propagator.position_at(samples[i].ut_sec)).length() < 1e-6);
+  }
+  REQUIRE(paths.front().markers.size() == 1);
+  CHECK(paths.front().markers.front().kind == OrbitMarkerKind::apoapsis);
+}
+
+TEST_CASE("Adaptive subdivision uses the midpoint in true anomaly") {
+  const RefFrameManager frames({{"planet", planet_mu, {}, {}, 0}});
+  const auto planet = frames.frame_id("planet");
+  constexpr double eccentricity = 0.6;
+  const auto seed = state_at_epoch_from_elements(planet_mu, 0, {1e6, eccentricity, 0, 0}, planet);
+  const double period = geometry(planet_mu, seed).period;
+  const auto time_at = [&](double angle) {
+    const double eccentric =
+        2 * std::atan(std::sqrt((1 - eccentricity) / (1 + eccentricity)) * std::tan(angle / 2));
+    return period * (eccentric - eccentricity * std::sin(eccentric)) / (2 * std::numbers::pi);
+  };
+  const double begin = time_at(0.3);
+  const double end = time_at(1.0);
+  const OrbitPatchSegments coverage{{{seed, begin, end}}, end};
+  const auto paths = sample_trajectory_paths(coverage, frames, begin).paths;
+  REQUIRE(paths.size() == 1);
+  const auto &samples = paths.front().samples;
+  REQUIRE(std::ranges::any_of(samples, [&](const auto &sample) {
+    return std::abs(sample.ut_sec - time_at(0.65)) < 1e-9 &&
+           std::abs(std::atan2(sample.position_meters.y, sample.position_meters.x) - 0.65) < 1e-10;
+  }));
+}
+
+TEST_CASE("Open conic samples match the timed path through periapsis") {
+  const RefFrameManager frames({{"planet", planet_mu, {}, {}, 0}});
+  const auto planet = frames.frame_id("planet");
+  for (const double eccentricity : {1.0, 1.00000001, 1.6}) {
+    CAPTURE(eccentricity);
+    const auto seed = state_at_epoch_from_elements(planet_mu, 0, {1e6, eccentricity, 0, 0}, planet);
+    const UniversalPropagator propagator(planet_mu, seed);
+    const OrbitPatchSegments coverage{{{seed, -800, 800}}, 560};
+    const auto paths = sample_trajectory_paths(coverage, frames, -620).paths;
+    REQUIRE(paths.size() == 1);
+    const auto &samples = paths.front().samples;
+    REQUIRE(samples.size() > 3);
+    CHECK(samples.front().ut_sec == -620);
+    CHECK(samples.back().ut_sec == 560);
+    CHECK_FALSE(paths.front().closed);
+    for (std::size_t i = 1; i < samples.size(); ++i) {
+      CHECK(samples[i - 1].ut_sec < samples[i].ut_sec);
+      CHECK(
+          (samples[i].position_meters - propagator.position_at(samples[i].ut_sec)).length() < 1e-6
+      );
+    }
+    REQUIRE(paths.front().markers.size() == 1);
+    CHECK(paths.front().markers.front().kind == OrbitMarkerKind::periapsis);
+  }
+}
+
+TEST_CASE("A verified crossing on a later revolution retains its time and position") {
+  const RefFrameManager frames(
+      {{"planet", planet_mu, {}, {}, 0}, {"moon", 5e4, "planet", circular_orbit, 150}}
+  );
+  const auto planet = frames.frame_id("planet");
+  const auto moon = frames.frame_id("moon");
+  const auto seed = state_at_epoch_from_elements(planet_mu, 0, {1e6, 0.1, 0, 0}, planet);
+  const double period = geometry(planet_mu, seed).period;
+  const double crossing_ut = 2.375 * period;
+  const UniversalPropagator propagator(planet_mu, seed);
+  const auto crossing = propagator.state_at(crossing_ut);
+  const auto offset = frames.offset(planet, moon, crossing_ut);
+  const OrbitState destination{
+      crossing_ut, {crossing.position + offset.position, crossing.velocity + offset.velocity}, moon
+  };
+  const OrbitPatchSegments coverage{
+      {{seed, 0, crossing_ut}, {destination, crossing_ut, crossing_ut + 1}}, crossing_ut + 1
+  };
+  const auto paths = sample_trajectory_paths(coverage, frames, 0).paths;
+  REQUIRE(paths.size() == 2);
+  CHECK_FALSE(paths.front().closed);
+  const auto &samples = paths.front().samples;
+  CHECK(samples.back().ut_sec == crossing_ut);
+  CHECK(samples.back().position_meters == crossing.position);
+  for (std::size_t i = 1; i < samples.size(); ++i) {
+    CHECK(samples[i - 1].ut_sec < samples[i].ut_sec);
+    CHECK((samples[i].position_meters - propagator.position_at(samples[i].ut_sec)).length() < 1e-6);
+  }
+  const auto marker = std::ranges::find(
+      paths.front().markers, OrbitMarkerKind::soi_capture, &TrajectoryMarker::kind
+  );
+  REQUIRE(marker != paths.front().markers.end());
+  CHECK(marker->sample.ut_sec == crossing_ut);
+  CHECK(marker->sample.position_meters == crossing.position);
+}
+
 TEST_CASE("Map trajectory paths retain their native frames across predicted SOI changes") {
   const RefFrameManager frames({
       {"planet", planet_mu, {}, {}, 0},
@@ -84,7 +196,7 @@ TEST_CASE("Map trajectory paths retain their native frames across predicted SOI 
   const auto moon = frames.frame_id("moon");
   const OrbitState seed{0, {{orbit_radius + 75, -600}, {0, 140}}, planet};
   const auto coverage = build_patches(frames, seed, 1, 60);
-  const auto paths = sample_trajectory_paths(coverage, frames, 1);
+  const auto paths = sample_trajectory_paths(coverage, frames, 1).paths;
   REQUIRE(paths.size() == 3);
   CHECK(paths[0].frame == planet);
   CHECK(paths[1].frame == moon);
@@ -113,10 +225,66 @@ TEST_CASE("Map trajectory paths retain their native frames across predicted SOI 
   OrbitPatchSegments unresolved{
       {coverage.patches.front(), coverage.patches[1]}, last_verified, false
   };
-  const auto prefix = sample_trajectory_paths(unresolved, frames, 1);
+  const auto prefix = sample_trajectory_paths(unresolved, frames, 1).paths;
   REQUIRE(prefix.size() == 1);
   CHECK(std::ranges::none_of(prefix.front().markers, [](const auto &marker) {
     return marker.kind == OrbitMarkerKind::soi_capture ||
            marker.kind == OrbitMarkerKind::soi_escape;
   }));
+}
+
+TEST_CASE("An open solar pass is clipped to twice the largest planetary apoapsis") {
+  const auto eccentric_planet =
+      state_at_epoch_from_elements(planet_mu, 0, {std::sqrt(planet_mu * 7500), 0.5, 0, 0});
+  const RefFrameManager frames(
+      {{"sun", planet_mu, {}, {}, 0},
+       {"eccentric", 5e4, "sun", eccentric_planet, 150},
+       {"circular",
+        5e4,
+        "sun",
+        OrbitState{0, {{12500, 0}, {0, std::sqrt(planet_mu / 12500)}}},
+        150},
+       {"moon", 10, "eccentric", OrbitState{0, {{50000, 0}, {0, 1}}}, 5}}
+  );
+  const auto sun = frames.frame_id("sun");
+  const auto seed = state_at_epoch_from_elements(planet_mu, 0, {1e6, 1.6, 0, 0}, sun);
+  const OrbitPatchSegments coverage{{{seed, -800, 800}}, 800};
+  const auto sampled = sample_trajectory_paths(coverage, frames, -800);
+  REQUIRE(sampled.reached_solar_limit);
+  REQUIRE(sampled.paths.size() == 1);
+  const auto &path = sampled.paths.front();
+  REQUIRE(path.samples.size() > 2);
+  CHECK(path.samples.front().ut_sec > -800);
+  CHECK(path.samples.back().ut_sec < 800);
+  CHECK(path.samples.front().position_meters.length() == Catch::Approx(30000));
+  CHECK(path.samples.back().position_meters.length() == Catch::Approx(30000));
+  REQUIRE(path.markers.size() == 1);
+  CHECK(path.markers.front().kind == OrbitMarkerKind::periapsis);
+
+  const auto outbound = sample_trajectory_paths(coverage, frames, 600);
+  CHECK(outbound.reached_solar_limit);
+  CHECK(outbound.paths.empty());
+
+  const auto distant_seed = state_at_epoch_from_elements(planet_mu, 0, {4e6, 1.6, 0, 0}, sun);
+  const OrbitPatchSegments outside{{{distant_seed, -800, 800}}, 800};
+  const auto distant_pass = sample_trajectory_paths(outside, frames, -800);
+  CHECK(distant_pass.reached_solar_limit);
+  CHECK(distant_pass.paths.empty());
+
+  const double capture_ut = 20;
+  const auto planet = frames.frame_id("eccentric");
+  const auto capture = UniversalPropagator(planet_mu, seed).state_at(capture_ut);
+  const auto offset = frames.offset(sun, planet, capture_ut);
+  const OrbitState captured{
+      capture_ut, {capture.position + offset.position, capture.velocity + offset.velocity}, planet
+  };
+  const OrbitPatchSegments captures{
+      {{seed, -800, capture_ut}, {captured, capture_ut, capture_ut + 1}}, capture_ut + 1
+  };
+  const auto with_capture = sample_trajectory_paths(captures, frames, -800);
+  CHECK_FALSE(with_capture.reached_solar_limit);
+  REQUIRE(with_capture.paths.size() == 2);
+  CHECK(with_capture.paths.front().samples.back().ut_sec == capture_ut);
+  CHECK(with_capture.paths.back().samples.front().ut_sec == capture_ut);
+  CHECK(with_capture.paths.front().markers.back().kind == OrbitMarkerKind::soi_capture);
 }

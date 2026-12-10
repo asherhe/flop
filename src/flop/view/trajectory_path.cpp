@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numbers>
 #include <numeric>
+#include <optional>
 #include <utility>
 
 #include "flop/orbit/prediction/patched_conics.hpp"
@@ -17,7 +19,100 @@ namespace {
 // cannot be mistaken for a straight segment by a single midpoint check.
 constexpr int initial_spans = 8;
 constexpr int subdivision_depth = 7;
+constexpr int max_initial_conic_spans = 1024;
 constexpr double chord_error_fraction = 2e-4;
+constexpr double turn = 2 * std::numbers::pi;
+
+struct ConicSampler {
+  Vec2d periapsis_axis;
+  Vec2d transverse_axis;
+  double eccentricity;
+  double semilatus_rectum;
+  double period;
+  double time_scale;
+  TrajectorySample start;
+  double start_time_from_periapsis;
+
+  double time_from_periapsis(double angle) const {
+    const double principal = std::remainder(angle, turn);
+    const double sine = std::sin(principal / 2);
+    const double cosine = std::cos(principal / 2);
+    if (std::isfinite(period)) {
+      const double eccentric =
+          2 * std::atan2(std::sqrt(1 - eccentricity) * sine, std::sqrt(1 + eccentricity) * cosine);
+      const double laps = std::round((angle - principal) / turn);
+      return laps * period + time_scale * (eccentric - eccentricity * std::sin(eccentric));
+    }
+    const double hyperbolic =
+        2 * std::atanh(std::sqrt((eccentricity - 1) / (eccentricity + 1)) * sine / cosine);
+    return time_scale * (eccentricity * std::sinh(hyperbolic) - hyperbolic);
+  }
+
+  double angle_at(TrajectorySample sample) const {
+    const auto position = sample.position_meters / sample.position_meters.length();
+    double angle = std::atan2(position.dot(transverse_axis), position.dot(periapsis_axis));
+    if (std::isfinite(period)) {
+      // Use the timed interval to distinguish repeated visits to the same angle.
+      const double elapsed = sample.ut_sec - start.ut_sec;
+      const double principal_elapsed = time_from_periapsis(angle) - start_time_from_periapsis;
+      angle += turn * std::round((elapsed - principal_elapsed) / period);
+    }
+    return angle;
+  }
+
+  std::optional<TrajectorySample> sample_at(double angle) const {
+    const double principal = std::remainder(angle, turn);
+    const double angle_cosine = std::cos(principal);
+    const double denominator = std::fma(eccentricity, angle_cosine, 1.0);
+    if (denominator <= 0) return std::nullopt;
+    const auto position = (periapsis_axis * angle_cosine + transverse_axis * std::sin(principal)) *
+                          (semilatus_rectum / denominator);
+    const double ut = start.ut_sec + (time_from_periapsis(angle) - start_time_from_periapsis);
+    if (!is_finite(position) || !std::isfinite(ut)) return std::nullopt;
+    return TrajectorySample{ut, position};
+  }
+};
+
+std::optional<ConicSampler> make_conic_sampler(
+    const orbit::OrbitState &seed,
+    const orbit::OrbitGeometry &geometry,
+    double mu,
+    TrajectorySample start
+) {
+  constexpr double circular_tolerance = 64 * std::numeric_limits<double>::epsilon();
+  const double e = geometry.eccentricity;
+  const bool bound = std::isfinite(geometry.period);
+  // Keep the universal sampler near the parabolic limit and for radial motion.
+  if (std::abs(e - 1) < 1e-6 || bound != (e < 1) || !(geometry.semilatus_rectum > 0))
+    return std::nullopt;
+
+  const auto radial = seed.state.position / seed.state.position.length();
+  const double momentum = geometry.specific_angular_momentum;
+  const auto eccentricity_vector = seed.state.velocity.perpendicular() * (-momentum / mu) - radial;
+  const bool circular = e <= circular_tolerance;
+  const auto axis = circular ? radial : eccentricity_vector / eccentricity_vector.length();
+  const double p = geometry.semilatus_rectum;
+  const double shape = std::sqrt(std::abs(1 - e) * (1 + e));
+  const double time_scale =
+      bound ? geometry.period / turn : (p / std::abs(momentum)) * (p / (shape * shape * shape));
+  if (!is_finite(axis) || !std::isfinite(time_scale) || !(time_scale > 0)) return std::nullopt;
+  ConicSampler sampler{
+      axis,
+      axis.perpendicular() * std::copysign(1.0, momentum),
+      circular ? 0.0 : e,
+      p,
+      geometry.period,
+      time_scale,
+      start,
+      0.0
+  };
+  const auto radial_start = start.position_meters / start.position_meters.length();
+  sampler.start_time_from_periapsis = sampler.time_from_periapsis(
+      std::atan2(radial_start.dot(sampler.transverse_axis), radial_start.dot(axis))
+  );
+  if (!std::isfinite(sampler.start_time_from_periapsis)) return std::nullopt;
+  return sampler;
+}
 
 double chord_error(Vec2d before, Vec2d middle, Vec2d after) {
   const auto chord = after - before;
@@ -28,46 +123,98 @@ double chord_error(Vec2d before, Vec2d middle, Vec2d after) {
   return (offset - direction * std::clamp(offset.dot(direction), 0.0, length)).length();
 }
 
-void append_arc(
-    const orbit::UniversalPropagator &propagator,
+template <class SampleAt>
+bool append_arc(
+    const SampleAt &sample_at,
+    double first,
+    double last,
     TrajectorySample start,
     TrajectorySample end,
     double tolerance,
     int depth,
     std::vector<TrajectorySample> &samples
 ) {
-  const double mid_ut = std::midpoint(start.ut_sec, end.ut_sec);
-  if (depth > 0 && mid_ut > start.ut_sec && mid_ut < end.ut_sec) {
-    const TrajectorySample middle{mid_ut, propagator.position_at(mid_ut)};
-    if (chord_error(start.position_meters, middle.position_meters, end.position_meters) >
+  const double mid = std::midpoint(first, last);
+  if (depth > 0 && mid > first && mid < last) {
+    const auto middle = sample_at(mid);
+    if (!middle) return false;
+    if (chord_error(start.position_meters, middle->position_meters, end.position_meters) >
         tolerance) {
-      append_arc(propagator, start, middle, tolerance, depth - 1, samples);
-      append_arc(propagator, middle, end, tolerance, depth - 1, samples);
-      return;
+      if (middle->ut_sec <= start.ut_sec || middle->ut_sec >= end.ut_sec) return false;
+      return append_arc(sample_at, first, mid, start, *middle, tolerance, depth - 1, samples) &&
+             append_arc(sample_at, mid, last, *middle, end, tolerance, depth - 1, samples);
     }
   }
   samples.push_back(end);
+  return true;
+}
+
+bool append_conic_spans(
+    const ConicSampler &sampler,
+    const std::vector<TrajectorySample> &knots,
+    double tolerance,
+    std::vector<TrajectorySample> &samples
+) {
+  const auto sample_at = [&](double angle) { return sampler.sample_at(angle); };
+  double first = sampler.angle_at(knots.front());
+  for (std::size_t i = 1; i < knots.size(); ++i) {
+    const auto &knot = knots[i];
+    const double last = sampler.angle_at(knot);
+    const double span_count = std::ceil((last - first) / (turn / initial_spans));
+    if (!(span_count >= 1 && span_count <= max_initial_conic_spans)) return false;
+    // The propagated endpoints remain authoritative. Check that the inferred lap
+    // and forward time formula agree before generating interior vertices.
+    const auto recovered = sample_at(last);
+    const double time_tolerance =
+        1e-8 * (knot.ut_sec - knots.front().ut_sec) +
+        32 * std::numeric_limits<double>::epsilon() *
+            std::max(std::abs(knot.ut_sec), std::abs(knots.front().ut_sec));
+    if (!recovered || std::abs(recovered->ut_sec - knot.ut_sec) > time_tolerance ||
+        (recovered->position_meters - knot.position_meters).length() > tolerance)
+      return false;
+
+    const int spans = static_cast<int>(span_count);
+    double start_angle = first;
+    for (int span = 1; span <= spans; ++span) {
+      const double end_angle = std::lerp(first, last, static_cast<double>(span) / spans);
+      const auto end = span == spans ? std::optional{knot} : sample_at(end_angle);
+      if (!end || end->ut_sec <= samples.back().ut_sec || end->ut_sec > knot.ut_sec ||
+          !append_arc(
+              sample_at,
+              start_angle,
+              end_angle,
+              samples.back(),
+              *end,
+              tolerance,
+              subdivision_depth,
+              samples
+          ))
+        return false;
+      start_angle = end_angle;
+    }
+    first = last;
+  }
+  return true;
 }
 
 TrajectoryPath sample_path(
     const orbit::UniversalPropagator &propagator,
-    orbit::FrameId frame,
+    const orbit::OrbitState &seed,
     const orbit::OrbitGeometry &geometry,
-    double begin,
+    double mu,
+    TrajectorySample start,
     double end,
-    orbit::OrbitApsisTimes apsides = {}
+    orbit::OrbitApsisTimes apsides = {},
+    bool stop_at_one_revolution = true
 ) {
+  const double begin = start.ut_sec;
   const double loop_end = begin + geometry.period;
-  const bool closed = loop_end > begin && loop_end <= end;
+  const bool closed =
+      loop_end > begin && loop_end <= end && (stop_at_one_revolution || loop_end == end);
   if (closed) end = loop_end;
 
-  TrajectoryPath path{frame, {{begin, propagator.position_at(begin)}}, closed};
+  TrajectoryPath path{seed.frame_id, {start}, closed};
   const double tolerance = geometry.semilatus_rectum * chord_error_fraction;
-  std::vector<double> knots;
-  knots.reserve(initial_spans + 2);
-  for (int span = 1; span <= initial_spans; ++span) {
-    knots.push_back(std::lerp(begin, end, static_cast<double>(span) / initial_spans));
-  }
   const auto sample_at = [&](double ut) {
     return TrajectorySample{
         ut, closed && ut == end ? path.samples.front().position_meters : propagator.position_at(ut)
@@ -76,23 +223,106 @@ TrajectoryPath sample_path(
   const auto add_apsis = [&](OrbitMarkerKind kind, std::optional<double> time) {
     if (!time || *time < begin || *time > end) return;
     path.markers.push_back({kind, sample_at(*time)});
-    knots.push_back(*time);
   };
   add_apsis(OrbitMarkerKind::periapsis, apsides.periapsis_ut);
   add_apsis(OrbitMarkerKind::apoapsis, apsides.apoapsis_ut);
-  std::ranges::sort(knots);
-  for (const double ut : knots) {
-    if (ut <= path.samples.back().ut_sec) continue;
-    append_arc(
-        propagator, path.samples.back(), sample_at(ut), tolerance, subdivision_depth, path.samples
-    );
+  std::vector<TrajectorySample> knots{path.samples.front(), sample_at(end)};
+  for (const auto &marker : path.markers)
+    if (marker.sample.ut_sec > begin && marker.sample.ut_sec < end) knots.push_back(marker.sample);
+  std::ranges::sort(knots, {}, &TrajectorySample::ut_sec);
+  const auto conic = make_conic_sampler(seed, geometry, mu, knots.front());
+  if (conic && append_conic_spans(*conic, knots, tolerance, path.samples)) return path;
+
+  // Restart from the clipped endpoints and apsides if the angle or time is ill-conditioned.
+  path.samples.resize(1);
+  const auto timed_sample_at = [&](double ut) { return std::optional{sample_at(ut)}; };
+  for (int span = 1; span < initial_spans; ++span) {
+    knots.push_back(sample_at(std::lerp(begin, end, static_cast<double>(span) / initial_spans)));
+  }
+  std::ranges::sort(knots, {}, &TrajectorySample::ut_sec);
+  for (const auto &knot : knots) {
+    const auto previous = path.samples.back();
+    if (knot.ut_sec <= previous.ut_sec) continue;
+    if (!append_arc(
+            timed_sample_at,
+            previous.ut_sec,
+            knot.ut_sec,
+            previous,
+            knot,
+            tolerance,
+            subdivision_depth,
+            path.samples
+        ))
+      path.samples.push_back(knot);
   }
   return path;
 }
 
+double solar_display_radius(const orbit::RefFrameManager &frames, const orbit::RefFrame &root) {
+  double outermost_apoapsis = 0.0;
+  for (const auto &planet : frames.frames()) {
+    if (planet.parent != root.id || !planet.orbit_about_parent) continue;
+    const auto shape = orbit::geometry(root.gravitational_parameter, *planet.orbit_about_parent);
+    if (std::isfinite(shape.apoapsis))
+      outermost_apoapsis = std::max(outermost_apoapsis, shape.apoapsis);
+  }
+  return 2 * outermost_apoapsis;
+}
+
+struct PathBounds {
+  double begin;
+  double end;
+  bool reached_solar_limit{};
+};
+
+PathBounds clip_open_solar_path(
+    const orbit::UniversalPropagator &propagator,
+    const orbit::StateVectors &initial,
+    orbit::OrbitApsisTimes apsides,
+    double radius,
+    PathBounds bounds
+) {
+  const double first_radius = initial.position.length();
+  const bool departing = initial.position.dot(initial.velocity) >= 0;
+  if (departing && first_radius >= radius) return {bounds.begin, bounds.begin, true};
+
+  // An open conic has one radial minimum. Split there when the verified interval
+  // includes it, so an arc with both endpoints outside can still pass inside.
+  const double closest =
+      departing ? bounds.begin
+                : std::clamp(apsides.periapsis_ut.value_or(bounds.end), bounds.begin, bounds.end);
+  const auto distance_at = [&](double ut) { return propagator.position_at(ut).length(); };
+  if (first_radius > radius && distance_at(closest) >= radius) {
+    const bool passed_periapsis = apsides.periapsis_ut && *apsides.periapsis_ut <= bounds.end;
+    return {bounds.end, bounds.end, passed_periapsis};
+  }
+
+  const auto boundary = [&](double first, double last, bool outbound) {
+    for (int iteration = 0; iteration < 64; ++iteration) {
+      const double middle = std::midpoint(first, last);
+      if (middle == first || middle == last) break;
+      if ((distance_at(middle) < radius) == outbound) {
+        first = middle;
+      } else {
+        last = middle;
+      }
+    }
+    return outbound ? first : last;
+  };
+  if (first_radius > radius) bounds.begin = boundary(bounds.begin, closest, false);
+  if (closest < bounds.end) {
+    const double last_radius = distance_at(bounds.end);
+    if (last_radius >= radius) {
+      if (last_radius > radius) bounds.end = boundary(closest, bounds.end, true);
+      bounds.reached_solar_limit = true;
+    }
+  }
+  return bounds;
+}
+
 } // namespace
 
-std::vector<TrajectoryPath> sample_trajectory_paths(
+SampledTrajectories sample_trajectory_paths(
     const orbit::OrbitPatchSegments &coverage, const orbit::RefFrameManager &frames, double begin_ut
 ) {
   if (!std::isfinite(begin_ut) || !std::isfinite(coverage.searched_through)) return {};
@@ -100,24 +330,60 @@ std::vector<TrajectoryPath> sample_trajectory_paths(
       coverage.endpoint_resolved
           ? coverage.searched_through
           : std::nextafter(coverage.searched_through, -std::numeric_limits<double>::infinity());
-  std::vector<TrajectoryPath> paths;
+  SampledTrajectories result;
+  auto &paths = result.paths;
   paths.reserve(coverage.patches.size());
+  std::optional<double> solar_radius;
   const auto crossing_kind = [&](orbit::FrameId from, orbit::FrameId to) {
     return frames.frame(from).parent == to ? OrbitMarkerKind::soi_escape
                                            : OrbitMarkerKind::soi_capture;
   };
   for (std::size_t i = 0; i < coverage.patches.size(); ++i) {
     const auto &patch = coverage.patches[i];
-    const double begin = std::max(patch.begin_ut, begin_ut);
-    const double end = std::min(patch.end_ut, verified_end);
+    double begin = std::max(patch.begin_ut, begin_ut);
+    double end = std::min(patch.end_ut, verified_end);
     if (!std::isfinite(begin) || !std::isfinite(end) || end <= begin) continue;
-    const double mu = frames.frame(patch.orbit.frame_id).gravitational_parameter;
+    const auto &primary = frames.frame(patch.orbit.frame_id);
+    const double mu = primary.gravitational_parameter;
     const orbit::UniversalPropagator propagator(mu, patch.orbit);
     const auto geometry = orbit::geometry(mu, patch.orbit);
-    const auto apsides =
-        orbit::next_apsis_times(mu, {begin, propagator.state_at(begin), patch.orbit.frame_id});
-    auto path = sample_path(propagator, patch.orbit.frame_id, geometry, begin, end, apsides);
-    if (path.samples.size() < (path.closed ? 4u : 2u)) continue;
+    auto initial_state = propagator.state_at(begin);
+    const auto apsides = orbit::next_apsis_times(mu, {begin, initial_state, patch.orbit.frame_id});
+    bool reached_solar_limit = false;
+    if (!primary.parent && !std::isfinite(geometry.period)) {
+      if (!solar_radius) solar_radius = solar_display_radius(frames, primary);
+      if (std::isfinite(*solar_radius) && *solar_radius > 0) {
+        const auto clipped =
+            clip_open_solar_path(propagator, initial_state, apsides, *solar_radius, {begin, end});
+        reached_solar_limit = clipped.reached_solar_limit;
+        if (clipped.begin != begin && clipped.begin < clipped.end)
+          initial_state = propagator.state_at(clipped.begin);
+        begin = clipped.begin;
+        end = clipped.end;
+      }
+    }
+    const auto *destination = end == patch.end_ut ? coverage.patch_at(end) : nullptr;
+    const bool verified_crossing =
+        destination && destination->orbit.frame_id != patch.orbit.frame_id;
+    result.reached_solar_limit = reached_solar_limit && !verified_crossing;
+    if (end <= begin) {
+      if (result.reached_solar_limit) break;
+      continue;
+    }
+    auto path = sample_path(
+        propagator,
+        patch.orbit,
+        geometry,
+        mu,
+        {begin, initial_state.position},
+        end,
+        apsides,
+        !verified_crossing
+    );
+    if (path.samples.size() < (path.closed ? 4u : 2u)) {
+      if (result.reached_solar_limit) break;
+      continue;
+    }
 
     const auto &first = path.samples.front();
     const auto &last = path.samples.back();
@@ -128,18 +394,15 @@ std::vector<TrajectoryPath> sample_trajectory_paths(
       );
     }
     // A same-UT chain uses the first crossing's icon at the verified patch endpoint.
-    if (last.ut_sec == patch.end_ut) {
-      const auto *destination = coverage.patch_at(last.ut_sec);
-      if (destination && destination->orbit.frame_id != patch.orbit.frame_id &&
-          i + 1 < coverage.patches.size()) {
-        path.markers.push_back(
-            {crossing_kind(patch.orbit.frame_id, coverage.patches[i + 1].orbit.frame_id), last}
-        );
-      }
+    if (verified_crossing && i + 1 < coverage.patches.size()) {
+      path.markers.push_back(
+          {crossing_kind(patch.orbit.frame_id, coverage.patches[i + 1].orbit.frame_id), last}
+      );
     }
     paths.push_back(std::move(path));
+    if (result.reached_solar_limit) break;
   }
-  return paths;
+  return result;
 }
 
 std::vector<BodyOrbitPath> sample_body_orbits(const orbit::RefFrameManager &frames) {
@@ -147,13 +410,19 @@ std::vector<BodyOrbitPath> sample_body_orbits(const orbit::RefFrameManager &fram
   for (const auto &body : frames.frames()) {
     if (!body.orbit_about_parent) continue;
     const auto &seed = *body.orbit_about_parent;
-    const auto shape = orbit::geometry(frames.frame(seed.frame_id).gravitational_parameter, seed);
+    const double mu = frames.frame(seed.frame_id).gravitational_parameter;
+    const auto shape = orbit::geometry(mu, seed);
     const double end = seed.epoch + shape.period;
     if (!std::isfinite(end) || end <= seed.epoch) continue;
     paths.push_back(
         {body.id,
          sample_path(
-             frames.propagator_about_parent(body.id), seed.frame_id, shape, seed.epoch, end
+             frames.propagator_about_parent(body.id),
+             seed,
+             shape,
+             mu,
+             {seed.epoch, seed.state.position},
+             end
          ),
          shape.semilatus_rectum * chord_error_fraction}
     );
@@ -175,6 +444,9 @@ void build_body_orbit_centerline(
   const double padding = body.chord_tolerance_meters * projection.pixels_per_meter;
   constexpr double target_error_pixels = 0.25;
   const auto &propagator = frames.propagator_about_parent(body.body);
+  const auto sample_at = [&](double ut) {
+    return std::optional{TrajectorySample{ut, propagator.position_at(ut)}};
+  };
   std::vector<TrajectorySample> refined;
   centerline.push_back(camera_relative_parent + samples.front().position_meters);
   auto previous_pixel = projection.project(centerline.front());
@@ -188,14 +460,17 @@ void build_body_orbit_centerline(
         std::max(previous_pixel.y, pixel.y) >= -padding;
     if (padding > target_error_pixels && near_view) {
       refined.clear();
-      append_arc(
-          propagator,
-          samples[i - 1],
-          samples[i],
-          target_error_pixels / projection.pixels_per_meter,
-          subdivision_depth,
-          refined
-      );
+      if (!append_arc(
+              sample_at,
+              samples[i - 1].ut_sec,
+              samples[i].ut_sec,
+              samples[i - 1],
+              samples[i],
+              target_error_pixels / projection.pixels_per_meter,
+              subdivision_depth,
+              refined
+          ))
+        refined = {samples[i]};
       for (const auto &sample : refined) {
         centerline.push_back(camera_relative_parent + sample.position_meters);
       }

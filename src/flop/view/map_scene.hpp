@@ -44,6 +44,8 @@ private:
     std::uint64_t seed_revision;
     double begin_ut;
     double end_ut;
+    double refresh_ut;
+    bool reached_solar_limit{};
   };
 
   std::optional<Request> request_;

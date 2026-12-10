@@ -8,6 +8,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "flop/app/game_scene.hpp"
+#include "flop/orbit/prediction/encounter.hpp"
 #include "flop/view/frame.hpp"
 #include "flop/view/map_scene.hpp"
 #include "flop/view/map_viewport.hpp"
@@ -375,6 +376,61 @@ TEST_CASE("The map draws the verified prefix while its forecast request is incom
   const double initial_end = coverage.searched_through;
   REQUIRE_FALSE(trajectory.update(world).empty());
   CHECK(coverage.searched_through > initial_end);
+}
+
+TEST_CASE("The map extends an open forecast beyond one hour through verified escape") {
+  using namespace flop;
+  world::Universe world(
+      {{"Sun", 3e6, 9.8, 86400, {}},
+       {"Planet", 1000, 5, 86400, world::BodyOrbitConfig{"Sun", 2e9, 0, 0, 0, 0}}}
+  );
+  const auto id = world.add_craft(
+      {"Test",
+       craft::CraftOrbitState{"Planet", {{5000, 0}, {0, 55}}, 0},
+       {},
+       {{"Pod", "a", "A", {}, 0, {}, {}}},
+       true},
+      {{"Pod", "Pod", 1, true, {}}}
+  );
+  world.controls().submit(world::ControlManager::SelectCraft{id});
+  world.tick(0);
+  auto &craft = world.craft(id);
+  const auto &frames = world.reference_frames();
+  const auto planet = world.frame_id("Planet");
+  const auto sun = world.frame_id("Sun");
+  const auto expected_escape = orbit::first_soi_escape(frames, craft.orbit_state(), 0, 1e6);
+  REQUIRE(expected_escape.crossing_ut);
+  REQUIRE(*expected_escape.crossing_ut > 3600);
+
+  view::MapTrajectory trajectory;
+  auto paths = trajectory.update(world);
+  REQUIRE(paths.size() == 1);
+  const double initial_end = paths.front().samples.back().ut_sec;
+  CHECK(initial_end < *expected_escape.crossing_ut);
+  for (int frame = 0; frame < 24 && paths.size() < 2; ++frame) {
+    paths = trajectory.update(world);
+  }
+  REQUIRE(paths.size() >= 2);
+  CHECK(paths.front().frame == planet);
+  CHECK(paths[1].frame == sun);
+  CHECK(paths.front().samples.front().ut_sec == 0);
+  CHECK(paths.front().samples.back().ut_sec == Catch::Approx(*expected_escape.crossing_ut));
+  const auto crossing = std::ranges::find(
+      paths.front().markers, view::OrbitMarkerKind::soi_escape, &view::TrajectoryMarker::kind
+  );
+  REQUIRE(crossing != paths.front().markers.end());
+  CHECK(crossing->sample.ut_sec == paths[1].samples.front().ut_sec);
+
+  const auto &arrival = craft.forecast().segments.patches[1];
+  const double arrival_period =
+      orbit::geometry(frames.frame(sun).gravitational_parameter, arrival.orbit).period;
+  REQUIRE(std::isfinite(arrival_period));
+  const double arrival_end = arrival.begin_ut + arrival_period;
+  for (int frame = 0; frame < 40 && craft.forecast().segments.searched_through < arrival_end;
+       ++frame) {
+    paths = trajectory.update(world);
+  }
+  CHECK(craft.forecast().segments.searched_through >= arrival_end);
 }
 
 TEST_CASE("Flight picking follows pan, zoom, resize, and pixel scaling") {

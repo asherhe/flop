@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <numeric>
 #include <stdexcept>
 #include <utility>
@@ -14,7 +15,12 @@ namespace {
 
 constexpr double trajectory_width_pixels = 2.0;
 constexpr double celestial_line_width_pixels = 1.0;
-constexpr double open_orbit_lookahead_sec = 3600.0;
+
+double open_orbit_window(double mu, const orbit::StateVectors &state) {
+  const double radius = state.position.length();
+  const double speed = std::max(state.velocity.length(), std::sqrt(mu / radius));
+  return radius / speed;
+}
 
 double soi_visibility(Vec2d center, double radius, Viewport viewport) {
   const double w = viewport.width;
@@ -56,12 +62,15 @@ std::span<const TrajectoryPath> MapTrajectory::update(
   const double ut = committed->ut_sec;
   const auto &frames = universe.reference_frames();
   if (!request_ || request_->craft != id || request_->seed_revision != craft.seed_revision() ||
-      ut >= std::midpoint(request_->begin_ut, request_->end_ut)) {
+      ut >= request_->refresh_ut) {
     const auto &seed = craft.orbit_state();
     const double mu = frames.frame(seed.frame_id).gravitational_parameter;
     const double period = orbit::geometry(mu, seed).period;
-    const double end_ut = ut + (std::isfinite(period) ? period : open_orbit_lookahead_sec);
-    request_ = Request{id, craft.seed_revision(), ut, end_ut};
+    const bool bound = std::isfinite(period);
+    const double end_ut = ut + (bound ? period : open_orbit_window(mu, committed->state));
+    const double refresh_ut =
+        bound ? std::midpoint(ut, end_ut) : std::numeric_limits<double>::infinity();
+    request_ = Request{id, craft.seed_revision(), ut, end_ut, refresh_ut};
     sampled_revision_.reset();
     paths_.clear();
     if (!std::isfinite(end_ut) || end_ut <= ut) {
@@ -70,11 +79,36 @@ std::span<const TrajectoryPath> MapTrajectory::update(
     }
   }
 
-  const auto &forecast = craft.predict_patches(ut, request_->end_ut, search_steps);
-  if (forecast.forecast_revision != sampled_revision_) {
-    paths_ = sample_trajectory_paths(forecast.segments, frames, request_->begin_ut);
-    sampled_revision_ = forecast.forecast_revision;
+  if (request_->reached_solar_limit) return paths_;
+
+  const double requested_end = std::max(ut, request_->end_ut);
+  const auto &forecast = craft.predict_patches(ut, requested_end, search_steps);
+  if (forecast.forecast_revision == sampled_revision_) return paths_;
+
+  auto sampled = sample_trajectory_paths(forecast.segments, frames, request_->begin_ut);
+  paths_ = std::move(sampled.paths);
+  request_->reached_solar_limit = sampled.reached_solar_limit;
+  sampled_revision_ = forecast.forecast_revision;
+
+  const auto &coverage = forecast.segments;
+  if (request_->reached_solar_limit || !coverage.endpoint_resolved || coverage.patches.empty() ||
+      coverage.searched_through < requested_end)
+    return paths_;
+
+  // Extend on the next frame so a visible map makes at most one forecast call per frame.
+  const auto &last = coverage.patches.back();
+  const double mu = frames.frame(last.orbit.frame_id).gravitational_parameter;
+  const double period = orbit::geometry(mu, last.orbit).period;
+  double next_end = requested_end;
+  if (!std::isfinite(period)) {
+    const double elapsed = coverage.searched_through - std::max(last.begin_ut, request_->begin_ut);
+    next_end =
+        coverage.searched_through + std::max(elapsed, open_orbit_window(mu, last.orbit.state));
+  } else if (coverage.patches.size() > 1) {
+    // A bound arrival gets a full lap from its entry, even if it arrived near the request end.
+    next_end = last.begin_ut + period;
   }
+  if (std::isfinite(next_end) && next_end > requested_end) request_->end_ut = next_end;
   return paths_;
 }
 
