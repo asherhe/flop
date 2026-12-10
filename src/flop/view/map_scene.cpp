@@ -133,7 +133,8 @@ MapFrame build_map_frame(
          sample.output_frame_id,
          sample.state,
          sample.craft.value().primary_frame_id,
-         0.0}
+         0.0,
+         craft.newtonian().angle_rad()}
     );
   }
 
@@ -158,7 +159,7 @@ MapFrame build_map_frame(
           result.draw.spheres_of_influence.push_back({pixels, radius, visibility});
       }
     } else {
-      result.draw.craft_symbols.push_back(pixels);
+      result.draw.craft_symbols.push_back({pixels, sample.heading_rad - camera.orientation_rad});
     }
   }
   result.draw.trajectory_strips.reserve(trajectories.size());

@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <numbers>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -31,11 +32,9 @@ constexpr shader::Float4 craft_trajectory_color{0.33f, 0.68f, 0.88f, 1.0f};
 constexpr float icon_tile_size = 16.0f;
 constexpr float icon_atlas_size = 256.0f;
 
-enum class ShapeKind { disc, diamond };
-
 struct Shape {
   shader::Float4 bounds;
-  shader::Float4 silhouette;
+  std::array<float, 3> silhouette;
   shader::Float4 color;
 };
 
@@ -65,8 +64,8 @@ shader::CameraUniforms map_camera(const view::MapViewport &viewport) {
   }};
 }
 
-std::vector<UiSprite> marker_sprites(
-    std::span<const view::MapOrbitMarkerDraw> markers,
+std::vector<UiSprite> map_sprites(
+    const view::MapDrawData &map,
     const view::MapViewport &viewport,
     const view::UiGrid &grid,
     SDL_GPUTexture *atlas
@@ -83,7 +82,7 @@ std::vector<UiSprite> marker_sprites(
          tint}
     );
   };
-  for (const auto &marker : markers) {
+  for (const auto &marker : map.orbit_markers) {
     const auto display = viewport.to_drawable(marker.anchor_pixels);
     if (!display) continue;
     const Vec2d anchor = grid.to_ui(*display);
@@ -105,6 +104,33 @@ std::vector<UiSprite> marker_sprites(
       add_icon(left, y - icon_tile_size * 0.5f, 64.0f, craft_trajectory_color);
       break;
     }
+  }
+  for (const auto &symbol : map.craft_symbols) {
+    const auto display = viewport.to_drawable(symbol.center_pixels);
+    if (!display) continue;
+    const auto center = grid.to_ui(*display);
+    const float x = static_cast<float>(std::round(center.x));
+    const float y = static_cast<float>(std::round(center.y));
+
+    // The atlas pointer starts at 45 degrees clockwise from the craft's forward axis.
+    const double rotation = -(symbol.heading_rad + std::numbers::pi / 4.0);
+    const float c = static_cast<float>(std::cos(rotation));
+    const float s = static_cast<float>(std::sin(rotation));
+    constexpr float heading_span = 32.0f / icon_atlas_size;
+    sprites.push_back(
+        {atlas,
+         {x - 16, y - 16, 32, 32},
+         {80.0f / icon_atlas_size, 0, heading_span, heading_span},
+         {1, 1, 1, 1},
+         {c, s, -s, c}}
+    );
+    constexpr float ship_span = icon_tile_size / icon_atlas_size;
+    sprites.push_back(
+        {atlas,
+         {x - 8, y - 8, icon_tile_size, icon_tile_size},
+         {0, ship_span, ship_span, ship_span},
+         {1, 1, 1, 1}}
+    );
   }
   return sprites;
 }
@@ -191,7 +217,6 @@ struct TrajectoryBuffers {
 
 struct MapPass::Drawing {
   SDL_GPUGraphicsPipeline *body_pipeline;
-  SDL_GPUGraphicsPipeline *craft_symbol_pipeline;
   SDL_GPUGraphicsPipeline *soi_pipeline;
   SDL_GPUGraphicsPipeline *trajectory_pipeline;
   shader::UniformBuffer<shader::CameraUniforms> camera;
@@ -208,7 +233,6 @@ struct MapPass::Drawing {
       view::Viewport viewport,
       Vec2d center,
       double radius,
-      ShapeKind kind,
       shader::Float4 color
   ) {
     if (!is_finite(center) || !std::isfinite(radius) || radius <= 0) return;
@@ -223,10 +247,7 @@ struct MapPass::Drawing {
          static_cast<float>(top),
          static_cast<float>(right - left),
          static_cast<float>(bottom - top)},
-        {static_cast<float>(center.x),
-         static_cast<float>(center.y),
-         static_cast<float>(radius),
-         static_cast<float>(kind)},
+        {static_cast<float>(center.x), static_cast<float>(center.y), static_cast<float>(radius)},
         color
     };
     shader::push_uniforms(commands, shape, inputs, scratch);
@@ -255,7 +276,6 @@ MapPass::MapPass(
   };
   drawing_ = std::make_unique<Drawing>(Drawing{
       pipelines.get(shader, opaque, scene_format),
-      pipelines.get(shader, opaque, output_format),
       pipelines.get(shader, alpha, output_format),
       pipelines.get(trajectory, opaque, output_format, PipelineCache::VertexLayout::position_xy),
       camera_binding(shader),
@@ -334,13 +354,7 @@ void MapPass::record(
     const shader::Float4 color = body.root ? shader::Float4{2.0f, 1.35f, 0.53f, 1.0f}
                                            : shader::Float4{0.14f, 0.32f, 0.52f, 1.0f};
     drawing_->draw(
-        commands,
-        body_pass,
-        map.viewport,
-        body.center_pixels,
-        body.radius_pixels,
-        ShapeKind::disc,
-        color
+        commands, body_pass, map.viewport, body.center_pixels, body.radius_pixels, color
     );
   }
   bodies.reset();
@@ -359,14 +373,11 @@ void MapPass::record(
   };
   const bool has_trajectory = drawing_->trajectory->upload(commands, layers);
   const auto grid = view::UiGrid::make(viewport.drawable);
-  const auto markers =
-      grid ? marker_sprites(map.orbit_markers, viewport, *grid, drawing_->icon_atlas)
-           : std::vector<UiSprite>{};
-  if (!has_trajectory && map.spheres_of_influence.empty() && map.craft_symbols.empty() &&
-      markers.empty())
-    return;
+  const auto sprites =
+      grid ? map_sprites(map, viewport, *grid, drawing_->icon_atlas) : std::vector<UiSprite>{};
+  if (!has_trajectory && map.spheres_of_influence.empty() && sprites.empty()) return;
 
-  if (grid && !markers.empty()) ui.rasterize(commands, *grid, markers);
+  if (grid && !sprites.empty()) ui.rasterize(commands, *grid, sprites);
 
   target.texture = output;
   target.load_op = SDL_GPU_LOADOP_LOAD;
@@ -389,7 +400,6 @@ void MapPass::record(
           map.viewport,
           soi.center_pixels,
           soi.radius_pixels,
-          ShapeKind::disc,
           {1.0f, 1.0f, 1.0f, soi_opacity * static_cast<float>(soi.visibility)}
       );
     }
@@ -413,26 +423,7 @@ void MapPass::record(
       }
     }
   }
-  const auto drawable_camera = camera_uniforms(viewport.drawable);
-  if (grid && !markers.empty()) ui.composite(commands, overlay_pass, *grid, viewport.drawable);
-  SDL_BindGPUGraphicsPipeline(overlay_pass, drawing_->craft_symbol_pipeline);
-  shader::push_uniforms(commands, drawing_->camera, drawable_camera, drawing_->scratch);
-  const SDL_Rect full{0, 0, viewport.drawable.width, viewport.drawable.height};
-  SDL_SetGPUScissor(overlay_pass, &full);
-  for (const auto pixels : map.craft_symbols) {
-    const auto display = viewport.to_drawable(pixels);
-    if (!display) continue;
-    const Vec2d center{std::floor(display->x) + 0.5, std::floor(display->y) + 0.5};
-    drawing_->draw(
-        commands,
-        overlay_pass,
-        viewport.drawable,
-        center,
-        4.5,
-        ShapeKind::diamond,
-        {0.55f, 0.93f, 1.0f, 1.0f}
-    );
-  }
+  if (grid && !sprites.empty()) ui.composite(commands, overlay_pass, *grid, viewport.drawable);
 }
 
 } // namespace flop::render

@@ -69,7 +69,7 @@ TEST_CASE("Map samples the current world and projects nearby objects with an ind
   const auto id = world.add_craft(
       {"Test",
        craft::CraftOrbitState{"Child", {{4, 2}, {0, 1}}, 0},
-       {},
+       {std::numbers::pi / 2},
        {{"Pod", "a", "A", {}, 0, {}, {}}},
        true},
       {{"Pod", "Pod", 1, true, {}}}
@@ -101,7 +101,13 @@ TEST_CASE("Map samples the current world and projects nearby objects with an ind
   CHECK(craft.state.velocity.approx({0, 1}));
   CHECK(frame.draw.bodies[1].center_pixels.approx({150, 350}));
   REQUIRE(frame.draw.craft_symbols.size() == 1);
-  CHECK(frame.draw.craft_symbols[0].approx({350, 250}));
+  CHECK(frame.draw.craft_symbols[0].center_pixels.approx({350, 250}));
+  CHECK(frame.draw.craft_symbols[0].heading_rad == Catch::Approx(std::numbers::pi / 2));
+  view::CameraState rotated{id};
+  rotated.orientation_rad = std::numbers::pi / 4;
+  const auto turned = view::build_map_frame(world, rotated, viewport);
+  REQUIRE(turned.draw.craft_symbols.size() == 1);
+  CHECK(turned.draw.craft_symbols[0].heading_rad == Catch::Approx(std::numbers::pi / 4));
 
   world.tick(0.02);
   const auto updated = view::build_map_frame(world, map, viewport);

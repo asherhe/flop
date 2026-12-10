@@ -17,6 +17,7 @@ struct UiSprite {
   shader::Float4 bounds;
   shader::Float4 uv_rect;
   shader::Float4 tint;
+  shader::Float4 rotation_axes{1, 0, 0, 1};
 };
 
 class UiPass {

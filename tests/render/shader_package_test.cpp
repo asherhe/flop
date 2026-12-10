@@ -23,8 +23,10 @@ constexpr UniformMember particle_members[] = {{"origin_pixels", 2}, {"xy_axis"},
 constexpr UniformMember light_members[] = {
     {"center_radii"}, {"falloff_z_offset", 2}, {"light_color"}
 };
-constexpr UniformMember map_shape_members[] = {{"bounds"}, {"silhouette"}, {"shape_color"}};
-constexpr UniformMember ui_sprite_members[] = {{"bounds"}, {"uv_rect"}, {"tint"}};
+constexpr UniformMember map_shape_members[] = {{"bounds"}, {"silhouette", 3}, {"shape_color"}};
+constexpr UniformMember ui_sprite_members[] = {
+    {"bounds"}, {"uv_rect"}, {"tint"}, {"rotation_axes"}
+};
 constexpr UniformMember lighting_members[] = {
     {"sun_direction"}, {"sun_color"}, {"planet_shine_direction_and_spread"}, {"planet_shine_color"}
 };

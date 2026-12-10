@@ -59,7 +59,8 @@ UiPass::UiPass(
             "UiSprite",
             {{"bounds", shader::uniform_source<UiSprite, &UiSprite::bounds>()},
              {"uv_rect", shader::uniform_source<UiSprite, &UiSprite::uv_rect>()},
-             {"tint", shader::uniform_source<UiSprite, &UiSprite::tint>()}}
+             {"tint", shader::uniform_source<UiSprite, &UiSprite::tint>()},
+             {"rotation_axes", shader::uniform_source<UiSprite, &UiSprite::rotation_axes>()}}
         )
     ),
     atlas_(shader::find_texture_slot(sprite, format, "atlas")) {}

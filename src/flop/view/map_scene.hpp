@@ -21,6 +21,7 @@ struct MapSample {
   orbit::StateVectors state;
   std::optional<orbit::FrameId> primary;
   double radius_meters;
+  double heading_rad{};
 };
 
 struct MapFrame {

@@ -13,6 +13,11 @@ struct MapDiscDraw {
   bool root;
 };
 
+struct MapCraftSymbolDraw {
+  Vec2d center_pixels;
+  double heading_rad;
+};
+
 struct MapOrbitMarkerDraw {
   OrbitMarkerKind kind;
   Vec2d anchor_pixels;
@@ -27,7 +32,7 @@ struct MapSoiDraw {
 struct MapDrawData {
   Viewport viewport{};
   std::vector<MapDiscDraw> bodies;
-  std::vector<Vec2d> craft_symbols;
+  std::vector<MapCraftSymbolDraw> craft_symbols;
   // one triangle strip per path segment, in map target pixels
   std::vector<std::vector<Vec2d>> trajectory_strips;
   std::vector<MapOrbitMarkerDraw> orbit_markers{};
