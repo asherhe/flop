@@ -45,6 +45,36 @@ TEST_CASE("A planet's 2x grid follows fractional pan and crops to the viewport")
   CHECK_FALSE(view::PlanetGrid::visible({-100.0, 5.0}, 10.0, size));
 }
 
+TEST_CASE("The planet grid preview compares constant screen pitch with power-of-two tiers") {
+  using namespace flop;
+  using enum view::PlanetGridPreview;
+  const view::Viewport size{801, 601};
+  const Vec2d center{400.25, 300.75};
+  const auto fixed = view::PlanetGrid::visible(center, 96, size, fixed_screen);
+  const auto fixed_zoom = view::PlanetGrid::visible(center, 120, size, fixed_screen);
+  const auto body = view::PlanetGrid::visible(center, 96, size, body_anchored);
+  const auto body_zoom = view::PlanetGrid::visible(center, 120, size, body_anchored);
+  const auto next_tier = view::PlanetGrid::visible(center, 128, size, body_anchored);
+  REQUIRE(fixed);
+  REQUIRE(fixed_zoom);
+  CHECK(fixed->texel_pixels == 2.0);
+  CHECK(fixed_zoom->texel_pixels == 2.0);
+  CHECK(fixed_zoom->extent.width > fixed->extent.width);
+  REQUIRE(body);
+  REQUIRE(body_zoom);
+  REQUIRE(next_tier);
+  CHECK(body->extent.width == 64);
+  CHECK(body_zoom->extent.width == 64);
+  CHECK(body_zoom->texel_pixels > body->texel_pixels);
+  CHECK(next_tier->extent.width == 128);
+  CHECK(next_tier->texel_pixels == 2.0);
+
+  const auto crop = view::PlanetGrid::visible({20.25, center.y}, 96, size, body_anchored);
+  REQUIRE(crop);
+  CHECK(crop->origin_pixels.x == Catch::Approx(-0.75));
+  CHECK(crop->checker_phase == 1.0);
+}
+
 TEST_CASE("The planet surface rotates at committed UT without rotating the camera grid") {
   using namespace flop;
   world::Universe world(

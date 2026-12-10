@@ -36,11 +36,15 @@ namespace {
 
 namespace fs = std::filesystem;
 
-// pick assets folder root
-// use an explicit --assets <path> cli flag, if given. otherwise, use the assets folder beside the
-// executable. returns nullopt when --assets is present but not given a value
-std::optional<config::AssetResolver> resolve_assets(int argc, char **argv) {
+struct StartupOptions {
+  config::AssetResolver assets;
+  bool planet_grid_preview;
+};
+
+// Use the assets beside the executable unless --assets supplies a path.
+std::optional<StartupOptions> startup_options(int argc, char **argv) {
   std::optional<fs::path> explicit_root;
+  bool planet_grid_preview = false;
   for (int i = 1; i < argc; ++i) {
     const std::string_view arg = argv[i];
     if (arg == "--assets") {
@@ -48,6 +52,8 @@ std::optional<config::AssetResolver> resolve_assets(int argc, char **argv) {
         return std::nullopt;
       }
       explicit_root = fs::path(argv[++i]);
+    } else if (arg == "--planet-grid-preview") {
+      planet_grid_preview = true;
     }
   }
   fs::path base;
@@ -56,14 +62,16 @@ std::optional<config::AssetResolver> resolve_assets(int argc, char **argv) {
   } else {
     base = fs::current_path();
   }
-  return config::AssetResolver::from_startup(base, explicit_root);
+  return StartupOptions{
+      config::AssetResolver::from_startup(base, explicit_root), planet_grid_preview
+  };
 }
 
 } // namespace
 
 std::optional<AppState> App::setup(int argc, char **argv, int &exit_code) {
-  const auto resolver = resolve_assets(argc, argv);
-  if (!resolver) {
+  const auto options = startup_options(argc, argv);
+  if (!options) {
     std::fprintf(stderr, "flop: --assets requires a path argument\n");
     exit_code = 2;
     return std::nullopt;
@@ -71,7 +79,7 @@ std::optional<AppState> App::setup(int argc, char **argv, int &exit_code) {
 
   AppState state;
   try {
-    state.scene = load_game_scene(*resolver);
+    state.scene = load_game_scene(options->assets);
   } catch (const std::exception &error) {
     std::fprintf(stderr, "flop: failed to load scene: %s\n", error.what());
     exit_code = 1;
@@ -98,7 +106,8 @@ std::optional<AppState> App::setup(int argc, char **argv, int &exit_code) {
   }
 
   try {
-    state.platform = std::make_unique<platform::SDLPlatform>("flop", 1280, 720);
+    const char *title = options->planet_grid_preview ? "flop | 2x planet grid (G to switch)" : "flop";
+    state.platform = std::make_unique<platform::SDLPlatform>(title, 1280, 720);
   } catch (const std::exception &error) {
     std::fprintf(stderr, "flop: %s\n", error.what());
     exit_code = 1;
@@ -107,7 +116,7 @@ std::optional<AppState> App::setup(int argc, char **argv, int &exit_code) {
 
   try {
     state.renderer = std::make_unique<render::Renderer>(
-        state.platform->window(), *resolver, std::move(*shader_registry)
+        state.platform->window(), options->assets, std::move(*shader_registry)
     );
     state.renderer->prepare_scene(universe);
   } catch (const std::exception &error) {
@@ -125,6 +134,11 @@ std::optional<AppState> App::setup(int argc, char **argv, int &exit_code) {
   state.platform->drawable_size(drawable.width, drawable.height);
   state.views.map.camera = view::make_map_camera(universe, drawable);
   state.views.map.body_orbits = view::sample_body_orbits(universe.reference_frames());
+  if (options->planet_grid_preview) {
+    state.views.active = view::ViewMode::map;
+    state.views.map.planet_grid_preview = view::PlanetGridPreview::fixed_screen;
+    state.views.map.post_process.antialiasing = false;
+  }
 
   return state;
 }
@@ -231,9 +245,20 @@ bool present_frame(
     }
     if (state.views.active == view::ViewMode::map) {
       auto &map = state.views.map;
+      using enum view::PlanetGridPreview;
+      if (input.switch_planet_grid_preview && map.planet_grid_preview != off) {
+        const bool use_body_grid = map.planet_grid_preview == fixed_screen;
+        map.planet_grid_preview = use_body_grid ? body_anchored : fixed_screen;
+        SDL_SetWindowTitle(
+            state.platform->window(),
+            use_body_grid ? "flop | Power-of-two planet grid (G to switch)"
+                          : "flop | 2x planet grid (G to switch)"
+        );
+      }
       const auto paths = map.trajectory.update(universe);
-      const auto snapshot =
+      auto snapshot =
           view::build_map_frame(universe, map.camera, drawable, paths, map.body_orbits);
+      snapshot.draw.planet_grid_preview = map.planet_grid_preview;
       const auto viewport =
           state.renderer->present_map(snapshot.draw, map.post_process, state.scene.body_visuals);
       if (viewport) {

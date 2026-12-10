@@ -1,7 +1,7 @@
 #include "../quad_geometry.hlsli"
 
 cbuffer PlanetSurface : register(b0, space3) {
-  float4 disc; // normalized origin xy, normalized texel size
+  float4 disc; // normalized origin xy, normalized texel size, preview checker phase (-1 when off)
   float4 sun_direction;
   float4 surface_axes; // cosine and sine of the surface angle in the camera axes
 };
@@ -31,6 +31,13 @@ float4 fragment(float4 position : SV_Position) : SV_Target0 {
   const float3 sphere =
       float3(disc_position.x, -disc_position.y, sqrt(max(0.0, 1.0 - radius_squared)));
   const float2 surface = rotate(sphere.xy, surface_axes.x, -surface_axes.y);
+  if (disc.w >= 0.0) {
+    // Mark every rendered texel, with broader bands fixed to the rotating surface.
+    const float checker = fmod(floor(position.x) + floor(position.y) + disc.w, 2.0);
+    const float band = step(0.0, sin(15.0 * surface.y + 5.0 * sin(4.0 * surface.x)));
+    const float3 color = lerp(float3(0.06, 0.34, 0.68), float3(0.83, 0.45, 0.13), band);
+    return float4(color * lerp(0.42, 1.0, checker), 1.0);
+  }
   const float2 uv = float2(surface.x, -surface.y) * 0.5 + 0.5;
   const float3 body_normal = float3(surface, sphere.z);
   const float3 tangent = normalize(float3(max(body_normal.z, 0.0001), 0.0, -body_normal.x));

@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "flop/view/orthographic_projection.hpp"
+#include "flop/view/planet_grid.hpp"
 #include "flop/view/trajectory_path.hpp"
 
 namespace flop::view {
@@ -37,6 +38,7 @@ struct MapDrawData {
   std::vector<MapOrbitMarkerDraw> orbit_markers{};
   std::vector<std::vector<Vec2d>> body_orbit_strips{};
   std::vector<MapSoiDraw> spheres_of_influence{};
+  PlanetGridPreview planet_grid_preview{PlanetGridPreview::off};
 };
 
 } // namespace flop::view

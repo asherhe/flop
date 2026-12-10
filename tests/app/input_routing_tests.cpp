@@ -119,6 +119,17 @@ TEST_CASE("Map picks and drags use the displayed crop and preserve gesture order
   CHECK(actions.camera[1].drawable.height == presented.viewport.target.height);
 }
 
+TEST_CASE("The planet grid preview switches only on a fresh map key press") {
+  InputRouter router;
+  CHECK_FALSE(route(router, flight, {KeyInput{InputKey::g, true}}).switch_planet_grid_preview);
+  CHECK_FALSE(route(router, map, {KeyInput{InputKey::g, true, true}}).switch_planet_grid_preview);
+  CHECK_FALSE(route(router, map, {KeyInput{InputKey::g, false}}).switch_planet_grid_preview);
+  CHECK(route(router, map, {KeyInput{InputKey::g, true}}).switch_planet_grid_preview);
+  CHECK_FALSE(route(
+                  router, map, {KeyInput{InputKey::g, true}, KeyInput{InputKey::g, true}}
+  ).switch_planet_grid_preview);
+}
+
 TEST_CASE("Resize and missing presentation suppress map gestures until a usable frame") {
   InputRouter router;
   (void)route(router, map, {PointerEdge{PointerButton::left, {25, 20}, true}});
