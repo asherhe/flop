@@ -18,6 +18,12 @@ struct MapOrbitMarkerDraw {
   Vec2d center_pixels;
 };
 
+struct MapSoiDraw {
+  Vec2d center_pixels;
+  double radius_pixels;
+  double visibility;
+};
+
 struct MapDrawData {
   Viewport viewport{};
   std::vector<MapDiscDraw> bodies;
@@ -26,7 +32,7 @@ struct MapDrawData {
   std::vector<std::vector<Vec2d>> trajectory_strips;
   std::vector<MapOrbitMarkerDraw> orbit_markers{};
   std::vector<std::vector<Vec2d>> body_orbit_strips{};
-  std::vector<std::vector<Vec2d>> soi_boundary_strips{};
+  std::vector<MapSoiDraw> spheres_of_influence{};
 };
 
 } // namespace flop::view

@@ -1,11 +1,15 @@
-// project a quad vertex from target-local pixels
-float4 project_quad_vertex(uint id, float2 origin_pixels, float4 xy_axis, float4 pixel_to_clip) {
+float2 quad_vertex_pixels(uint id, float2 origin_pixels, float4 xy_axis) {
   const float2 corners[4] = {
     float2(0, 0), float2(1, 0),
     float2(0, 1), float2(1, 1)
   };
   float2 corner = corners[id];
-  float2 pixel = origin_pixels + corner.x * xy_axis.xy + corner.y * xy_axis.zw;
+  return origin_pixels + corner.x * xy_axis.xy + corner.y * xy_axis.zw;
+}
+
+// project a quad vertex from target-local pixels
+float4 project_quad_vertex(uint id, float2 origin_pixels, float4 xy_axis, float4 pixel_to_clip) {
+  float2 pixel = quad_vertex_pixels(id, origin_pixels, xy_axis);
   return float4(pixel * pixel_to_clip.xy + pixel_to_clip.zw, 0.0, 1.0);
 }
 

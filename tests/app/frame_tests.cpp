@@ -219,17 +219,14 @@ TEST_CASE("A moon's orbit follows its moving parent and its SOI follows the moon
         (planet - camera.position_meters) + paths.back().path.samples.front().position_meters
     );
     CHECK(((orbit[0] + orbit[1]) * 0.5).approx(expected));
-    REQUIRE(map.draw.soi_boundary_strips.size() == 1);
+    REQUIRE(map.draw.spheres_of_influence.size() == 1);
     const auto moon = map.draw.bodies.back().center_pixels;
     const double radius =
         world.reference_frames().frame(world.frame_id("Moon")).sphere_of_influence_radius *
         map.projection.pixels_per_meter;
-    const auto &boundary = map.draw.soi_boundary_strips.front();
-    REQUIRE(boundary.size() > 4);
-    for (std::size_t i = 0; i < boundary.size(); i += 2) {
-      const auto centerline = (boundary[i] + boundary[i + 1]) * 0.5;
-      CHECK((centerline - moon).length() == Catch::Approx(radius));
-    }
+    const auto &soi = map.draw.spheres_of_influence.front();
+    CHECK(soi.center_pixels.approx(moon));
+    CHECK(soi.radius_pixels == Catch::Approx(radius));
   };
   check_geometry({800, 600});
   REQUIRE_FALSE(world.tick(2.0).blocked);
@@ -251,6 +248,43 @@ TEST_CASE("A moon's orbit follows its moving parent and its SOI follows the moon
     if ((start + along * chord - moon).length() < 0.4) on_orbit = true;
   }
   CHECK(on_orbit);
+}
+
+TEST_CASE("The SOI fill fades against the map viewport corners") {
+  using namespace flop;
+  world::Universe world(
+      {{"Root", 3e6, 9.8, 86400, {}},
+       {"Planet", 1000, 100, 86400, world::BodyOrbitConfig{"Root", 2e8, 0, 0, 0, 0}}}
+  );
+  const double radius =
+      world.reference_frames().frame(world.frame_id("Planet")).sphere_of_influence_radius;
+  const view::Viewport size{800, 600};
+  view::CameraState camera{std::string{"Planet"}};
+  camera.lens_span_meters *= radius * camera.projection(size).pixels_per_meter / 520.0;
+
+  const auto covered = view::build_map_frame(world, camera, size);
+  REQUIRE(covered.draw.spheres_of_influence.size() == 1);
+  CHECK(
+      covered.draw.spheres_of_influence.front().visibility ==
+      Catch::Approx((500.0 / 520.0 - 0.8) / 0.4)
+  );
+
+  const auto resized = view::build_map_frame(world, camera, {1280, 960});
+  REQUIRE(resized.draw.spheres_of_influence.size() == 1);
+  CHECK(resized.draw.spheres_of_influence.front().visibility == 1.0);
+
+  const double scale = camera.projection(size).pixels_per_meter;
+  camera.position_meters.x = 150.0 / scale;
+  const auto panned = view::build_map_frame(world, camera, size);
+  REQUIRE(panned.draw.spheres_of_influence.size() == 1);
+  CHECK(panned.draw.spheres_of_influence.front().visibility == 0.5);
+
+  camera.position_meters.x = 1050.0 / scale;
+  CHECK(view::build_map_frame(world, camera, size).draw.spheres_of_influence.empty());
+
+  camera.position_meters.x = 0.0;
+  camera.lens_span_meters *= 520.0 / 700.0;
+  CHECK(view::build_map_frame(world, camera, size).draw.spheres_of_influence.empty());
 }
 
 TEST_CASE("The map requests forecast coverage and replaces its trajectory after a burn") {

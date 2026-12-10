@@ -1,8 +1,8 @@
 #include "flop/view/map_scene.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
-#include <numbers>
 #include <numeric>
 #include <stdexcept>
 #include <utility>
@@ -16,56 +16,21 @@ constexpr double trajectory_width_pixels = 2.0;
 constexpr double celestial_line_width_pixels = 1.0;
 constexpr double open_orbit_lookahead_sec = 3600.0;
 
-std::vector<Vec2d> build_soi_boundary(
-    Vec2d relative_center, double radius_meters, const OrthographicProjection &projection
-) {
-  const double radius = radius_meters * projection.pixels_per_meter;
-  const auto center = projection.project(relative_center);
-  if (!is_finite(center) || !std::isfinite(radius) || radius < 1.0) return {};
-
-  const double w = projection.viewport.width;
-  const double h = projection.viewport.height;
-  if (w <= 0 || h <= 0) return {};
+double soi_visibility(Vec2d center, double radius, Viewport viewport) {
+  const double w = viewport.width;
+  const double h = viewport.height;
+  if (!is_finite(center) || !std::isfinite(radius) || radius <= 0.0 || w <= 0 || h <= 0) return 0.0;
   const Vec2d nearest{std::clamp(center.x, 0.0, w), std::clamp(center.y, 0.0, h)};
-  const Vec2d farthest{
-      std::max(std::abs(center.x), std::abs(center.x - w)),
-      std::max(std::abs(center.y), std::abs(center.y - h))
-  };
-  if ((nearest - center).length() > radius + 1.0 || farthest.length() < radius - 1.0) return {};
+  if ((nearest - center).length() >= radius) return 0.0;
 
-  const auto point_at = [&](double angle) {
-    return relative_center + Vec2d{std::cos(angle), std::sin(angle)} * radius_meters;
-  };
-  // Refine arcs near the viewport. The far side of a large SOI stays coarse.
-  constexpr int segments = 24;
-  std::vector<Vec2d> circle;
-  circle.reserve(segments);
-  circle.push_back(point_at(0));
-  const auto append_arc =
-      [&](auto &&self, double first, double last, Vec2d end, int depth) -> void {
-    const double sine = std::sin((last - first) * 0.25);
-    const double error = radius * (2 * sine * sine);
-    if (depth > 0 && error > 0.25) {
-      const auto start_pixel = projection.project(circle.back());
-      const auto end_pixel = projection.project(end);
-      if (std::min(start_pixel.x, end_pixel.x) <= w + error &&
-          std::max(start_pixel.x, end_pixel.x) >= -error &&
-          std::min(start_pixel.y, end_pixel.y) <= h + error &&
-          std::max(start_pixel.y, end_pixel.y) >= -error) {
-        const double middle = std::midpoint(first, last);
-        self(self, first, middle, point_at(middle), depth - 1);
-        self(self, middle, last, end, depth - 1);
-        return;
-      }
-    }
-    circle.push_back(end);
-  };
-  for (int i = 0; i < segments; ++i) {
-    const double first = 2.0 * std::numbers::pi * i / segments;
-    const double last = 2.0 * std::numbers::pi * (i + 1) / segments;
-    append_arc(append_arc, first, last, i + 1 == segments ? circle.front() : point_at(last), 18);
+  // Match the Unity fade as each corner moves from 0.8 to 1.2 SOI radii.
+  const std::array corners{Vec2d{0.0, 0.0}, Vec2d{w, 0.0}, Vec2d{0.0, h}, Vec2d{w, h}};
+  double visibility = 0.0;
+  for (const auto corner : corners) {
+    const double distance = (corner - center).length() / radius;
+    visibility += std::clamp((distance - 0.8) / 0.4, 0.0, 1.0);
   }
-  return build_trajectory_mesh(circle, projection, celestial_line_width_pixels, true);
+  return visibility / corners.size();
 }
 
 } // namespace
@@ -186,10 +151,11 @@ MapFrame build_map_frame(
           {pixels, sample.radius_meters * result.projection.pixels_per_meter, !sample.primary}
       );
       if (sample.primary) {
-        auto mesh = build_soi_boundary(
-            relative, frames.frame(sample.frame).sphere_of_influence_radius, result.projection
-        );
-        if (!mesh.empty()) result.draw.soi_boundary_strips.push_back(std::move(mesh));
+        const double radius = frames.frame(sample.frame).sphere_of_influence_radius *
+                              result.projection.pixels_per_meter;
+        const double visibility = soi_visibility(pixels, radius, viewport);
+        if (visibility > 0.0)
+          result.draw.spheres_of_influence.push_back({pixels, radius, visibility});
       }
     } else {
       result.draw.craft_symbols.push_back(pixels);

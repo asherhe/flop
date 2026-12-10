@@ -20,6 +20,11 @@ namespace {
 
 constexpr auto scene_format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
 constexpr material::BlendState opaque{{}, {}, false};
+constexpr material::BlendState alpha{
+    {material::BlendFactor::src_alpha, material::BlendFactor::one_minus_src_alpha},
+    {material::BlendFactor::one, material::BlendFactor::one_minus_src_alpha}
+};
+constexpr float soi_opacity = 5.0f / 255.0f;
 
 enum class ShapeKind { disc, diamond, triangle_up, triangle_down, ring };
 
@@ -42,7 +47,7 @@ shader::CameraUniforms camera_uniforms(view::Viewport pixels) {
   };
 }
 
-shader::CameraUniforms trajectory_camera(const view::MapViewport &viewport) {
+shader::CameraUniforms map_camera(const view::MapViewport &viewport) {
   const auto &source = viewport.source;
   const auto &destination = viewport.destination;
   const double sx = 2.0 * destination.width / source.width / viewport.drawable.width;
@@ -138,6 +143,7 @@ struct TrajectoryBuffers {
 struct MapPass::Drawing {
   SDL_GPUGraphicsPipeline *body_pipeline;
   SDL_GPUGraphicsPipeline *ui_pipeline;
+  SDL_GPUGraphicsPipeline *soi_pipeline;
   SDL_GPUGraphicsPipeline *trajectory_pipeline;
   shader::UniformBuffer<shader::CameraUniforms> camera;
   shader::UniformBuffer<shader::CameraUniforms> trajectory_projection;
@@ -200,6 +206,7 @@ MapPass::MapPass(
   drawing_ = std::make_unique<Drawing>(Drawing{
       pipelines.get(shader, opaque, scene_format),
       pipelines.get(shader, opaque, output_format),
+      pipelines.get(shader, alpha, output_format),
       pipelines.get(trajectory, opaque, output_format, PipelineCache::VertexLayout::position_xy),
       camera_binding(shader),
       camera_binding(trajectory),
@@ -294,11 +301,12 @@ void MapPass::record(
   );
   const std::array layers{
       LineLayer{map.body_orbit_strips, {0.29f, 0.39f, 0.51f, 1.0f}},
-      LineLayer{map.soi_boundary_strips, {0.39f, 0.30f, 0.49f, 1.0f}},
       LineLayer{map.trajectory_strips, {0.33f, 0.68f, 0.88f, 1.0f}},
   };
   const bool has_trajectory = drawing_->trajectory->upload(commands, layers);
-  if (!has_trajectory && map.craft_symbols.empty() && map.orbit_markers.empty()) return;
+  if (!has_trajectory && map.spheres_of_influence.empty() && map.craft_symbols.empty() &&
+      map.orbit_markers.empty())
+    return;
 
   target.texture = output;
   target.load_op = SDL_GPU_LOADOP_LOAD;
@@ -310,11 +318,25 @@ void MapPass::record(
   const auto &destination = viewport.destination;
   const SDL_Rect clip{destination.x, destination.y, destination.width, destination.height};
   SDL_SetGPUScissor(ui_pass, &clip);
+  const auto projection = map_camera(viewport);
+  if (!map.spheres_of_influence.empty()) {
+    SDL_BindGPUGraphicsPipeline(ui_pass, drawing_->soi_pipeline);
+    shader::push_uniforms(commands, drawing_->camera, projection, drawing_->scratch);
+    for (const auto &soi : map.spheres_of_influence) {
+      drawing_->draw(
+          commands,
+          ui_pass,
+          map.viewport,
+          soi.center_pixels,
+          soi.radius_pixels,
+          ShapeKind::disc,
+          {1.0f, 1.0f, 1.0f, soi_opacity * static_cast<float>(soi.visibility)}
+      );
+    }
+  }
   if (has_trajectory) {
     SDL_BindGPUGraphicsPipeline(ui_pass, drawing_->trajectory_pipeline);
-    shader::push_uniforms(
-        commands, drawing_->trajectory_projection, trajectory_camera(viewport), drawing_->scratch
-    );
+    shader::push_uniforms(commands, drawing_->trajectory_projection, projection, drawing_->scratch);
     const SDL_GPUBufferBinding binding{drawing_->trajectory->vertices, 0};
     SDL_BindGPUVertexBuffers(ui_pass, 0, &binding, 1);
     Uint32 first = 0;

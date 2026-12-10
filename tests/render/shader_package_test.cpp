@@ -23,6 +23,7 @@ constexpr UniformMember particle_members[] = {{"origin_pixels", 2}, {"xy_axis"},
 constexpr UniformMember light_members[] = {
     {"center_radii"}, {"falloff_z_offset", 2}, {"light_color"}
 };
+constexpr UniformMember map_shape_members[] = {{"bounds"}, {"silhouette"}, {"shape_color"}};
 constexpr UniformMember lighting_members[] = {
     {"sun_direction"}, {"sun_color"}, {"planet_shine_direction_and_spread"}, {"planet_shine_color"}
 };
@@ -62,6 +63,7 @@ TEST_CASE("Scene geometry shaders use one shared vertex camera uniform") {
       {"shader:craft/normal", "NormalGeometry", normal_members},
       {"shader:particle", "ParticleGeometry", particle_members},
       {"shader:point_light", "LightGeometry", light_members},
+      {"shader:map/shape", "MapShape", map_shape_members},
   };
   const auto manifest = embedded_manifest();
   for (const auto &shader : shaders) {
