@@ -25,6 +25,7 @@ constexpr material::BlendState alpha{
 struct Surface {
   shader::Float4 disc;
   shader::Float4 sun_direction;
+  shader::Float4 surface_axes;
 };
 
 struct Composite {
@@ -110,7 +111,8 @@ PlanetPass::PlanetPass(
           format,
           "PlanetSurface",
           {{"disc", shader::uniform_source<Surface, &Surface::disc>()},
-           {"sun_direction", shader::uniform_source<Surface, &Surface::sun_direction>()}}
+           {"sun_direction", shader::uniform_source<Surface, &Surface::sun_direction>()},
+           {"surface_axes", shader::uniform_source<Surface, &Surface::surface_axes>()}}
       ),
       shader::prepare_uniform_buffer<shader::CameraUniforms>(
           composite,
@@ -202,7 +204,11 @@ void PlanetPass::record(
          static_cast<float>(grid->normalized_origin.y),
          static_cast<float>(grid->normalized_step),
          0.0f},
-        {static_cast<float>(body.sun_direction.x), static_cast<float>(body.sun_direction.y), 0, 0}
+        {static_cast<float>(body.sun_direction.x), static_cast<float>(body.sun_direction.y), 0, 0},
+        {static_cast<float>(std::cos(body.surface_angle_rad)),
+         static_cast<float>(std::sin(body.surface_angle_rad)),
+         0,
+         0}
     };
     shader::push_uniforms(commands, drawing.surface, surface, drawing.scratch);
     shader::bind_texture(surface_pass, drawing.albedo, textures.albedo, drawing.sampler);

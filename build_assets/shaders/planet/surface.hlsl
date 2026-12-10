@@ -3,6 +3,7 @@
 cbuffer PlanetSurface : register(b0, space3) {
   float4 disc; // normalized origin xy, normalized texel size
   float4 sun_direction;
+  float4 surface_axes; // cosine and sine of the surface angle in the camera axes
 };
 
 [[vk::combinedImageSampler]] Texture2D albedo : register(t0, space2);
@@ -18,6 +19,10 @@ float4 vertex(uint id : SV_VertexID) : SV_Position {
   return project_quad_vertex(id, float2(0, 0), float4(1, 0, 0, 1), float4(2, -2, -1, 1));
 }
 
+float2 rotate(float2 p, float cosine, float sine) {
+  return float2(cosine * p.x - sine * p.y, sine * p.x + cosine * p.y);
+}
+
 float4 fragment(float4 position : SV_Position) : SV_Target0 {
   const float2 disc_position = disc.xy + position.xy * disc.z;
   const float radius_squared = dot(disc_position, disc_position);
@@ -25,11 +30,14 @@ float4 fragment(float4 position : SV_Position) : SV_Target0 {
 
   const float3 sphere =
       float3(disc_position.x, -disc_position.y, sqrt(max(0.0, 1.0 - radius_squared)));
-  const float2 uv = disc_position * 0.5 + 0.5;
-  const float3 tangent = normalize(float3(max(sphere.z, 0.0001), 0.0, -sphere.x));
-  const float3 bitangent = cross(sphere, tangent);
+  const float2 surface = rotate(sphere.xy, surface_axes.x, -surface_axes.y);
+  const float2 uv = float2(surface.x, -surface.y) * 0.5 + 0.5;
+  const float3 body_normal = float3(surface, sphere.z);
+  const float3 tangent = normalize(float3(max(body_normal.z, 0.0001), 0.0, -body_normal.x));
+  const float3 bitangent = cross(body_normal, tangent);
   const float3 bump = normal_map.Sample(normal_sampler, uv).xyz * 2.0 - 1.0;
-  const float3 normal = normalize(tangent * bump.x + bitangent * bump.y + sphere * bump.z);
+  const float3 perturbed = normalize(tangent * bump.x + bitangent * bump.y + body_normal * bump.z);
+  const float3 normal = float3(rotate(perturbed.xy, surface_axes.x, surface_axes.y), perturbed.z);
   const float3 light = sun_direction.xyz;
   const float daylight = saturate(dot(normal, light));
   const float3 half_vector = normalize(light + float3(0, 0, 1));

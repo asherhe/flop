@@ -14,6 +14,7 @@ struct MapDiscDraw {
   bool root;
   std::string name;
   Vec2d sun_direction;
+  double surface_angle_rad;
 };
 
 struct MapOrbitMarkerDraw {

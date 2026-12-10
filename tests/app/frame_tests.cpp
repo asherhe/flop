@@ -45,6 +45,26 @@ TEST_CASE("A planet's 2x grid follows fractional pan and crops to the viewport")
   CHECK_FALSE(view::PlanetGrid::visible({-100.0, 5.0}, 10.0, size));
 }
 
+TEST_CASE("The planet surface rotates at committed UT without rotating the camera grid") {
+  using namespace flop;
+  world::Universe world(
+      {{"Root", 3e6, 9.8, 86400, {}},
+       {"Planet", 1000, 100, 8, world::BodyOrbitConfig{"Root", 2e8, 0, 0, 0, 0}}}
+  );
+  view::CameraState camera{std::string{"Planet"}};
+  camera.orientation_rad = 0.25;
+  const auto before = view::build_map_frame(world, camera, {801, 601});
+  REQUIRE_FALSE(world.tick(2.0).blocked);
+  const auto after = view::build_map_frame(world, camera, {801, 601});
+  const auto &first = before.draw.bodies.back();
+  const auto &second = after.draw.bodies.back();
+  CHECK(first.name == "Planet");
+  CHECK(first.surface_angle_rad == Catch::Approx(-0.25));
+  CHECK(second.surface_angle_rad - first.surface_angle_rad == Catch::Approx(std::numbers::pi / 2));
+  CHECK(second.center_pixels == first.center_pixels);
+  CHECK(second.radius_pixels == first.radius_pixels);
+}
+
 TEST_CASE("Map samples the current world and projects nearby objects with an independent camera") {
   using namespace flop;
   world::Universe world(

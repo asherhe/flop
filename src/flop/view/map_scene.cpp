@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <numbers>
 #include <numeric>
 #include <stdexcept>
 #include <utility>
@@ -155,12 +156,15 @@ MapFrame build_map_frame(
         if (const double distance = offset.length(); distance > 0.0)
           sun_direction = offset.rotate(-camera.orientation_rad) / distance;
       }
+      const double day = universe.body(sample.name).config().day_length_sec;
+      const double spin = 2.0 * std::numbers::pi * (std::remainder(ut, day) / day);
       result.draw.bodies.push_back(
           {pixels,
            sample.radius_meters * result.projection.pixels_per_meter,
            !sample.primary,
            sample.name,
-           sun_direction}
+           sun_direction,
+           spin - camera.orientation_rad}
       );
       if (sample.primary) {
         const double radius = frames.frame(sample.frame).sphere_of_influence_radius *
