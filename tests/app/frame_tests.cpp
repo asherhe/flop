@@ -8,6 +8,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "flop/app/game_scene.hpp"
+#include "flop/view/font7x9.hpp"
 #include "flop/view/frame.hpp"
 #include "flop/view/map_scene.hpp"
 #include "flop/view/map_viewport.hpp"
@@ -42,6 +43,21 @@ TEST_CASE("UI grid maps integer texels and excludes odd drawable remainders") {
   CHECK(compact->pick({1000.5, 600.5}) == Vec2d{1000.5, 600.5});
   CHECK_FALSE(view::UiGrid::make({1, 601}));
   CHECK_FALSE(view::UiGrid::make(drawable, 0));
+}
+
+TEST_CASE("Bitmap text measures glyph advances and preserves space and fallback") {
+  using namespace flop;
+  CHECK(view::font7x9::layout("").extent == Vec2d{});
+  const auto layout = view::font7x9::layout("1. \xc2\xb5\n7");
+  CHECK(layout.extent == Vec2d{32, 28});
+  REQUIRE(layout.glyphs.size() == 4);
+  CHECK(layout.glyphs[0].position == Vec2d{});
+  CHECK(layout.glyphs[1].atlas_x == 156);
+  CHECK(layout.glyphs[1].atlas_y == 1);
+  CHECK(layout.glyphs[2].position == Vec2d{24, 0});
+  CHECK(layout.glyphs[2].atlas_x == 167);
+  CHECK(layout.glyphs[2].atlas_y == 15);
+  CHECK(layout.glyphs[3].position == Vec2d{0, 14});
 }
 
 TEST_CASE("Map samples the current world and projects nearby objects with an independent camera") {

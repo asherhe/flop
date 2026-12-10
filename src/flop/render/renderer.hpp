@@ -13,6 +13,7 @@
 #include "flop/render/shader/registry.hpp"
 #include "flop/view/map_viewport.hpp"
 
+struct SDL_GPUCommandBuffer;
 struct SDL_GPUDevice;
 struct SDL_GPUSampler;
 struct SDL_GPUTexture;
@@ -22,6 +23,7 @@ namespace flop::view {
 struct FrameDrawData;
 struct MapDrawData;
 struct PostProcessSettings;
+struct UiGrid;
 } // namespace flop::view
 namespace flop::config {
 class AssetResolver;
@@ -74,6 +76,15 @@ public:
 #endif
 
 private:
+  UiPass &ui_pass();
+  void record_flight_text(
+      SDL_GPUCommandBuffer *commands,
+      SDL_GPUTexture *output,
+      const view::FrameDrawData &frame,
+      view::Viewport drawable,
+      const view::UiGrid &grid,
+      SDL_GPUTexture *font
+  );
   struct LightingPasses;
   struct FlightTargets;
   struct PreparedMaterial;
