@@ -180,13 +180,19 @@ MapFrame build_map_frame(
       relative_path.push_back(camera_relative(path.frame, sample.position_meters, sample.ut_sec));
     }
     // a closed local orbit can have separate endpoints in a moving reference frame
-    const bool closed = path.closed && path.frame == anchor->frame;
+    const bool displaced = path.frame != anchor->frame;
+    const bool closed = path.closed && !displaced;
     auto mesh =
         build_trajectory_mesh(relative_path, result.projection, trajectory_width_pixels, closed);
     if (mesh.empty()) continue;
     result.draw.trajectory_strips.push_back(std::move(mesh));
     const auto &primary = frames.frame(path.frame);
     for (const auto &marker : path.markers) {
+      // Apsides describe motion around the primary in the path's own reference frame.
+      if (displaced &&
+          (marker.kind == OrbitMarkerKind::periapsis || marker.kind == OrbitMarkerKind::apoapsis))
+        continue;
+
       const auto &sample = marker.sample;
       const double radius = sample.position_meters.length();
       if (marker.kind == OrbitMarkerKind::periapsis &&

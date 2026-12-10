@@ -13,6 +13,7 @@
 #include "flop/render/shader/binding.hpp"
 #include "flop/render/shader/registry.hpp"
 #include "flop/render/texture_cache.hpp"
+#include "flop/render/ui_pass.hpp"
 #include "flop/view/map_draw_data.hpp"
 #include "flop/view/map_viewport.hpp"
 
@@ -36,12 +37,6 @@ struct Shape {
   shader::Float4 bounds;
   shader::Float4 silhouette;
   shader::Float4 color;
-};
-
-struct UiSprite {
-  shader::Float4 bounds;
-  shader::Float4 uv_rect;
-  shader::Float4 tint;
 };
 
 std::runtime_error failure(const char *operation) {
@@ -68,6 +63,50 @@ shader::CameraUniforms map_camera(const view::MapViewport &viewport) {
       static_cast<float>(2.0 * destination.x / viewport.drawable.width - 1.0 - sx * source.x),
       static_cast<float>(1.0 - 2.0 * destination.y / viewport.drawable.height - sy * source.y),
   }};
+}
+
+std::vector<UiSprite> marker_sprites(
+    std::span<const view::MapOrbitMarkerDraw> markers,
+    const view::MapViewport &viewport,
+    const view::UiGrid &grid,
+    SDL_GPUTexture *atlas
+) {
+  std::vector<UiSprite> sprites;
+  const auto add_icon = [&](float x, float y, float tile_x, shader::Float4 tint) {
+    // Unity's POI row is y=208 from the bottom of the 256-pixel atlas.
+    constexpr float row = (icon_atlas_size - 208.0f - icon_tile_size) / icon_atlas_size;
+    constexpr float span = icon_tile_size / icon_atlas_size;
+    sprites.push_back(
+        {atlas,
+         {x, y, icon_tile_size, icon_tile_size},
+         {tile_x / icon_atlas_size, row, span, span},
+         tint}
+    );
+  };
+  for (const auto &marker : markers) {
+    const auto display = viewport.to_drawable(marker.anchor_pixels);
+    if (!display) continue;
+    const Vec2d anchor = grid.to_ui(*display);
+    const float left = static_cast<float>(std::round(anchor.x)) - icon_tile_size * 0.5f;
+    const float y = static_cast<float>(std::round(anchor.y));
+    switch (marker.kind) {
+    case view::OrbitMarkerKind::periapsis:
+    case view::OrbitMarkerKind::apoapsis: {
+      const float top = y - icon_tile_size;
+      const float tile_x = marker.kind == view::OrbitMarkerKind::periapsis ? 16.0f : 32.0f;
+      add_icon(left, top, 0.0f, craft_trajectory_color);
+      add_icon(left, top, tile_x, {1.0f, 1.0f, 1.0f, 1.0f});
+      break;
+    }
+    case view::OrbitMarkerKind::soi_capture:
+      add_icon(left, y - icon_tile_size * 0.5f, 48.0f, craft_trajectory_color);
+      break;
+    case view::OrbitMarkerKind::soi_escape:
+      add_icon(left, y - icon_tile_size * 0.5f, 64.0f, craft_trajectory_color);
+      break;
+    }
+  }
+  return sprites;
 }
 
 using TrajectoryVertex = std::array<float, 2>;
@@ -152,18 +191,13 @@ struct TrajectoryBuffers {
 
 struct MapPass::Drawing {
   SDL_GPUGraphicsPipeline *body_pipeline;
-  SDL_GPUGraphicsPipeline *ui_pipeline;
+  SDL_GPUGraphicsPipeline *craft_symbol_pipeline;
   SDL_GPUGraphicsPipeline *soi_pipeline;
   SDL_GPUGraphicsPipeline *trajectory_pipeline;
-  SDL_GPUGraphicsPipeline *icon_pipeline;
   shader::UniformBuffer<shader::CameraUniforms> camera;
   shader::UniformBuffer<shader::CameraUniforms> trajectory_projection;
   shader::UniformBuffer<TrajectoryStyle> trajectory_style;
   shader::UniformBuffer<Shape> shape;
-  shader::UniformBuffer<shader::CameraUniforms> icon_camera;
-  shader::UniformBuffer<UiSprite> icon;
-  shader::TextureSlot icon_slot;
-  SDL_GPUSampler *icon_sampler;
   SDL_GPUTexture *icon_atlas;
   std::unique_ptr<TrajectoryBuffers> trajectory;
   std::vector<std::byte> scratch;
@@ -210,7 +244,6 @@ MapPass::MapPass(
 ) : device_(device), post_process_(device, shaders, pipelines, output_format, nearest_sampler) {
   const auto &shader = shaders.find("shader:map/shape");
   const auto &trajectory = shaders.find("shader:map/trajectory");
-  const auto &icon = shaders.find("shader:ui/sprite");
   const auto camera_binding = [format](const shader::Shader &program) {
     return shader::prepare_uniform_buffer<shader::CameraUniforms>(
         program,
@@ -225,7 +258,6 @@ MapPass::MapPass(
       pipelines.get(shader, opaque, output_format),
       pipelines.get(shader, alpha, output_format),
       pipelines.get(trajectory, opaque, output_format, PipelineCache::VertexLayout::position_xy),
-      pipelines.get(icon, alpha, output_format),
       camera_binding(shader),
       camera_binding(trajectory),
       shader::prepare_uniform_buffer<TrajectoryStyle>(
@@ -242,17 +274,6 @@ MapPass::MapPass(
            {"silhouette", shader::uniform_source<Shape, &Shape::silhouette>()},
            {"shape_color", shader::uniform_source<Shape, &Shape::color>()}}
       ),
-      camera_binding(icon),
-      shader::prepare_uniform_buffer<UiSprite>(
-          icon,
-          format,
-          "UiSprite",
-          {{"bounds", shader::uniform_source<UiSprite, &UiSprite::bounds>()},
-           {"uv_rect", shader::uniform_source<UiSprite, &UiSprite::uv_rect>()},
-           {"tint", shader::uniform_source<UiSprite, &UiSprite::tint>()}}
-      ),
-      shader::find_texture_slot(icon, format, "atlas"),
-      nearest_sampler,
       nullptr,
       std::make_unique<TrajectoryBuffers>(device),
       {}
@@ -291,7 +312,8 @@ void MapPass::record(
     SDL_GPUTexture *output,
     const view::MapDrawData &map,
     const view::MapViewport &viewport,
-    const view::PostProcessSettings &settings
+    const view::PostProcessSettings &settings,
+    UiPass &ui
 ) {
   resize(map.viewport);
   SDL_GPUColorTargetInfo target{};
@@ -336,28 +358,34 @@ void MapPass::record(
       LineLayer{map.trajectory_strips, craft_trajectory_color},
   };
   const bool has_trajectory = drawing_->trajectory->upload(commands, layers);
+  const auto grid = view::UiGrid::make(viewport.drawable);
+  const auto markers =
+      grid ? marker_sprites(map.orbit_markers, viewport, *grid, drawing_->icon_atlas)
+           : std::vector<UiSprite>{};
   if (!has_trajectory && map.spheres_of_influence.empty() && map.craft_symbols.empty() &&
-      map.orbit_markers.empty())
+      markers.empty())
     return;
+
+  if (grid && !markers.empty()) ui.rasterize(commands, *grid, markers);
 
   target.texture = output;
   target.load_op = SDL_GPU_LOADOP_LOAD;
-  auto *ui_pass = SDL_BeginGPURenderPass(commands, &target, 1, nullptr);
-  if (!ui_pass) throw failure("begin map overlay pass");
+  auto *overlay_pass = SDL_BeginGPURenderPass(commands, &target, 1, nullptr);
+  if (!overlay_pass) throw failure("begin map overlay pass");
   const std::unique_ptr<SDL_GPURenderPass, decltype(&SDL_EndGPURenderPass)> overlay{
-      ui_pass, SDL_EndGPURenderPass
+      overlay_pass, SDL_EndGPURenderPass
   };
   const auto &destination = viewport.destination;
   const SDL_Rect clip{destination.x, destination.y, destination.width, destination.height};
-  SDL_SetGPUScissor(ui_pass, &clip);
+  SDL_SetGPUScissor(overlay_pass, &clip);
   const auto projection = map_camera(viewport);
   if (!map.spheres_of_influence.empty()) {
-    SDL_BindGPUGraphicsPipeline(ui_pass, drawing_->soi_pipeline);
+    SDL_BindGPUGraphicsPipeline(overlay_pass, drawing_->soi_pipeline);
     shader::push_uniforms(commands, drawing_->camera, projection, drawing_->scratch);
     for (const auto &soi : map.spheres_of_influence) {
       drawing_->draw(
           commands,
-          ui_pass,
+          overlay_pass,
           map.viewport,
           soi.center_pixels,
           soi.radius_pixels,
@@ -367,10 +395,10 @@ void MapPass::record(
     }
   }
   if (has_trajectory) {
-    SDL_BindGPUGraphicsPipeline(ui_pass, drawing_->trajectory_pipeline);
+    SDL_BindGPUGraphicsPipeline(overlay_pass, drawing_->trajectory_pipeline);
     shader::push_uniforms(commands, drawing_->trajectory_projection, projection, drawing_->scratch);
     const SDL_GPUBufferBinding binding{drawing_->trajectory->vertices, 0};
-    SDL_BindGPUVertexBuffers(ui_pass, 0, &binding, 1);
+    SDL_BindGPUVertexBuffers(overlay_pass, 0, &binding, 1);
     Uint32 first = 0;
     for (const auto &layer : layers) {
       if (layer.strips.empty()) continue;
@@ -380,65 +408,24 @@ void MapPass::record(
       for (const auto &strip : layer.strips) {
         if (strip.size() < 3) continue;
         const auto count = static_cast<Uint32>(strip.size());
-        SDL_DrawGPUPrimitives(ui_pass, count, 1, first, 0);
+        SDL_DrawGPUPrimitives(overlay_pass, count, 1, first, 0);
         first += count;
       }
     }
   }
   const auto drawable_camera = camera_uniforms(viewport.drawable);
-  if (!map.orbit_markers.empty()) {
-    SDL_BindGPUGraphicsPipeline(ui_pass, drawing_->icon_pipeline);
-    shader::push_uniforms(commands, drawing_->icon_camera, drawable_camera, drawing_->scratch);
-    shader::bind_texture(
-        ui_pass, drawing_->icon_slot, drawing_->icon_atlas, drawing_->icon_sampler
-    );
-    const float icon_extent =
-        icon_tile_size *
-        std::ceil(std::min(viewport.drawable.width / 1000.0f, viewport.drawable.height / 800.0f));
-    const auto draw_icon = [&](float x, float y, float tile_x, shader::Float4 tint) {
-      // Unity's POI row is y=208 from the bottom of the 256-pixel atlas.
-      constexpr float row = (icon_atlas_size - 208.0f - icon_tile_size) / icon_atlas_size;
-      constexpr float span = icon_tile_size / icon_atlas_size;
-      const UiSprite sprite{
-          {x, y, icon_extent, icon_extent}, {tile_x / icon_atlas_size, row, span, span}, tint
-      };
-      shader::push_uniforms(commands, drawing_->icon, sprite, drawing_->scratch);
-      SDL_DrawGPUPrimitives(ui_pass, 4, 1, 0, 0);
-    };
-    for (const auto &marker : map.orbit_markers) {
-      const auto display = viewport.to_drawable(marker.anchor_pixels);
-      if (!display) continue;
-      const float left = static_cast<float>(std::round(display->x)) - icon_extent * 0.5f;
-      const float y = static_cast<float>(std::round(display->y));
-      switch (marker.kind) {
-      case view::OrbitMarkerKind::periapsis:
-      case view::OrbitMarkerKind::apoapsis: {
-        const float top = y - icon_extent;
-        const float tile_x = marker.kind == view::OrbitMarkerKind::periapsis ? 16.0f : 32.0f;
-        draw_icon(left, top, 0.0f, craft_trajectory_color);
-        draw_icon(left, top, tile_x, {1.0f, 1.0f, 1.0f, 1.0f});
-        break;
-      }
-      case view::OrbitMarkerKind::soi_capture:
-        draw_icon(left, y - icon_extent * 0.5f, 48.0f, craft_trajectory_color);
-        break;
-      case view::OrbitMarkerKind::soi_escape:
-        draw_icon(left, y - icon_extent * 0.5f, 64.0f, craft_trajectory_color);
-        break;
-      }
-    }
-  }
-  SDL_BindGPUGraphicsPipeline(ui_pass, drawing_->ui_pipeline);
+  if (grid && !markers.empty()) ui.composite(commands, overlay_pass, *grid, viewport.drawable);
+  SDL_BindGPUGraphicsPipeline(overlay_pass, drawing_->craft_symbol_pipeline);
   shader::push_uniforms(commands, drawing_->camera, drawable_camera, drawing_->scratch);
   const SDL_Rect full{0, 0, viewport.drawable.width, viewport.drawable.height};
-  SDL_SetGPUScissor(ui_pass, &full);
+  SDL_SetGPUScissor(overlay_pass, &full);
   for (const auto pixels : map.craft_symbols) {
     const auto display = viewport.to_drawable(pixels);
     if (!display) continue;
     const Vec2d center{std::floor(display->x) + 0.5, std::floor(display->y) + 0.5};
     drawing_->draw(
         commands,
-        ui_pass,
+        overlay_pass,
         viewport.drawable,
         center,
         4.5,

@@ -151,8 +151,15 @@ TEST_CASE("Map trajectories preserve separate endpoints for a loop in a moving f
        {"Child", 1e5, 1, 86400, world::BodyOrbitConfig{"Root", 1e11, 0, 0, 0, 0}}}
   );
   const auto child = world.frame_id("Child");
+  const view::TrajectorySample periapsis{0, {2e5, 0}};
+  const view::TrajectorySample apoapsis{400, {-3e5, 0}};
   const std::array paths{view::TrajectoryPath{
-      child, {{0, {20, 0}}, {200, {0, 20}}, {400, {-20, 0}}, {800, {20, 0}}}, true
+      child,
+      {periapsis, {200, {0, 2e5}}, apoapsis, {800, periapsis.position_meters}},
+      true,
+      {{view::OrbitMarkerKind::soi_capture, periapsis},
+       {view::OrbitMarkerKind::periapsis, periapsis},
+       {view::OrbitMarkerKind::apoapsis, apoapsis}}
   }};
   const view::Viewport size{800, 600};
   view::CameraState inertial{std::string{"Root"}};
@@ -164,6 +171,8 @@ TEST_CASE("Map trajectories preserve separate endpoints for a loop in a moving f
   CHECK_FALSE(
       ((open_strip[0] + open_strip[1]) * 0.5).approx((open_strip[6] + open_strip[7]) * 0.5)
   );
+  REQUIRE(moving.draw.orbit_markers.size() == 1);
+  CHECK(moving.draw.orbit_markers.front().kind == view::OrbitMarkerKind::soi_capture);
 
   const view::CameraState local{std::string{"Child"}};
   const auto stationary = view::build_map_frame(world, local, size, paths);
@@ -172,6 +181,9 @@ TEST_CASE("Map trajectories preserve separate endpoints for a loop in a moving f
   REQUIRE(closed_strip.size() == 8);
   CHECK(closed_strip[6] == closed_strip[0]);
   CHECK(closed_strip[7] == closed_strip[1]);
+  REQUIRE(stationary.draw.orbit_markers.size() == 3);
+  CHECK(stationary.draw.orbit_markers[1].kind == view::OrbitMarkerKind::periapsis);
+  CHECK(stationary.draw.orbit_markers[2].kind == view::OrbitMarkerKind::apoapsis);
 }
 
 TEST_CASE("The map hides subterranean periapsis and apoapsis outside the primary SOI") {

@@ -19,6 +19,7 @@
 #include "flop/render/post_processor.hpp"
 #include "flop/render/shader/binding.hpp"
 #include "flop/render/texture_cache.hpp"
+#include "flop/render/ui_pass.hpp"
 #include "flop/utils/color.hpp"
 #include "flop/view/frame.hpp"
 #include "flop/view/map_draw_data.hpp"
@@ -347,6 +348,7 @@ Renderer::~Renderer() {
     sprite_materials_.clear();
     particle_materials_.clear();
     map_pass_.reset();
+    ui_pass_.reset();
     post_processor_.reset();
     pipelines_.reset();
     textures_.reset();
@@ -656,7 +658,17 @@ std::optional<view::MapViewport> Renderer::present_map(
   const auto viewport = view::MapViewport::full(
       {static_cast<int>(frame.width), static_cast<int>(frame.height)}, map.viewport
   );
-  map_pass_->record(frame.commands, frame.output, map, viewport, settings);
+  if (!ui_pass_) {
+    ui_pass_ = std::make_unique<UiPass>(
+        device_,
+        shader_registry_.find("shader:ui/sprite"),
+        shader_format_,
+        *pipelines_,
+        SDL_GetGPUSwapchainTextureFormat(device_, window_),
+        sprite_sampler_
+    );
+  }
+  map_pass_->record(frame.commands, frame.output, map, viewport, settings, *ui_pass_);
   frame.submit();
   return viewport;
 }

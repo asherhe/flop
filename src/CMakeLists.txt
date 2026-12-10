@@ -53,6 +53,7 @@ if(FLOP_BUILD_GAME)
         flop/render/shader/binding.cpp
         flop/render/shader/registry.cpp
         flop/render/texture_cache.cpp
+        flop/render/ui_pass.cpp
     )
 
     set_target_properties(flop PROPERTIES

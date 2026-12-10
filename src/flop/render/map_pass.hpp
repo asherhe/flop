@@ -13,6 +13,8 @@ struct MapViewport;
 
 namespace flop::render {
 
+class UiPass;
+
 class MapPass {
 public:
   MapPass(
@@ -33,7 +35,8 @@ public:
       SDL_GPUTexture *output,
       const view::MapDrawData &map,
       const view::MapViewport &viewport,
-      const view::PostProcessSettings &settings
+      const view::PostProcessSettings &settings,
+      UiPass &ui
   );
 
 private:
