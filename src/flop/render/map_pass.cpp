@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -56,6 +57,15 @@ shader::CameraUniforms trajectory_camera(const view::MapViewport &viewport) {
 
 using TrajectoryVertex = std::array<float, 2>;
 
+struct LineLayer {
+  std::span<const std::vector<Vec2d>> strips;
+  shader::Float4 color;
+};
+
+struct TrajectoryStyle {
+  shader::Float4 color;
+};
+
 struct TrajectoryBuffers {
   explicit TrajectoryBuffers(SDL_GPUDevice *device) : device(device) {}
   TrajectoryBuffers(const TrajectoryBuffers &) = delete;
@@ -81,13 +91,16 @@ struct TrajectoryBuffers {
     capacity = bytes;
   }
 
-  bool upload(SDL_GPUCommandBuffer *commands, const std::vector<std::vector<Vec2d>> &strips) {
+  bool upload(SDL_GPUCommandBuffer *commands, std::span<const LineLayer> layers) {
     constexpr auto max_vertices = std::numeric_limits<Uint32>::max() / sizeof(TrajectoryVertex);
     std::size_t count = 0;
-    for (const auto &strip : strips) {
-      if (strip.size() < 3) continue;
-      if (strip.size() > max_vertices - count) throw std::length_error("trajectory vertex buffer");
-      count += strip.size();
+    for (const auto &layer : layers) {
+      for (const auto &strip : layer.strips) {
+        if (strip.size() < 3) continue;
+        if (strip.size() > max_vertices - count)
+          throw std::length_error("trajectory vertex buffer");
+        count += strip.size();
+      }
     }
     if (count == 0) return false;
     const auto bytes = static_cast<Uint32>(count * sizeof(TrajectoryVertex));
@@ -96,10 +109,12 @@ struct TrajectoryBuffers {
     auto *vertex =
         static_cast<TrajectoryVertex *>(SDL_MapGPUTransferBuffer(device, transfer, true));
     if (!vertex) throw failure("map trajectory transfer buffer");
-    for (const auto &strip : strips) {
-      if (strip.size() < 3) continue;
-      for (const auto point : strip) {
-        *vertex++ = {static_cast<float>(point.x), static_cast<float>(point.y)};
+    for (const auto &layer : layers) {
+      for (const auto &strip : layer.strips) {
+        if (strip.size() < 3) continue;
+        for (const auto point : strip) {
+          *vertex++ = {static_cast<float>(point.x), static_cast<float>(point.y)};
+        }
       }
     }
     SDL_UnmapGPUTransferBuffer(device, transfer);
@@ -126,6 +141,7 @@ struct MapPass::Drawing {
   SDL_GPUGraphicsPipeline *trajectory_pipeline;
   shader::UniformBuffer<shader::CameraUniforms> camera;
   shader::UniformBuffer<shader::CameraUniforms> trajectory_projection;
+  shader::UniformBuffer<TrajectoryStyle> trajectory_style;
   shader::UniformBuffer<Shape> shape;
   std::unique_ptr<TrajectoryBuffers> trajectory;
   std::vector<std::byte> scratch;
@@ -187,6 +203,12 @@ MapPass::MapPass(
       pipelines.get(trajectory, opaque, output_format, PipelineCache::VertexLayout::position_xy),
       camera_binding(shader),
       camera_binding(trajectory),
+      shader::prepare_uniform_buffer<TrajectoryStyle>(
+          trajectory,
+          format,
+          "TrajectoryStyle",
+          {{"trajectory_color", shader::uniform_source<TrajectoryStyle, &TrajectoryStyle::color>()}}
+      ),
       shader::prepare_uniform_buffer<Shape>(
           shader,
           format,
@@ -270,7 +292,12 @@ void MapPass::record(
       static_cast<Uint32>(extent_.height),
       settings
   );
-  const bool has_trajectory = drawing_->trajectory->upload(commands, map.trajectory_strips);
+  const std::array layers{
+      LineLayer{map.body_orbit_strips, {0.29f, 0.39f, 0.51f, 1.0f}},
+      LineLayer{map.soi_boundary_strips, {0.39f, 0.30f, 0.49f, 1.0f}},
+      LineLayer{map.trajectory_strips, {0.33f, 0.68f, 0.88f, 1.0f}},
+  };
+  const bool has_trajectory = drawing_->trajectory->upload(commands, layers);
   if (!has_trajectory && map.craft_symbols.empty() && map.orbit_markers.empty()) return;
 
   target.texture = output;
@@ -291,11 +318,17 @@ void MapPass::record(
     const SDL_GPUBufferBinding binding{drawing_->trajectory->vertices, 0};
     SDL_BindGPUVertexBuffers(ui_pass, 0, &binding, 1);
     Uint32 first = 0;
-    for (const auto &strip : map.trajectory_strips) {
-      if (strip.size() < 3) continue;
-      const auto count = static_cast<Uint32>(strip.size());
-      SDL_DrawGPUPrimitives(ui_pass, count, 1, first, 0);
-      first += count;
+    for (const auto &layer : layers) {
+      if (layer.strips.empty()) continue;
+      shader::push_uniforms(
+          commands, drawing_->trajectory_style, TrajectoryStyle{layer.color}, drawing_->scratch
+      );
+      for (const auto &strip : layer.strips) {
+        if (strip.size() < 3) continue;
+        const auto count = static_cast<Uint32>(strip.size());
+        SDL_DrawGPUPrimitives(ui_pass, count, 1, first, 0);
+        first += count;
+      }
     }
   }
   SDL_BindGPUGraphicsPipeline(ui_pass, drawing_->ui_pipeline);

@@ -22,6 +22,7 @@ struct MapViewState {
   CameraState camera;
   PostProcessSettings post_process;
   MapTrajectory trajectory;
+  std::vector<BodyOrbitPath> body_orbits;
   std::optional<Focus> target;
   std::optional<PresentedMap> presented;
 };

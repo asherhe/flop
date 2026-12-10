@@ -172,6 +172,87 @@ TEST_CASE("The map hides subterranean periapsis and apoapsis outside the primary
   CHECK(frame.draw.orbit_markers.empty());
 }
 
+TEST_CASE("The complete body catalog supplies one closed parent-relative orbit per non-root body") {
+  using namespace flop;
+  const auto scene = app::load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));
+  const auto &world = *scene.universe;
+  const auto &frames = world.reference_frames();
+  const auto paths = view::sample_body_orbits(frames);
+  REQUIRE(paths.size() + 1 == world.bodies().size());
+  std::size_t index = 0;
+  for (const auto &body : frames.frames()) {
+    if (!body.parent) continue;
+    const auto &body_path = paths.at(index++);
+    CHECK(body_path.body == body.id);
+    const auto &path = body_path.path;
+    CHECK(path.frame == body.parent);
+    CHECK(path.closed);
+    CHECK(path.samples.front().position_meters.approx(body.orbit_about_parent->state.position));
+    CHECK(path.samples.back().position_meters == path.samples.front().position_meters);
+  }
+  view::CameraState camera{std::string{"Sun"}};
+  camera.lens_span_meters = 5e12;
+  const auto map = view::build_map_frame(world, camera, {1280, 720}, {}, paths);
+  CHECK(map.draw.bodies.size() == world.bodies().size());
+  CHECK(map.draw.body_orbit_strips.size() == paths.size());
+  CHECK(map.draw.trajectory_strips.empty());
+}
+
+TEST_CASE("A moon's orbit follows its moving parent and its SOI follows the moon") {
+  using namespace flop;
+  world::Universe world(
+      {{"Root", 3e6, 9.8, 86400, {}},
+       {"Planet", 1000, 100, 86400, world::BodyOrbitConfig{"Root", 2e8, 0, 0, 0, 0}},
+       {"Moon", 20, 10, 86400, world::BodyOrbitConfig{"Planet", 2e4, 0, 0, 0, 0}}}
+  );
+  const auto paths = view::sample_body_orbits(world.reference_frames());
+  REQUIRE(paths.size() == 2);
+  view::CameraState camera{std::string{"Root"}};
+  camera.position_meters = world.body_state("Planet", world.ut_sec()).position;
+  camera.lens_span_meters = 1e5;
+  const auto check_geometry = [&](view::Viewport size) {
+    const auto map = view::build_map_frame(world, camera, size, {}, paths);
+    REQUIRE(map.draw.body_orbit_strips.size() == 2);
+    const auto &orbit = map.draw.body_orbit_strips.back();
+    const auto planet = world.body_state("Planet", world.ut_sec()).position;
+    const auto expected = map.projection.project(
+        (planet - camera.position_meters) + paths.back().path.samples.front().position_meters
+    );
+    CHECK(((orbit[0] + orbit[1]) * 0.5).approx(expected));
+    REQUIRE(map.draw.soi_boundary_strips.size() == 1);
+    const auto moon = map.draw.bodies.back().center_pixels;
+    const double radius =
+        world.reference_frames().frame(world.frame_id("Moon")).sphere_of_influence_radius *
+        map.projection.pixels_per_meter;
+    const auto &boundary = map.draw.soi_boundary_strips.front();
+    REQUIRE(boundary.size() > 4);
+    for (std::size_t i = 0; i < boundary.size(); i += 2) {
+      const auto centerline = (boundary[i] + boundary[i + 1]) * 0.5;
+      CHECK((centerline - moon).length() == Catch::Approx(radius));
+    }
+  };
+  check_geometry({800, 600});
+  REQUIRE_FALSE(world.tick(2.0).blocked);
+  camera.update({15, -10, 2}, 720, 540, 1080, 1080);
+  camera.orientation_rad = 0.31;
+  check_geometry({1080, 1080});
+
+  camera.position_meters = world.body_state("Moon", world.ut_sec()).position;
+  camera.lens_span_meters = 500;
+  const auto close = view::build_map_frame(world, camera, {800, 600}, {}, paths);
+  const auto &orbit = close.draw.body_orbit_strips.back();
+  const auto moon = close.draw.bodies.back().center_pixels;
+  bool on_orbit = false;
+  for (std::size_t i = 2; i < orbit.size(); i += 2) {
+    const auto start = (orbit[i - 2] + orbit[i - 1]) * 0.5;
+    const auto end = (orbit[i] + orbit[i + 1]) * 0.5;
+    const auto chord = end - start;
+    const auto along = std::clamp((moon - start).dot(chord) / chord.dot(chord), 0.0, 1.0);
+    if ((start + along * chord - moon).length() < 0.4) on_orbit = true;
+  }
+  CHECK(on_orbit);
+}
+
 TEST_CASE("The map requests forecast coverage and replaces its trajectory after a burn") {
   using namespace flop;
   const auto scene = app::load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));

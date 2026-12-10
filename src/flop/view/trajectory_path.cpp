@@ -49,22 +49,25 @@ void append_arc(
   samples.push_back(end);
 }
 
-TrajectoryPath sample_patch(const orbit::OrbitPatch &patch, double mu, double begin, double end) {
-  const orbit::UniversalPropagator propagator(mu, patch.orbit);
-  const auto geometry = orbit::geometry(mu, patch.orbit);
+TrajectoryPath sample_path(
+    const orbit::UniversalPropagator &propagator,
+    orbit::FrameId frame,
+    const orbit::OrbitGeometry &geometry,
+    double begin,
+    double end,
+    orbit::OrbitApsisTimes apsides = {}
+) {
   const double loop_end = begin + geometry.period;
   const bool closed = loop_end > begin && loop_end <= end;
   if (closed) end = loop_end;
 
-  TrajectoryPath path{patch.orbit.frame_id, {{begin, propagator.position_at(begin)}}, closed};
+  TrajectoryPath path{frame, {{begin, propagator.position_at(begin)}}, closed};
   const double tolerance = geometry.semilatus_rectum * chord_error_fraction;
   std::vector<double> knots;
   knots.reserve(initial_spans + 2);
   for (int span = 1; span <= initial_spans; ++span) {
     knots.push_back(std::lerp(begin, end, static_cast<double>(span) / initial_spans));
   }
-  const auto apsides =
-      orbit::next_apsis_times(mu, {begin, propagator.state_at(begin), patch.orbit.frame_id});
   const auto sample_at = [&](double ut) {
     return TrajectorySample{
         ut, closed && ut == end ? path.samples.front().position_meters : propagator.position_at(ut)
@@ -105,7 +108,11 @@ std::vector<TrajectoryPath> sample_trajectory_paths(
     const double end = std::min(patch.end_ut, verified_end);
     if (!std::isfinite(begin) || !std::isfinite(end) || end <= begin) continue;
     const double mu = frames.frame(patch.orbit.frame_id).gravitational_parameter;
-    auto path = sample_patch(patch, mu, begin, end);
+    const orbit::UniversalPropagator propagator(mu, patch.orbit);
+    const auto geometry = orbit::geometry(mu, patch.orbit);
+    const auto apsides =
+        orbit::next_apsis_times(mu, {begin, propagator.state_at(begin), patch.orbit.frame_id});
+    auto path = sample_path(propagator, patch.orbit.frame_id, geometry, begin, end, apsides);
     if (path.samples.size() < (path.closed ? 4u : 2u)) continue;
 
     const auto &first = path.samples.front();
@@ -124,6 +131,70 @@ std::vector<TrajectoryPath> sample_trajectory_paths(
     paths.push_back(std::move(path));
   }
   return paths;
+}
+
+std::vector<BodyOrbitPath> sample_body_orbits(const orbit::RefFrameManager &frames) {
+  std::vector<BodyOrbitPath> paths;
+  for (const auto &body : frames.frames()) {
+    if (!body.orbit_about_parent) continue;
+    const auto &seed = *body.orbit_about_parent;
+    const auto shape = orbit::geometry(frames.frame(seed.frame_id).gravitational_parameter, seed);
+    const double end = seed.epoch + shape.period;
+    if (!std::isfinite(end) || end <= seed.epoch) continue;
+    paths.push_back(
+        {body.id,
+         sample_path(
+             frames.propagator_about_parent(body.id), seed.frame_id, shape, seed.epoch, end
+         ),
+         shape.semilatus_rectum * chord_error_fraction}
+    );
+  }
+  return paths;
+}
+
+void build_body_orbit_centerline(
+    const BodyOrbitPath &body,
+    const orbit::RefFrameManager &frames,
+    Vec2d camera_relative_parent,
+    const OrthographicProjection &projection,
+    std::vector<Vec2d> &centerline
+) {
+  const auto &samples = body.path.samples;
+  centerline.clear();
+  if (samples.empty()) return;
+  centerline.reserve(samples.size());
+  const double padding = body.chord_tolerance_meters * projection.pixels_per_meter;
+  constexpr double target_error_pixels = 0.25;
+  const auto &propagator = frames.propagator_about_parent(body.body);
+  std::vector<TrajectorySample> refined;
+  centerline.push_back(camera_relative_parent + samples.front().position_meters);
+  auto previous_pixel = projection.project(centerline.front());
+  for (std::size_t i = 1; i < samples.size(); ++i) {
+    const auto relative = camera_relative_parent + samples[i].position_meters;
+    const auto pixel = projection.project(relative);
+    const bool near_view =
+        std::min(previous_pixel.x, pixel.x) <= projection.viewport.width + padding &&
+        std::max(previous_pixel.x, pixel.x) >= -padding &&
+        std::min(previous_pixel.y, pixel.y) <= projection.viewport.height + padding &&
+        std::max(previous_pixel.y, pixel.y) >= -padding;
+    if (padding > target_error_pixels && near_view) {
+      refined.clear();
+      append_arc(
+          propagator,
+          samples[i - 1],
+          samples[i],
+          target_error_pixels / projection.pixels_per_meter,
+          subdivision_depth,
+          refined
+      );
+      for (const auto &sample : refined) {
+        centerline.push_back(camera_relative_parent + sample.position_meters);
+      }
+    } else {
+      centerline.push_back(relative);
+    }
+    previous_pixel = pixel;
+  }
 }
 
 } // namespace flop::view

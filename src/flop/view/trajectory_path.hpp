@@ -5,6 +5,7 @@
 
 #include "flop/math/vec2.hpp"
 #include "flop/orbit/frame_id.hpp"
+#include "flop/view/orthographic_projection.hpp"
 
 namespace flop::orbit {
 struct OrbitPatchSegments;
@@ -36,6 +37,23 @@ struct TrajectoryPath {
 // a closed path represents one covered revolution, including the timed return to its start.
 [[nodiscard]] std::vector<TrajectoryPath> sample_trajectory_paths(
     const orbit::OrbitPatchSegments &coverage, const orbit::RefFrameManager &frames, double begin_ut
+);
+
+struct BodyOrbitPath {
+  orbit::FrameId body;
+  TrajectoryPath path;
+  double chord_tolerance_meters;
+};
+
+// Sample one revolution of every authored body orbit in its parent's frame.
+[[nodiscard]] std::vector<BodyOrbitPath> sample_body_orbits(const orbit::RefFrameManager &frames);
+
+void build_body_orbit_centerline(
+    const BodyOrbitPath &body,
+    const orbit::RefFrameManager &frames,
+    Vec2d camera_relative_parent,
+    const OrthographicProjection &projection,
+    std::vector<Vec2d> &centerline
 );
 
 } // namespace flop::view

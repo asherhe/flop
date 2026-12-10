@@ -25,6 +25,8 @@ struct MapDrawData {
   // one triangle strip per path segment, in map target pixels
   std::vector<std::vector<Vec2d>> trajectory_strips;
   std::vector<MapOrbitMarkerDraw> orbit_markers{};
+  std::vector<std::vector<Vec2d>> body_orbit_strips{};
+  std::vector<std::vector<Vec2d>> soi_boundary_strips{};
 };
 
 } // namespace flop::view

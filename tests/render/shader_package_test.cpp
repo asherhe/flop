@@ -97,6 +97,13 @@ TEST_CASE("The map trajectory shader uses the shared camera binding") {
     if (!expected) continue;
     CHECK(vertex->uniform_buffers == 1);
     CHECK(check_buffer(*vertex, "Camera", camera_members) == 0);
+    const auto fragment = std::ranges::find_if(manifest, [&](const Entry &entry) {
+      return entry.id == "shader:map/trajectory" && entry.stage == "fragment" &&
+             entry.format == format;
+    });
+    REQUIRE(fragment != manifest.end());
+    constexpr UniformMember style_members[] = {{"trajectory_color"}};
+    CHECK(check_buffer(*fragment, "TrajectoryStyle", style_members) == 0);
   }
 }
 

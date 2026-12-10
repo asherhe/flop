@@ -124,6 +124,7 @@ std::optional<AppState> App::setup(int argc, char **argv, int &exit_code) {
   view::Viewport drawable{};
   state.platform->drawable_size(drawable.width, drawable.height);
   state.views.map.camera = view::make_map_camera(universe, drawable);
+  state.views.map.body_orbits = view::sample_body_orbits(universe.reference_frames());
 
   return state;
 }
@@ -231,7 +232,8 @@ bool present_frame(
     if (state.views.active == view::ViewMode::map) {
       auto &map = state.views.map;
       const auto paths = map.trajectory.update(universe);
-      const auto snapshot = view::build_map_frame(universe, map.camera, drawable, paths);
+      const auto snapshot =
+          view::build_map_frame(universe, map.camera, drawable, paths, map.body_orbits);
       const auto viewport = state.renderer->present_map(snapshot.draw, map.post_process);
       if (viewport) {
         map.presented = view::PresentedMap{

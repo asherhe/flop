@@ -56,7 +56,8 @@ private:
     const world::Universe &universe,
     const CameraState &camera,
     Viewport viewport,
-    std::span<const TrajectoryPath> trajectories = {}
+    std::span<const TrajectoryPath> trajectories = {},
+    std::span<const BodyOrbitPath> body_orbits = {}
 );
 
 } // namespace flop::view
