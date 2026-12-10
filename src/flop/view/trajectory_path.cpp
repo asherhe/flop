@@ -102,6 +102,10 @@ std::vector<TrajectoryPath> sample_trajectory_paths(
           : std::nextafter(coverage.searched_through, -std::numeric_limits<double>::infinity());
   std::vector<TrajectoryPath> paths;
   paths.reserve(coverage.patches.size());
+  const auto crossing_kind = [&](orbit::FrameId from, orbit::FrameId to) {
+    return frames.frame(from).parent == to ? OrbitMarkerKind::soi_escape
+                                           : OrbitMarkerKind::soi_capture;
+  };
   for (std::size_t i = 0; i < coverage.patches.size(); ++i) {
     const auto &patch = coverage.patches[i];
     const double begin = std::max(patch.begin_ut, begin_ut);
@@ -119,13 +123,18 @@ std::vector<TrajectoryPath> sample_trajectory_paths(
     const auto &last = path.samples.back();
     if (i > 0 && first.ut_sec == patch.begin_ut && coverage.patches[i - 1].end_ut == first.ut_sec &&
         (paths.empty() || paths.back().samples.back().ut_sec != first.ut_sec)) {
-      path.markers.push_back({OrbitMarkerKind::soi_crossing, first});
+      path.markers.push_back(
+          {crossing_kind(coverage.patches[i - 1].orbit.frame_id, patch.orbit.frame_id), first}
+      );
     }
-    // A same-UT chain is drawn as one marker where the verified path changes frame.
+    // A same-UT chain uses the first crossing's icon at the verified patch endpoint.
     if (last.ut_sec == patch.end_ut) {
       const auto *destination = coverage.patch_at(last.ut_sec);
-      if (destination && destination->orbit.frame_id != patch.orbit.frame_id) {
-        path.markers.push_back({OrbitMarkerKind::soi_crossing, last});
+      if (destination && destination->orbit.frame_id != patch.orbit.frame_id &&
+          i + 1 < coverage.patches.size()) {
+        path.markers.push_back(
+            {crossing_kind(patch.orbit.frame_id, coverage.patches[i + 1].orbit.frame_id), last}
+        );
       }
     }
     paths.push_back(std::move(path));

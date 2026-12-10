@@ -93,7 +93,7 @@ TEST_CASE("Map trajectory patches meet at their timed crossing through camera ch
           root,
           {{0, crossing + Vec2d{2e5, 4e5}}, {crossing_ut, crossing}},
           false,
-          {{view::OrbitMarkerKind::soi_crossing, {crossing_ut, crossing}}}
+          {{view::OrbitMarkerKind::soi_capture, {crossing_ut, crossing}}}
       },
       view::TrajectoryPath{child, {{crossing_ut, child_position}, {5200, {2e4, 8e4}}}, false},
   };
@@ -112,7 +112,8 @@ TEST_CASE("Map trajectory patches meet at their timed crossing through camera ch
     CHECK(first_end.approx(next_start));
     CHECK(next_start.approx(frame.projection.project(crossing - camera.position_meters)));
     REQUIRE(frame.draw.orbit_markers.size() == 1);
-    CHECK(frame.draw.orbit_markers.front().center_pixels.approx(next_start));
+    CHECK(frame.draw.orbit_markers.front().kind == view::OrbitMarkerKind::soi_capture);
+    CHECK(frame.draw.orbit_markers.front().anchor_pixels.approx(next_start));
     CHECK((strips[1][0] - strips[1][1]).length() == Catch::Approx(2.0));
   };
   check_crossing({800, 600});
@@ -314,7 +315,7 @@ TEST_CASE("The map requests forecast coverage and replaces its trajectory after 
   for (const auto &marker : initial.draw.orbit_markers) {
     bool on_path = false;
     for (std::size_t i = 0; i + 1 < strip.size(); i += 2) {
-      on_path |= ((strip[i] + strip[i + 1]) * 0.5).approx(marker.center_pixels);
+      on_path |= ((strip[i] + strip[i + 1]) * 0.5).approx(marker.anchor_pixels);
     }
     CHECK(on_path);
   }

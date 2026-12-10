@@ -24,6 +24,7 @@ constexpr UniformMember light_members[] = {
     {"center_radii"}, {"falloff_z_offset", 2}, {"light_color"}
 };
 constexpr UniformMember map_shape_members[] = {{"bounds"}, {"silhouette"}, {"shape_color"}};
+constexpr UniformMember ui_sprite_members[] = {{"bounds"}, {"uv_rect"}, {"tint"}};
 constexpr UniformMember lighting_members[] = {
     {"sun_direction"}, {"sun_color"}, {"planet_shine_direction_and_spread"}, {"planet_shine_color"}
 };
@@ -64,6 +65,7 @@ TEST_CASE("Scene geometry shaders use one shared vertex camera uniform") {
       {"shader:particle", "ParticleGeometry", particle_members},
       {"shader:point_light", "LightGeometry", light_members},
       {"shader:map/shape", "MapShape", map_shape_members},
+      {"shader:ui/sprite", "UiSprite", ui_sprite_members},
   };
   const auto manifest = embedded_manifest();
   for (const auto &shader : shaders) {
@@ -83,6 +85,24 @@ TEST_CASE("Scene geometry shaders use one shared vertex camera uniform") {
       const auto camera_slot = check_buffer(entry, "Camera", camera_members);
       CHECK(geometry_slot != camera_slot);
     }
+  }
+}
+
+TEST_CASE("The UI sprite shader binds the atlas to its fragment stage") {
+  const auto manifest = embedded_manifest();
+  for (const std::string_view format : {"spirv", "dxil"}) {
+    CAPTURE(format);
+    const auto fragment = std::ranges::find_if(manifest, [&](const Entry &entry) {
+      return entry.id == "shader:ui/sprite" && entry.stage == "fragment" && entry.format == format;
+    });
+    const bool expected = format == "spirv" || FLOP_TEST_EXPECT_DXIL;
+    REQUIRE((fragment != manifest.end()) == expected);
+    if (!expected) continue;
+    CHECK(fragment->samplers == 1);
+    const auto textures = fragment->reflection.textures;
+    REQUIRE(textures.size() == 1);
+    CHECK(textures.front().name == "atlas");
+    CHECK(textures.front().slot == 0);
   }
 }
 

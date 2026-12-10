@@ -19,7 +19,7 @@ struct TrajectorySample {
   Vec2d position_meters;
 };
 
-enum class OrbitMarkerKind : std::uint8_t { periapsis, apoapsis, soi_crossing };
+enum class OrbitMarkerKind : std::uint8_t { periapsis, apoapsis, soi_capture, soi_escape };
 
 struct TrajectoryMarker {
   OrbitMarkerKind kind;

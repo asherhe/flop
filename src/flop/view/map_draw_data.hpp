@@ -15,7 +15,7 @@ struct MapDiscDraw {
 
 struct MapOrbitMarkerDraw {
   OrbitMarkerKind kind;
-  Vec2d center_pixels;
+  Vec2d anchor_pixels;
 };
 
 struct MapSoiDraw {
