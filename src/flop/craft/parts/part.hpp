@@ -73,7 +73,7 @@ public:
 
   // advance this part by one simulation step, ticking the enabled plugins whose
   // tick phase matches. the craft drives each phase across all parts in turn.
-  void step_phase(CraftContext &ctx, double dt_sec, plugin::TickPhase phase);
+  void step_phase(CraftContext &ctx, const plugin::StepState &step, plugin::TickPhase phase);
 
   [[nodiscard]] std::span<const std::unique_ptr<plugin::PartPlugin>>
   installed_plugins() const noexcept {

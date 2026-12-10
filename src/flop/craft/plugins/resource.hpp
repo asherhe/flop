@@ -31,7 +31,7 @@ class ResourcePlugin : public PartPlugin {
 public:
   ResourcePlugin(const ResourceConfig &config, const ResourceRegistry &registry, bool enabled);
 
-  void tick(CraftContext &ctx, double dt_sec) override;
+  void tick(CraftContext &ctx, const StepState &step) override;
 
   [[nodiscard]] std::span<const ResourceSlot> slots() const noexcept { return slots_; }
 

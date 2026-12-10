@@ -165,8 +165,12 @@ void Craft::install_orbit_seed(const orbit::OrbitState &seed) {
   }
 }
 
-void Craft::step(double now_ut, double dt_sec) {
-  auto state = state_at(now_ut);
+Vec2d Craft::step(double endpoint_ut, double dt_sec) {
+  return step({endpoint_ut, dt_sec, frame_id(), state_at(endpoint_ut)});
+}
+
+Vec2d Craft::step(const plugin::StepState &step) {
+  newtonian_.coast(mass_properties().moment_of_inertia_kg_m2, step.dt_sec);
 
   for (auto &part : parts_) {
     for (const auto &plugin : part.installed_plugins())
@@ -176,28 +180,71 @@ void Craft::step(double now_ut, double dt_sec) {
   // control-phase plugins (the command pod) write steering before actuation-phase
   // plugins read it, regardless of the order parts were installed in
   for (auto &part : parts_) {
-    part.step_phase(*this, dt_sec, plugin::TickPhase::control);
+    part.step_phase(*this, step, plugin::TickPhase::control);
   }
   for (auto &part : parts_) {
-    part.step_phase(*this, dt_sec, plugin::TickPhase::actuation);
+    part.step_phase(*this, step, plugin::TickPhase::actuation);
   }
 
-  const bool vel_changed = newtonian_.step(*this, state, dt_sec);
-  // a burn changed the linear velocity, so install a new seed at now_ut.
-  // coasting keeps the analytical seed exact and reuses the cached propagator.
-  if (vel_changed) {
-    install_orbit_seed({now_ut, state, orbit_state_.frame_id});
+  auto state = step.state;
+  const Vec2d delta_v = newtonian_.apply_impulse(mass_properties(), state.velocity, step.dt_sec);
+  if (delta_v != Vec2d{}) {
+    install_orbit_seed({step.ut_sec, state, step.frame_id});
   }
+  return delta_v;
+}
+
+std::optional<orbit::OrbitPatchSegments> Craft::prepare_live_forecast(
+    double begin_ut_sec, double end_ut_sec, std::size_t step_limit
+) const {
+  if (!std::isfinite(begin_ut_sec) || !std::isfinite(end_ut_sec) || end_ut_sec < begin_ut_sec) {
+    throw std::invalid_argument("Invalid craft forecast interval");
+  }
+
+  const auto &frames = context_->reference_frames();
+  const auto &cached = forecast_.segments;
+  // A predicted crossing before begin does not describe a craft still on this seed at begin.
+  const bool crossed_before_begin =
+      cached.patches.size() > 1 && cached.patches[1].begin_ut < begin_ut_sec;
+  if (forecast_.source_seed_revision != seed_revision_ || cached.patches.empty() ||
+      cached.patches.front().begin_ut > begin_ut_sec || cached.searched_through < begin_ut_sec ||
+      crossed_before_begin) {
+    return orbit::build_patches(frames, orbit_state_, begin_ut_sec, end_ut_sec, step_limit);
+  }
+  if (end_ut_sec <= cached.searched_through || !cached.endpoint_resolved) {
+    return std::nullopt;
+  }
+
+  auto extended = cached;
+  if (orbit::extend_patches(frames, extended, end_ut_sec, step_limit)) {
+    return extended;
+  }
+  return std::nullopt;
+}
+
+void Craft::publish_forecast(orbit::OrbitPatchSegments segments) {
+  forecast_ = {std::move(segments), forecast_.forecast_revision + 1, seed_revision_};
 }
 
 const orbit::OrbitForecast &Craft::predict_patches(
     double begin_ut_sec, double end_ut_sec, std::size_t step_limit
 ) {
-  auto segments = orbit::build_patches(
-      context_->reference_frames(), orbit_state_, begin_ut_sec, end_ut_sec, step_limit
-  );
+  if (!std::isfinite(begin_ut_sec) || !std::isfinite(end_ut_sec) || end_ut_sec < begin_ut_sec) {
+    throw std::invalid_argument("Invalid craft forecast interval");
+  }
+  const auto &frames = context_->reference_frames();
+  auto &cached = forecast_.segments;
+  if (forecast_.source_seed_revision == seed_revision_ && !cached.patches.empty() &&
+      cached.patches.front().begin_ut <= begin_ut_sec) {
+    if (orbit::extend_patches(frames, cached, end_ut_sec, step_limit)) {
+      ++forecast_.forecast_revision;
+    }
+    return forecast_;
+  }
+
+  auto segments = orbit::build_patches(frames, orbit_state_, begin_ut_sec, end_ut_sec, step_limit);
   if (forecast_.source_seed_revision != seed_revision_ || forecast_.segments != segments) {
-    forecast_ = {std::move(segments), forecast_.forecast_revision + 1, seed_revision_};
+    publish_forecast(std::move(segments));
   }
   return forecast_;
 }

@@ -44,7 +44,7 @@ void EnginePlugin::on_disabled() noexcept {
   clear_effect_strengths();
 }
 
-void EnginePlugin::tick(CraftContext &ctx, double dt_sec) {
+void EnginePlugin::tick(CraftContext &ctx, const StepState &step) {
   const double throttle = ctx.control().throttle();
   if (!(throttle > 0.0)) {
     return;
@@ -63,7 +63,7 @@ void EnginePlugin::tick(CraftContext &ctx, double dt_sec) {
 
   double thrust_newtons = config_.thrust_newtons * throttle;
   const double propellant_mass_kg =
-      dt_sec * thrust_newtons / (config_.isp_sec * standard_gravity_m_per_s2);
+      step.dt_sec * thrust_newtons / (config_.isp_sec * standard_gravity_m_per_s2);
   double mixture_scale = propellant_mass_kg / mixture_mass_kg_;
 
   // scale thrust by the propellant the engine can actually draw: the most
@@ -92,7 +92,7 @@ void EnginePlugin::tick(CraftContext &ctx, double dt_sec) {
     seed = detail::noise_mix(seed ^ static_cast<std::uint64_t>(part.id.size()));
     seed = noise_seed(seed, light->id().value());
     const double phase = std::ldexp(static_cast<double>(seed >> 11), -37);
-    const double noise = perlin_noise(ctx.ut_sec() * config_.flicker_speed + phase, seed);
+    const double noise = perlin_noise(step.ut_sec * config_.flicker_speed + phase, seed);
     const double flicker =
         config_.flicker_min + (config_.flicker_max - config_.flicker_min) * noise;
     light->set_strength(output * flicker);

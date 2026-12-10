@@ -21,7 +21,7 @@ public:
   CommandPlugin(CommandConfig config, bool enabled) :
       PartPlugin(enabled), config_(std::move(config)) {}
 
-  void tick(CraftContext & /*ctx*/, double /*dt_sec*/) override {}
+  void tick(CraftContext & /*ctx*/, const StepState & /*step*/) override {}
 
   [[nodiscard]] TickPhase tick_phase() const noexcept override { return TickPhase::control; }
 
@@ -39,7 +39,7 @@ public:
   ReactionWheelPlugin(ReactionWheelConfig config, bool enabled) :
       PartPlugin(enabled), config_(config) {}
 
-  void tick(CraftContext &ctx, double /*dt_sec*/) override {
+  void tick(CraftContext &ctx, const StepState & /*step*/) override {
     const double steering = ctx.control().steering();
     if (steering != 0.0) {
       ctx.newtonian().apply_torque(config_.torque_newton_meters * steering);
@@ -58,7 +58,7 @@ public:
   SpritePlugin(SpriteConfig config, bool enabled) :
       PartPlugin(enabled), config_(std::make_shared<const SpriteConfig>(std::move(config))) {}
 
-  void tick(CraftContext & /*ctx*/, double /*dt_sec*/) override {}
+  void tick(CraftContext & /*ctx*/, const StepState & /*step*/) override {}
 
   [[nodiscard]] const SpriteConfig &config() const noexcept { return *config_; }
   [[nodiscard]] const std::shared_ptr<const SpriteConfig> &visual() const noexcept {
@@ -76,7 +76,7 @@ public:
       PartPlugin(enabled), config_(std::move(config)), strength_(enabled ? config_.strength : 0.0) {
   }
 
-  void tick(CraftContext & /*ctx*/, double /*dt_sec*/) override {}
+  void tick(CraftContext & /*ctx*/, const StepState & /*step*/) override {}
 
   [[nodiscard]] const LightConfig &config() const noexcept { return config_; }
   void set_strength(double value) noexcept { strength_ = value; }
@@ -95,7 +95,7 @@ public:
   ParticlePlugin(ParticleConfig config, bool enabled) :
       PartPlugin(enabled), config_(std::make_shared<const ParticleConfig>(std::move(config))) {}
 
-  void tick(CraftContext &, double) override {}
+  void tick(CraftContext &, const StepState &) override {}
   void reset_step() override { emission_strength_ = 0.0; }
   void set_emission_strength(double value) noexcept { emission_strength_ = value; }
   [[nodiscard]] double emission_strength() const noexcept { return emission_strength_; }

@@ -102,10 +102,10 @@ TEST_CASE("engine publishes actual propellant-limited emission") {
       .with_control(control)
       .with_resources(resources)
       .with_newtonian(newtonian);
-  engine_of(parts).tick(ctx, 1.0);
+  engine_of(parts).tick(ctx, {0.0, 1.0});
   CHECK(emitter->emission_strength() == Approx(0.25));
   emitter->reset_step();
-  engine_of(parts).tick(ctx, 1.0);
+  engine_of(parts).tick(ctx, {0.0, 1.0});
   CHECK(emitter->emission_strength() == 0.0);
   CHECK_FALSE(engine_of(parts).enabled());
 }
@@ -170,16 +170,15 @@ TEST_CASE("engine light follows propellant-limited thrust and simulation time") 
       .with_control(control)
       .with_resources(resources)
       .with_newtonian(newtonian)
-      .with_time(0.0)
       .with_runtime_id(7);
-  engine_of(parts).tick(ctx, 1.0);
+  engine_of(parts).tick(ctx, {0.0, 1.0});
   CHECK(light->strength() == Approx(0.25 * 1.3));
   CHECK(emitter->emission_strength() == Approx(0.25));
   const auto retained = light->strength();
   CHECK(light->strength() == retained); // a frame with no tick keeps the last output
   engine_of(parts).reset_step();
   CHECK(light->strength() == 0.0);
-  engine_of(parts).tick(ctx.with_time(0.5), 1.0);
+  engine_of(parts).tick(ctx, {0.5, 1.0});
   CHECK_FALSE(engine_of(parts).enabled());
   CHECK(light->strength() == 0.0);
 }
@@ -207,15 +206,14 @@ TEST_CASE("engine flicker is deterministic and independent across craft") {
       .with_control(control)
       .with_resources(resources)
       .with_newtonian(newtonian)
-      .with_time(0.25)
       .with_runtime_id(1);
-  engine_of(parts).tick(ctx, 0.01);
+  engine_of(parts).tick(ctx, {0.25, 0.01});
   const double first = light->strength();
-  engine_of(parts).tick(ctx, 0.01);
+  engine_of(parts).tick(ctx, {0.25, 0.01});
   CHECK(light->strength() == Approx(first));
-  engine_of(parts).tick(ctx.with_runtime_id(2), 0.01);
+  engine_of(parts).tick(ctx.with_runtime_id(2), {0.25, 0.01});
   CHECK(light->strength() != Approx(first));
-  engine_of(parts).tick(ctx.with_runtime_id(1).with_time(0.5), 0.01);
+  engine_of(parts).tick(ctx.with_runtime_id(1), {0.5, 0.01});
   CHECK(light->strength() != Approx(first));
 }
 
@@ -267,10 +265,10 @@ TEST_CASE("ReactionWheelPlugin applies torque scaled by the steering command") {
   ReactionWheelPlugin wheel(ReactionWheelConfig{8.0}, true);
 
   control.set_steering(1.0);
-  wheel.tick(ctx, 1.0);
+  wheel.tick(ctx, {0.0, 1.0});
   flop::orbit::StateVectors state{};
   // torque = 8 * 1 = 8 N*m; over I = 40, omega = L/I = 8*1/40 = 0.2 rad/s
-  CHECK_FALSE(newtonian.step(ctx, state, 1.0));
+  CHECK(newtonian.apply_impulse(ctx.mass_properties(), state.velocity, 1.0) == flop::Vec2d{});
   CHECK(newtonian.angular_velocity_rad_per_s() == Approx(0.2));
 }
 
@@ -284,9 +282,9 @@ TEST_CASE("ReactionWheelPlugin applies no torque when steering is neutral") {
 
   ReactionWheelPlugin wheel(ReactionWheelConfig{8.0}, true);
   control.set_steering(0.0);
-  wheel.tick(ctx, 1.0);
+  wheel.tick(ctx, {0.0, 1.0});
   flop::orbit::StateVectors state{};
-  CHECK_FALSE(newtonian.step(ctx, state, 1.0));
+  CHECK(newtonian.apply_impulse(ctx.mass_properties(), state.velocity, 1.0) == flop::Vec2d{});
   CHECK(newtonian.angular_velocity_rad_per_s() == Approx(0.0));
 }
 
@@ -312,7 +310,7 @@ TEST_CASE("EnginePlugin at full throttle thrusts and drains its propellant") {
       .with_newtonian(newtonian)
       .with_mass_properties(MassProperties{100.0, {0, 0}, 0.0});
 
-  engine_of(parts).tick(ctx, 1.0);
+  engine_of(parts).tick(ctx, {0.0, 1.0});
 
   // prop_flow = dt * thrust / (isp * g) = 1 * 1000 / (200 * 9.8)
   const double prop_flow = 1000.0 / (200.0 * standard_gravity);
@@ -321,7 +319,7 @@ TEST_CASE("EnginePlugin at full throttle thrusts and drains its propellant") {
   // full propellant: thrust is unscaled and directed along +y in craft space.
   // with no attitude rotation and mass 100 kg, dv = 1000/100 * 1 = 10 m/s +y.
   flop::orbit::StateVectors state{};
-  CHECK(newtonian.step(ctx, state, 1.0));
+  CHECK(newtonian.apply_impulse(ctx.mass_properties(), state.velocity, 1.0) != flop::Vec2d{});
   CHECK(state.velocity.approx({0, 10}));
   CHECK(engine_of(parts).enabled());
 }
@@ -348,7 +346,7 @@ TEST_CASE("EnginePlugin scales thrust to the limiting propellant") {
       .with_resources(resources)
       .with_newtonian(newtonian);
 
-  engine_of(parts).tick(ctx, 1.0);
+  engine_of(parts).tick(ctx, {0.0, 1.0});
 
   // the engine draws only what is available (prop_factor < 1), emptying the tank
   CHECK(propellant_units(parts, "NTO") == Approx(0.0).margin(1e-9));
@@ -376,12 +374,12 @@ TEST_CASE("EnginePlugin flames out and disables when the tank is empty") {
       .with_newtonian(newtonian)
       .with_mass_properties(MassProperties{100.0, {0, 0}, 0.0});
 
-  engine_of(parts).tick(ctx, 1.0);
+  engine_of(parts).tick(ctx, {0.0, 1.0});
 
   // no propellant to draw: the engine shuts itself down and applies no thrust
   CHECK_FALSE(engine_of(parts).enabled());
   flop::orbit::StateVectors state{};
-  CHECK_FALSE(newtonian.step(ctx, state, 1.0));
+  CHECK(newtonian.apply_impulse(ctx.mass_properties(), state.velocity, 1.0) == flop::Vec2d{});
 }
 
 TEST_CASE("EnginePlugin draws a propellant mixture in its configured ratio") {
@@ -404,7 +402,7 @@ TEST_CASE("EnginePlugin draws a propellant mixture in its configured ratio") {
       .with_resources(resources)
       .with_newtonian(newtonian);
 
-  engine_of(parts).tick(ctx, 1.0);
+  engine_of(parts).tick(ctx, {0.0, 1.0});
 
   // one unit of each propellant weighs 3 kg
   const double propellant_mass_kg = 1000.0 / (200.0 * standard_gravity);

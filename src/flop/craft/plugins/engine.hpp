@@ -25,7 +25,7 @@ class EnginePlugin : public PartPlugin {
 public:
   EnginePlugin(EngineConfig config, const ResourceRegistry &registry, bool enabled);
 
-  void tick(CraftContext &ctx, double dt_sec) override;
+  void tick(CraftContext &ctx, const StepState &step) override;
   void reset_step() override { clear_effect_strengths(); }
 
   [[nodiscard]] const EngineConfig &config() const noexcept { return config_; }

@@ -11,6 +11,19 @@
 namespace flop::world {
 namespace {
 
+struct PreparedCraftStep {
+  CraftId id;
+  craft::plugin::StepState endpoint;
+  std::uint64_t source_seed_revision;
+  std::optional<orbit::OrbitPatchSegments> forecast;
+};
+
+struct PreparedCrossing {
+  CraftId id;
+  orbit::FrameId from;
+  orbit::OrbitState destination;
+};
+
 double valid_ut(double value) {
   if (!std::isfinite(value)) {
     throw std::invalid_argument("Universe UT must be finite");
@@ -251,7 +264,7 @@ void Universe::publish_tick(double ut_sec) noexcept {
   ut_sec_ = ut_sec;
 }
 
-void Universe::tick(double dt_sec) {
+TickResult Universe::tick(double dt_sec) {
   if (!std::isfinite(dt_sec) || dt_sec < 0) {
     throw std::invalid_argument("Universe tick must be finite and nonnegative");
   }
@@ -262,22 +275,96 @@ void Universe::tick(double dt_sec) {
 
   (void)controls_.apply_commands();
   if (dt_sec == 0) {
-    return;
+    return {};
   }
 
-  // step every craft from the same pre-tick UT so stepping order does not change
-  // the world time each craft reads
-  const double now_ut = ut_sec_;
+  std::vector<PreparedCraftStep> steps;
+  std::vector<PreparedCrossing> crossings;
+  steps.reserve(craft_order_.size());
   for (const auto id : craft_order_) {
-    craft_.at(id).craft->step(now_ut, dt_sec);
+    const auto &craft = *craft_.at(id).craft;
+    const auto invalid_trajectory = [&](const std::exception &error) -> TickResult {
+      return {
+          {},
+          BlockedTick{
+              id, next_ut_sec, std::nullopt, TickBlockReason::invalid_trajectory, error.what()
+          }
+      };
+    };
+
+    try {
+      auto prepared_forecast = craft.prepare_live_forecast(ut_sec_, next_ut_sec);
+      const auto &coverage = prepared_forecast ? *prepared_forecast : craft.forecast().segments;
+      const auto *destination = coverage.patch_at(next_ut_sec);
+      if (!destination) {
+        const bool resolved = coverage.endpoint_resolved;
+        return {
+            {},
+            BlockedTick{
+                id,
+                next_ut_sec,
+                coverage.searched_through,
+                resolved ? TickBlockReason::incomplete_coverage
+                         : TickBlockReason::unresolved_endpoint,
+                resolved ? "SOI search did not reach the requested UT"
+                         : "SOI search ended at an unresolved crossing"
+            }
+        };
+      }
+
+      const auto &seed = destination->orbit;
+      const auto mu = frames_.frame(seed.frame_id).gravitational_parameter;
+      const auto state = seed == craft.orbit_state()
+                             ? craft.state_at(next_ut_sec)
+                             : orbit::UniversalPropagator(mu, seed).state_at(next_ut_sec);
+      // Each destination patch already carries both vectors translated at its crossing UT.
+      const auto *first = coverage.patches.data();
+      for (const auto *patch = first + 1; patch <= destination; ++patch) {
+        crossings.push_back({id, (patch - 1)->orbit.frame_id, patch->orbit});
+      }
+      steps.push_back(
+          {id,
+           {next_ut_sec, dt_sec, seed.frame_id, state},
+           craft.seed_revision(),
+           std::move(prepared_forecast)}
+      );
+    } catch (const std::domain_error &error) {
+      return invalid_trajectory(error);
+    } catch (const std::runtime_error &error) {
+      return invalid_trajectory(error);
+    }
   }
 
-  // TODO(soi): apply any SOI crossings whose crossing UT falls within this step,
-  // chronologically across all craft, reseeding the crossing craft into the
-  // destination frame before publishing UT. Deferred to a focused SOI unit; no
-  // shipped body has a finite SOI child yet, so no crossing is due here.
+  // Preserve each same-UT chain and insertion order across craft for ties.
+  std::ranges::stable_sort(crossings, {}, [](const PreparedCrossing &crossing) {
+    return crossing.destination.epoch;
+  });
+
+  TickResult result;
+  for (const auto &crossing : crossings) {
+    auto &craft = *craft_.at(crossing.id).craft;
+    const auto &seed = crossing.destination;
+    craft.install_orbit_seed(seed);
+    result.facts.emplace_back(
+        AppliedSOICrossing{crossing.id, seed.epoch, crossing.from, seed.frame_id}
+    );
+  }
+  for (auto &step : steps) {
+    auto &craft = *craft_.at(step.id).craft;
+    const auto delta_v = craft.step(step.endpoint);
+    if (delta_v != Vec2d{}) {
+      result.facts.emplace_back(AppliedDeltaV{step.id, next_ut_sec, delta_v});
+    }
+  }
+  for (auto &step : steps) {
+    auto &craft = *craft_.at(step.id).craft;
+    if (step.forecast && craft.seed_revision() == step.source_seed_revision) {
+      craft.publish_forecast(std::move(*step.forecast));
+    }
+  }
 
   publish_tick(next_ut_sec);
+  return result;
 }
 
 

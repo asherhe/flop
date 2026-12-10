@@ -28,7 +28,6 @@ public:
   CraftContext &operator=(CraftContext &&) = default;
   virtual ~CraftContext() = default;
 
-  [[nodiscard]] virtual double ut_sec() const noexcept = 0;
   [[nodiscard]] virtual std::uint64_t runtime_id() const noexcept = 0;
 
   [[nodiscard]] virtual std::span<const Part> parts() const = 0;
@@ -47,8 +46,7 @@ public:
 
   // total mass, center of mass, and rotational inertia of the craft at the
   // instant of the call, aggregated from part dry mass and live resource
-  // quantities. recomputed each call; a stepping component takes one snapshot
-  // and reuses it for the whole step.
+  // quantities. Recomputed each call.
   [[nodiscard]] virtual MassProperties mass_properties() const = 0;
 };
 

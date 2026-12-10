@@ -34,6 +34,7 @@ struct AppState {
   TickScheduler scheduler;
   input::PilotControl pilot_control;
   view::ViewState views;
+  bool physics_blocked{};
 
   // wall-clock mark used to measure elapsed real time between frames
   std::chrono::steady_clock::time_point last_time{std::chrono::steady_clock::now()};

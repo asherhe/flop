@@ -130,6 +130,19 @@ TEST_CASE("Patched conics predict entry and escape with continuous state") {
     CHECK(sample->native_frame_id == after.orbit.frame_id);
     CHECK(sample->state.approx(inertial_before));
   }
+
+  auto extended = build_patches(frames, initial, 1, result.patches.at(1).begin_ut + 0.5);
+  REQUIRE(extended.patches.size() == 2);
+  const auto entry_patch = extended.patches.front();
+  const auto moon_seed = extended.patches.back().orbit;
+  CHECK(extend_patches(frames, extended, END_UT));
+  REQUIRE(extended.patches.size() == 3);
+  CHECK(extended.patches.front() == entry_patch);
+  CHECK(extended.patches.at(1).orbit == moon_seed);
+  CHECK(extended.patches.back().orbit.frame_id == planet);
+  CHECK(extended.patches.back().begin_ut == Approx(times.at(1)).margin(1e-3));
+  CHECK(extended.searched_through == END_UT);
+  CHECK(extended.patch_at(END_UT) == &extended.patches.back());
 }
 
 TEST_CASE("A candidate transition waits for other searches to reach its time") {
@@ -226,6 +239,10 @@ TEST_CASE("Patch prediction follows a chain of SOI transitions at the same UT") 
     CHECK(sample->native_frame_id == moon);
     CHECK(sample->state.approx(initial.state));
   }
+
+  auto extended = build_patches(frames, initial, 0, 0);
+  CHECK(extend_patches(frames, extended, 1));
+  CHECK(extended == build_patches(frames, initial, 0, 1));
 }
 
 TEST_CASE("Forecast sampling respects gaps and unresolved endpoints") {
@@ -244,6 +261,9 @@ TEST_CASE("Forecast sampling respects gaps and unresolved endpoints") {
       forecast.sample_at(std::numeric_limits<double>::infinity(), planet, frames),
       std::invalid_argument
   );
+  auto unchanged = forecast;
+  CHECK_FALSE(extend_patches(frames, unchanged, 5));
+  CHECK(unchanged == forecast);
 }
 
 TEST_CASE("Patch prediction validates inputs and retains the seed over a singleton interval") {

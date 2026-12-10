@@ -71,10 +71,10 @@ plugin::PartPlugin *Part::find_plugin(const PluginId &plugin_id) {
   return found == installed_plugins_.end() ? nullptr : found->get();
 }
 
-void Part::step_phase(CraftContext &ctx, double dt_sec, plugin::TickPhase phase) {
+void Part::step_phase(CraftContext &ctx, const plugin::StepState &step, plugin::TickPhase phase) {
   for (const auto &plugin : installed_plugins_) {
     if (plugin->enabled() && plugin->tick_phase() == phase) {
-      plugin->tick(ctx, dt_sec);
+      plugin->tick(ctx, step);
     }
   }
 }

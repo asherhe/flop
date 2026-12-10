@@ -19,6 +19,10 @@
 #include "flop/orbit/ref_frame.hpp"
 #include "flop/world/universe_context.hpp"
 
+namespace flop::world {
+class Universe;
+} // namespace flop::world
+
 namespace flop::craft {
 
 // owns one craft's parts, orbit and prediction
@@ -32,11 +36,10 @@ public:
   );
 
   [[nodiscard]] std::string_view name() const noexcept { return name_; }
-  [[nodiscard]] double ut_sec() const noexcept override { return context_->ut_sec(); }
   [[nodiscard]] std::uint64_t runtime_id() const noexcept override { return runtime_id_; }
   [[nodiscard]] const orbit::OrbitState &orbit_state() const noexcept { return orbit_state_; }
   [[nodiscard]] std::uint64_t seed_revision() const noexcept { return seed_revision_; }
-  // patch pointers are valid until the forecast is replaced or invalidated
+  // patch pointers are valid until the forecast changes
   [[nodiscard]] const orbit::OrbitForecast &forecast() const noexcept { return forecast_; }
   [[nodiscard]] std::span<const Part> parts() const noexcept override { return parts_; }
   [[nodiscard]] std::span<Part> mutable_parts() noexcept override { return parts_; }
@@ -64,9 +67,9 @@ public:
     return resources_.mass_properties(*this);
   }
 
-  // advance Craft simulation by dt_sec. runs PartPlugin steps in two phases
-  // (control, then actuation), then advances CraftNewtonian simulation.
-  void step(double now_ut, double dt_sec);
+  // Coast to the given endpoint, then run controls and actuators over dt_sec.
+  // Returns the velocity change in the parallel global axes.
+  Vec2d step(double endpoint_ut, double dt_sec);
 
   // sample in the current orbit's frame, reusing the last evaluation when possible
   [[nodiscard]] orbit::StateVectors state_at(double ut_sec) const;
@@ -74,7 +77,8 @@ public:
   // frame the craft's orbit is currently expressed in
   [[nodiscard]] orbit::FrameId frame_id() const noexcept { return orbit_state_.frame_id; }
 
-  // publish the verified part of the requested interval, even when the search stops early
+  // reuse matching coverage and search forward from its end, publishing even a partial extension.
+  // a request starting before cached coverage starts a new search from the live seed.
   [[nodiscard]] const orbit::OrbitForecast &predict_patches(
       double begin_ut_sec,
       double end_ut_sec,
@@ -82,6 +86,19 @@ public:
   );
 
 private:
+  friend class world::Universe;
+
+  Vec2d step(const plugin::StepState &step);
+
+  // Return replacement coverage if the search changes it. Live preflight holds
+  // this aside until the tick succeeds.
+  [[nodiscard]] std::optional<orbit::OrbitPatchSegments> prepare_live_forecast(
+      double begin_ut_sec,
+      double end_ut_sec,
+      std::size_t step_limit = orbit::DEFAULT_ENCOUNTER_STEP_LIMIT
+  ) const;
+  void publish_forecast(orbit::OrbitPatchSegments segments);
+
   struct NativeOrbitSample {
     double ut_sec;
     std::uint64_t seed_revision;
