@@ -12,6 +12,7 @@
 #include "flop/view/map_scene.hpp"
 #include "flop/view/map_viewport.hpp"
 #include "flop/view/orthographic_projection.hpp"
+#include "flop/view/ui_grid.hpp"
 
 TEST_CASE("Orthographic projection round trips at multiple zooms") {
   const flop::Vec2d position{3.123456789, -7.987654321};
@@ -19,6 +20,28 @@ TEST_CASE("Orthographic projection round trips at multiple zooms") {
     const flop::view::OrthographicProjection projection{{1279, 721}, pixels_per_meter, 0.35};
     CHECK(projection.unproject(projection.project(position)).approx(position));
   }
+}
+
+TEST_CASE("UI grid maps integer texels and excludes odd drawable remainders") {
+  using namespace flop;
+  const view::Viewport drawable{1001, 601};
+  const auto grid = view::UiGrid::make(drawable);
+  REQUIRE(grid);
+  const auto size = grid->drawable_extent();
+  CHECK(size.width == 1000);
+  CHECK(size.height == 600);
+  const Vec2d center{10.5, 20.5};
+  CHECK(grid->to_drawable(center) == Vec2d{21, 41});
+  CHECK(grid->pick(grid->to_drawable(center)) == center);
+  CHECK(grid->pick({999.5, 599.5}) == Vec2d{499.75, 299.75});
+  CHECK_FALSE(grid->pick({1000, 20}));
+  CHECK_FALSE(grid->pick({20, 600}));
+  CHECK_FALSE(grid->pick({-0.5, 20}));
+  const auto compact = view::UiGrid::make(drawable, 1);
+  REQUIRE(compact);
+  CHECK(compact->pick({1000.5, 600.5}) == Vec2d{1000.5, 600.5});
+  CHECK_FALSE(view::UiGrid::make({1, 601}));
+  CHECK_FALSE(view::UiGrid::make(drawable, 0));
 }
 
 TEST_CASE("Map samples the current world and projects nearby objects with an independent camera") {
