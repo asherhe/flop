@@ -72,6 +72,12 @@ struct MapLabelDraw {
   float text_alpha{};
 };
 
+struct MapApproachConnector {
+  Vec2d craft_pixels;
+  Vec2d target_pixels;
+  unsigned number;
+};
+
 struct MapDrawData {
   Viewport viewport{};
   std::vector<MapDiscDraw> bodies;
@@ -79,6 +85,7 @@ struct MapDrawData {
   // one triangle strip per continuous visible arc, in map target pixels
   std::vector<std::vector<Vec2d>> trajectory_strips;
   std::vector<MapOrbitMarkerDraw> orbit_markers{};
+  std::vector<MapApproachConnector> approach_connectors{};
   std::vector<std::vector<Vec2d>> body_orbit_strips{};
   std::vector<MapSoiDraw> spheres_of_influence{};
   // Each clipped arc inherits the orbiting body's linear color.

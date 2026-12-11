@@ -14,7 +14,7 @@ namespace flop::view {
 namespace {
 
 constexpr double trajectory_width_pixels = 3.0;
-constexpr double celestial_line_width_pixels = 1.5;
+constexpr double celestial_line_width_pixels = 2.0;
 
 double open_orbit_window(double mu, const orbit::StateVectors &state) {
   const double radius = state.position.length();
@@ -515,12 +515,15 @@ MapFrame build_map_frame(
     if (event.ut_sec < ut) continue;
     const auto origin = camera_relative(event.id.frame, {}, ut);
     ++number;
+    const auto craft = result.projection.project(origin + event.position_meters);
+    const auto target = result.projection.project(origin + event.target_position_meters);
+    result.draw.approach_connectors.push_back({craft, target, number});
     const auto marker = [&](Vec2d position, bool target_endpoint) {
       auto id = event.id;
       id.target_endpoint = target_endpoint;
       result.draw.orbit_markers.push_back(
           {OrbitMarkerKind::encounter,
-           result.projection.project(origin + position),
+           position,
            std::numeric_limits<double>::infinity(),
            event.separation_meters,
            event.ut_sec,
@@ -531,8 +534,8 @@ MapFrame build_map_frame(
            event.forecast_interval}
       );
     };
-    marker(event.position_meters, false);
-    marker(event.target_position_meters, true);
+    marker(craft, false);
+    marker(target, true);
   }
   return result;
 }

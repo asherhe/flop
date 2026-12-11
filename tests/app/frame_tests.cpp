@@ -396,7 +396,7 @@ TEST_CASE("A moon's orbit follows its moving parent and its SOI follows the moon
     REQUIRE(map.draw.body_orbit_strips.size() == 2);
     const auto &clipped = map.draw.body_orbit_strips.front();
     REQUIRE(clipped.size() >= 4);
-    CHECK((clipped[0] - clipped[1]).length() == Catch::Approx(1.5));
+    CHECK((clipped[0] - clipped[1]).length() == Catch::Approx(2.0));
     const auto &orbit = map.draw.body_orbit_strips.back();
     const auto planet = world.body_state("Planet", world.ut_sec()).position;
     const auto expected = map.projection.project(
