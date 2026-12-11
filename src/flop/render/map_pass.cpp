@@ -570,7 +570,9 @@ MapPass::MapPass(
     PipelineCache &pipelines,
     SDL_GPUTextureFormat output_format,
     SDL_GPUSampler *nearest_sampler
-) : device_(device), post_process_(device, shaders, pipelines, output_format, nearest_sampler) {
+) :
+    device_(device), output_format_(output_format),
+    post_process_(device, shaders, pipelines, output_format, nearest_sampler) {
   const auto &shader = shaders.find("shader:map/shape");
   const auto &trajectory = shaders.find("shader:map/trajectory");
   const auto camera_binding = [format](const shader::Shader &program) {
@@ -612,6 +614,7 @@ MapPass::MapPass(
 }
 
 MapPass::~MapPass() {
+  if (display_) SDL_ReleaseGPUTexture(device_, display_);
   if (scene_) SDL_ReleaseGPUTexture(device_, scene_);
   if (world_ui_) SDL_ReleaseGPUTexture(device_, world_ui_);
 }
@@ -636,13 +639,22 @@ void MapPass::resize(view::Viewport viewport) {
   info.sample_count = SDL_GPU_SAMPLECOUNT_1;
   auto *replacement = SDL_CreateGPUTexture(device_, &info);
   if (!replacement) throw failure("create map scene texture");
+  info.format = output_format_;
+  auto *display = SDL_CreateGPUTexture(device_, &info);
+  if (!display) {
+    const auto error = failure("create map display texture");
+    SDL_ReleaseGPUTexture(device_, replacement);
+    throw error;
+  }
   SDL_GPUTexture *world_ui = nullptr;
   if (const auto grid = view::UiGrid::make(viewport)) {
+    info.format = scene_format;
     info.width = static_cast<Uint32>(grid->extent.width);
     info.height = static_cast<Uint32>(grid->extent.height);
     world_ui = SDL_CreateGPUTexture(device_, &info);
     if (!world_ui) {
       const auto error = failure("create map world UI texture");
+      SDL_ReleaseGPUTexture(device_, display);
       SDL_ReleaseGPUTexture(device_, replacement);
       throw error;
     }
@@ -651,6 +663,8 @@ void MapPass::resize(view::Viewport viewport) {
   world_ui_ = world_ui;
   if (scene_) SDL_ReleaseGPUTexture(device_, scene_);
   scene_ = replacement;
+  if (display_) SDL_ReleaseGPUTexture(device_, display_);
+  display_ = display;
   extent_ = viewport;
 }
 
@@ -780,11 +794,30 @@ std::vector<view::PresentedMapLabel> MapPass::record(
   post_process_.record(
       commands,
       scene_,
-      output,
+      display_,
       static_cast<Uint32>(extent_.width),
       static_cast<Uint32>(extent_.height),
       settings
   );
+
+  const auto blit_region = [](SDL_GPUTexture *texture, view::PixelRect rect) {
+    return SDL_GPUBlitRegion{
+        texture,
+        0,
+        0,
+        static_cast<Uint32>(rect.x),
+        static_cast<Uint32>(rect.y),
+        static_cast<Uint32>(rect.width),
+        static_cast<Uint32>(rect.height)
+    };
+  };
+  SDL_GPUBlitInfo blit{};
+  blit.source = blit_region(display_, viewport.source);
+  blit.destination = blit_region(output, viewport.destination);
+  blit.load_op = viewport.covers_drawable() ? SDL_GPU_LOADOP_DONT_CARE : SDL_GPU_LOADOP_LOAD;
+  blit.filter = SDL_GPU_FILTER_NEAREST;
+  SDL_BlitGPUTexture(commands, &blit);
+
   const auto grid = view::UiGrid::make(viewport.drawable);
   std::vector<UiSprite> sprites;
   std::vector<view::PresentedMapLabel> labels;

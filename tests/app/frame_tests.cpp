@@ -142,6 +142,29 @@ TEST_CASE("Map presentation fits after a resize during hover") {
   CHECK(hovered->to_target(point, drawable) == target);
 }
 
+TEST_CASE(
+    "A resized swapchain keeps the existing map crop and maps input through its destination"
+) {
+  using namespace flop;
+  const view::Viewport drawable{1280, 720};
+  const auto viewport = view::MapPresentation{}.viewport(drawable);
+  REQUIRE(viewport);
+  const view::Viewport next{641, 361};
+  const auto resized = viewport->with_drawable(next);
+  CHECK(resized.destination.x == 473);
+  CHECK(resized.destination.y == 8);
+  CHECK(resized.source.width == viewport->source.width);
+  CHECK(resized.source.height == viewport->source.height);
+  const Vec2d top_left{double(resized.destination.x), double(resized.destination.y)};
+  CHECK(resized.to_target(top_left, next) == Vec2d{480, 250});
+  CHECK_FALSE(resized.to_target(top_left - Vec2d{1, 0}, next));
+
+  const auto full = view::MapViewport::full(drawable, drawable).with_drawable(next);
+  CHECK(full.covers_drawable());
+  CHECK(full.destination.width == next.width);
+  CHECK(full.destination.height == next.height);
+}
+
 TEST_CASE("UI grid maps integer texels and excludes odd drawable remainders") {
   using namespace flop;
   const view::Viewport drawable{1001, 601};

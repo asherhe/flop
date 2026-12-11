@@ -20,6 +20,8 @@ struct MapViewport {
   PixelRect source;
 
   [[nodiscard]] static MapViewport full(Viewport drawable, Viewport target);
+  [[nodiscard]] bool covers_drawable() const;
+  [[nodiscard]] MapViewport with_drawable(Viewport next) const;
   [[nodiscard]] std::optional<Vec2d> to_target(Vec2d pixels, Viewport logical) const;
   [[nodiscard]] std::optional<Vec2d> delta_to_target(Vec2d delta, Viewport logical) const;
   [[nodiscard]] std::optional<Vec2d> to_drawable(Vec2d pixels) const;

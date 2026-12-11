@@ -111,6 +111,28 @@ MapViewport MapViewport::full(Viewport drawable, Viewport target) {
   };
 }
 
+bool MapViewport::covers_drawable() const {
+  return destination.x == 0 && destination.y == 0 && destination.width == drawable.width &&
+         destination.height == drawable.height;
+}
+
+MapViewport MapViewport::with_drawable(Viewport next) const {
+  if (next.width == drawable.width && next.height == drawable.height) return *this;
+  if (!fits(destination, drawable) || next.width <= 0 || next.height <= 0)
+    return {next, target, {}, source};
+
+  // Reconcile a resize between building the map and acquiring the swapchain image.
+  const auto scale_edge = [](int pixel, int before, int after) {
+    return static_cast<int>(std::lround(double(pixel) * after / before));
+  };
+  const int left = std::min(scale_edge(destination.x, drawable.width, next.width), next.width - 1);
+  const int top =
+      std::min(scale_edge(destination.y, drawable.height, next.height), next.height - 1);
+  const int right = scale_edge(destination.x + destination.width, drawable.width, next.width);
+  const int bottom = scale_edge(destination.y + destination.height, drawable.height, next.height);
+  return {next, target, {left, top, std::max(1, right - left), std::max(1, bottom - top)}, source};
+}
+
 std::optional<Vec2d> MapViewport::to_target(Vec2d pixels, Viewport logical) const {
   if (logical.width <= 0 || logical.height <= 0 || !fits(destination, drawable) ||
       !fits(source, target))

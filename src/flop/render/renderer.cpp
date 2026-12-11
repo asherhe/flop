@@ -421,7 +421,14 @@ UiPass &Renderer::ui_pass() {
   return *ui_pass_;
 }
 
-void Renderer::present(const view::FrameDrawData &frame, view::AnnouncementDraw announcement) {
+void Renderer::record_flight(
+    SDL_GPUCommandBuffer *commands,
+    SDL_GPUTexture *output,
+    view::Viewport drawable,
+    const view::FrameDrawData &frame,
+    view::AnnouncementDraw announcement
+) {
+  if (!output || drawable.width <= 0 || drawable.height <= 0) return;
   post_processor_->prepare(*textures_);
   auto *font = frame.text.empty() && announcement.text.empty()
                    ? nullptr
@@ -437,44 +444,11 @@ void Renderer::present(const view::FrameDrawData &frame, view::AnnouncementDraw 
   for (const auto &particle : frame.particles)
     particles.push_back(&prepare_particle(particle.config));
 
-#ifdef FLOP_RENDER_TESTING
-  CaptureResources capture{device_};
-#endif
-  WindowFrame window_frame(device_, window_);
-  auto *commands = window_frame.commands;
   const auto frame_width = static_cast<Uint32>(std::max(0, frame.viewport.width));
   const auto frame_height = static_cast<Uint32>(std::max(0, frame.viewport.height));
-  Uint32 output_width = window_frame.width, output_height = window_frame.height;
-  auto *output = window_frame.output;
-#ifdef FLOP_RENDER_TESTING
-  if (capture_) {
-    SDL_GPUTextureCreateInfo info{};
-    info.type = SDL_GPU_TEXTURETYPE_2D;
-    info.format = SDL_GetGPUSwapchainTextureFormat(device_, window_);
-    info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
-    output_width =
-        capture_output_extent_[0] ? capture_output_extent_[0] : std::max(1u, frame_width);
-    output_height =
-        capture_output_extent_[1] ? capture_output_extent_[1] : std::max(1u, frame_height);
-    info.width = output_width;
-    info.height = output_height;
-    info.layer_count_or_depth = info.num_levels = 1;
-    info.sample_count = SDL_GPU_SAMPLECOUNT_1;
-    capture.texture = SDL_CreateGPUTexture(device_, &info);
-    if (!capture.texture) throw failure("create capture texture");
-    SDL_GPUTransferBufferCreateInfo transfer{};
-    transfer.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
-    transfer.size = (capture_normal_ || capture_scene_ || capture_sanitized_) ? 8 : 4;
-    capture.download = SDL_CreateGPUTransferBuffer(device_, &transfer);
-    if (!capture.download) throw failure("create capture buffer");
-    output = capture.texture;
-  }
-#endif
-
-  const bool output_available = output && output_width > 0 && output_height > 0;
   const bool draw_geometry = frame_width > 0 && frame_height > 0;
   auto &targets = *flight_targets_;
-  if (output_available && (draw_geometry || !targets.scene)) {
+  if (draw_geometry || !targets.scene) {
     // keep the projected extent through lighting and scale only the final composite
     const Uint32 width = std::max(1u, frame_width), height = std::max(1u, frame_height);
     const shader::CameraUniforms camera{
@@ -611,19 +585,62 @@ void Renderer::present(const view::FrameDrawData &frame, view::AnnouncementDraw 
     scene_pass.reset();
   }
   // an empty viewport can occur just before restore; reuse the last scene until a valid frame
-  if (output_available)
-    post_processor_->record(
-        commands, targets.scene, output, targets.width, targets.height, frame.post_process
-    );
+  post_processor_->record(
+      commands, targets.scene, output, targets.width, targets.height, frame.post_process
+  );
 
-  if (output_available && draw_geometry && font) {
-    const view::Viewport drawable{static_cast<int>(output_width), static_cast<int>(output_height)};
+  if (draw_geometry && font) {
     if (const auto grid = view::UiGrid::make(drawable))
       record_flight_text(commands, output, frame, drawable, *grid, font, announcement);
   }
+}
+
+void Renderer::present(const view::FrameDrawData &frame, view::AnnouncementDraw announcement) {
+#ifdef FLOP_RENDER_TESTING
+  CaptureResources capture{device_};
+#endif
+  WindowFrame window_frame(device_, window_);
+  auto *commands = window_frame.commands;
+  Uint32 output_width = window_frame.width, output_height = window_frame.height;
+  auto *output = window_frame.output;
+#ifdef FLOP_RENDER_TESTING
+  if (capture_) {
+    SDL_GPUTextureCreateInfo info{};
+    info.type = SDL_GPU_TEXTURETYPE_2D;
+    info.format = SDL_GetGPUSwapchainTextureFormat(device_, window_);
+    info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+    output_width = capture_output_extent_[0]
+                       ? capture_output_extent_[0]
+                       : static_cast<Uint32>(std::max(1, frame.viewport.width));
+    output_height = capture_output_extent_[1]
+                        ? capture_output_extent_[1]
+                        : static_cast<Uint32>(std::max(1, frame.viewport.height));
+    info.width = output_width;
+    info.height = output_height;
+    info.layer_count_or_depth = info.num_levels = 1;
+    info.sample_count = SDL_GPU_SAMPLECOUNT_1;
+    capture.texture = SDL_CreateGPUTexture(device_, &info);
+    if (!capture.texture) throw failure("create capture texture");
+    SDL_GPUTransferBufferCreateInfo transfer{};
+    transfer.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
+    transfer.size = (capture_normal_ || capture_scene_ || capture_sanitized_) ? 8 : 4;
+    capture.download = SDL_CreateGPUTransferBuffer(device_, &transfer);
+    if (!capture.download) throw failure("create capture buffer");
+    output = capture.texture;
+  }
+#endif
+
+  record_flight(
+      commands,
+      output,
+      {static_cast<int>(output_width), static_cast<int>(output_height)},
+      frame,
+      announcement
+  );
 #ifdef FLOP_RENDER_TESTING
 
   if (capture_) {
+    const auto &targets = *flight_targets_;
     auto *copy = SDL_BeginGPUCopyPass(commands);
     if (!copy) throw failure("begin capture copy");
     SDL_GPUTextureRegion region{};
@@ -709,8 +726,10 @@ void Renderer::record_flight_text(
 
 std::optional<view::PresentedMap> Renderer::present_map(
     const view::MapFrame &frame_data,
+    const view::MapViewport &map_viewport,
     view::Viewport logical,
     const view::PostProcessSettings &settings,
+    const view::FrameDrawData *flight,
     view::AnnouncementDraw announcement
 ) {
   const auto &map = frame_data.draw;
@@ -728,11 +747,17 @@ std::optional<view::PresentedMap> Renderer::present_map(
   map_pass_->prepare(*textures_);
   WindowFrame frame(device_, window_);
   if (!frame.output || frame.width == 0 || frame.height == 0) return std::nullopt;
-  const auto viewport = view::MapViewport::full(
-      {static_cast<int>(frame.width), static_cast<int>(frame.height)}, map.viewport
-  );
+  const view::Viewport drawable{static_cast<int>(frame.width), static_cast<int>(frame.height)};
+  const auto viewport = map_viewport.with_drawable(drawable);
+  if (flight) record_flight(frame.commands, frame.output, drawable, *flight, announcement);
   auto labels = map_pass_->record(
-      frame.commands, frame.output, map, viewport, settings, ui_pass(), announcement
+      frame.commands,
+      frame.output,
+      map,
+      viewport,
+      settings,
+      ui_pass(),
+      flight ? view::AnnouncementDraw{} : announcement
   );
   frame.submit();
   return view::PresentedMap{
