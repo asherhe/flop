@@ -1,5 +1,6 @@
 #include "flop/render/pipeline_cache.hpp"
 
+#include <array>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -104,12 +105,16 @@ SDL_GPUGraphicsPipeline *PipelineCache::get(
   SDL_GPUGraphicsPipelineCreateInfo info{};
   info.vertex_shader = vertex.get();
   info.fragment_shader = fragment.get();
+  // Interleaved pixel position and one scalar per vertex.
   const SDL_GPUVertexBufferDescription position_buffer{
-      0, 2 * sizeof(float), SDL_GPU_VERTEXINPUTRATE_VERTEX, 0
+      0, 3 * sizeof(float), SDL_GPU_VERTEXINPUTRATE_VERTEX, 0
   };
-  const SDL_GPUVertexAttribute position_attribute{0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, 0};
-  if (layout == VertexLayout::position_xy) {
-    info.vertex_input_state = {&position_buffer, 1, &position_attribute, 1};
+  const std::array attributes{
+      SDL_GPUVertexAttribute{0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, 0},
+      SDL_GPUVertexAttribute{1, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT, 2 * sizeof(float)},
+  };
+  if (layout == VertexLayout::position_xy_scalar) {
+    info.vertex_input_state = {&position_buffer, 1, attributes.data(), attributes.size()};
   }
   info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP;
   info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;

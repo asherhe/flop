@@ -8,6 +8,8 @@
 #include <stdexcept>
 #include <utility>
 
+#include "flop/view/map_sweep.hpp"
+
 namespace flop::view {
 namespace {
 
@@ -47,7 +49,9 @@ double body_orbit_extent_pixels(
 // beyond its boundary is visible for the parent frame to matter. Measured to the
 // farthest viewport point, so a centered view reveals at 0.8 to 1.5 SOI radii of
 // half-diagonal and panning toward the boundary reveals sooner.
-double soi_containment(Vec2d center, double radius_meters, const OrthographicProjection &projection) {
+double soi_containment(
+    Vec2d center, double radius_meters, const OrthographicProjection &projection
+) {
   const auto [width, height] = projection.viewport;
   const double radius = radius_meters * projection.pixels_per_meter;
   if (width <= 0 || height <= 0 || !is_finite(center) || !std::isfinite(radius) || radius <= 0)
@@ -315,7 +319,9 @@ MapFrame build_map_frame(
         body_orbit_extent_pixels(orbit.path, frames, result.projection.pixels_per_meter);
     const float opacity =
         context_visibility(orbit.path.frame, false) *
-        static_cast<float>(smoothstep(zoom_out_fade_end_pixels, zoom_out_fade_start_pixels, extent));
+        static_cast<float>(
+            smoothstep(zoom_out_fade_end_pixels, zoom_out_fade_start_pixels, extent)
+        );
     if (opacity == 0) continue;
     (void)draw_trajectory_path(
         orbit.path,
@@ -335,6 +341,11 @@ MapFrame build_map_frame(
     color.a = opacity;
     append_strips(result.draw.body_orbit_strips, color);
   }
+  // Sweep inputs: one patch per path, and the UT of every route strip vertex.
+  std::vector<SweepPatch> sweep_patches(trajectories.size(), SweepPatch{0, 0});
+  std::vector<std::vector<double>> strip_times;
+  std::vector<std::vector<double>> route_times;
+  std::vector<std::size_t> route_patches;
   for (std::size_t i = 0; i < trajectories.size(); ++i) {
     const auto &path = trajectories[i];
     if (path.samples.empty()) continue;
@@ -348,6 +359,7 @@ MapFrame build_map_frame(
       start_ut = active->ut_sec;
       live_start = TrajectorySample{start_ut, active->state.position};
     }
+    sweep_patches[i] = {start_ut, path.samples.back().ut_sec, path.closed};
 
     // The attachment body stays at its current position. Only motion within
     // that body's frame is evaluated at the forecast time.
@@ -361,15 +373,23 @@ MapFrame build_map_frame(
           result.projection,
           trajectory_width_pixels,
           strips,
-          live_start
+          live_start,
+          &strip_times
       );
       if (strips.empty()) return;
+      auto &visible = sweep_patches[i].visible;
+      visible.insert(visible.end(), intervals.begin(), intervals.end());
       result.visible_trajectories.push_back(
           {i, attachment, result.draw.trajectory_strips.size(), strips.size(), std::move(intervals)}
       );
       auto color = craft_trajectory_color;
       color.a = opacity;
       append_strips(result.draw.trajectory_strips, color);
+      for (auto &times : strip_times) {
+        route_times.push_back(std::move(times));
+        route_patches.push_back(i);
+      }
+      strip_times.clear();
     };
     // Route lines never fade with zoom-out, so short patches leave no gap.
     const auto &primary = frames.frame(path.frame);
@@ -420,6 +440,23 @@ MapFrame build_map_frame(
         continue;
       }
       add_marker(marker.kind, sample);
+    }
+  }
+
+  const auto timeline = SweepTimeline::make(sweep_patches);
+  if (!timeline.empty()) {
+    result.draw.sweep.active = true;
+    for (std::size_t k = 0; k < result.draw.trajectory_strips.size(); ++k) {
+      auto &strip = result.draw.trajectory_strips[k];
+      const auto &times = route_times[k];
+      if (times.size() != strip.vertices.size()) continue;
+      strip.sweep.reserve(times.size());
+      for (const double time : times) {
+        const auto position = timeline.position(route_patches[k], time);
+        if (!position) break;
+        strip.sweep.push_back(static_cast<float>(*position));
+      }
+      if (strip.sweep.size() != times.size()) strip.sweep.clear();
     }
   }
   return result;

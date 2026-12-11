@@ -38,7 +38,9 @@ unsigned check_buffer(
   const auto buffer = std::ranges::find(buffers, name, &ReflectedUniformBuffer::name);
   REQUIRE(buffer != buffers.end());
   CHECK(buffer->slot < entry.uniform_buffers);
-  CHECK(buffer->size == members.size() * 16);
+  const auto padded_size = members.size() * 16;
+  const auto trailing_padding = 16 - members.back().components * sizeof(float);
+  CHECK(buffer->size == (entry.format == "spirv" ? padded_size - trailing_padding : padded_size));
   REQUIRE(buffer->members.size() == members.size());
   for (std::size_t i = 0; i < members.size(); ++i) {
     const auto &[member_name, components] = members[i];
@@ -126,7 +128,7 @@ TEST_CASE("The map trajectory shader uses the shared camera binding") {
              entry.format == format;
     });
     REQUIRE(fragment != manifest.end());
-    constexpr UniformMember style_members[] = {{"trajectory_color"}};
+    constexpr UniformMember style_members[] = {{"trajectory_color"}, {"sweep_phase", 1}};
     CHECK(check_buffer(*fragment, "TrajectoryStyle", style_members) == 0);
   }
 }

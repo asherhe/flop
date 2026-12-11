@@ -12,6 +12,7 @@
 #include "flop/view/font7x9.hpp"
 #include "flop/view/frame.hpp"
 #include "flop/view/map_scene.hpp"
+#include "flop/view/map_sweep.hpp"
 #include "flop/view/map_viewport.hpp"
 #include "flop/view/orthographic_projection.hpp"
 #include "flop/view/ui_grid.hpp"
@@ -211,6 +212,14 @@ TEST_CASE("Map trajectory patches meet at their timed crossing through camera ch
         (strips[2].vertices[2] + strips[2].vertices[3]) * 0.5
     ));
     REQUIRE(frame.visible_trajectories.size() == strips.size());
+    // Both placements of the child patch light up together, and the route is continuous.
+    CHECK(frame.draw.sweep.active);
+    for (const auto &strip : strips)
+      REQUIRE(strip.sweep.size() == strip.vertices.size());
+    CHECK(strips[1].sweep == strips[2].sweep);
+    CHECK(strips[0].sweep.front() == 0.0f);
+    CHECK(strips[0].sweep.back() == Catch::Approx(strips[1].sweep.front()));
+    CHECK(strips[2].sweep.back() == 1.0f);
     for (std::size_t i = 0; i < strips.size(); ++i) {
       const auto &strip = strips[i];
       CHECK((strip.vertices[0] - strip.vertices[1]).length() == Catch::Approx(3.0));
@@ -827,8 +836,9 @@ TEST_CASE("A moon flyby stays readable while parent-frame lines fade inside the 
   prefix.back().samples.pop_back();
   prefix.back().markers.clear();
   const auto partial = map_at(at_moon, 1.15 * moon_soi, prefix);
-  const auto return_lap =
-      std::ranges::find(partial.visible_trajectories, std::size_t{2}, &view::VisibleTrajectory::path_index);
+  const auto return_lap = std::ranges::find(
+      partial.visible_trajectories, std::size_t{2}, &view::VisibleTrajectory::path_index
+  );
   REQUIRE(return_lap != partial.visible_trajectories.end());
   CHECK(placement_opacity(partial, *return_lap) == Catch::Approx(0.5));
 
@@ -845,8 +855,9 @@ TEST_CASE("A moon flyby stays readable while parent-frame lines fade inside the 
   view::CameraState low_orbit{std::string{"Planet"}};
   low_orbit.position_meters = low_return.position_meters;
   const auto returning = map_at(low_orbit, 3000, paths);
-  const auto lap =
-      std::ranges::find(returning.visible_trajectories, std::size_t{2}, &view::VisibleTrajectory::path_index);
+  const auto lap = std::ranges::find(
+      returning.visible_trajectories, std::size_t{2}, &view::VisibleTrajectory::path_index
+  );
   REQUIRE(lap != returning.visible_trajectories.end());
   CHECK(lap->attachment == planet);
   CHECK(placement_opacity(returning, *lap) == 1.0f);
@@ -1075,8 +1086,9 @@ TEST_CASE("The map extends an open forecast beyond one hour through verified esc
   CHECK(std::ranges::any_of(overview.visible_trajectories, [&](const auto &placement) {
     return placement.path_index == 0 && placement.attachment == sun;
   }));
-  const auto arrival_placement =
-      std::ranges::find(overview.visible_trajectories, std::size_t{1}, &view::VisibleTrajectory::path_index);
+  const auto arrival_placement = std::ranges::find(
+      overview.visible_trajectories, std::size_t{1}, &view::VisibleTrajectory::path_index
+  );
   REQUIRE(arrival_placement != overview.visible_trajectories.end());
   const auto &arrival_strip =
       overview.draw.trajectory_strips[arrival_placement->first_strip].vertices;
@@ -1112,6 +1124,65 @@ TEST_CASE("The map extends an open forecast beyond one hour through verified esc
              marker.anchor_pixels.approx(map.projection.project(old_periapsis));
     }));
   }
+}
+
+TEST_CASE("The sweep spans the visible moments and keeps hidden time between them") {
+  using flop::view::SweepPatch;
+  using flop::view::SweepTimeline;
+  constexpr double hour = 3600;
+  constexpr double day = 24 * hour;
+  constexpr double year = 365 * day;
+  // A departure and a return in view, with a hidden year in solar orbit between them.
+  const std::vector<SweepPatch> returning{
+      {0, hour, false, {{0, hour}}},
+      {hour, hour + year, false},
+      {hour + year, hour + year + day, true, {{hour + year, hour + year + day}}},
+  };
+  const auto timeline = SweepTimeline::make(returning);
+  REQUIRE(timeline.spans().size() == 3);
+  CHECK_FALSE(timeline.periodic());
+  const double minimum = 0.2 / 3;
+  CHECK(*timeline.position(0, 0) == 0);
+  CHECK(*timeline.position(0, hour) == Catch::Approx(minimum));
+  CHECK(*timeline.position(2, hour + year) == Catch::Approx(1 - minimum));
+  CHECK(*timeline.position(2, hour + year + day) == 1);
+  // Halfway through the year is halfway through its share of the pass.
+  CHECK(*timeline.position(1, hour + year / 2) == Catch::Approx(0.5));
+
+  // Time before the first and after the last visible moment is not swept.
+  const std::vector<SweepPatch> escaping{
+      {0, 2 * day, false, {{day / 2, 2 * day}}},
+      {2 * day, 2 * day + year, false},
+  };
+  const auto escape = SweepTimeline::make(escaping);
+  REQUIRE(escape.spans().size() == 1);
+  CHECK(*escape.position(0, day / 2) == 0);
+  CHECK(*escape.position(0, 2 * day) == 1);
+  CHECK_FALSE(escape.position(1, 3 * day));
+
+  // Duration sets the share once both patches are above the minimum.
+  const std::vector<SweepPatch> even{
+      {0, 3 * hour, false, {{0, 3 * hour}}},
+      {3 * hour, 4 * hour, false, {{3 * hour, 4 * hour}}},
+  };
+  CHECK(*SweepTimeline::make(even).position(1, 3 * hour) == Catch::Approx(0.75));
+
+  CHECK(SweepTimeline::make(std::vector<SweepPatch>{{0, hour, false}}).empty());
+}
+
+TEST_CASE("A complete visible lap sweeps without a seam") {
+  using flop::view::SweepPatch;
+  using flop::view::SweepTimeline;
+  const std::vector<SweepPatch> lap{{100, 200, true, {{100, 140}, {160, 200}}}};
+  const auto whole = SweepTimeline::make(lap);
+  CHECK(whole.periodic());
+  // Past the seam the loop continues into the next pass.
+  CHECK(*whole.position(0, 210) == Catch::Approx(1.1));
+
+  const std::vector<SweepPatch> partial{{100, 200, true, {{120, 180}}}};
+  const auto chord = SweepTimeline::make(partial);
+  CHECK_FALSE(chord.periodic());
+  CHECK(*chord.position(0, 150) == Catch::Approx(0.5));
 }
 
 TEST_CASE("Flight picking follows pan, zoom, resize, and pixel scaling") {

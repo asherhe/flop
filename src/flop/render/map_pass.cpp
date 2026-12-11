@@ -354,12 +354,14 @@ void append_map_labels(
   positions = std::move(placed);
 }
 
-using TrajectoryVertex = std::array<float, 2>;
+// Pixel position and position in the sweep pass, negative when not swept.
+using TrajectoryVertex = std::array<float, 3>;
 
 using OrbitStrips = std::span<const view::MapOrbitStripDraw>;
 
 struct TrajectoryStyle {
   shader::Float4 color;
+  float sweep_phase;
 };
 
 struct TrajectoryBuffers {
@@ -408,8 +410,14 @@ struct TrajectoryBuffers {
     for (const auto &layer : layers) {
       for (const auto &strip : layer) {
         if (strip.vertices.size() < 3) continue;
-        for (const auto point : strip.vertices) {
-          *vertex++ = {static_cast<float>(point.x), static_cast<float>(point.y)};
+        const bool swept = strip.sweep.size() == strip.vertices.size();
+        for (std::size_t i = 0; i < strip.vertices.size(); ++i) {
+          const auto point = strip.vertices[i];
+          *vertex++ = {
+              static_cast<float>(point.x),
+              static_cast<float>(point.y),
+              swept ? strip.sweep[i] : -1.0f,
+          };
         }
       }
     }
@@ -495,14 +503,18 @@ MapPass::MapPass(
   drawing_ = std::make_unique<Drawing>(Drawing{
       pipelines.get(shader, opaque, scene_format),
       pipelines.get(shader, alpha, output_format),
-      pipelines.get(trajectory, alpha, output_format, PipelineCache::VertexLayout::position_xy),
+      pipelines.get(
+          trajectory, alpha, output_format, PipelineCache::VertexLayout::position_xy_scalar
+      ),
       camera_binding(shader),
       camera_binding(trajectory),
       shader::prepare_uniform_buffer<TrajectoryStyle>(
           trajectory,
           format,
           "TrajectoryStyle",
-          {{"trajectory_color", shader::uniform_source<TrajectoryStyle, &TrajectoryStyle::color>()}}
+          {{"trajectory_color", shader::uniform_source<TrajectoryStyle, &TrajectoryStyle::color>()},
+           {"sweep_phase",
+            shader::uniform_source<TrajectoryStyle, &TrajectoryStyle::sweep_phase>()}}
       ),
       shader::prepare_uniform_buffer<Shape>(
           shader,
@@ -636,6 +648,7 @@ std::vector<view::PresentedMapLabel> MapPass::record(
     SDL_BindGPUVertexBuffers(overlay_pass, 0, &binding, 1);
     Uint32 first = 0;
     shader::Float4 previous_color{};
+    const float sweep_phase = map.sweep.active ? map.sweep.phase : -1.0f;
     for (const auto &layer : layers) {
       for (const auto &strip : layer) {
         if (strip.vertices.size() < 3) continue;
@@ -643,7 +656,10 @@ std::vector<view::PresentedMapLabel> MapPass::record(
         const shader::Float4 color{tint.r, tint.g, tint.b, tint.a};
         if (first == 0 || color != previous_color) {
           shader::push_uniforms(
-              commands, drawing_->trajectory_style, TrajectoryStyle{color}, drawing_->scratch
+              commands,
+              drawing_->trajectory_style,
+              TrajectoryStyle{color, sweep_phase},
+              drawing_->scratch
           );
           previous_color = color;
         }

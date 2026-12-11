@@ -96,6 +96,8 @@ struct MapViewState {
   std::vector<BodyOrbitPath> body_orbits;
   MapSelection selection;
   MapNameFades name_fades;
+  // Real time into the current sweep pass.
+  double sweep_elapsed_sec{};
   std::optional<PresentedMap> presented;
 };
 

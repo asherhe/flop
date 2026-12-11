@@ -75,8 +75,20 @@ struct MapLabelDraw {
 
 struct MapOrbitStripDraw {
   std::vector<Vec2d> vertices;
-  // Linear RGB with straight alpha for the opacity of the entire strip.
+  // Linear RGB with straight alpha at peak visibility.
   Color color;
+  // Position of each vertex in the sweep pass. A loop can continue past 1.
+  // Empty when the strip does not take part in the sweep.
+  std::vector<float> sweep{};
+};
+
+inline constexpr double map_sweep_period_sec = 5.0;
+
+// The opacity ramp travels the route once per period of real time.
+struct MapSweep {
+  bool active{};
+  // Position of the sweep head in the pass.
+  float phase{};
 };
 
 struct MapDrawData {
@@ -89,6 +101,7 @@ struct MapDrawData {
   std::vector<MapOrbitStripDraw> body_orbit_strips{};
   std::vector<MapSoiDraw> spheres_of_influence{};
   std::vector<MapLabelDraw> labels{};
+  MapSweep sweep{};
   double label_elapsed_sec{};
   bool reset_label_positions{true};
 };

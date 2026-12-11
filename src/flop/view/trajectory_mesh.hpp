@@ -24,6 +24,18 @@ struct ChordRange {
     std::vector<Vec2d> pixels, double width_pixels, bool closed
 );
 
+struct TrajectoryMesh {
+  std::vector<Vec2d> vertices;
+  // The value of each vertex's source point, or empty when none were given.
+  std::vector<double> values;
+};
+
+// As above, carrying one value per input point to every vertex built from it.
+// A closed loop's final vertices take the value of a repeated last point.
+[[nodiscard]] TrajectoryMesh build_trajectory_mesh(
+    std::vector<Vec2d> pixels, std::vector<double> values, double width_pixels, bool closed
+);
+
 // build a triangle strip in drawable pixels from an ordered path in camera-relative metres.
 // closed paths wrap to their first point; open paths end at their first and last samples.
 [[nodiscard]] std::vector<Vec2d> build_trajectory_mesh(

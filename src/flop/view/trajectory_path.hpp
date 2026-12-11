@@ -69,7 +69,8 @@ struct TrajectoryInterval {
 };
 
 // Append the visible strips in travel order. The stroke extends past the viewport
-// edge, but the returned times describe the unpadded centerline.
+// edge, but the returned times describe the unpadded centerline. strip_times, if
+// given, receives the UT of every strip vertex.
 [[nodiscard]] std::vector<TrajectoryInterval> draw_trajectory_path(
     const TrajectoryPath &path,
     const orbit::RefFrameManager &frames,
@@ -78,7 +79,8 @@ struct TrajectoryInterval {
     const OrthographicProjection &projection,
     double width_pixels,
     std::vector<std::vector<Vec2d>> &strips,
-    std::optional<TrajectorySample> live_start = {}
+    std::optional<TrajectorySample> live_start = {},
+    std::vector<std::vector<double>> *strip_times = nullptr
 );
 
 } // namespace flop::view

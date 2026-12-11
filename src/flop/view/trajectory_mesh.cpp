@@ -9,11 +9,6 @@ namespace {
 constexpr double miter_limit = 4.0;
 constexpr double reversal_tolerance = 1e-6;
 
-void append_pair(std::vector<Vec2d> &strip, Vec2d point, Vec2d offset) {
-  strip.push_back(point + offset);
-  strip.push_back(point - offset);
-}
-
 } // namespace
 
 double trajectory_padding(double width_pixels) {
@@ -55,10 +50,33 @@ std::vector<Vec2d> build_trajectory_mesh(
 std::vector<Vec2d> build_trajectory_mesh(
     std::vector<Vec2d> points, double width_pixels, bool closed
 ) {
+  return build_trajectory_mesh(std::move(points), {}, width_pixels, closed).vertices;
+}
+
+TrajectoryMesh build_trajectory_mesh(
+    std::vector<Vec2d> points, std::vector<double> values, double width_pixels, bool closed
+) {
   if (!std::isfinite(width_pixels) || width_pixels <= 0.0) return {};
   if (!std::ranges::all_of(points, is_finite)) return {};
-  points.erase(std::unique(points.begin(), points.end()), points.end());
-  if (closed && points.size() > 1 && points.front() == points.back()) points.pop_back();
+  const bool valued = values.size() == points.size();
+  if (!valued) values.assign(points.size(), 0.0);
+  // Keep the first value of each run of repeated points.
+  std::size_t kept = 0;
+  for (std::size_t i = 0; i < points.size(); ++i) {
+    if (kept > 0 && points[i] == points[kept - 1]) continue;
+    points[kept] = points[i];
+    values[kept] = values[i];
+    ++kept;
+  }
+  points.resize(kept);
+  values.resize(kept);
+  // A closed loop returns to its first point with the value at the end of the loop.
+  double closing_value = values.empty() ? 0.0 : values.front();
+  if (closed && points.size() > 1 && points.front() == points.back()) {
+    closing_value = values.back();
+    points.pop_back();
+    values.pop_back();
+  }
   if (points.size() < (closed ? 3u : 2u)) return {};
 
   std::vector<Vec2d> normals;
@@ -73,16 +91,27 @@ std::vector<Vec2d> build_trajectory_mesh(
   if (closed) normals.push_back(normal(points.back(), points.front()));
 
   const double half_width = width_pixels * 0.5;
-  std::vector<Vec2d> strip;
+  TrajectoryMesh mesh;
+  auto &strip = mesh.vertices;
   strip.reserve(2 * (points.size() + (closed ? 1u : 0u)));
+  double value = 0.0;
+  const auto push = [&](Vec2d vertex) {
+    strip.push_back(vertex);
+    mesh.values.push_back(value);
+  };
+  const auto append_pair = [&](Vec2d point, Vec2d offset) {
+    push(point + offset);
+    push(point - offset);
+  };
   for (std::size_t i = 0; i < points.size(); ++i) {
     const auto point = points[i];
+    value = values[i];
     if (!closed && i == 0) {
-      append_pair(strip, point, normals.front() * half_width);
+      append_pair(point, normals.front() * half_width);
       continue;
     }
     if (!closed && i + 1 == points.size()) {
-      append_pair(strip, point, normals.back() * half_width);
+      append_pair(point, normals.back() * half_width);
       continue;
     }
 
@@ -92,29 +121,30 @@ std::vector<Vec2d> build_trajectory_mesh(
     if (const auto length = sum.length(); length > reversal_tolerance) {
       const auto miter = sum / length;
       const double scale = std::min(2.0 / length, miter_limit);
-      append_pair(strip, point, miter * (half_width * scale));
+      append_pair(point, miter * (half_width * scale));
     } else {
       if (i != 0) {
-        append_pair(strip, point, incoming * half_width);
+        append_pair(point, incoming * half_width);
         // repeat the two boundary vertices to restart the strip without a visible triangle
-        const auto last = strip.back();
-        strip.push_back(last);
-        strip.push_back(point + outgoing * half_width);
+        push(strip.back());
+        push(point + outgoing * half_width);
       }
-      append_pair(strip, point, outgoing * half_width);
+      append_pair(point, outgoing * half_width);
     }
   }
   if (closed) {
+    value = closing_value;
     if ((normals.front() + normals.back()).length() <= reversal_tolerance) {
-      append_pair(strip, points.front(), normals.back() * half_width);
+      append_pair(points.front(), normals.back() * half_width);
     } else {
       const auto first = strip[0];
       const auto second = strip[1];
-      strip.push_back(first);
-      strip.push_back(second);
+      push(first);
+      push(second);
     }
   }
-  return strip;
+  if (!valued) mesh.values.clear();
+  return mesh;
 }
 
 } // namespace flop::view

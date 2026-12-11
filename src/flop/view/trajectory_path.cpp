@@ -477,6 +477,8 @@ struct VisibleArcs {
   Viewport viewport;
   double padding;
   std::vector<std::vector<Vec2d>> lines{};
+  // UT of each line point, interpolated along its refined chord.
+  std::vector<std::vector<double>> times{};
   std::vector<TrajectoryInterval> intervals{};
 
   void append(const ProjectedSample &a, const ProjectedSample &b, const ConicSampler *conic) {
@@ -485,8 +487,15 @@ struct VisibleArcs {
     const auto start = interpolate(a.pixel, b.pixel, stroke->first);
     const auto end = interpolate(a.pixel, b.pixel, stroke->last);
     if (start == end) return;
-    if (lines.empty() || lines.back().back() != start) lines.push_back({start});
+    const auto ut_at = [&](double fraction) {
+      return std::lerp(a.native.ut_sec, b.native.ut_sec, fraction);
+    };
+    if (lines.empty() || lines.back().back() != start) {
+      lines.push_back({start});
+      times.push_back({ut_at(stroke->first)});
+    }
     lines.back().push_back(end);
+    times.back().push_back(ut_at(stroke->last));
 
     const auto visible = clip_chord(a.pixel, b.pixel, viewport);
     if (!visible) return;
@@ -506,7 +515,13 @@ struct VisibleArcs {
     else intervals.push_back({first, last});
   }
 
-  void emit(bool closed, double width, std::vector<std::vector<Vec2d>> &strips) {
+  void emit(
+      bool closed,
+      double period,
+      double width,
+      std::vector<std::vector<Vec2d>> &strips,
+      std::vector<std::vector<double>> *strip_times
+  ) {
     // A visible loop seam needs a join, even when the opposite side was clipped.
     const bool seam = closed && !lines.empty() && lines.front().front() == lines.back().back();
     const bool whole = seam && lines.size() == 1;
@@ -515,10 +530,18 @@ struct VisibleArcs {
       last.insert(last.end(), lines.front().begin() + 1, lines.front().end());
       lines.front() = std::move(last);
       lines.pop_back();
+      // Past the seam the loop continues into its next lap.
+      auto &last_times = times.back();
+      for (auto time = times.front().begin() + 1; time != times.front().end(); ++time)
+        last_times.push_back(*time + period);
+      times.front() = std::move(last_times);
+      times.pop_back();
     }
-    for (auto &line : lines) {
-      auto strip = build_trajectory_mesh(std::move(line), width, whole);
-      if (!strip.empty()) strips.push_back(std::move(strip));
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+      auto mesh = build_trajectory_mesh(std::move(lines[i]), std::move(times[i]), width, whole);
+      if (mesh.vertices.empty()) continue;
+      strips.push_back(std::move(mesh.vertices));
+      if (strip_times) strip_times->push_back(std::move(mesh.values));
     }
   }
 };
@@ -533,7 +556,8 @@ std::vector<TrajectoryInterval> draw_trajectory_path(
     const OrthographicProjection &projection,
     double width_pixels,
     std::vector<std::vector<Vec2d>> &strips,
-    std::optional<TrajectorySample> live_start
+    std::optional<TrajectorySample> live_start,
+    std::vector<std::vector<double>> *strip_times
 ) {
   if (path.samples.size() < 2) return {};
   const bool attached = path.frame == attachment;
@@ -618,7 +642,13 @@ std::vector<TrajectoryInterval> draw_trajectory_path(
     refine(refine, previous, next, max_depth);
     previous = next;
   }
-  arcs.emit(attached && path.closed, width_pixels, strips);
+  arcs.emit(
+      attached && path.closed,
+      samples.back().ut_sec - samples.front().ut_sec,
+      width_pixels,
+      strips,
+      strip_times
+  );
   return std::move(arcs.intervals);
 }
 

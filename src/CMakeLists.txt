@@ -24,6 +24,7 @@ add_library(flop_core STATIC
     flop/view/input_router.cpp
     flop/view/lighting.cpp
     flop/view/map_scene.cpp
+    flop/view/map_sweep.cpp
     flop/view/map_viewport.cpp
     flop/view/particle_scene.cpp
     flop/view/particles.cpp
