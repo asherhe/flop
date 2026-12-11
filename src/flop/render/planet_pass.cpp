@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -24,6 +25,8 @@ namespace {
 // Unity points camera depth toward the far side. Our surface normals point toward +z.
 constexpr float sun_depth = -0.2f;
 constexpr int transmittance_samples = 1024;
+constexpr int sun_transmittance_width = 256;
+constexpr int sun_transmittance_height = 64;
 
 constexpr material::BlendState opaque{.enabled = false};
 // Alpha masks the opaque surface. Scattered light also contributes outside that mask.
@@ -102,6 +105,42 @@ Scattering scattering(const config::AtmosphereVisualConfig &config) {
   };
 }
 
+struct AtmosphereColumn {
+  double rayleigh{};
+  double mie{};
+};
+
+AtmosphereColumn integrate_column(
+    const Scattering &atmosphere, double radius, double impact_squared, double back, double front
+) {
+  AtmosphereColumn column;
+  const double span = front - back;
+  // Concentrate Gauss samples at the low end of the interval, as in the shader.
+  constexpr int intervals = 32;
+  const double offset = 0.5 / std::sqrt(3.0);
+  for (int j = 0; j < 2 * intervals; ++j) {
+    const double u = (j / 2 + 0.5 + (j % 2 ? offset : -offset)) / intervals;
+    const double depth = back + span * u * u * u;
+    const double height = std::max(0.0, std::sqrt(impact_squared + depth * depth) - 1.0);
+    const double distance = 3.0 * span * u * u * radius / (2 * intervals);
+    column.rayleigh += std::exp(-height * radius / atmosphere.rayleigh_height) * distance;
+    column.mie += std::exp(-height * radius / atmosphere.mie_height) * distance;
+  }
+  return column;
+}
+
+void store_transmittance(
+    std::span<std::uint16_t, 4> pixel, const Scattering &atmosphere, AtmosphereColumn column
+) {
+  for (int channel = 0; channel < 3; ++channel) {
+    const double tau =
+        atmosphere.rayleigh[channel] * column.rayleigh +
+        (atmosphere.mie[channel] + atmosphere.mie_absorption[channel]) * column.mie;
+    pixel[channel] = static_cast<std::uint16_t>(std::lround(65535.0 * std::exp(-tau)));
+  }
+  pixel[3] = 65535;
+}
+
 SDL_GPUTexture *prepare_transmittance(
     TextureCache &textures, const std::string &name, const Scattering &atmosphere, double radius
 ) {
@@ -119,33 +158,53 @@ SDL_GPUTexture *prepare_transmittance(
       const double impact_squared =
           ground ? 1.0 - back * back : std::pow(std::lerp(1.0, shell, coordinate), 2);
       const double front = std::sqrt(std::max(0.0, shell * shell - impact_squared));
-      const double span = front - back;
-      double rayleigh_column = 0.0, mie_column = 0.0;
-
-      // Same cubic depth mapping as the shader, with more nodes for this one-time bake.
-      constexpr int intervals = 32;
-      const double offset = 0.5 / std::sqrt(3.0);
-      for (int j = 0; j < 2 * intervals; ++j) {
-        const double u = (j / 2 + 0.5 + (j % 2 ? offset : -offset)) / intervals;
-        const double depth = back + span * u * u * u;
-        const double height = std::max(0.0, std::sqrt(impact_squared + depth * depth) - 1.0);
-        const double distance =
-            3.0 * span * u * u * radius * (ground ? 1.0 : 2.0) / (2 * intervals);
-        rayleigh_column += std::exp(-height * radius / atmosphere.rayleigh_height) * distance;
-        mie_column += std::exp(-height * radius / atmosphere.mie_height) * distance;
+      auto column = integrate_column(atmosphere, radius, impact_squared, back, front);
+      if (!ground) {
+        column.rayleigh *= 2;
+        column.mie *= 2;
       }
-
       const auto texel = (row * transmittance_samples + i) * channels;
-      for (int channel = 0; channel < 3; ++channel) {
-        const double tau =
-            atmosphere.rayleigh[channel] * rayleigh_column +
-            (atmosphere.mie[channel] + atmosphere.mie_absorption[channel]) * mie_column;
-        pixels[texel + channel] = static_cast<std::uint16_t>(std::lround(65535.0 * std::exp(-tau)));
-      }
-      pixels[texel + 3] = 65535;
+      store_transmittance(std::span<std::uint16_t, 4>{pixels.data() + texel, 4}, atmosphere, column);
     }
   }
   return textures.get_rgba16("planet transmittance " + name, transmittance_samples, 2, pixels);
+}
+
+
+SDL_GPUTexture *prepare_sun_transmittance(
+    TextureCache &textures, const std::string &name, const Scattering &atmosphere, double radius
+) {
+  constexpr int width = sun_transmittance_width, height = sun_transmittance_height;
+  std::vector<std::uint16_t> pixels(width * height * 4);
+  const double shell = 1.0 + atmosphere.height / radius;
+  const double shell_horizon = std::sqrt(shell * shell - 1.0);
+  // Parameterize by distance to the outer shell and distance to the ground tangent.
+  // The longest path at each altitude grazes the ground.
+  for (int y = 0; y < height; ++y) {
+    const double horizon = shell_horizon * y / (height - 1);
+    const double r_squared = 1.0 + horizon * horizon;
+    const double shortest = std::max(0.0, shell - std::sqrt(r_squared));
+    const double longest = horizon + shell_horizon;
+    for (int x = 0; x < width; ++x) {
+      const double distance = std::lerp(shortest, longest, static_cast<double>(x) / (width - 1));
+      AtmosphereColumn column;
+      if (distance > 0.0) {
+        const double projection = (shell * shell - r_squared - distance * distance) / (2 * distance);
+        const double impact_squared = std::max(0.0, r_squared - projection * projection);
+        column = integrate_column(
+            atmosphere, radius, impact_squared, std::max(0.0, projection), projection + distance
+        );
+        if (projection < 0.0) {
+          const auto near = integrate_column(atmosphere, radius, impact_squared, 0.0, -projection);
+          column.rayleigh += near.rayleigh;
+          column.mie += near.mie;
+        }
+      }
+      const auto texel = (y * width + x) * 4;
+      store_transmittance(std::span<std::uint16_t, 4>{pixels.data() + texel, 4}, atmosphere, column);
+    }
+  }
+  return textures.get_rgba16("planet sun transmittance " + name, width, height, pixels);
 }
 
 struct SurfaceMaterial {
@@ -156,6 +215,7 @@ struct SurfaceMaterial {
   float albedo_gain;
   std::optional<Scattering> atmosphere;
   SDL_GPUTexture *transmittance{};
+  SDL_GPUTexture *sun_transmittance{};
 };
 
 std::runtime_error failure(const char *operation) {
@@ -177,7 +237,9 @@ struct PlanetPass::Drawing {
   shader::TextureSlot normal;
   shader::TextureSlot specular;
   shader::TextureSlot night_lights;
+  shader::TextureSlot surface_sun_transmittance;
   shader::TextureSlot layer;
+  SDL_GPUTexture *clear_sun_transmittance{};
   std::unordered_map<std::string, SurfaceMaterial> materials{};
   std::vector<std::byte> scratch{};
   SDL_GPUTexture *target{};
@@ -185,6 +247,7 @@ struct PlanetPass::Drawing {
   SDL_GPUGraphicsPipeline *attenuation_pipeline{};
   shader::UniformBuffer<Atmosphere> atmosphere;
   shader::TextureSlot transmittance;
+  shader::TextureSlot sun_transmittance;
   SDL_GPUSampler *transmittance_sampler{};
   view::Viewport target_extent{};
   bool prepared{};
@@ -258,6 +321,7 @@ PlanetPass::PlanetPass(
       shader::find_texture_slot(surface, format, "normal_map"),
       shader::find_texture_slot(surface, format, "specular"),
       shader::find_texture_slot(surface, format, "night_lights"),
+      shader::find_texture_slot(surface, format, "sun_transmittance_lut"),
       shader::find_texture_slot(composite, format, "planet_layer")
   });
   const auto &haze = shaders.find("shader:planet/atmosphere");
@@ -278,6 +342,7 @@ PlanetPass::PlanetPass(
         shader::uniform_source<Atmosphere, &Atmosphere::output_transmittance>()}}
   );
   drawing_->transmittance = shader::find_texture_slot(haze, format, "transmittance_lut");
+  drawing_->sun_transmittance = shader::find_texture_slot(haze, format, "sun_transmittance_lut");
   SDL_GPUSamplerCreateInfo sampler{};
   sampler.min_filter = SDL_GPU_FILTER_LINEAR;
   sampler.mag_filter = SDL_GPU_FILTER_LINEAR;
@@ -300,6 +365,7 @@ void PlanetPass::prepare(
     std::span<const config::BodyVisualConfig> visuals
 ) {
   if (!drawing_->prepared) {
+    drawing_->clear_sun_transmittance = textures.get_solid({1, 1, 1, 1}, ColorSpace::linear);
     for (const auto &visual : visuals) {
       const auto &properties = visual.surface_material.properties;
       const auto albedo = properties.find("_MainTex");
@@ -326,9 +392,13 @@ void PlanetPass::prepare(
   for (const auto &body : map.bodies) {
     if (!can_draw(body) || body.radius_meters <= 0.0) continue;
     auto &material = drawing_->materials.at(body.name);
-    if (material.atmosphere && material.atmosphere->height > 0.0 && !material.transmittance)
+    if (!material.atmosphere || material.atmosphere->height <= 0.0) continue;
+    if (!material.transmittance)
       material.transmittance =
           prepare_transmittance(textures, body.name, *material.atmosphere, body.radius_meters);
+    if (!material.sun_transmittance)
+      material.sun_transmittance =
+          prepare_sun_transmittance(textures, body.name, *material.atmosphere, body.radius_meters);
   }
 }
 
@@ -345,7 +415,8 @@ void PlanetPass::record(
     if (!can_draw(body)) continue;
     const auto &material = drawing.materials.at(body.name);
     const auto atmosphere =
-        material.transmittance && body.radius_meters > 0.0 ? &*material.atmosphere : nullptr;
+        material.transmittance && material.sun_transmittance && body.radius_meters > 0.0
+            ? &*material.atmosphere : nullptr;
     const double padding =
         atmosphere ? atmosphere->height * body.radius_pixels / body.radius_meters : 0.0;
     const auto grid =
@@ -401,11 +472,14 @@ void PlanetPass::record(
       SDL_DrawGPUPrimitives(composite_pass, 4, 1, 0, 0);
     };
 
+    const auto shell_radius = atmosphere
+        ? static_cast<float>(1.0 + atmosphere->height / body.radius_meters)
+        : 1.0f;
     const Surface surface{
         {static_cast<float>(grid->normalized_origin.x),
          static_cast<float>(grid->normalized_origin.y),
          static_cast<float>(grid->normalized_step),
-         0.0f},
+         shell_radius},
         {static_cast<float>(body.sun_direction.x),
          static_cast<float>(body.sun_direction.y),
          sun_depth,
@@ -427,6 +501,12 @@ void PlanetPass::record(
             shader::bind_texture(
                 pass, drawing.night_lights, material.night_lights, drawing.sampler
             );
+            shader::bind_texture(
+                pass,
+                drawing.surface_sun_transmittance,
+                atmosphere ? material.sun_transmittance : drawing.clear_sun_transmittance,
+                drawing.transmittance_sampler
+            );
           }
       );
     }
@@ -444,7 +524,7 @@ void PlanetPass::record(
           {surface.disc[0],
            surface.disc[1],
            surface.disc[2],
-           static_cast<float>(1.0 + atmosphere->height / body.radius_meters)},
+           shell_radius},
           surface.sun_direction,
           {radius / atmosphere->rayleigh_height,
            radius / atmosphere->mie_height,
@@ -460,6 +540,9 @@ void PlanetPass::record(
         shader::push_uniforms(commands, drawing.atmosphere, haze, drawing.scratch);
         shader::bind_texture(
             pass, drawing.transmittance, material.transmittance, drawing.transmittance_sampler
+        );
+        shader::bind_texture(
+            pass, drawing.sun_transmittance, material.sun_transmittance, drawing.transmittance_sampler
         );
       };
       if (!show_sample_count) {

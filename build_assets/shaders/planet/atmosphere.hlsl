@@ -13,14 +13,13 @@ cbuffer Atmosphere : register(b0, space3) {
 
 [[vk::combinedImageSampler]] Texture2D transmittance_lut : register(t0, space2);
 [[vk::combinedImageSampler]] SamplerState transmittance_sampler : register(s0, space2);
+[[vk::combinedImageSampler]] Texture2D sun_transmittance_lut : register(t1, space2);
+[[vk::combinedImageSampler]] SamplerState sun_transmittance_sampler : register(s1, space2);
+
+#include "sun_transmittance.hlsli"
 
 float4 vertex(uint id : SV_VertexID) : SV_Position {
   return project_quad_vertex(id, float2(0, 0), float4(1, 0, 0, 1), float4(2, -2, -1, 1));
-}
-
-float daylight(float radius_squared, float sun_projection, float shadow_width) {
-  const float clearance = sqrt(max(0.0, radius_squared - sun_projection * sun_projection)) - 1.0;
-  return sun_projection >= 0.0 ? 1.0 : smoothstep(0.0, shadow_width, clearance);
 }
 
 float3 scatter(float2 ray, float3 light_direction, float2 phase) {
@@ -30,19 +29,30 @@ float3 scatter(float2 ray, float3 light_direction, float2 phase) {
 
   const float front = sqrt(shell_squared - ray_squared);
   const bool covered = ray_squared <= 1.0;
+  const float sun_side = dot(float2(ray.x, -ray.y), light_direction.xy);
+  const float shell_horizon = sqrt(shell_squared - 1.0);
+  // The shadow margin reaches its maximum at the near shell for a ground ray,
+  // or at the sunnier shell endpoint for a ray through both halves.
+  const float sunniest_projection =
+      sun_side + front * (covered ? light_direction.z : abs(light_direction.z));
+  const float roundoff_margin = 1e-5;
+  [branch] if (sunniest_projection + shell_horizon + sun_fade_width * disc.w < -roundoff_margin)
+    return 0.0;
+
   const float closest = covered ? sqrt(max(0.0, 1.0 - ray_squared)) : 0.0;
   const float span = front - closest;
-
-  const float sun_side = dot(float2(ray.x, -ray.y), light_direction.xy);
-  const float shadow_width = 1.0 / density.x;
   // Concentrate samples near the ground or tangent point. Integrate z = span * u^3
   // with two Gauss points per interval, weighting each by dz/du.
-  const int intervals = 8;
+  // More depth samples where the solar shadow crosses the view ray.
+  const int intervals = abs(sun_side) < 0.35 ? 16 : 8;
+  uint sun_width, sun_height;
+  sun_transmittance_lut.GetDimensions(sun_width, sun_height);
+  const float2 lut_size = float2(sun_width, sun_height);
   const float offset = 0.5 / sqrt(3.0);
   float3 atmospheric_light = 0.0;
   float3 far_light = 0.0;
   float3 transmittance = 1.0;
-  for (int i = 0; i < 2 * intervals; ++i) {
+  [loop] for (int i = 0; i < 2 * intervals; ++i) {
     const float u = 1.0 - (i / 2 + 0.5 + ((i & 1) ? offset : -offset)) / intervals;
     const float depth = closest + span * u * u * u;
     const float step_size = 3.0 * span * u * u / (2 * intervals);
@@ -59,10 +69,11 @@ float3 scatter(float2 ray, float3 light_direction, float2 phase) {
         (phase.x * rayleigh_depth + phase.y * mie_depth);
     const float sun_depth = depth * light_direction.z;
     atmospheric_light += transmittance * scattered *
-        daylight(radius_squared, sun_side + sun_depth, shadow_width);
+        sunlight_transmittance(radius_squared, sun_side + sun_depth, disc.w, shell_horizon, lut_size);
     // The two halves share density and extinction. The Sun illuminates them differently.
     if (!covered) {
-      far_light = scattered * daylight(radius_squared, sun_side - sun_depth, shadow_width) +
+      far_light = scattered *
+          sunlight_transmittance(radius_squared, sun_side - sun_depth, disc.w, shell_horizon, lut_size) +
           step_transmittance * far_light;
     }
     transmittance *= step_transmittance;

@@ -1,4 +1,4 @@
-"""Render a matched fisheye grid of the sky from inside a FLOP atmosphere."""
+"""Render an inside-sky grid with view-path extinction as a diagnostic control."""
 
 import argparse
 from dataclasses import dataclass, replace
@@ -72,6 +72,16 @@ def fisheye(size, max_zenith):
     return np.stack((scale * x, scale * y, np.cos(zenith)), axis=-1), radius <= 1
 
 
+
+def sun_visibility(radius_squared, sun_projection, planet_radius):
+    horizon_projection = -np.sqrt(np.maximum(0, radius_squared - planet_radius**2))
+    relative_cosine = (sun_projection - horizon_projection) / np.sqrt(radius_squared)
+    # Match the angular fade in planet/atmosphere.hlsl.
+    fade_width = 0.01
+    edge = np.clip((relative_cosine + fade_width) / (2 * fade_width), 0, 1)
+    return edge**2 * (3 - 2 * edge)
+
+
 def render_sky(atmosphere, altitude, sun_elevation, directions, circle, steps):
     observer_radius = atmosphere.radius + altitude
     outer_radius = atmosphere.radius + atmosphere.height
@@ -121,9 +131,7 @@ def render_sky(atmosphere, altitude, sun_elevation, directions, circle, steps):
                                out=np.ones_like(extinction), where=extinction > 0)
 
             sun_projection = observer_radius * sun[2] + distance * cos_theta
-            clearance = np.sqrt(np.maximum(0, radius_squared - sun_projection**2)) - atmosphere.radius
-            edge = np.clip(clearance / atmosphere.rayleigh_height, 0, 1)
-            daylight = np.where(sun_projection >= 0, 1, edge**2 * (3 - 2 * edge))
+            daylight = sun_visibility(radius_squared, sun_projection, atmosphere.radius)
             source = rayleigh_phase * rayleigh_depth + mie_phase * mie_depth
             radiance += transmittance * weight * source * daylight
             transmittance *= np.exp(-extinction)
