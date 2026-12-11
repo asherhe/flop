@@ -1,0 +1,38 @@
+cbuffer MapComposite : register(b0, space3) {
+  float4 source_rect;
+  float4 extents; // scene width and height, orbit width and height in scene pixels
+};
+
+[[vk::combinedImageSampler]] Texture2D world : register(t0, space2);
+[[vk::combinedImageSampler]] SamplerState world_sampler : register(s0, space2);
+[[vk::combinedImageSampler]] Texture2D orbits : register(t1, space2);
+[[vk::combinedImageSampler]] SamplerState orbit_sampler : register(s1, space2);
+[[vk::combinedImageSampler]] Texture2D coverage : register(t2, space2);
+[[vk::combinedImageSampler]] SamplerState coverage_sampler : register(s2, space2);
+
+struct VertexOutput {
+  float4 position : SV_Position;
+  float2 uv : TEXCOORD0;
+};
+
+VertexOutput vertex(uint id : SV_VertexID) {
+  float2 uv = float2(id & 1, id >> 1);
+  VertexOutput result;
+  result.position = float4(uv.x * 2 - 1, 1 - uv.y * 2, 0, 1);
+  result.uv = uv;
+  return result;
+}
+
+float4 fragment(VertexOutput input) : SV_Target0 {
+  // Choose the same scene texel for the processed world and surface coverage.
+  float2 pixel = floor(source_rect.xy + input.uv * source_rect.zw);
+  float2 center = pixel + 0.5;
+  float2 uv = center / extents.xy;
+  float3 background = world.SampleLevel(world_sampler, uv, 0).rgb;
+  if (all(pixel < extents.zw)) {
+    float4 orbit = orbits.SampleLevel(orbit_sampler, center / extents.zw, 0);
+    float visible = 1.0 - coverage.SampleLevel(coverage_sampler, uv, 0).a;
+    background = orbit.rgb * visible + background * (1.0 - orbit.a * visible);
+  }
+  return float4(background, 1);
+}

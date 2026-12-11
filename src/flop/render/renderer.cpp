@@ -893,17 +893,28 @@ std::optional<view::PresentedMap> Renderer::present_map(
 std::vector<std::uint8_t> Renderer::readback_map(
     const view::MapDrawData &map,
     const view::PostProcessSettings &settings,
-    std::span<const config::BodyVisualConfig> visuals
+    std::span<const config::BodyVisualConfig> visuals,
+    std::optional<view::MapViewport> region
 ) {
-  if (map.viewport.width <= 0 || map.viewport.height <= 0)
+  const auto viewport = region.value_or(view::MapViewport::full(map.viewport, map.viewport));
+  if (viewport.drawable.width <= 0 || viewport.drawable.height <= 0)
     throw std::invalid_argument("empty map capture");
   prepare_map(map, visuals);
-  const Uint32 width = map.viewport.width, height = map.viewport.height;
+  const Uint32 width = viewport.drawable.width, height = viewport.drawable.height;
   const auto format = SDL_GetGPUSwapchainTextureFormat(device_, window_);
   CaptureResources capture{device_};
   capture.create(format, width, height, width * height * 4);
   WindowFrame frame(device_, window_);
-  const auto viewport = view::MapViewport::full(map.viewport, map.viewport);
+  if (!viewport.covers_drawable()) {
+    SDL_GPUColorTargetInfo target{};
+    target.texture = capture.texture;
+    target.clear_color = {0, 0, 0, 1};
+    target.load_op = SDL_GPU_LOADOP_CLEAR;
+    target.store_op = SDL_GPU_STOREOP_STORE;
+    auto *pass = SDL_BeginGPURenderPass(frame.commands, &target, 1, nullptr);
+    if (!pass) throw failure("clear map capture");
+    SDL_EndGPURenderPass(pass);
+  }
   map_pass_->record(frame.commands, capture.texture, map, viewport, settings, ui_pass());
   const auto *pixels = capture.read(frame, capture.texture, width, height);
   auto result =
