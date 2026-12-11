@@ -105,15 +105,15 @@ SDL_GPUGraphicsPipeline *PipelineCache::get(
   SDL_GPUGraphicsPipelineCreateInfo info{};
   info.vertex_shader = vertex.get();
   info.fragment_shader = fragment.get();
-  // Interleaved pixel position and one scalar per vertex.
+  // Interleaved pixel positions and trajectory attributes.
   const SDL_GPUVertexBufferDescription position_buffer{
-      0, 3 * sizeof(float), SDL_GPU_VERTEXINPUTRATE_VERTEX, 0
+      0, 4 * sizeof(float), SDL_GPU_VERTEXINPUTRATE_VERTEX, 0
   };
   const std::array attributes{
       SDL_GPUVertexAttribute{0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, 0},
-      SDL_GPUVertexAttribute{1, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT, 2 * sizeof(float)},
+      SDL_GPUVertexAttribute{1, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, 2 * sizeof(float)},
   };
-  if (layout == VertexLayout::position_xy_scalar) {
+  if (layout == VertexLayout::trajectory) {
     info.vertex_input_state = {&position_buffer, 1, attributes.data(), attributes.size()};
   }
   info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP;

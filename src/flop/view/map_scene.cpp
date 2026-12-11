@@ -9,11 +9,13 @@
 #include <utility>
 
 #include "flop/view/map_sweep.hpp"
+#include "flop/view/trajectory_mesh.hpp"
 
 namespace flop::view {
 namespace {
 
 constexpr double trajectory_width_pixels = 3.0;
+constexpr double lookback_length_pixels = 48.0;
 constexpr double celestial_line_width_pixels = 1.5;
 constexpr double zoom_out_fade_start_pixels = 24.0;
 constexpr double zoom_out_fade_end_pixels = 8.0;
@@ -23,6 +25,52 @@ constexpr double parent_frame_reveal_end = 1.5;
 double smoothstep(double low, double high, double value) {
   const double t = std::clamp((value - low) / (high - low), 0.0, 1.0);
   return t * t * (3.0 - 2.0 * t);
+}
+
+void append_lookback(
+    const orbit::RefFrameManager &frames,
+    const orbit::OrbitState &live,
+    Vec2d origin,
+    const OrthographicProjection &projection,
+    float opacity,
+    std::optional<double> sweep_position,
+    std::vector<MapOrbitStripDraw> &strips
+) {
+  if (opacity == 0) return;
+  const auto craft_position = projection.project(origin + live.state.position);
+  const double margin = lookback_length_pixels + trajectory_padding(trajectory_width_pixels);
+  if (!clip_chord(craft_position, craft_position, projection.viewport, margin)) return;
+  const auto samples = sample_trajectory_lookback(
+      frames, live, lookback_length_pixels / projection.pixels_per_meter
+  );
+  if (samples.size() < 2) return;
+
+  std::vector<Vec2d> points;
+  std::vector<double> distances;
+  points.reserve(samples.size());
+  distances.reserve(samples.size());
+  double distance = 0;
+  for (const auto &sample : samples) {
+    const auto point = projection.project(origin + sample.position_meters);
+    if (!points.empty()) distance += (point - points.back()).length();
+    points.push_back(point);
+    distances.push_back(distance);
+  }
+  if (!(distance > 0)) return;
+  auto mesh = build_trajectory_mesh(
+      std::move(points), std::move(distances), trajectory_width_pixels, false
+  );
+  if (mesh.vertices.empty()) return;
+  auto color = craft_trajectory_color;
+  color.a = opacity;
+  MapOrbitStripDraw strip{std::move(mesh.vertices), color};
+  strip.vertex_opacity.reserve(mesh.values.size());
+  for (const double along : mesh.values)
+    strip.vertex_opacity.push_back(static_cast<float>(smoothstep(0, distance, along)));
+  // The lookback shares the live endpoint's brightness without taking sweep time.
+  if (sweep_position)
+    strip.sweep.assign(strip.vertices.size(), static_cast<float>(*sweep_position));
+  strips.push_back(std::move(strip));
 }
 
 // Celestial orbits fade out once they are too small to read. Measure the whole
@@ -346,6 +394,7 @@ MapFrame build_map_frame(
   std::vector<std::vector<double>> strip_times;
   std::vector<std::vector<double>> route_times;
   std::vector<std::size_t> route_patches;
+  std::optional<std::size_t> live_patch;
   for (std::size_t i = 0; i < trajectories.size(); ++i) {
     const auto &path = trajectories[i];
     if (path.samples.empty()) continue;
@@ -358,6 +407,7 @@ MapFrame build_map_frame(
       if (active->ut_sec >= path.samples.back().ut_sec) continue;
       start_ut = active->ut_sec;
       live_start = TrajectorySample{start_ut, active->state.position};
+      live_patch = i;
     }
     sweep_patches[i] = {start_ut, path.samples.back().ut_sec, path.closed};
 
@@ -379,13 +429,26 @@ MapFrame build_map_frame(
       if (strips.empty()) return;
       auto &visible = sweep_patches[i].visible;
       visible.insert(visible.end(), intervals.begin(), intervals.end());
+      const auto first_strip = result.draw.trajectory_strips.size();
       result.visible_trajectories.push_back(
-          {i, attachment, result.draw.trajectory_strips.size(), strips.size(), std::move(intervals)}
+          {i, attachment, first_strip, strips.size(), std::move(intervals)}
       );
       auto color = craft_trajectory_color;
       color.a = opacity;
       append_strips(result.draw.trajectory_strips, color);
-      for (auto &times : strip_times) {
+      for (std::size_t j = 0; j < strip_times.size(); ++j) {
+        auto &times = strip_times[j];
+        if (path.fade_out_begin_ut) {
+          auto &opacities = result.draw.trajectory_strips[first_strip + j].vertex_opacity;
+          opacities.reserve(times.size());
+          for (const double time : times) {
+            opacities.push_back(
+                static_cast<float>(
+                    1 - smoothstep(*path.fade_out_begin_ut, path.samples.back().ut_sec, time)
+                )
+            );
+          }
+        }
         route_times.push_back(std::move(times));
         route_patches.push_back(i);
       }
@@ -458,6 +521,18 @@ MapFrame build_map_frame(
       }
       if (strip.sweep.size() != times.size()) strip.sweep.clear();
     }
+  }
+  if (active != result.samples.end()) {
+    const auto sweep_position = live_patch ? timeline.position(*live_patch, ut) : std::nullopt;
+    append_lookback(
+        frames,
+        {active->ut_sec, active->state, active->frame},
+        camera_relative(active->frame, {}, ut),
+        result.projection,
+        context_visibility(active->frame, true),
+        sweep_position,
+        result.draw.trajectory_strips
+    );
   }
   return result;
 }

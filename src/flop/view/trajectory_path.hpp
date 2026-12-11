@@ -42,6 +42,8 @@ struct TrajectoryPath {
   // Retain the source conic and coarse frame offsets across camera changes.
   std::optional<orbit::OrbitState> seed{};
   std::vector<TrajectoryDisplacement> displacements{};
+  // Optional start of the opacity falloff toward the last sample.
+  std::optional<double> fade_out_begin_ut{};
 };
 
 struct SampledTrajectories {
@@ -81,6 +83,11 @@ struct TrajectoryInterval {
     std::vector<std::vector<Vec2d>> &strips,
     std::optional<TrajectorySample> live_start = {},
     std::vector<std::vector<double>> *strip_times = nullptr
+);
+
+// A short arc on the live conic in travel order, ending at the committed state.
+[[nodiscard]] std::vector<TrajectorySample> sample_trajectory_lookback(
+    const orbit::RefFrameManager &frames, const orbit::OrbitState &live, double length_meters
 );
 
 } // namespace flop::view

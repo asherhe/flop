@@ -24,6 +24,7 @@ constexpr int subdivision_depth = 7;
 constexpr int max_initial_conic_spans = 1024;
 constexpr double chord_error_fraction = 2e-4;
 constexpr double turn = 2 * std::numbers::pi;
+constexpr double lap_end_fade_angle = turn / 12;
 
 struct ConicSampler {
   Vec2d periapsis_axis;
@@ -207,7 +208,8 @@ TrajectoryPath sample_path(
     TrajectorySample start,
     double end,
     orbit::OrbitApsisTimes apsides = {},
-    bool stop_at_one_revolution = true
+    bool stop_at_one_revolution = true,
+    bool fade_lap_end = false
 ) {
   const double begin = start.ut_sec;
   const double loop_end = begin + geometry.period;
@@ -232,8 +234,17 @@ TrajectoryPath sample_path(
   std::vector<TrajectorySample> knots{path.samples.front(), sample_at(end)};
   for (const auto &marker : path.markers)
     if (marker.sample.ut_sec > begin && marker.sample.ut_sec < end) knots.push_back(marker.sample);
+  const auto conic = make_conic_sampler(seed, geometry, mu, start);
+  if (closed && fade_lap_end && conic) {
+    const double angle = conic->angle_at(knots[1]) - lap_end_fade_angle;
+    if (const auto fade_start = conic->sample_at(angle);
+        fade_start && fade_start->ut_sec > begin && fade_start->ut_sec < end) {
+      path.fade_out_begin_ut = fade_start->ut_sec;
+      if (std::ranges::find(knots, fade_start->ut_sec, &TrajectorySample::ut_sec) == knots.end())
+        knots.push_back(*fade_start);
+    }
+  }
   std::ranges::sort(knots, {}, &TrajectorySample::ut_sec);
-  const auto conic = make_conic_sampler(seed, geometry, mu, knots.front());
   if (conic && append_conic_spans(*conic, knots, tolerance, path.samples)) return path;
 
   // Restart from the clipped endpoints and apsides if the angle or time is ill-conditioned.
@@ -373,6 +384,9 @@ SampledTrajectories sample_trajectory_paths(
       if (result.reached_solar_limit) break;
       continue;
     }
+    const bool begins_at_crossing = i > 0 && begin == patch.begin_ut &&
+                                    coverage.patches[i - 1].end_ut == begin &&
+                                    coverage.patches[i - 1].orbit.frame_id != patch.orbit.frame_id;
     auto path = sample_path(
         propagator,
         patch.orbit,
@@ -381,7 +395,8 @@ SampledTrajectories sample_trajectory_paths(
         {begin, initial_state.position},
         end,
         apsides,
-        !verified_crossing
+        !verified_crossing,
+        begins_at_crossing && !verified_crossing
     );
     if (path.samples.size() < (path.closed ? 4u : 2u)) {
       if (result.reached_solar_limit) break;
@@ -456,6 +471,29 @@ struct ProjectedSample {
 
 Vec2d interpolate(Vec2d a, Vec2d b, double fraction) {
   return {std::lerp(a.x, b.x, fraction), std::lerp(a.y, b.y, fraction)};
+}
+
+// Clip a short chord against the SOI in body-relative coordinates.
+double soi_clip_fraction(Vec2d first, Vec2d last, double radius, bool keep_inside) {
+  const auto outside = [&](Vec2d point) {
+    return keep_inside ? point.length() > radius : point.length() < radius;
+  };
+  if (outside(first)) return 0;
+  const auto chord = last - first;
+  const auto length = chord.length();
+  if (length == 0) return 1;
+  // A short chord can pass through a small SOI even when both ends are outside.
+  const double limit =
+      keep_inside ? 1.0 : std::clamp(-first.dot(chord / length) / length, 0.0, 1.0);
+  if (!outside(interpolate(first, last, limit))) return 1;
+  double low = 0;
+  double high = limit;
+  for (int i = 0; i < 24; ++i) {
+    const double middle = std::midpoint(low, high);
+    if (outside(interpolate(first, last, middle))) high = middle;
+    else low = middle;
+  }
+  return low;
 }
 
 // A bound on the acceleration of the moving frame, including all intermediate
@@ -656,6 +694,85 @@ std::vector<TrajectoryInterval> draw_trajectory_path(
   }
   arcs.emit(attached && path.closed, width_pixels, strips, strip_times);
   return std::move(arcs.intervals);
+}
+
+std::vector<TrajectorySample> sample_trajectory_lookback(
+    const orbit::RefFrameManager &frames, const orbit::OrbitState &live, double length_meters
+) {
+  if (!(length_meters > 0) || !std::isfinite(length_meters)) return {};
+  const auto &primary = frames.frame(live.frame_id);
+  const double mu = primary.gravitational_parameter;
+  if (std::isfinite(orbit::geometry(mu, live).period)) return {};
+
+  struct ChildSoi {
+    const orbit::UniversalPropagator *propagator;
+    double radius;
+    Vec2d center;
+  };
+  std::vector<ChildSoi> children;
+  const double live_radius = live.state.position.length();
+  for (const auto &body : frames.frames()) {
+    if (body.parent != primary.id) continue;
+    const auto shape = orbit::geometry(mu, *body.orbit_about_parent);
+    const double radius = body.sphere_of_influence_radius;
+    if (live_radius + length_meters < shape.periapsis - radius ||
+        live_radius - length_meters > shape.apoapsis + radius)
+      continue;
+    const auto &propagator = frames.propagator_about_parent(body.id);
+    children.push_back({&propagator, radius, propagator.position_at(live.epoch)});
+  }
+
+  const orbit::UniversalPropagator propagator(mu, live);
+  std::vector<TrajectorySample> samples{{live.epoch, live.state.position}};
+  auto state = live.state;
+  double traversed = 0;
+  constexpr int max_steps = 64;
+  for (int i = 0; i < max_steps && traversed < length_meters; ++i) {
+    const auto before = samples.back();
+    const double radius = state.position.length();
+    const double speed = std::max(state.velocity.length(), std::sqrt(mu / radius));
+    // Limit segment length and shorten steps near the primary where the arc bends.
+    const double step = std::min(length_meters / 12, radius / 8);
+    const double ut = before.ut_sec - step / speed;
+    if (ut >= before.ut_sec || !std::isfinite(ut)) break;
+    const auto next = propagator.state_at(ut);
+    const double chord = (next.position - before.position_meters).length();
+    if (!(chord > 0) || !std::isfinite(chord)) break;
+
+    double fraction = (length_meters - traversed) / chord;
+    if (primary.parent) {
+      fraction = std::min(
+          fraction,
+          soi_clip_fraction(
+              before.position_meters, next.position, primary.sphere_of_influence_radius, true
+          )
+      );
+    }
+    for (auto &child : children) {
+      const auto center = child.propagator->position_at(ut);
+      fraction = std::min(
+          fraction,
+          soi_clip_fraction(
+              before.position_meters - child.center, next.position - center, child.radius, false
+          )
+      );
+      child.center = center;
+    }
+    if (fraction <= 0) break;
+    if (fraction < 1) {
+      samples.push_back(
+          {std::lerp(before.ut_sec, ut, fraction),
+           interpolate(before.position_meters, next.position, fraction)}
+      );
+      break;
+    }
+    samples.push_back({ut, next.position});
+    traversed += chord;
+    state = next;
+  }
+  if (samples.size() < 2) return {};
+  std::ranges::reverse(samples);
+  return samples;
 }
 
 } // namespace flop::view

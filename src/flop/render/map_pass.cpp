@@ -354,8 +354,8 @@ void append_map_labels(
   positions = std::move(placed);
 }
 
-// Pixel position and position in the sweep pass, negative when not swept.
-using TrajectoryVertex = std::array<float, 3>;
+// Pixel position, sweep position, and opacity multiplier.
+using TrajectoryVertex = std::array<float, 4>;
 
 using OrbitStrips = std::span<const view::MapOrbitStripDraw>;
 
@@ -411,12 +411,14 @@ struct TrajectoryBuffers {
       for (const auto &strip : layer) {
         if (strip.vertices.size() < 3) continue;
         const bool swept = strip.sweep.size() == strip.vertices.size();
+        const bool has_opacity = strip.vertex_opacity.size() == strip.vertices.size();
         for (std::size_t i = 0; i < strip.vertices.size(); ++i) {
           const auto point = strip.vertices[i];
           *vertex++ = {
               static_cast<float>(point.x),
               static_cast<float>(point.y),
               swept ? strip.sweep[i] : -1.0f,
+              has_opacity ? strip.vertex_opacity[i] : 1.0f,
           };
         }
       }
@@ -503,9 +505,7 @@ MapPass::MapPass(
   drawing_ = std::make_unique<Drawing>(Drawing{
       pipelines.get(shader, opaque, scene_format),
       pipelines.get(shader, alpha, output_format),
-      pipelines.get(
-          trajectory, alpha, output_format, PipelineCache::VertexLayout::position_xy_scalar
-      ),
+      pipelines.get(trajectory, alpha, output_format, PipelineCache::VertexLayout::trajectory),
       camera_binding(shader),
       camera_binding(trajectory),
       shader::prepare_uniform_buffer<TrajectoryStyle>(

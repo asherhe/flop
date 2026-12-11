@@ -92,6 +92,30 @@ TEST_CASE("A moving primary can bring a displaced arc into view between offscree
   CHECK(strips.empty());
 }
 
+TEST_CASE("The open conic lookback ends at the first SOI boundary") {
+  const RefFrameManager frames(
+      {{"planet", planet_mu, {}, {}, 0}, {"moon", 5e4, "planet", circular_orbit, 150}}
+  );
+  const auto planet = frames.frame_id("planet");
+  const auto moon = frames.frame_id("moon");
+  const OrbitState captured{0, {{145, 0}, {-100, 1}}, moon};
+  const auto entered = flop::view::sample_trajectory_lookback(frames, captured, 48);
+  REQUIRE(entered.size() >= 2);
+  CHECK(entered.front().ut_sec < captured.epoch);
+  CHECK(entered.front().position_meters.length() == Catch::Approx(150));
+  CHECK(entered.back().position_meters == captured.state.position);
+
+  const OrbitState escaped{0, {{orbit_radius + 155, 0}, {300, orbit_speed}}, planet};
+  const auto departed = flop::view::sample_trajectory_lookback(frames, escaped, 48);
+  REQUIRE(departed.size() >= 2);
+  CHECK(departed.front().ut_sec < escaped.epoch);
+  const auto moon_at_edge = frames.offset(moon, planet, departed.front().ut_sec).position;
+  CHECK(
+      (departed.front().position_meters - moon_at_edge).length() == Catch::Approx(150).margin(1e-4)
+  );
+  CHECK(departed.back().position_meters == escaped.state.position);
+}
+
 TEST_CASE("A close rotated view refines a visible arc even when its coarse chord misses the view") {
   const RefFrameManager frames({{"planet", planet_mu, {}, {}, 0}});
   auto seed = circular_orbit;
@@ -283,6 +307,71 @@ TEST_CASE("A verified crossing on a later revolution retains its time and positi
   REQUIRE(marker != paths.front().markers.end());
   CHECK(marker->sample.ut_sec == crossing_ut);
   CHECK(marker->sample.position_meters == crossing.position);
+}
+
+TEST_CASE("A verified full lap after an SOI transition fades over its last thirty degrees") {
+  const RefFrameManager frames(
+      {{"sun", planet_mu, {}, {}, 0}, {"planet", 5e4, "sun", circular_orbit, 150}}
+  );
+  const auto sun = frames.frame_id("sun");
+  const auto planet = frames.frame_id("planet");
+  constexpr double crossing = 10;
+  for (const auto destination : {sun, planet}) {
+    const bool escaping = destination == sun;
+    const auto source = escaping ? planet : sun;
+    const double mu = frames.frame(destination).gravitational_parameter;
+    const double semilatus_rectum = escaping ? orbit_radius : 80;
+    for (const double direction : {1.0, -1.0}) {
+      CAPTURE(escaping, direction);
+      const auto seed = state_at_epoch_from_elements(
+          mu, crossing, {direction * std::sqrt(mu * semilatus_rectum), 0.35, 0.2, 1.0}, destination
+      );
+      const auto offset = frames.offset(destination, source, crossing);
+      const OrbitState source_seed{
+          crossing,
+          {seed.state.position + offset.position, seed.state.velocity + offset.velocity},
+          source
+      };
+      const double end = crossing + geometry(mu, seed).period;
+      const OrbitPatchSegments coverage{{{source_seed, 0, crossing}, {seed, crossing, end}}, end};
+      const auto paths = sample_trajectory_paths(coverage, frames, 0).paths;
+      REQUIRE(paths.size() == 2);
+      CHECK_FALSE(paths.front().fade_out_begin_ut);
+      const auto marker_kind =
+          escaping ? OrbitMarkerKind::soi_escape : OrbitMarkerKind::soi_capture;
+      CHECK(std::ranges::any_of(paths.front().markers, [&](const auto &marker) {
+        return marker.kind == marker_kind && marker.sample.ut_sec == crossing;
+      }));
+      const auto &path = paths.back();
+      CHECK(path.frame == destination);
+      REQUIRE(path.closed);
+      REQUIRE(path.fade_out_begin_ut);
+      const auto fade_start = std::ranges::find(
+          path.samples, *path.fade_out_begin_ut, &flop::view::TrajectorySample::ut_sec
+      );
+      REQUIRE(fade_start != path.samples.end());
+      const auto start = path.samples.front().position_meters;
+      const auto fade = fade_start->position_meters;
+      CHECK(
+          std::atan2(fade.cross(start), fade.dot(start)) ==
+          Catch::Approx(direction * std::numbers::pi / 6)
+      );
+
+      auto incomplete = coverage;
+      incomplete.endpoint_resolved = false;
+      CHECK_FALSE(sample_trajectory_paths(incomplete, frames, 0).paths.back().fade_out_begin_ut);
+      const OrbitPatchSegments current{{{seed, crossing, end}}, end};
+      CHECK_FALSE(
+          sample_trajectory_paths(current, frames, crossing).paths.back().fade_out_begin_ut
+      );
+      auto departing = coverage;
+      departing.patches.push_back({source_seed, end, end + 1});
+      departing.searched_through = end + 1;
+      const auto departing_paths = sample_trajectory_paths(departing, frames, 0).paths;
+      REQUIRE(departing_paths.size() == 3);
+      CHECK_FALSE(departing_paths[1].fade_out_begin_ut);
+    }
+  }
 }
 
 TEST_CASE("Map trajectory paths retain their native frames across predicted SOI changes") {

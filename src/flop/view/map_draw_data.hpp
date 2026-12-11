@@ -80,6 +80,8 @@ struct MapOrbitStripDraw {
   // Position of each vertex in the sweep pass. A loop can continue past 1.
   // Empty when the strip does not take part in the sweep.
   std::vector<float> sweep{};
+  // Opacity multiplier per vertex. An empty array leaves the strip at full strength.
+  std::vector<float> vertex_opacity{};
 };
 
 inline constexpr double map_sweep_period_sec = 5.0;

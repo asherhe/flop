@@ -292,7 +292,7 @@ TEST_CASE("Map trajectories preserve separate endpoints for a loop in a moving f
   const auto root = world.frame_id("Root");
   const auto planet = world.frame_id("Planet");
   const auto child = world.frame_id("Child");
-  const std::array paths{
+  std::array paths{
       view::TrajectoryPath{root, {{-2, {1e6, 0}}, {-1, {1e6, 5e4}}}, false},
       view::TrajectoryPath{planet, {{-1, {1e5, 5e4}}, {0, {1e5, 0}}}, false},
       view::TrajectoryPath{
@@ -304,6 +304,7 @@ TEST_CASE("Map trajectories preserve separate endpoints for a loop in a moving f
            {view::OrbitMarkerKind::apoapsis, {400, {-2e3, 0}}}}
       }
   };
+  paths.back().fade_out_begin_ut = 200;
   const view::Viewport size{800, 600};
   view::CameraState inertial{std::string{"Root"}};
   // Far enough out that the root frame is in view around the planet's SOI.
@@ -328,6 +329,17 @@ TEST_CASE("Map trajectories preserve separate endpoints for a loop in a moving f
   CHECK_FALSE(
       ((open_strip[0] + open_strip[1]) * 0.5).approx((open_strip[6] + open_strip[7]) * 0.5)
   );
+  const auto &opacity = moving.draw.trajectory_strips.back().vertex_opacity;
+  REQUIRE(opacity.size() == 8);
+  CHECK(opacity[0] == 1);
+  CHECK(opacity[1] == 1);
+  CHECK(opacity[2] == 1);
+  CHECK(opacity[4] == Catch::Approx(20.0 / 27.0));
+  CHECK(opacity[6] == 0);
+  CHECK(opacity[7] == 0);
+  CHECK(moving.draw.trajectory_strips[3].vertex_opacity == opacity);
+  CHECK(moving.draw.trajectory_strips[4].vertex_opacity == opacity);
+  CHECK(moving.draw.trajectory_strips.front().vertex_opacity.empty());
   REQUIRE(moving.draw.orbit_markers.size() == 3);
   CHECK(moving.draw.orbit_markers.front().kind == view::OrbitMarkerKind::soi_capture);
 
@@ -529,9 +541,10 @@ TEST_CASE("Route lines in their own frame ignore zoom in both directions") {
     camera.lens_span_meters = lens;
     const auto map = view::build_map_frame(world, camera, viewport, paths);
     REQUIRE(map.visible_trajectories.size() == 2);
-    REQUIRE(map.draw.trajectory_strips.size() == 2);
-    for (const auto &strip : map.draw.trajectory_strips)
-      CHECK(strip.color.a == 1.0f);
+    for (const auto &placement : map.visible_trajectories) {
+      REQUIRE(placement.strip_count == 1);
+      CHECK(map.draw.trajectory_strips.at(placement.first_strip).color.a == 1.0f);
+    }
     REQUIRE(map.draw.orbit_markers.size() == 1);
     CHECK(map.draw.orbit_markers.front().trajectory_opacity == 1.0f);
   }
@@ -1126,6 +1139,72 @@ TEST_CASE("The map extends an open forecast beyond one hour through verified esc
   }
 }
 
+TEST_CASE("The live open conic has a short fading lookback independent of forecast coverage") {
+  using namespace flop;
+  world::Universe world({{"Sun", 1000, 10, 86400, {}}});
+  const auto id = world.add_craft(
+      {"Test",
+       craft::CraftOrbitState{"Sun", {{10000, 0}, {20, 80}}, 0},
+       {},
+       {{"Pod", "a", "A", {}, 0, {}, {}}},
+       true},
+      {{"Pod", "Pod", 1, true, {}}}
+  );
+  world.controls().submit(world::ControlManager::SelectCraft{id});
+  (void)world.controls().apply_commands();
+  const auto &craft = world.craft(id);
+  view::CameraState camera{id};
+  const view::Viewport size{800, 600};
+  const auto check_tail = [](const view::MapFrame &map) {
+    const auto &tail = map.draw.trajectory_strips.back();
+    REQUIRE(tail.vertices.size() >= 4);
+    REQUIRE(tail.vertex_opacity.size() == tail.vertices.size());
+    CHECK(tail.vertex_opacity[0] == 0);
+    CHECK(tail.vertex_opacity[1] == 0);
+    CHECK(tail.vertex_opacity.back() == 1);
+    CHECK(std::ranges::is_sorted(tail.vertex_opacity));
+    const auto midpoint = [&](std::size_t vertex) {
+      return (tail.vertices[vertex] + tail.vertices[vertex + 1]) * 0.5;
+    };
+    CHECK(midpoint(tail.vertices.size() - 2).approx(map.draw.craft_symbols.front().center_pixels));
+    double length = 0;
+    for (std::size_t i = 2; i < tail.vertices.size(); i += 2)
+      length += (midpoint(i) - midpoint(i - 2)).length();
+    CHECK(length == Catch::Approx(48).margin(1e-6));
+    return midpoint(0);
+  };
+
+  REQUIRE(craft.forecast().segments.patches.empty());
+  for (const double zoom : {720.0, 14400.0}) {
+    camera.lens_span_meters = zoom;
+    const auto map = view::build_map_frame(world, camera, size);
+    REQUIRE(map.draw.trajectory_strips.size() == 1);
+    CHECK(map.visible_trajectories.empty());
+    CHECK_FALSE(map.draw.sweep.active);
+    const auto tail_start = check_tail(map);
+    CHECK(tail_start.x < map.draw.craft_symbols.front().center_pixels.x);
+    CHECK(tail_start.y > map.draw.craft_symbols.front().center_pixels.y);
+  }
+  CHECK(craft.forecast().segments.patches.empty());
+
+  view::MapTrajectory trajectory;
+  const auto paths = trajectory.update(world);
+  REQUIRE(paths.size() == 1);
+  CHECK(paths.front().samples.front().ut_sec == world.ut_sec());
+  const auto map = view::build_map_frame(world, camera, size, paths);
+  REQUIRE(map.draw.trajectory_strips.size() == 2);
+  REQUIRE(map.visible_trajectories.size() == 1);
+  REQUIRE(map.visible_trajectories.front().intervals.size() == 1);
+  CHECK(map.visible_trajectories.front().intervals.front().begin_ut == world.ut_sec());
+  (void)check_tail(map);
+  const auto &future = map.draw.trajectory_strips.front();
+  REQUIRE_FALSE(future.sweep.empty());
+  const auto &tail = map.draw.trajectory_strips.back();
+  REQUIRE(tail.sweep.size() == tail.vertices.size());
+  for (const float sweep : tail.sweep)
+    CHECK(sweep == future.sweep.front());
+}
+
 TEST_CASE("The sweep spans the visible moments and keeps hidden time between them") {
   using flop::view::SweepPatch;
   using flop::view::SweepTimeline;
@@ -1217,7 +1296,7 @@ TEST_CASE("A clipped return ellipse never interpolates the sweep backward at its
   using namespace flop;
   world::Universe world({{"Root", 1000, 10, 86400, {}}});
   const auto root = world.frame_id("Root");
-  const std::array paths{
+  std::array paths{
       view::TrajectoryPath{root, {{0, {80, -25}}, {20, {100, 0}}}, false},
       view::TrajectoryPath{
           root,
@@ -1231,6 +1310,7 @@ TEST_CASE("A clipped return ellipse never interpolates the sweep backward at its
           true
       }
   };
+  paths.back().fade_out_begin_ut = 85;
   view::CameraState camera{std::string{"Root"}};
   camera.position_meters = {100, 0};
   camera.lens_span_meters = 720;
@@ -1240,13 +1320,18 @@ TEST_CASE("A clipped return ellipse never interpolates the sweep backward at its
   REQUIRE(map.draw.trajectory_strips.size() == 2);
   const auto &loop = map.draw.trajectory_strips.back();
   REQUIRE(loop.sweep.size() == loop.vertices.size());
+  REQUIRE(loop.vertex_opacity.size() == loop.vertices.size());
   bool found_seam = false;
   for (std::size_t i = 2; i < loop.vertices.size(); ++i) {
     const auto a = loop.vertices[i - 2];
     const auto b = loop.vertices[i - 1];
     const auto c = loop.vertices[i];
     if ((b - a).cross(c - a) == 0) {
-      found_seam |= loop.sweep[i] < loop.sweep[i - 1];
+      if (loop.sweep[i] < loop.sweep[i - 1]) {
+        found_seam = true;
+        CHECK(loop.vertex_opacity[i - 1] == 0);
+        CHECK(loop.vertex_opacity[i] == 1);
+      }
       continue;
     }
     CHECK(loop.sweep[i - 2] <= loop.sweep[i - 1]);
