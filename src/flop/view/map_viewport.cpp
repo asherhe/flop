@@ -195,13 +195,29 @@ PixelRect place_map_name(
   return {};
 }
 
-std::optional<MapLabelId> PresentedMap::label_at(Vec2d logical_pixels) const {
-  if (logical.width <= 0 || logical.height <= 0) return {};
-  const auto point = remap(
+Vec2d PresentedMap::to_drawable(Vec2d logical_pixels) const {
+  return remap(
       logical_pixels,
       {0, 0, logical.width, logical.height},
       {0, 0, viewport.drawable.width, viewport.drawable.height}
   );
+}
+
+Vec2d PresentedMap::clamp_to_map(Vec2d logical_pixels) const {
+  auto pixel = to_drawable(logical_pixels);
+  const auto &destination = viewport.destination;
+  pixel.x = std::clamp(pixel.x, double(destination.x), destination.x + destination.width - 0.5);
+  pixel.y = std::clamp(pixel.y, double(destination.y), destination.y + destination.height - 0.5);
+  return remap(
+      pixel,
+      {0, 0, viewport.drawable.width, viewport.drawable.height},
+      {0, 0, logical.width, logical.height}
+  );
+}
+
+std::optional<MapLabelId> PresentedMap::label_at(Vec2d logical_pixels) const {
+  if (logical.width <= 0 || logical.height <= 0) return {};
+  const auto point = to_drawable(logical_pixels);
   if (!fits(viewport.destination, viewport.drawable) || !contains(viewport.destination, point))
     return {};
   // Names are painted over symbols. Within each layer the last draw wins.

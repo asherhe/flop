@@ -1,0 +1,66 @@
+#pragma once
+
+#include <optional>
+#include <span>
+
+#include "flop/app/maneuver_planner.hpp"
+#include "flop/platform/input_event.hpp"
+#include "flop/view/map_scene.hpp"
+
+namespace flop::view {
+
+class CameraState;
+struct MapFrame;
+struct MapViewport;
+struct PresentedMap;
+
+class ManeuverMap {
+public:
+  bool route(
+      const platform::InputEvent &event,
+      const PresentedMap *map,
+      std::optional<Vec2d> pointer,
+      bool map_accessible,
+      app::ManeuverPlanner &planner,
+      world::Universe &universe
+  );
+
+  [[nodiscard]] std::span<const TrajectoryPath> update_preview(
+      app::ManeuverPlanner &planner, const world::Universe &universe
+  );
+
+  void draw(
+      MapFrame &frame,
+      const MapViewport &viewport,
+      const CameraState &camera,
+      const app::ManeuverPlanner &planner,
+      const world::Universe &universe,
+      const std::optional<Focus> &target
+  );
+
+  void advance_drag(double real_dt_sec);
+  void cancel_drag() { drag_.reset(); }
+  void clear_hover() { pointer_.reset(); }
+  [[nodiscard]] bool dragging() const { return drag_.has_value(); }
+
+private:
+  struct Drag {
+    app::ManeuverNode draft;
+    orbit::FrameId attachment;
+    Vec2d start;
+    Vec2d direction;
+    unsigned axis;
+    std::optional<double> epoch;
+    double delta_v_rate{};
+  };
+
+  std::optional<app::ManeuverId> focus_;
+  std::optional<Drag> drag_;
+  std::optional<Vec2d> pointer_;
+  std::size_t candidate_index_{};
+  std::optional<orbit::OrbitState> preview_seed_;
+  std::vector<TrajectoryPath> preview_paths_;
+  MapEncounterForecast preview_encounters_;
+};
+
+} // namespace flop::view

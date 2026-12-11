@@ -4,6 +4,8 @@
 #include <span>
 #include <vector>
 
+#include "flop/app/maneuver_planner.hpp"
+#include "flop/utils/color.hpp"
 #include "flop/view/map_label.hpp"
 #include "flop/view/orthographic_projection.hpp"
 
@@ -51,13 +53,53 @@ struct PresentedMapLabel {
   PixelRect name;
 };
 
+struct MapTimedPoint {
+  Vec2d target;
+  double ut;
+};
+
+struct MapArcPick {
+  orbit::FrameId frame;
+  orbit::FrameId attachment;
+  std::vector<MapTimedPoint> points;
+  double epoch{};
+  Color color{};
+  std::optional<double> period{};
+};
+
+struct MapManeuverGrip {
+  app::ManeuverId node;
+  orbit::FrameId attachment;
+  Vec2d drawable;
+  Vec2d direction;
+  unsigned axis;
+  double radius;
+  std::optional<double> epoch{};
+};
+
+struct MapManeuverLabel {
+  MapLabelId id;
+  double ut;
+  std::optional<double> period{};
+};
+
+struct MapManeuverPresentation {
+  Viewport logical{};
+  std::vector<MapArcPick> arcs;
+  std::vector<MapManeuverGrip> grips;
+  std::vector<MapManeuverLabel> labels;
+};
+
 struct PresentedMap {
   MapViewport viewport;
   Viewport logical;
   OrthographicProjection projection;
   Vec2d camera_position_meters;
   std::vector<PresentedMapLabel> labels{};
+  MapManeuverPresentation maneuver{};
 
+  [[nodiscard]] Vec2d to_drawable(Vec2d logical_pixels) const;
+  [[nodiscard]] Vec2d clamp_to_map(Vec2d logical_pixels) const;
   [[nodiscard]] std::optional<MapLabelId> label_at(Vec2d logical_pixels) const;
 
   // return anchor-relative metres for a logical pixel in the displayed map

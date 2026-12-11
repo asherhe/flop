@@ -109,6 +109,13 @@ struct MapApproachConnector {
   unsigned number;
 };
 
+struct MapManeuverShape {
+  Vec2d start;
+  Vec2d end;
+  double width;
+  Color color;
+};
+
 struct MapDrawData {
   Viewport viewport{};
   std::vector<MapDiscDraw> bodies;
@@ -120,6 +127,8 @@ struct MapDrawData {
   std::vector<MapOrbitStripDraw> body_orbit_strips{};
   std::vector<MapSoiDraw> spheres_of_influence{};
   std::vector<MapLabelDraw> labels{};
+  std::vector<MapManeuverShape> maneuver_shapes{};
+  std::vector<std::vector<Vec2d>> maneuver_preview{};
   MapSweep sweep{};
   double label_elapsed_sec{};
   bool reset_label_positions{true};

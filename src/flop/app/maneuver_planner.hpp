@@ -30,6 +30,7 @@ struct ManeuverNode {
   Vec2d planned_delta_v;
   Vec2d delivered_delta_v;
 
+  void refresh_site(const world::Universe &universe);
   [[nodiscard]] Vec2d components() const;
   [[nodiscard]] Vec2d remaining_delta_v() const { return planned_delta_v - delivered_delta_v; }
   [[nodiscard]] bool set_components(Vec2d value);
@@ -43,6 +44,7 @@ public:
   [[nodiscard]] ManeuverNode *find(ManeuverId id);
   [[nodiscard]] const ManeuverNode *earliest(world::CraftId craft) const;
   ManeuverId add(world::CraftId craft, ManeuverSite site);
+  void refresh_sites(const world::Universe &universe);
 
 private:
   std::vector<ManeuverNode> nodes_;

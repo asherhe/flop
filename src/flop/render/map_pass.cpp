@@ -526,6 +526,7 @@ struct MapPass::Drawing {
   std::unique_ptr<TrajectoryBuffers> trajectory;
   std::vector<std::byte> scratch;
   std::vector<MapNamePosition> name_positions{};
+  SDL_GPUTexture *solid{};
 
   void draw(
       SDL_GPUCommandBuffer *commands,
@@ -622,6 +623,7 @@ void MapPass::prepare(
     std::span<const config::BodyVisualConfig> visuals
 ) {
   post_process_.prepare(textures);
+  if (!drawing_->solid) drawing_->solid = textures.get_solid({1, 1, 1, 1}, ColorSpace::linear);
   planets_->prepare(textures, map, visuals);
   if (!drawing_->icon_atlas)
     drawing_->icon_atlas = textures.get("assets/shared/ui/icons.png", ColorSpace::srgb);
@@ -833,6 +835,48 @@ std::vector<view::PresentedMapLabel> MapPass::record(
   append_map_labels(
       map, viewport, *grid, drawing_->font_atlas, labels, names, sprites, drawing_->name_positions
   );
+  const auto primitive = [&](Vec2d first, Vec2d last, double width, Color color) {
+    first = grid->to_ui(first);
+    last = grid->to_ui(last);
+    const auto center = (first + last) / 2.0;
+    const auto delta = last - first;
+    const double length = delta.length();
+    const auto direction = length > 0 ? delta / length : Vec2d{1, 0};
+    const float height = static_cast<float>(width / grid->scale);
+    const float span = length > 0 ? static_cast<float>(length) : height;
+    sprites.push_back(
+        {drawing_->solid,
+         {static_cast<float>(center.x) - span / 2,
+          static_cast<float>(center.y) - height / 2,
+          span,
+          height},
+         {0, 0, 1, 1},
+         {color.r, color.g, color.b, color.a},
+         {static_cast<float>(direction.x),
+          static_cast<float>(direction.y),
+          static_cast<float>(-direction.y),
+          static_cast<float>(direction.x)}}
+    );
+  };
+  constexpr Color preview_color{1.0f, 0.81f, 0.40f, 0.85f};
+  constexpr double dot_spacing = 8;
+  for (const auto &path : map.maneuver_preview) {
+    double next_dot = 0;
+    for (std::size_t i = 1; i < path.size(); ++i) {
+      const auto &start = path[i - 1];
+      const auto &end = path[i];
+      const double length = (end - start).length();
+      if (length <= 0) continue;
+      for (; next_dot < length; next_dot += dot_spacing) {
+        const auto point = start + (end - start) * (next_dot / length);
+        if (const auto pixels = viewport.to_drawable(point))
+          primitive(*pixels, *pixels, 3, preview_color);
+      }
+      next_dot -= length;
+    }
+  }
+  for (const auto &shape : map.maneuver_shapes)
+    primitive(shape.start, shape.end, shape.width, shape.color);
   if (sprites.empty()) return labels;
 
   ui.rasterize(commands, *grid, viewport.drawable, sprites);

@@ -1,0 +1,426 @@
+#include "flop/view/maneuver_map.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <optional>
+#include <ranges>
+
+#include "flop/view/map_scene.hpp"
+#include "flop/view/map_viewport.hpp"
+#include "flop/world/universe.hpp"
+
+namespace flop::view {
+namespace {
+
+constexpr Color maneuver_color{1.0f, 0.81f, 0.40f, 1.0f};
+// UI tint uniforms blend in linear RGB before the swapchain encodes sRGB.
+const Color node_color = Color{0.94f, 0.61f, 0.10f}.srgb_to_linear();
+const Color prograde_color = Color{0.19f, 0.70f, 0.12f}.srgb_to_linear();
+const Color radial_color = Color{0.08f, 0.42f, 0.88f}.srgb_to_linear();
+constexpr double handle_length_pixels = 40;
+constexpr double direction_length_pixels = 40;
+constexpr unsigned time_axis = 0;
+constexpr unsigned prograde_axis = 1;
+constexpr unsigned radial_axis = 2;
+
+struct ArcPick {
+  double ut;
+  Vec2d target;
+  orbit::FrameId frame;
+  orbit::FrameId attachment;
+  double distance;
+  Color color;
+  std::optional<double> periodic_epoch;
+};
+
+double next_pass_ut(double ut, double now, double period) {
+  const double ahead = ut - now;
+  if (ahead > 0 && ahead <= period) return ut;
+  const double remainder = std::fmod(ahead, period);
+  return std::max(
+      std::nextafter(now, now + period), now + (remainder > 0 ? remainder : remainder + period)
+  );
+}
+
+std::optional<app::ManeuverSite> pick_site(
+    world::Universe &universe,
+    world::CraftId craft_id,
+    double ut,
+    orbit::FrameId frame,
+    std::optional<double> periodic_epoch
+) {
+  if (periodic_epoch) {
+    auto crafts = universe.crafts();
+    const auto craft = std::ranges::find_if(crafts, [craft_id](const craft::Craft &value) {
+      return static_cast<world::CraftId>(value.runtime_id()) == craft_id;
+    });
+    if (craft == crafts.end()) return {};
+    // The displayed lap can start before now. Verify the wrapped time on the same conic.
+    const auto &forecast = (*craft).predict_patches(universe.ut_sec(), ut, 1024);
+    const auto *patch = forecast.segments.patch_at(ut);
+    if (!patch || patch->orbit.frame_id != frame || patch->orbit.epoch != *periodic_epoch)
+      return {};
+  }
+  return app::verified_maneuver_site(universe, craft_id, ut);
+}
+
+std::vector<ArcPick> arc_candidates(
+    std::span<const MapArcPick> arcs,
+    Vec2d point,
+    double earliest,
+    double tolerance,
+    std::optional<orbit::FrameId> primary = {},
+    std::optional<orbit::FrameId> attachment = {},
+    std::optional<double> near_ut = {},
+    std::optional<double> epoch = {}
+) {
+  std::vector<ArcPick> candidates;
+  for (const auto &arc : arcs) {
+    if ((primary && arc.frame != *primary) || (attachment && arc.attachment != *attachment) ||
+        (epoch && arc.epoch != *epoch))
+      continue;
+    std::optional<ArcPick> best;
+    for (std::size_t i = 1; i < arc.points.size(); ++i) {
+      const auto &first = arc.points[i - 1];
+      const auto &last = arc.points[i];
+      if (last.ut <= first.ut || (!arc.period && last.ut < earliest)) continue;
+      const auto segment = last.target - first.target;
+      const double length_squared = segment.dot(segment);
+      if (!(length_squared > 0)) continue;
+      const double first_fraction =
+          arc.period ? 0.0 : std::max(0.0, (earliest - first.ut) / (last.ut - first.ut));
+      const double fraction =
+          std::clamp((point - first.target).dot(segment) / length_squared, first_fraction, 1.0);
+      const auto target = first.target + fraction * segment;
+      const auto distance = (point - target).length();
+      const double raw_ut = std::lerp(first.ut, last.ut, fraction);
+      const double ut = arc.period ? next_pass_ut(raw_ut, earliest, *arc.period) : raw_ut;
+      if (distance <= tolerance && (!best || distance + 1e-5 < best->distance ||
+                                    (near_ut && std::abs(distance - best->distance) <= 1e-5 &&
+                                     std::abs(ut - *near_ut) < std::abs(best->ut - *near_ut))))
+        best = ArcPick{
+            ut,
+            target,
+            arc.frame,
+            arc.attachment,
+            distance,
+            arc.color,
+            arc.period ? std::optional{arc.epoch} : std::nullopt
+        };
+    }
+    if (best && std::ranges::none_of(candidates, [&](const ArcPick &other) {
+          return other.frame == best->frame && std::abs(other.ut - best->ut) < 1e-5;
+        }))
+      candidates.push_back(*best);
+  }
+  std::ranges::stable_sort(candidates, {}, &ArcPick::distance);
+  return candidates;
+}
+
+const MapManeuverGrip *grip_at(const PresentedMap &map, Vec2d pointer) {
+  const Vec2d at = map.to_drawable(pointer);
+  for (auto it = map.maneuver.grips.rbegin(); it != map.maneuver.grips.rend(); ++it) {
+    const Vec2d delta = at - it->drawable;
+    if (std::max(std::abs(delta.x), std::abs(delta.y)) <= it->radius) return &*it;
+  }
+  return nullptr;
+}
+
+std::vector<ArcPick> nearby_arcs(
+    const MapViewport &viewport, std::span<const MapArcPick> arcs, Vec2d point, double ut
+) {
+  const double pick_radius = 18.0 * viewport.source.width / viewport.destination.width;
+  return arc_candidates(arcs, point, ut, pick_radius);
+}
+
+Vec2d screen_direction(Vec2d direction, const OrthographicProjection &projection) {
+  auto result = direction.rotate(-projection.orientation_rad);
+  result.y = -result.y;
+  return result / result.length();
+}
+
+} // namespace
+
+bool ManeuverMap::route(
+    const platform::InputEvent &event,
+    const PresentedMap *map,
+    std::optional<Vec2d> pointer,
+    bool map_accessible,
+    app::ManeuverPlanner &planner,
+    world::Universe &universe
+) {
+  using namespace platform;
+  const auto craft = universe.controls().active_craft_id();
+  if (focus_) {
+    const auto *node = planner.find(*focus_);
+    if (!node || node->craft != craft) {
+      focus_.reset();
+      drag_.reset();
+    }
+  }
+  if (!map) {
+    drag_.reset();
+    pointer_.reset();
+    return false;
+  }
+  if (!pointer_ || !pointer || (*pointer - *pointer_).length() > 2) candidate_index_ = 0;
+  pointer_ = map_accessible ? pointer : std::nullopt;
+  const auto target = pointer_ ? map->viewport.to_target(*pointer_, map->logical) : std::nullopt;
+  const auto *key = std::get_if<KeyInput>(&event);
+  if (key && key->pressed && !key->repeat) {
+    if (key->key == InputKey::escape && drag_) {
+      drag_.reset();
+      return true;
+    }
+    if (key->key == InputKey::tab && target && !focus_) {
+      const auto picks = nearby_arcs(map->viewport, map->maneuver.arcs, *target, universe.ut_sec());
+      if (picks.size() > 1) {
+        candidate_index_ = (candidate_index_ + 1) % picks.size();
+        return true;
+      }
+    }
+    if (key->key == InputKey::n && map_accessible) {
+      if (focus_) {
+        focus_.reset();
+        drag_.reset();
+        return true;
+      }
+      if (target) {
+        if (const auto *grip = grip_at(*map, *pointer_); grip && planner.find(grip->node)) {
+          focus_ = grip->node;
+          return true;
+        }
+        if (const auto id = map->label_at(*pointer_)) {
+          const auto marker = std::ranges::find(map->maneuver.labels, *id, &MapManeuverLabel::id);
+          if (marker != map->maneuver.labels.end()) {
+            auto site = app::verified_maneuver_site(universe, craft, marker->ut);
+            if (const auto *orbit_marker = std::get_if<OrbitMarkerId>(&marker->id);
+                marker->period && orbit_marker) {
+              const double ut = next_pass_ut(marker->ut, universe.ut_sec(), *marker->period);
+              site = pick_site(universe, craft, ut, orbit_marker->frame, orbit_marker->epoch);
+            }
+            if (site) focus_ = planner.add(craft, *site);
+            return true;
+          }
+        }
+        const auto picks =
+            nearby_arcs(map->viewport, map->maneuver.arcs, *target, universe.ut_sec());
+        if (!picks.empty()) {
+          const auto &pick = picks[candidate_index_ % picks.size()];
+          if (const auto site =
+                  pick_site(universe, craft, pick.ut, pick.frame, pick.periodic_epoch)) {
+            focus_ = planner.add(craft, *site);
+            return true;
+          }
+        }
+      }
+      if (const auto *node = planner.earliest(craft)) focus_ = node->id;
+      return true;
+    }
+  }
+  const auto *edge = std::get_if<PointerEdge>(&event);
+  if (edge && edge->button == PointerButton::left && edge->pressed && target) {
+    if (const auto *grip = grip_at(*map, edge->pixels)) {
+      if (const auto *node = planner.find(grip->node)) {
+        auto draft = *node;
+        draft.refresh_site(universe);
+        focus_ = node->id;
+        drag_ =
+            Drag{draft, grip->attachment, edge->pixels, grip->direction, grip->axis, grip->epoch};
+        return true;
+      }
+    }
+  }
+  if (!drag_) return false;
+  const auto *motion = std::get_if<PointerMotion>(&event);
+  const bool release = edge && edge->button == PointerButton::left && !edge->pressed;
+  if (!motion && !release) return false;
+  const auto pixels = motion ? motion->pixels : edge->pixels;
+  if (is_finite(pixels) && drag_->axis != time_axis) {
+    drag_->delta_v_rate = (pixels - drag_->start).dot(drag_->direction);
+  } else if (is_finite(pixels) && (pixels - drag_->start).length() >= 2) {
+    const auto clamped = map->clamp_to_map(pixels);
+    if (const auto position = map->viewport.to_target(clamped, map->logical)) {
+      const auto picks = arc_candidates(
+          map->maneuver.arcs,
+          *position,
+          universe.ut_sec(),
+          std::numeric_limits<double>::infinity(),
+          drag_->draft.site.frame,
+          drag_->attachment,
+          drag_->draft.site.ut_sec,
+          drag_->epoch
+      );
+      if (!picks.empty()) {
+        const auto &pick = picks.front();
+        if (const auto site = pick_site(universe, craft, pick.ut, pick.frame, pick.periodic_epoch))
+          (void)drag_->draft.move_to(*site);
+      }
+    }
+  } else if (is_finite(pixels)) {
+    if (const auto *node = planner.find(drag_->draft.id)) drag_->draft = *node;
+  }
+  if (release) {
+    if (auto *node = planner.find(drag_->draft.id)) *node = drag_->draft;
+    drag_.reset();
+  }
+  return true;
+}
+
+void ManeuverMap::advance_drag(double real_dt_sec) {
+  if (!drag_ || drag_->delta_v_rate == 0 || !(real_dt_sec > 0)) return;
+  auto value = drag_->draft.components();
+  const double change = drag_->delta_v_rate * real_dt_sec;
+  if (drag_->axis == prograde_axis) value.x += change;
+  else value.y += change;
+  (void)drag_->draft.set_components(value);
+}
+
+std::span<const TrajectoryPath> ManeuverMap::update_preview(
+    app::ManeuverPlanner &planner, const world::Universe &universe
+) {
+  planner.refresh_sites(universe);
+  if (drag_) drag_->draft.refresh_site(universe);
+  const auto craft = universe.controls().active_craft_id();
+  const auto *focused = focus_ ? planner.find(*focus_) : nullptr;
+  const auto *node = drag_
+                         ? &drag_->draft
+                         : (focused && focused->craft == craft ? focused : planner.earliest(craft));
+  std::optional<orbit::OrbitState> seed;
+  if (node && node->remaining_delta_v() != Vec2d{})
+    seed = app::maneuver_preview_seed(universe, *node);
+  if (seed == preview_seed_) return preview_paths_;
+  preview_seed_ = seed;
+  preview_paths_.clear();
+  preview_encounters_.invalidate();
+  if (!seed) return {};
+
+  const auto &frames = universe.reference_frames();
+  const double mu = frames.frame(seed->frame_id).gravitational_parameter;
+  const double period = orbit::geometry(mu, *seed).period;
+  const double horizon = seed->epoch + (std::isfinite(period) ? period : 3600.0);
+  if (!std::isfinite(horizon) || horizon <= seed->epoch) return {};
+  auto forecast = orbit::build_patches(frames, *seed, seed->epoch, horizon, 1024);
+  if (forecast.endpoint_resolved && forecast.patches.size() > 1) {
+    const auto &arrival = forecast.patches.back();
+    const auto arrival_period =
+        orbit::geometry(frames.frame(arrival.orbit.frame_id).gravitational_parameter, arrival.orbit)
+            .period;
+    const double arrival_end = arrival.begin_ut + arrival_period;
+    if (std::isfinite(arrival_end) && arrival_end > forecast.searched_through)
+      (void)orbit::extend_patches(frames, forecast, arrival_end, 1024);
+  }
+  preview_paths_ = sample_trajectory_paths(forecast, frames, seed->epoch).paths;
+  return preview_paths_;
+}
+
+void ManeuverMap::draw(
+    MapFrame &frame,
+    const MapViewport &viewport,
+    const CameraState &camera,
+    const app::ManeuverPlanner &planner,
+    const world::Universe &universe,
+    const std::optional<Focus> &target
+) {
+  const auto craft = universe.controls().active_craft_id();
+  const auto &frames = universe.reference_frames();
+  const auto anchor = std::ranges::find(frame.samples, camera.anchor(), &MapSample::id);
+  if (anchor == frame.samples.end()) return;
+  for (const auto &node : planner.nodes()) {
+    if (node.craft != craft) continue;
+    const auto &shown = drag_ && drag_->draft.id == node.id ? drag_->draft : node;
+    const auto &site = shown.site;
+    const bool focused = focus_ == node.id;
+    struct Placement {
+      orbit::FrameId attachment;
+      std::optional<double> epoch;
+    };
+    std::vector<Placement> placements;
+    for (const auto &path : frame.maneuver_placements) {
+      if (path.frame != site.frame || site.ut_sec < path.interval.begin_ut ||
+          site.ut_sec > path.interval.end_ut ||
+          std::ranges::find(placements, path.attachment, &Placement::attachment) !=
+              placements.end())
+        continue;
+      placements.push_back({path.attachment, path.epoch});
+    }
+    if (std::ranges::find(placements, site.frame, &Placement::attachment) == placements.end())
+      placements.push_back({site.frame, std::nullopt});
+
+    for (const auto &[attachment, epoch] : placements) {
+      auto position = site.state.position;
+      position += frames.offset(site.frame, attachment, site.ut_sec).position;
+      const auto origin = frames.offset(attachment, anchor->frame, frame.ut_sec).position -
+                          anchor->state.position - camera.position_meters;
+      const auto center = viewport.to_drawable(
+          frame.projection.project(origin + position),
+          static_cast<int>(direction_length_pixels + 16)
+      );
+      if (!center) continue;
+      const auto grip = [&](Vec2d pixels, Vec2d direction, unsigned axis, Color color, int size) {
+        frame.maneuver.grips.push_back(
+            {node.id, attachment, pixels, direction, axis, size * 0.5 + 3.0, epoch}
+        );
+        frame.draw.maneuver_shapes.push_back({pixels, pixels, double(size), color});
+      };
+      grip(*center, {}, time_axis, node_color, focused ? 16 : 10);
+      if (!focused || attachment != site.frame) continue;
+      const auto basis =
+          orbit::steering_basis(site.state.velocity, orbit::orbital_orientation(site.state));
+      const auto handles = [&](std::optional<Vec2d> axis, Color color, unsigned kind) {
+        if (!axis) return;
+        const auto positive = screen_direction(*axis, frame.projection);
+        for (const double sign : {-1.0, 1.0}) {
+          const auto direction = sign * positive;
+          const auto end = *center + direction * handle_length_pixels;
+          frame.draw.maneuver_shapes.push_back({*center, end, 2.0, color});
+          grip(end, positive, kind, color, 3);
+        }
+      };
+      handles(basis.prograde, prograde_color, prograde_axis);
+      handles(basis.radial_out, radial_color, radial_axis);
+      if (shown.planned_delta_v.length() > 0) {
+        const auto direction = screen_direction(shown.planned_delta_v, frame.projection);
+        const auto tip = *center + direction * direction_length_pixels;
+        frame.draw.maneuver_shapes.push_back({*center, tip, 2.0, node_color});
+        for (const double sign : {-1.0, 1.0}) {
+          const auto wing = tip - direction * 8 + direction.perpendicular() * (sign * 5);
+          frame.draw.maneuver_shapes.push_back({wing, tip, 2.0, node_color});
+        }
+      }
+    }
+  }
+
+  if (!focus_ && pointer_) {
+    if (const auto target = viewport.to_target(*pointer_, frame.maneuver.logical)) {
+      const auto picks = nearby_arcs(viewport, frame.maneuver.arcs, *target, frame.ut_sec);
+      if (!picks.empty()) {
+        const auto &pick = picks[candidate_index_ % picks.size()];
+        if (const auto position = viewport.to_drawable(pick.target))
+          frame.draw.maneuver_shapes.push_back({*position, *position, 8, pick.color});
+      }
+    }
+  }
+  const auto predicted = preview_encounters_.update(
+      universe,
+      target,
+      preview_paths_,
+      preview_paths_.empty() ? frame.ut_sec : preview_paths_.back().samples.back().ut_sec
+  );
+  for (const auto &event : predicted) {
+    if (event.ut_sec < frame.ut_sec) continue;
+    const auto origin = frames.offset(event.id.frame, anchor->frame, frame.ut_sec).position -
+                        anchor->state.position - camera.position_meters;
+    const auto from =
+        viewport.to_drawable(frame.projection.project(origin + event.position_meters));
+    const auto to =
+        viewport.to_drawable(frame.projection.project(origin + event.target_position_meters));
+    if (!from || !to) continue;
+    frame.draw.maneuver_shapes.push_back({*from, *to, 1.0, maneuver_color});
+    frame.draw.maneuver_shapes.push_back({*from, *from, 5, maneuver_color});
+    frame.draw.maneuver_shapes.push_back({*to, *to, 5, maneuver_color});
+  }
+}
+
+} // namespace flop::view

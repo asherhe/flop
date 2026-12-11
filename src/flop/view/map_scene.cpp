@@ -304,7 +304,7 @@ std::span<const TrajectoryPath> MapTrajectory::update(
 
   auto sampled = sample_trajectory_paths(forecast.segments, frames, request_->begin_ut);
   paths_ = std::move(sampled.paths);
-  encounter_target_revision_.reset();
+  encounters_.invalidate();
   request_->reached_solar_limit = sampled.reached_solar_limit;
   sampled_revision_ = forecast.forecast_revision;
 
@@ -337,15 +337,26 @@ std::span<const TrajectoryPath> MapTrajectory::update(
 std::span<const MapEncounter> MapTrajectory::encounters(
     const world::Universe &universe, const std::optional<Focus> &target
 ) {
+  const auto encounters = encounters_.update(universe, target, paths_, coverage_.orbit_through);
+  coverage_.encounter_through = encounters_.searched_through();
+  return encounters;
+}
+
+std::span<const MapEncounter> MapEncounterForecast::update(
+    const world::Universe &universe,
+    const std::optional<Focus> &target,
+    std::span<const TrajectoryPath> paths,
+    double orbit_through
+) {
   const auto active = universe.controls().active_craft_id();
-  if (encounter_target_ != target || encounter_craft_ != active) {
-    encounter_target_ = target;
-    encounter_craft_ = active;
-    encounter_target_revision_.reset();
+  if (target_ != target || craft_ != active) {
+    target_ = target;
+    craft_ = active;
+    target_revision_.reset();
     encounters_.clear();
   }
-  if (!target || *target == Focus{active} || paths_.empty()) {
-    coverage_.encounter_through = -std::numeric_limits<double>::infinity();
+  if (!target || *target == Focus{active} || paths.empty()) {
+    searched_through_ = -std::numeric_limits<double>::infinity();
     return {};
   }
 
@@ -379,17 +390,17 @@ std::span<const MapEncounter> MapTrajectory::encounters(
     }
   }
   if (target_patches.empty()) {
-    encounter_target_revision_.reset();
-    coverage_.encounter_through = -std::numeric_limits<double>::infinity();
+    target_revision_.reset();
+    searched_through_ = -std::numeric_limits<double>::infinity();
     return {};
   }
-  if (encounter_target_revision_ == revision) return encounters_;
+  if (target_revision_ == revision) return encounters_;
 
-  encounter_target_revision_ = revision;
+  target_revision_ = revision;
   encounters_.clear();
-  coverage_.encounter_through = std::min(coverage_.orbit_through, verified_end);
+  searched_through_ = std::min(orbit_through, verified_end);
   constexpr std::size_t search_steps = 1024;
-  for (const auto &path : paths_) {
+  for (const auto &path : paths) {
     if (!path.seed || path.samples.empty()) continue;
     for (const auto &patch : target_patches) {
       if (path.frame != patch.orbit.frame_id) continue;
@@ -399,10 +410,9 @@ std::span<const MapEncounter> MapTrajectory::encounters(
       if (begin >= end) continue;
       const auto result =
           orbit::closest_approaches(frames, *path.seed, patch.orbit, begin, end, search_steps);
-      coverage_.encounter_through =
-          result.searched_through < end
-              ? std::min(coverage_.encounter_through, result.searched_through)
-              : coverage_.encounter_through;
+      searched_through_ = result.searched_through < end
+                              ? std::min(searched_through_, result.searched_through)
+                              : searched_through_;
       for (const auto &event : result.encounters) {
         encounters_.push_back(
             {{active, path.frame, OrbitMarkerKind::encounter, 0, target},
@@ -445,7 +455,8 @@ MapFrame build_map_frame(
     std::span<const BodyOrbitPath> body_orbits,
     std::span<const config::BodyVisualConfig> visuals,
     std::span<const MapEncounter> encounters,
-    const MapViewport *layout
+    const MapViewport *layout,
+    std::span<const TrajectoryPath> maneuver_preview
 ) {
   const double ut = universe.ut_sec();
   auto projection = camera.projection(viewport);
@@ -614,6 +625,33 @@ MapFrame build_map_frame(
     color.a = opacity;
     append_strips(result.draw.body_orbit_strips, color);
   }
+  for (const auto &path : maneuver_preview) {
+    const auto draw_preview = [&](orbit::FrameId attachment) {
+      (void)draw_trajectory_path(
+          path,
+          frames,
+          attachment,
+          camera_relative(attachment, {}, ut),
+          result.projection,
+          trajectory_width_pixels,
+          strips
+      );
+      for (const auto &strip : strips) {
+        auto &points = result.draw.maneuver_preview.emplace_back();
+        for (std::size_t i = 1; i < strip.size(); i += 2)
+          points.push_back((strip[i - 1] + strip[i]) / 2.0);
+      }
+      strips.clear();
+    };
+    draw_preview(path.frame);
+    for (const auto &displacement : path.displacements) {
+      if (std::ranges::any_of(maneuver_preview, [&](const auto &other) {
+            return other.frame == displacement.attachment;
+          }))
+        draw_preview(displacement.attachment);
+    }
+  }
+
   // Sweep inputs: one patch per path, and the UT of every route strip vertex.
   std::vector<SweepPatch> sweep_patches(trajectories.size(), SweepPatch{0, 0});
   std::vector<std::vector<double>> strip_times;
@@ -639,6 +677,9 @@ MapFrame build_map_frame(
     // The attachment body stays at its current position. Only motion within
     // that body's frame is evaluated at the forecast time.
     const auto draw_path = [&](orbit::FrameId attachment, Vec2d origin, float opacity) {
+      result.maneuver_placements.push_back(
+          {path.frame, attachment, path.orbit_epoch, {start_ut, path.samples.back().ut_sec}}
+      );
       if (opacity == 0) return;
       auto intervals = draw_trajectory_path(
           path,
@@ -661,8 +702,21 @@ MapFrame build_map_frame(
       auto color = craft_trajectory_color;
       color.a = opacity;
       append_strips(result.draw.trajectory_strips, color);
+      const auto period = path.closed && attachment == path.frame && start_ut <= ut &&
+                                  ut < path.samples.back().ut_sec
+                              ? std::optional{path.samples.back().ut_sec - start_ut}
+                              : std::nullopt;
       for (std::size_t j = 0; j < strip_times.size(); ++j) {
         auto &times = strip_times[j];
+        const auto &vertices = result.draw.trajectory_strips[first_strip + j].vertices;
+        auto &pick = result.maneuver.arcs.emplace_back(
+            MapArcPick{path.frame, attachment, {}, path.orbit_epoch, color, period}
+        );
+        pick.points.reserve(times.size() / 2);
+        for (std::size_t vertex = 1; vertex < times.size(); vertex += 2) {
+          if (!pick.points.empty() && times[vertex] == pick.points.back().ut) continue;
+          pick.points.push_back({(vertices[vertex - 1] + vertices[vertex]) / 2.0, times[vertex]});
+        }
         if (path.fade_out_begin_ut) {
           auto &opacities = result.draw.trajectory_strips[first_strip + j].vertex_opacity;
           opacities.reserve(times.size());

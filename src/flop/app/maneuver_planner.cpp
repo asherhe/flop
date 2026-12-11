@@ -15,6 +15,11 @@ orbit::SteeringBasis site_basis(const ManeuverSite &site) {
 
 } // namespace
 
+void ManeuverNode::refresh_site(const world::Universe &universe) {
+  if (site.ut_sec <= universe.ut_sec()) return;
+  if (const auto updated = verified_maneuver_site(universe, craft, site.ut_sec)) site = *updated;
+}
+
 Vec2d ManeuverNode::components() const {
   const auto basis = site_basis(site);
   return {
@@ -68,6 +73,11 @@ ManeuverId ManeuverPlanner::add(world::CraftId craft, ManeuverSite site) {
   return id;
 }
 
+void ManeuverPlanner::refresh_sites(const world::Universe &universe) {
+  for (auto &node : nodes_)
+    node.refresh_site(universe);
+}
+
 std::optional<ManeuverSite> verified_maneuver_site(
     const world::Universe &universe, world::CraftId id, double ut_sec
 ) {
@@ -91,8 +101,9 @@ std::optional<ManeuverSite> verified_maneuver_site(
 std::optional<orbit::OrbitState> maneuver_preview_seed(
     const world::Universe &universe, const ManeuverNode &node
 ) {
-  const auto site =
-      verified_maneuver_site(universe, node.craft, std::max(node.site.ut_sec, universe.ut_sec()));
+  const auto site = node.site.ut_sec <= universe.ut_sec()
+                        ? std::optional{node.site}
+                        : verified_maneuver_site(universe, node.craft, node.site.ut_sec);
   if (!site) return {};
   auto state = site->state;
   state.velocity += node.remaining_delta_v();

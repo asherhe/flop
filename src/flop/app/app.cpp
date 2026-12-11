@@ -360,6 +360,7 @@ bool present_frame(
     if (!viewport->covers_drawable()) flight = build_flight();
     const auto paths = map.trajectory.update(universe);
     const auto encounters = map.trajectory.encounters(universe, map.selection.target);
+    const auto preview = state.maneuver_map.update_preview(state.maneuvers, universe);
     auto snapshot = view::build_map_frame(
         universe,
         map.camera,
@@ -368,7 +369,8 @@ bool present_frame(
         map.body_orbits,
         state.scene.body_visuals,
         encounters,
-        &*viewport
+        &*viewport,
+        preview
     );
     const auto retired = map.marker_tracker.update(
         snapshot.draw.orbit_markers,
@@ -385,6 +387,19 @@ bool present_frame(
         return !universe.find_body_id(*body);
       return !universe.find_craft(std::get<world::CraftId>(object));
     });
+    snapshot.maneuver.logical = logical;
+    for (const auto &marker : snapshot.draw.orbit_markers) {
+      if (marker.id.craft != universe.controls().active_craft_id()) continue;
+      const auto interval = marker.forecast_interval;
+      const auto period = marker.recurring && snapshot.ut_sec >= interval.begin_ut &&
+                                  snapshot.ut_sec < interval.end_ut
+                              ? std::optional{interval.end_ut - interval.begin_ut}
+                              : std::nullopt;
+      snapshot.maneuver.labels.push_back({view::MapLabelId{marker.id}, marker.ut_sec, period});
+    }
+    state.maneuver_map.draw(
+        snapshot, *viewport, map.camera, state.maneuvers, universe, map.selection.target
+    );
     map.selection.update_names(snapshot.draw);
     map.name_fades.update(snapshot.draw, real_elapsed);
     snapshot.draw.label_elapsed_sec = real_elapsed;
@@ -409,6 +424,7 @@ bool present_frame(
         announcement,
         &presented_widget
     );
+    if (map.presented) map.presented->maneuver = std::move(snapshot.maneuver);
     publish_widget();
   } catch (const std::exception &error) {
     std::fprintf(stderr, "flop: rendering failed: %s\n", error.what());
@@ -437,6 +453,7 @@ bool App::loop_once(AppState &state) {
   state.platform->drawable_size(drawable.width, drawable.height);
   auto &presented = state.views.map.presented;
   const auto &presented_widget = state.views.presented_auto_steer;
+  state.maneuver_map.advance_drag(real_elapsed);
   const auto input = state.input_router.route(
       frame->events,
       {.active = state.views.active,
@@ -445,7 +462,10 @@ bool App::loop_once(AppState &state) {
        .presented_map = presented ? &*presented : nullptr,
        .selection = state.views.map.selection,
        .tonemap_preview = state.tonemap_preview,
-       .presented_auto_steer = presented_widget ? &*presented_widget : nullptr}
+       .presented_auto_steer = presented_widget ? &*presented_widget : nullptr,
+       .maneuver_map = &state.maneuver_map,
+       .maneuvers = &state.maneuvers,
+       .universe = state.scene.universe.get()}
   );
   for (const auto &gesture : input.tonemap)
     gesture.apply(state.views);
