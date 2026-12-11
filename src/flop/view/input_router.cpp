@@ -130,7 +130,7 @@ RoutedInput InputRouter::route(
         if (map && result.active == ViewMode::map && key->pressed && !key->repeat &&
             (key->key == InputKey::f || key->key == InputKey::t)) {
           auto object = hovered();
-          if (!object) object = result.selection.pinned;
+          if (!object && !result.selection.pinned.empty()) object = result.selection.pinned.back();
           if (!object) continue;
           if (key->key == InputKey::f)
             result.camera.push_back({ViewMode::map, {}, context.logical, context.drawable, object});
@@ -159,8 +159,11 @@ RoutedInput InputRouter::route(
             over_view(edge->pixels)) {
           if (result.active == ViewMode::map) {
             const auto object = hovered();
-            result.selection.pinned = result.selection.pinned == object ? std::nullopt : object;
             if (object) {
+              auto &pinned = result.selection.pinned;
+              const auto existing = std::ranges::find(pinned, *object);
+              if (existing == pinned.end()) pinned.push_back(*object);
+              else pinned.erase(existing);
               capture_.reset();
               continue;
             }

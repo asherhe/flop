@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <numbers>
 #include <span>
@@ -86,18 +87,7 @@ std::vector<UiSprite> map_sprites(
          tint}
     );
   };
-  for (const auto &body : map.bodies) {
-    const auto display = viewport.to_drawable(body.center_pixels);
-    if (!display) continue;
-    const float alpha = body.label_alpha(icon_width_pixels(viewport, grid));
-    if (alpha == 0) continue;
-    const auto center = grid.to_ui(*display);
-    const float x = static_cast<float>(std::round(center.x)) - icon_tile_size * 0.5f;
-    const float y = static_cast<float>(std::round(center.y)) - icon_tile_size * 0.5f;
-    const float tile_x = body.root ? 0.0f : icon_tile_size;
-    add_icon(x + 1, y + 1, tile_x, 0, {0, 0, 0, 0.85f * alpha});
-    add_icon(x, y, tile_x, 0, {1, 1, 1, alpha});
-  }
+  // Paint selectable symbols above orbit markers, in the same order as the hit rectangles.
   for (const auto &marker : map.orbit_markers) {
     const auto display = viewport.to_drawable(marker.anchor_pixels);
     if (!display) continue;
@@ -120,6 +110,18 @@ std::vector<UiSprite> map_sprites(
       add_icon(left, y - icon_tile_size * 0.5f, 64.0f, 32, craft_trajectory_color);
       break;
     }
+  }
+  for (const auto &body : map.bodies) {
+    const auto display = viewport.to_drawable(body.center_pixels);
+    if (!display) continue;
+    const float alpha = body.label_alpha(icon_width_pixels(viewport, grid));
+    if (alpha == 0) continue;
+    const auto center = grid.to_ui(*display);
+    const float x = static_cast<float>(std::round(center.x)) - icon_tile_size * 0.5f;
+    const float y = static_cast<float>(std::round(center.y)) - icon_tile_size * 0.5f;
+    const float tile_x = body.root ? 0.0f : icon_tile_size;
+    add_icon(x + 1, y + 1, tile_x, 0, {0, 0, 0, 0.85f * alpha});
+    add_icon(x, y, tile_x, 0, {1, 1, 1, alpha});
   }
   for (const auto &symbol : map.craft_symbols) {
     const auto display = viewport.to_drawable(symbol.center_pixels);
@@ -175,11 +177,13 @@ std::vector<view::PresentedMapLabel> append_map_labels(
 ) {
   using namespace view::font7x9;
   const auto &clip = viewport.destination;
-  const double left_edge = static_cast<double>(clip.x) / grid.scale;
-  const double right_edge =
-      static_cast<double>(std::min(grid.drawable_extent().width, clip.x + clip.width)) / grid.scale;
-  const double half_icon = icon_tile_size * 0.5;
-  const auto icon_count = sprites.size();
+  struct Name {
+    const view::MapLabelDraw *label;
+    std::size_t index;
+    view::PixelRect footprint;
+    float alpha;
+  };
+  std::vector<Name> names;
   std::vector<view::PresentedMapLabel> presented;
   for (const auto &label : map.labels) {
     const auto display = viewport.to_drawable(label.anchor_pixels);
@@ -191,34 +195,56 @@ std::vector<view::PresentedMapLabel> append_map_labels(
     if (alpha == 0) continue;
     const auto anchor = grid.to_ui(*display);
     const Vec2d center{std::round(anchor.x), std::round(anchor.y)};
-    const float name_alpha = alpha * label.name_alpha;
-    const auto run = name_alpha > 0 ? layout(label.name) : Layout{};
-    // Keep three texels clear of the symbol, including the craft's heading pointer.
-    const double offset = (std::holds_alternative<world::CraftId>(label.id) ? 16 : half_icon) + 3;
-    const double left = center.x - offset - run.extent.x;
-    const double right = center.x + offset;
-    const double y = center.y - glyph_height / 2;
-    const auto overlaps_icon = [&](double x) {
-      return std::ranges::any_of(std::span{sprites}.first(icon_count), [&](const UiSprite &icon) {
-        const auto &[ix, iy, w, h] = icon.bounds;
-        return x < ix + w && x + run.extent.x > ix && y < iy + h && y + run.extent.y > iy;
-      });
-    };
-    const bool use_left = right + run.extent.x > right_edge
-                              ? center.x - left_edge > right_edge - center.x
-                              : left >= left_edge && overlaps_icon(right) && !overlaps_icon(left);
-    const Vec2d origin{use_left ? left : right, y};
-    auto name = run.glyphs.empty() ? view::PixelRect{} : clip_label(origin, run.extent, grid, clip);
-    if (name.width > 0) {
-      append_text_sprites(
-          sprites, font, run, origin + Vec2d{1, 1}, grid.extent, {0, 0, 0, 0.85f * name_alpha}
-      );
-      append_text_sprites(sprites, font, run, origin, grid.extent, {1, 1, 1, name_alpha});
-    }
+    constexpr double half_icon = icon_tile_size * 0.5;
     const auto symbol = clip_label(
         center - Vec2d{half_icon, half_icon}, {icon_tile_size, icon_tile_size}, grid, clip
     );
-    if (symbol.width > 0 || name.width > 0) presented.push_back({label.id, symbol, name});
+    if (!symbol.width) continue;
+    presented.push_back({label.id, symbol, {}});
+    if (label.state == view::MapNameState::hidden) continue;
+    // Keep the craft's heading pointer clear without expanding its click area.
+    const int half = std::holds_alternative<world::CraftId>(label.id) ? 16 : 8;
+    names.push_back(
+        {&label,
+         presented.size() - 1,
+         {int(center.x) - half, int(center.y) - half, 2 * half, 2 * half},
+         alpha * label.name_alpha()}
+    );
+  }
+  if (names.empty()) return presented;
+
+  // Resolve ties in symbol order and preserve that order for picking.
+  std::ranges::stable_sort(names, std::greater{}, [](const Name &name) {
+    return name.label->state;
+  });
+  std::vector<view::PixelRect> occupied;
+  occupied.reserve(sprites.size() + names.size());
+  for (const auto &sprite : sprites) {
+    const auto &[x, y, w, h] = sprite.bounds;
+    occupied.push_back({int(x), int(y), int(w), int(h)});
+  }
+  const int left = (clip.x + grid.scale - 1) / grid.scale;
+  const int top = (clip.y + grid.scale - 1) / grid.scale;
+  const view::PixelRect bounds{
+      left,
+      top,
+      (clip.x + clip.width) / grid.scale - left,
+      (clip.y + clip.height) / grid.scale - top
+  };
+  for (const auto &name : names) {
+    const auto run = layout(name.label->name);
+    if (run.glyphs.empty()) continue;
+    const auto rect = view::place_map_name(
+        name.footprint, {int(run.extent.x), int(run.extent.y)}, bounds, occupied
+    );
+    if (!rect.width) continue;
+    occupied.push_back(rect);
+    const Vec2d origin{double(rect.x), double(rect.y)};
+    presented[name.index].name = clip_label(origin, run.extent, grid, clip);
+    append_text_sprites(
+        sprites, font, run, origin + Vec2d{1, 1}, grid.extent, {0, 0, 0, 0.85f * name.alpha}
+    );
+    append_text_sprites(sprites, font, run, origin, grid.extent, {1, 1, 1, name.alpha});
   }
   return presented;
 }

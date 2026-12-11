@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
@@ -42,12 +43,20 @@ struct MapSoiDraw {
   double visibility;
 };
 
+// Higher priority names get first choice of space beside their symbol.
+enum class MapNameState : std::uint8_t { hidden, hovered, pinned, target };
+
 struct MapLabelDraw {
   Focus id;
   std::string name;
   Vec2d anchor_pixels;
   std::optional<std::size_t> body_index{};
-  float name_alpha{1.0f};
+  MapNameState state{MapNameState::hidden};
+
+  [[nodiscard]] float name_alpha() const {
+    if (state == MapNameState::hidden) return 0;
+    return state == MapNameState::hovered ? 0.5f : 1.0f;
+  }
 };
 
 struct MapDrawData {

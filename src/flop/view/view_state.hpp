@@ -1,7 +1,9 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
+#include <vector>
 
 #include "flop/view/frame.hpp"
 #include "flop/view/map_scene.hpp"
@@ -19,14 +21,18 @@ struct FlightViewState {
 };
 
 struct MapSelection {
-  std::optional<Focus> hovered, pinned, target;
+  std::optional<Focus> hovered, target;
+  std::vector<Focus> pinned;
 
   void update_names(MapDrawData &draw) const {
     for (auto &label : draw.labels) {
-      if (label.id == target) label.name = ">" + label.name + "<";
-      label.name_alpha = label.id == pinned || label.id == target ? 1.0f
-                         : label.id == hovered                    ? 0.5f
-                                                                  : 0.0f;
+      if (label.id == target) {
+        label.state = MapNameState::target;
+        label.name = ">" + label.name + "<";
+      } else if (std::ranges::find(pinned, label.id) != pinned.end())
+        label.state = MapNameState::pinned;
+      else if (label.id == hovered) label.state = MapNameState::hovered;
+      else label.state = MapNameState::hidden;
     }
   }
 };

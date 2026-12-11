@@ -1,6 +1,7 @@
 #pragma once
 
 #include <optional>
+#include <span>
 #include <vector>
 
 #include "flop/view/focus.hpp"
@@ -23,6 +24,11 @@ struct MapViewport {
   [[nodiscard]] std::optional<Vec2d> delta_to_target(Vec2d delta, Viewport logical) const;
   [[nodiscard]] std::optional<Vec2d> to_drawable(Vec2d pixels) const;
 };
+
+// All rectangles here use UI texels. An empty result leaves just the symbol visible.
+[[nodiscard]] PixelRect place_map_name(
+    PixelRect symbol, Viewport text, PixelRect bounds, std::span<const PixelRect> occupied
+);
 
 struct PresentedMapLabel {
   Focus id;
