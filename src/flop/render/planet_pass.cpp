@@ -44,8 +44,8 @@ struct Composite {
   shader::Float4 source_extent;
 };
 
-constexpr material::BlendState atmosphere_blend{
-    {material::BlendFactor::one, material::BlendFactor::one},
+constexpr material::BlendState multiply{
+    {material::BlendFactor::zero, material::BlendFactor::src_color},
     {material::BlendFactor::zero, material::BlendFactor::one}
 };
 
@@ -56,6 +56,7 @@ struct Atmosphere {
   shader::Float4 rayleigh;
   shader::Float4 mie;
   float show_sample_count;
+  float output_transmittance;
 };
 
 struct Scattering {
@@ -178,7 +179,7 @@ struct PlanetPass::Drawing {
   std::vector<std::byte> scratch{};
   SDL_GPUTexture *target{};
   SDL_GPUGraphicsPipeline *atmosphere_pipeline{};
-  SDL_GPUGraphicsPipeline *sample_count_pipeline{};
+  SDL_GPUGraphicsPipeline *attenuation_pipeline{};
   shader::UniformBuffer<Atmosphere> atmosphere;
   shader::TextureSlot transmittance;
   SDL_GPUSampler *transmittance_sampler{};
@@ -257,8 +258,8 @@ PlanetPass::PlanetPass(
       shader::find_texture_slot(composite, format, "planet_layer")
   });
   const auto &haze = shaders.find("shader:planet/atmosphere");
-  drawing_->atmosphere_pipeline = pipelines.get(haze, atmosphere_blend, scene_format);
-  drawing_->sample_count_pipeline = pipelines.get(haze, opaque, scene_format);
+  drawing_->atmosphere_pipeline = pipelines.get(haze, opaque, scene_format);
+  drawing_->attenuation_pipeline = pipelines.get(composite, multiply, scene_format);
   drawing_->atmosphere = shader::prepare_uniform_buffer<Atmosphere>(
       haze,
       format,
@@ -268,7 +269,9 @@ PlanetPass::PlanetPass(
        {"density", shader::uniform_source<Atmosphere, &Atmosphere::density>()},
        {"rayleigh", shader::uniform_source<Atmosphere, &Atmosphere::rayleigh>()},
        {"mie", shader::uniform_source<Atmosphere, &Atmosphere::mie>()},
-       {"show_sample_count", shader::uniform_source<Atmosphere, &Atmosphere::show_sample_count>()}}
+       {"show_sample_count", shader::uniform_source<Atmosphere, &Atmosphere::show_sample_count>()},
+       {"output_transmittance",
+        shader::uniform_source<Atmosphere, &Atmosphere::output_transmittance>()}}
   );
   drawing_->transmittance = shader::find_texture_slot(haze, format, "transmittance_lut");
   SDL_GPUSamplerCreateInfo sampler{};
@@ -348,17 +351,52 @@ void PlanetPass::record(
     const float width = static_cast<float>(grid->extent.width);
     const float height = static_cast<float>(grid->extent.height);
 
-    SDL_GPUColorTargetInfo surface_target{};
-    surface_target.texture = drawing.target;
-    surface_target.load_op = SDL_GPU_LOADOP_CLEAR;
-    surface_target.store_op = SDL_GPU_STOREOP_STORE;
-    auto *surface_pass = SDL_BeginGPURenderPass(commands, &surface_target, 1, nullptr);
-    if (!surface_pass) throw failure("begin planet surface pass");
-    std::unique_ptr<SDL_GPURenderPass, decltype(&SDL_EndGPURenderPass)> surface_scope{
-        surface_pass, SDL_EndGPURenderPass
-    };
     const SDL_GPUViewport crop{0, 0, width, height, 0, 1};
-    SDL_SetGPUViewport(surface_pass, &crop);
+    const shader::CameraUniforms camera{
+        {2.0f / map.viewport.width, -2.0f / map.viewport.height, -1.0f, 1.0f}
+    };
+    const Composite composite{
+        {static_cast<float>(grid->origin_pixels.x),
+         static_cast<float>(grid->origin_pixels.y),
+         width * static_cast<float>(view::PlanetGrid::pixels_per_texel),
+         height * static_cast<float>(view::PlanetGrid::pixels_per_texel)},
+        {width / drawing.target_extent.width, height / drawing.target_extent.height, 0, 0}
+    };
+    // Each layer is consumed before the cropped target is cleared for the next one.
+    const auto draw_layer = [&](SDL_GPUGraphicsPipeline *layer_pipeline,
+                                SDL_GPUGraphicsPipeline *scene_pipeline,
+                                auto bind) {
+      SDL_GPUColorTargetInfo layer_target{};
+      layer_target.texture = drawing.target;
+      layer_target.load_op = SDL_GPU_LOADOP_CLEAR;
+      layer_target.store_op = SDL_GPU_STOREOP_STORE;
+      auto *layer_pass = SDL_BeginGPURenderPass(commands, &layer_target, 1, nullptr);
+      if (!layer_pass) throw failure("begin planet layer pass");
+      std::unique_ptr<SDL_GPURenderPass, decltype(&SDL_EndGPURenderPass)> layer_scope{
+          layer_pass, SDL_EndGPURenderPass
+      };
+      SDL_SetGPUViewport(layer_pass, &crop);
+      SDL_BindGPUGraphicsPipeline(layer_pass, layer_pipeline);
+      bind(layer_pass);
+      SDL_DrawGPUPrimitives(layer_pass, 4, 1, 0, 0);
+      layer_scope.reset();
+
+      SDL_GPUColorTargetInfo scene_target{};
+      scene_target.texture = scene;
+      scene_target.load_op = SDL_GPU_LOADOP_LOAD;
+      scene_target.store_op = SDL_GPU_STOREOP_STORE;
+      auto *composite_pass = SDL_BeginGPURenderPass(commands, &scene_target, 1, nullptr);
+      if (!composite_pass) throw failure("begin planet composite pass");
+      const std::unique_ptr<SDL_GPURenderPass, decltype(&SDL_EndGPURenderPass)> composite_scope{
+          composite_pass, SDL_EndGPURenderPass
+      };
+      SDL_BindGPUGraphicsPipeline(composite_pass, scene_pipeline);
+      shader::push_uniforms(commands, drawing.camera, camera, drawing.scratch);
+      shader::push_uniforms(commands, drawing.composite, composite, drawing.scratch);
+      shader::bind_texture(composite_pass, drawing.layer, drawing.target, drawing.sampler);
+      SDL_DrawGPUPrimitives(composite_pass, 4, 1, 0, 0);
+    };
+
     const Surface surface{
         {static_cast<float>(grid->normalized_origin.x),
          static_cast<float>(grid->normalized_origin.y),
@@ -376,15 +414,17 @@ void PlanetPass::record(
     };
     const bool show_sample_count = atmosphere && map.show_atmosphere_sample_count;
     if (!show_sample_count) {
-      SDL_BindGPUGraphicsPipeline(surface_pass, drawing.surface_pipeline);
-      shader::push_uniforms(commands, drawing.surface, surface, drawing.scratch);
-      shader::bind_texture(surface_pass, drawing.albedo, material.albedo, drawing.sampler);
-      shader::bind_texture(surface_pass, drawing.normal, material.normal, drawing.sampler);
-      shader::bind_texture(surface_pass, drawing.specular, material.specular, drawing.sampler);
-      shader::bind_texture(
-          surface_pass, drawing.night_lights, material.night_lights, drawing.sampler
+      draw_layer(
+          drawing.surface_pipeline, drawing.composite_pipeline, [&](SDL_GPURenderPass *pass) {
+            shader::push_uniforms(commands, drawing.surface, surface, drawing.scratch);
+            shader::bind_texture(pass, drawing.albedo, material.albedo, drawing.sampler);
+            shader::bind_texture(pass, drawing.normal, material.normal, drawing.sampler);
+            shader::bind_texture(pass, drawing.specular, material.specular, drawing.sampler);
+            shader::bind_texture(
+                pass, drawing.night_lights, material.night_lights, drawing.sampler
+            );
+          }
       );
-      SDL_DrawGPUPrimitives(surface_pass, 4, 1, 0, 0);
     }
     if (atmosphere) {
       auto rayleigh = atmosphere->rayleigh;
@@ -394,7 +434,7 @@ void PlanetPass::record(
         rayleigh[channel] *= radius;
         mie[channel] *= radius;
       }
-      const Atmosphere haze{
+      Atmosphere haze{
           {surface.disc[0],
            surface.disc[1],
            surface.disc[2],
@@ -406,44 +446,23 @@ void PlanetPass::record(
            static_cast<float>(transmittance_samples)},
           rayleigh,
           mie,
-          show_sample_count ? 1.0f : 0.0f
+          show_sample_count ? 1.0f : 0.0f,
+          0.0f
       };
-      SDL_BindGPUGraphicsPipeline(
-          surface_pass,
-          show_sample_count ? drawing.sample_count_pipeline : drawing.atmosphere_pipeline
-      );
-      shader::push_uniforms(commands, drawing.atmosphere, haze, drawing.scratch);
-      shader::bind_texture(
-          surface_pass, drawing.transmittance, material.transmittance, drawing.transmittance_sampler
-      );
-      SDL_DrawGPUPrimitives(surface_pass, 4, 1, 0, 0);
+      const auto bind_atmosphere = [&](SDL_GPURenderPass *pass) {
+        shader::push_uniforms(commands, drawing.atmosphere, haze, drawing.scratch);
+        shader::bind_texture(
+            pass, drawing.transmittance, material.transmittance, drawing.transmittance_sampler
+        );
+      };
+      if (!show_sample_count) {
+        haze.output_transmittance = 1.0f;
+        draw_layer(drawing.atmosphere_pipeline, drawing.attenuation_pipeline, bind_atmosphere);
+        haze.output_transmittance = 0.0f;
+      }
+      // Scattering has zero alpha and adds its RGB to the attenuated scene.
+      draw_layer(drawing.atmosphere_pipeline, drawing.composite_pipeline, bind_atmosphere);
     }
-    surface_scope.reset();
-
-    SDL_GPUColorTargetInfo scene_target{};
-    scene_target.texture = scene;
-    scene_target.load_op = SDL_GPU_LOADOP_LOAD;
-    scene_target.store_op = SDL_GPU_STOREOP_STORE;
-    auto *composite_pass = SDL_BeginGPURenderPass(commands, &scene_target, 1, nullptr);
-    if (!composite_pass) throw failure("begin planet composite pass");
-    const std::unique_ptr<SDL_GPURenderPass, decltype(&SDL_EndGPURenderPass)> composite_scope{
-        composite_pass, SDL_EndGPURenderPass
-    };
-    SDL_BindGPUGraphicsPipeline(composite_pass, drawing.composite_pipeline);
-    const shader::CameraUniforms camera{
-        {2.0f / map.viewport.width, -2.0f / map.viewport.height, -1.0f, 1.0f}
-    };
-    const Composite composite{
-        {static_cast<float>(grid->origin_pixels.x),
-         static_cast<float>(grid->origin_pixels.y),
-         width * static_cast<float>(view::PlanetGrid::pixels_per_texel),
-         height * static_cast<float>(view::PlanetGrid::pixels_per_texel)},
-        {width / drawing.target_extent.width, height / drawing.target_extent.height, 0, 0}
-    };
-    shader::push_uniforms(commands, drawing.camera, camera, drawing.scratch);
-    shader::push_uniforms(commands, drawing.composite, composite, drawing.scratch);
-    shader::bind_texture(composite_pass, drawing.layer, drawing.target, drawing.sampler);
-    SDL_DrawGPUPrimitives(composite_pass, 4, 1, 0, 0);
   }
 }
 

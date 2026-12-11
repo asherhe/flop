@@ -31,7 +31,7 @@ namespace {
 
 using namespace flop;
 constexpr view::Viewport capture_extent{1280, 720};
-enum class Capture { flight, atmosphere, scattering, zoom, benchmark, sample_count };
+enum class Capture { flight, atmosphere, scattering, zoom, benchmark, sample_count, background };
 constexpr std::array destinations{"Pyrov", "Hamswell", "Gus", "Discus"};
 
 void write_capture(const std::filesystem::path &path, const std::vector<std::uint8_t> &pixels) {
@@ -54,9 +54,9 @@ void capture_atmosphere(
     const world::Universe &universe,
     const std::vector<config::BodyVisualConfig> &visuals,
     const std::filesystem::path &output,
-    Capture mode
+    Capture mode,
+    const std::string &name
 ) {
-  const std::string name = "Hamswell";
   view::MapViewState map_view;
   auto &camera = map_view.camera;
   camera = view::CameraState{name};
@@ -64,11 +64,12 @@ void capture_atmosphere(
   camera.orientation_rad = std::atan2(to_sun.y, to_sun.x) - std::numbers::pi;
   auto &settings = map_view.post_process;
   settings.solar_exposure_stops = map_view.solar_exposure.update(to_sun, universe.ut_sec());
-  if (mode == Capture::sample_count) {
+  if (mode == Capture::sample_count || mode == Capture::background) {
     settings.tonemapping = false;
     settings.vignette_intensity = 0.0f;
     settings.solar_exposure_stops = 0.0f;
-    std::cout << "Atmosphere rays per texel: blue = 1, green = 4, orange = 8\n";
+    if (mode == Capture::sample_count)
+      std::cout << "Atmosphere rays per texel: blue = 1, green = 4, orange = 8\n";
   }
   const double radius = universe.body(name).config().radius_meters;
   const auto scene = [&](double pixels) {
@@ -84,6 +85,22 @@ void capture_atmosphere(
     isolated.viewport = capture_extent;
     isolated.bodies.push_back(*body);
     isolated.show_atmosphere_sample_count = mode == Capture::sample_count;
+    if (mode == Capture::background) {
+      isolated.trajectory_strips.push_back(
+          {{{8, 358}, {8, 360}, {1272, 358}, {1272, 360}}, {0.32f, 0.14f, 0.27f, 1.0f}}
+      );
+      // A full-resolution point near the sunward limb, separate from the UI-grid line.
+      constexpr double y = 306.5;
+      const double dy = y - body->center_pixels.y;
+      const double distance = body->radius_pixels + (close ? 64.0 : 2.0);
+      const double x = body->center_pixels.x - std::sqrt(distance * distance - dy * dy);
+      isolated.bodies.push_back(
+          {.center_pixels = {std::floor(x) + 0.5, y},
+           .radius_pixels = 0.55,
+           .color = {0.38f, 0.38f, 0.38f, 1.0f},
+           .name = "Capture star"}
+      );
+    }
     return isolated;
   };
 
@@ -129,11 +146,12 @@ void capture_atmosphere(
     auto with_smaa = settings;
     with_smaa.antialiasing = true;
     for (const auto &comparison : {settings, with_smaa}) {
-      if (mode == Capture::sample_count && comparison.antialiasing) continue;
+      if ((mode == Capture::sample_count || mode == Capture::background) && comparison.antialiasing)
+        continue;
       const std::string suffix = mode == Capture::sample_count ? "-samples.png"
                                  : comparison.antialiasing     ? "-smaa.png"
                                                                : ".png";
-      const auto path = output / ("Hamswell-" + shot + suffix);
+      const auto path = output / (name + "-" + shot + suffix);
       write_capture(path, renderer.readback_map(isolated, comparison, visuals));
       std::cout << path << " radius " << body.radius_pixels << " px, solar exposure "
                 << settings.solar_exposure_stops << " EV, sunlight " << body.sun_intensity << '\n';
@@ -142,7 +160,10 @@ void capture_atmosphere(
 }
 
 void capture_orbits(
-    const config::AssetResolver &resolver, const std::filesystem::path &output, Capture mode
+    const config::AssetResolver &resolver,
+    const std::filesystem::path &output,
+    Capture mode,
+    const std::string &map_body
 ) {
   const auto definitions = config::load_body_catalog(resolver);
   std::vector<world::BodyConfig> bodies;
@@ -174,7 +195,9 @@ void capture_orbits(
     }
   }
   if (mode != Capture::flight) {
-    capture_atmosphere(renderer, world::Universe(bodies, resources), visuals, output, mode);
+    capture_atmosphere(
+        renderer, world::Universe(bodies, resources), visuals, output, mode, map_body
+    );
     return;
   }
 
@@ -225,25 +248,24 @@ void capture_orbits(
 
 int main(int argc, char **argv) {
   Capture mode = Capture::flight;
-  if (argc == 4 && std::string_view(argv[3]) == "--atmosphere") mode = Capture::atmosphere;
-  else if (argc == 4 && std::string_view(argv[3]) == "--scattering-only")
-    mode = Capture::scattering;
-  else if (argc == 4 && std::string_view(argv[3]) == "--atmosphere-benchmark")
-    mode = Capture::benchmark;
-  else if (argc == 4 && std::string_view(argv[3]) == "--atmosphere-sample-count")
-    mode = Capture::sample_count;
-  else if (argc == 4 && std::string_view(argv[3]) == "--atmosphere-zoom") mode = Capture::zoom;
-  else if (argc != 3) {
+  const std::string_view option = argc >= 4 ? argv[3] : "";
+  if (option == "--atmosphere") mode = Capture::atmosphere;
+  else if (option == "--scattering-only") mode = Capture::scattering;
+  else if (option == "--atmosphere-benchmark") mode = Capture::benchmark;
+  else if (option == "--atmosphere-sample-count") mode = Capture::sample_count;
+  else if (option == "--atmosphere-zoom") mode = Capture::zoom;
+  else if (option == "--atmosphere-background") mode = Capture::background;
+  if (argc < 3 || argc > 5 || (argc > 3 && mode == Capture::flight)) {
     std::cerr << "usage: flop_orbit_lighting_capture <assets-directory> <output-directory> "
                  "[--atmosphere|--scattering-only|--atmosphere-zoom|--atmosphere-benchmark|--"
-                 "atmosphere-sample-count]\n";
+                 "atmosphere-sample-count|--atmosphere-background [body]]\n";
     return 2;
   }
   try {
     if (!SDL_Init(SDL_INIT_VIDEO)) throw std::runtime_error(SDL_GetError());
     const std::filesystem::path output(argv[2]);
     std::filesystem::create_directories(output);
-    capture_orbits(config::AssetResolver(argv[1]), output, mode);
+    capture_orbits(config::AssetResolver(argv[1]), output, mode, argc == 5 ? argv[4] : "Hamswell");
     SDL_Quit();
     return 0;
   } catch (const std::exception &error) {

@@ -7,6 +7,7 @@ cbuffer Atmosphere : register(b0, space3) {
   float4 rayleigh;
   float4 mie;
   float show_sample_count;
+  float output_transmittance;
 };
 
 [[vk::combinedImageSampler]] Texture2D transmittance_lut : register(t0, space2);
@@ -99,9 +100,37 @@ int ray_budget(float2 center, float impact) {
   return range <= 1.0 / 16.0 ? 4 : 8;
 }
 
+float2 radial_sample_offset(float2 radial, int ray_pair, int rays) {
+  const float wide = max(abs(radial.x), abs(radial.y));
+  const float narrow = min(abs(radial.x), abs(radial.y));
+  const float area = (ray_pair + 0.5) / rays;
+  // Invert the projected square's area to get offsets for equal-area rays.
+  const float offset = area * wide < 0.5 * narrow
+      ? 0.5 * (wide + narrow) - sqrt(2.0 * wide * narrow * area)
+      : wide * (0.5 - area);
+  return radial * (offset * disc.z);
+}
+
+float3 scene_transmittance(float2 center, float impact, int rays) {
+  // The opaque surface was drawn using coverage and depth at the texel center.
+  if (dot(center, center) <= 1.0) return lookup_transmittance(impact, true);
+  if (rays == 1) return lookup_transmittance(impact, false);
+
+  const float2 radial = center / impact;
+  float3 transmission = 0.0;
+  [loop] for (int i = 0; i < rays / 2; ++i) {
+    const float2 offset = radial_sample_offset(radial, i, rays);
+    // A sky texel stays uncovered. A subray below the limb uses tangent transmission.
+    // The sky lookup clamps to the tangent value below 1 and to unity outside the shell.
+    transmission += lookup_transmittance(length(center + offset), false);
+    transmission += lookup_transmittance(length(center - offset), false);
+  }
+  return transmission / rays;
+}
+
 float4 fragment(float4 position : SV_Position) : SV_Target0 {
   const float2 center = disc.xy + position.xy * disc.z;
-  if (disc.w <= 1.0) return 0.0;
+  if (disc.w <= 1.0) return float4(output_transmittance.xxx, 0.0);
   const float impact = length(center);
   const int rays = ray_budget(center, impact);
   [branch] if (show_sample_count > 0.0) {
@@ -112,6 +141,9 @@ float4 fragment(float4 position : SV_Position) : SV_Target0 {
     if (rays == 4) return float4(0.025, 0.38, 0.16, 1.0); // green
     return float4(0.40, 0.10, 0.008, 1.0); // orange
   }
+  [branch] if (output_transmittance > 0.0)
+    return float4(scene_transmittance(center, impact, rays), 0.0);
+
   const float3 light_direction = normalize(sun.xyz);
   const float cos_theta = light_direction.z; // The camera is on the +z side.
   const float g = density.z;
@@ -125,16 +157,9 @@ float4 fragment(float4 position : SV_Position) : SV_Target0 {
     return float4(scatter(center, light_direction, phase) * irradiance, 0.0);
 
   const float2 radial = center / impact;
-  const float wide = max(abs(radial.x), abs(radial.y));
-  const float narrow = min(abs(radial.x), abs(radial.y));
   float3 light = 0.0;
   [loop] for (int i = 0; i < rays / 2; ++i) {
-    const float area = (i + 0.5) / rays;
-    // Invert the projected square's area to get offsets for equal-area rays.
-    const float offset = area * wide < 0.5 * narrow
-        ? 0.5 * (wide + narrow) - sqrt(2.0 * wide * narrow * area)
-        : wide * (0.5 - area);
-    const float2 step = radial * (offset * disc.z);
+    const float2 step = radial_sample_offset(radial, i, rays);
     light += scatter(center + step, light_direction, phase);
     light += scatter(center - step, light_direction, phase);
   }
