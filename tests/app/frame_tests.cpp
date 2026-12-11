@@ -9,12 +9,32 @@
 
 #include "flop/app/game_scene.hpp"
 #include "flop/orbit/prediction/encounter.hpp"
+#include "flop/view/announcement.hpp"
 #include "flop/view/font7x9.hpp"
 #include "flop/view/frame.hpp"
 #include "flop/view/map_scene.hpp"
 #include "flop/view/map_viewport.hpp"
 #include "flop/view/orthographic_projection.hpp"
 #include "flop/view/ui_grid.hpp"
+
+TEST_CASE("Announcements hold, fade, and restart when replaced") {
+  flop::view::Announcement announcement;
+  CHECK(announcement.draw().text.empty());
+
+  announcement.show("Focus: Hamswell");
+  announcement.advance(2.0);
+  CHECK(announcement.draw().opacity == 1.0f);
+  announcement.advance(0.5);
+  CHECK(announcement.draw().opacity == 0.25f);
+
+  announcement.show("Target: Mozza");
+  CHECK(announcement.draw().text == "Target: Mozza");
+  CHECK(announcement.draw().opacity == 1.0f);
+  announcement.advance(2.5);
+  CHECK(announcement.draw().opacity == 0.25f);
+  announcement.advance(0.5);
+  CHECK(announcement.draw().text.empty());
+}
 
 TEST_CASE("Orthographic projection round trips at multiple zooms") {
   const flop::Vec2d position{3.123456789, -7.987654321};

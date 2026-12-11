@@ -11,6 +11,7 @@
 #endif
 #include "flop/config/asset_path.hpp"
 #include "flop/render/shader/registry.hpp"
+#include "flop/view/announcement.hpp"
 #include "flop/view/map_viewport.hpp"
 
 struct SDL_GPUCommandBuffer;
@@ -62,9 +63,12 @@ public:
   ~Renderer();
 
   void prepare_scene(const world::Universe &universe);
-  void present(const view::FrameDrawData &frame);
+  void present(const view::FrameDrawData &frame, view::AnnouncementDraw announcement = {});
   [[nodiscard]] std::optional<view::PresentedMap> present_map(
-      const view::MapFrame &frame, view::Viewport logical, const view::PostProcessSettings &settings
+      const view::MapFrame &frame,
+      view::Viewport logical,
+      const view::PostProcessSettings &settings,
+      view::AnnouncementDraw announcement = {}
   );
 #ifdef FLOP_RENDER_TESTING
   std::array<std::uint8_t, 4> readback_pixel(
@@ -83,7 +87,8 @@ private:
       const view::FrameDrawData &frame,
       view::Viewport drawable,
       const view::UiGrid &grid,
-      SDL_GPUTexture *font
+      SDL_GPUTexture *font,
+      view::AnnouncementDraw announcement
   );
   struct LightingPasses;
   struct FlightTargets;

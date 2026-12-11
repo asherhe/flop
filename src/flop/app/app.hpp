@@ -10,6 +10,7 @@
 #include "flop/platform/input_mapper.hpp"
 #include "flop/platform/sdl_platform.hpp"
 #include "flop/render/renderer.hpp"
+#include "flop/view/announcement.hpp"
 #include "flop/view/input_router.hpp"
 #include "flop/view/view_state.hpp"
 
@@ -34,6 +35,7 @@ struct AppState {
   TickScheduler scheduler;
   input::PilotControl pilot_control;
   view::ViewState views;
+  view::Announcement announcement;
   bool physics_blocked{};
 
   // wall-clock mark used to measure elapsed real time between frames

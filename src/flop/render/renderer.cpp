@@ -421,9 +421,9 @@ UiPass &Renderer::ui_pass() {
   return *ui_pass_;
 }
 
-void Renderer::present(const view::FrameDrawData &frame) {
+void Renderer::present(const view::FrameDrawData &frame, view::AnnouncementDraw announcement) {
   post_processor_->prepare(*textures_);
-  auto *font = frame.text.empty()
+  auto *font = frame.text.empty() && announcement.text.empty()
                    ? nullptr
                    : textures_->get("assets/shared/ui/font7x9.png", ColorSpace::srgb);
 
@@ -619,7 +619,7 @@ void Renderer::present(const view::FrameDrawData &frame) {
   if (output_available && draw_geometry && font) {
     const view::Viewport drawable{static_cast<int>(output_width), static_cast<int>(output_height)};
     if (const auto grid = view::UiGrid::make(drawable))
-      record_flight_text(commands, output, frame, drawable, *grid, font);
+      record_flight_text(commands, output, frame, drawable, *grid, font, announcement);
   }
 #ifdef FLOP_RENDER_TESTING
 
@@ -668,7 +668,8 @@ void Renderer::record_flight_text(
     const view::FrameDrawData &frame,
     view::Viewport drawable,
     const view::UiGrid &grid,
-    SDL_GPUTexture *font
+    SDL_GPUTexture *font,
+    view::AnnouncementDraw announcement
 ) {
   std::vector<UiSprite> sprites;
   for (const auto &draw : frame.text) {
@@ -689,6 +690,7 @@ void Renderer::record_flight_text(
     append_text_sprites(sprites, font, run, anchor + Vec2d{1, 1}, grid.extent, {0, 0, 0, 0.85f});
     append_text_sprites(sprites, font, run, anchor, grid.extent);
   }
+  append_announcement_sprites(sprites, font, grid.extent, announcement);
   if (sprites.empty()) return;
 
   auto &ui = ui_pass();
@@ -708,7 +710,8 @@ void Renderer::record_flight_text(
 std::optional<view::PresentedMap> Renderer::present_map(
     const view::MapFrame &frame_data,
     view::Viewport logical,
-    const view::PostProcessSettings &settings
+    const view::PostProcessSettings &settings,
+    view::AnnouncementDraw announcement
 ) {
   const auto &map = frame_data.draw;
   if (map.viewport.width <= 0 || map.viewport.height <= 0) return std::nullopt;
@@ -728,7 +731,9 @@ std::optional<view::PresentedMap> Renderer::present_map(
   const auto viewport = view::MapViewport::full(
       {static_cast<int>(frame.width), static_cast<int>(frame.height)}, map.viewport
   );
-  auto labels = map_pass_->record(frame.commands, frame.output, map, viewport, settings, ui_pass());
+  auto labels = map_pass_->record(
+      frame.commands, frame.output, map, viewport, settings, ui_pass(), announcement
+  );
   frame.submit();
   return view::PresentedMap{
       viewport, logical, frame_data.projection, frame_data.camera_position_meters, std::move(labels)

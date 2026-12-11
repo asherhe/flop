@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <exception>
 #include <filesystem>
+#include <format>
 #include <memory>
 #include <optional>
 #include <string_view>
@@ -165,11 +166,14 @@ void apply_frame_commands(world::Universe &universe, const view::RoutedInput &in
 // reads the warp ceiling, which depends on whether any craft is powered, so it
 // must run after the command phase has applied any absolute throttle change.
 FrameSchedule schedule_ticks(AppState &state, FrameActions actions, double real_dt) {
-  return state.scheduler.advance(real_dt, actions, warp_ceiling(*state.scene.universe));
+  auto &universe = *state.scene.universe;
+  const auto schedule = state.scheduler.advance(real_dt, actions, warp_ceiling(universe));
+  universe.controls().set_pilot_locked(schedule.warp > POWERED_WARP_CEILING);
+  return schedule;
 }
 
 // sim phase: advance the world by schedule.fixed_step_count fixed steps.
-// apply held input before clamping warp so a new burn limits its first step.
+// apply held input only at warp rates that allow piloting.
 void run_fixed_steps(
     AppState &state, const input::PilotActions &pilot, const FrameSchedule &schedule
 ) {
@@ -180,6 +184,7 @@ void run_fixed_steps(
   const craft::Craft *active = universe.find_craft(univ_controls.active_craft_id());
 
   const double real_dt = TickScheduler::REAL_TIME_STEP_SEC;
+  const double sim_dt = real_dt * schedule.warp;
   // focus changes also clear particles on paused and other no-tick frames
   auto &flight = state.views.flight;
   const auto &anchor = flight.camera.anchor();
@@ -189,11 +194,12 @@ void run_fixed_steps(
   }
 
   for (int step = 0; step < schedule.fixed_step_count; ++step) {
-    const double current_throttle = active != nullptr ? active->control().throttle() : 0.0;
-    state.pilot_control.update(pilot, current_throttle, real_dt);
-    univ_controls.set_pilot_sample(state.pilot_control.sample());
-    univ_controls.apply_pilot_sample();
-    const double sim_dt = real_dt * state.scheduler.clamp_warp(warp_ceiling(universe));
+    if (!univ_controls.pilot_locked()) {
+      const double current_throttle = active != nullptr ? active->control().throttle() : 0.0;
+      state.pilot_control.update(pilot, current_throttle, real_dt);
+      univ_controls.set_pilot_sample(state.pilot_control.sample());
+      univ_controls.apply_pilot_sample();
+    }
     flight.particles.begin_step(universe, anchor);
     const auto tick = universe.tick(sim_dt);
     if (tick.blocked) {
@@ -213,6 +219,13 @@ void run_fixed_steps(
   }
 }
 
+std::string_view focus_name(const world::Universe &universe, const view::Focus &focus) {
+  if (const auto *body = std::get_if<std::string>(&focus)) return *body;
+  if (const auto *craft = universe.find_craft(std::get<world::CraftId>(focus)))
+    return craft->name();
+  return {};
+}
+
 // render phase: update the camera from this frame's input and present the
 // world. returns false on a rendering failure, setting state.exit_code.
 bool present_frame(
@@ -225,11 +238,16 @@ bool present_frame(
   world::Universe &universe = *state.scene.universe;
 
   try {
+    const bool view_changed = std::exchange(state.views.active, input.active) != input.active;
+    if (view_changed && input.active == view::ViewMode::flight) state.views.map.name_fades = {};
+
+    const view::Focus *announced_focus = nullptr;
     for (const auto &gesture : input.camera) {
       auto &camera =
           gesture.view == view::ViewMode::map ? state.views.map.camera : state.views.flight.camera;
       if (gesture.focus) {
         camera.focus_on(*gesture.focus);
+        announced_focus = &camera.anchor();
         continue;
       }
       camera.update(
@@ -240,6 +258,17 @@ bool present_frame(
           gesture.drawable.height
       );
     }
+    if (view_changed) {
+      const auto &camera =
+          input.active == view::ViewMode::map ? state.views.map.camera : state.views.flight.camera;
+      announced_focus = &camera.anchor();
+    }
+    if (announced_focus) {
+      const auto name = focus_name(universe, *announced_focus);
+      if (!name.empty()) state.announcement.show(std::format("Focus: {}", name));
+    }
+    const auto announcement = state.announcement.draw();
+
     if (state.views.active == view::ViewMode::map) {
       auto &map = state.views.map;
       const auto paths = map.trajectory.update(universe);
@@ -272,7 +301,8 @@ bool present_frame(
       map.name_fades.update(snapshot.draw, real_elapsed);
       snapshot.draw.label_elapsed_sec = real_elapsed;
       snapshot.draw.reset_label_positions = !map.presented;
-      map.presented = state.renderer->present_map(snapshot, logical, map.post_process);
+      map.presented =
+          state.renderer->present_map(snapshot, logical, map.post_process, announcement);
       return true;
     }
     auto &flight = state.views.flight;
@@ -280,7 +310,7 @@ bool present_frame(
         {universe, state.scene.body_visuals, &flight.particles, drawable}
     );
     draw_data.post_process = flight.post_process;
-    state.renderer->present(draw_data);
+    state.renderer->present(draw_data, announcement);
   } catch (const std::exception &error) {
     std::fprintf(stderr, "flop: rendering failed: %s\n", error.what());
     state.exit_code = 1;
@@ -316,14 +346,27 @@ bool App::loop_once(AppState &state) {
        false,
        state.views.map.selection}
   );
-  if (state.views.active == view::ViewMode::map && input.active != view::ViewMode::map)
-    state.views.map.name_fades = {};
-  state.views.active = input.active;
-  state.views.map.selection = input.selection;
+  state.announcement.advance(real_elapsed);
+  auto &selection = state.views.map.selection;
+  if (selection.target != input.selection.target) {
+    if (input.selection.target) {
+      const auto name = focus_name(*state.scene.universe, *input.selection.target);
+      if (!name.empty()) state.announcement.show(std::format("Target: {}", name));
+    } else state.announcement.show("Targeting Cancelled");
+  }
+  selection = input.selection;
   if (input.invalidate_map) presented.reset();
+
   apply_frame_commands(*state.scene.universe, input);
   const FrameSchedule schedule = schedule_ticks(state, input.scheduler, real_elapsed);
   run_fixed_steps(state, input.pilot, schedule);
+  if (schedule.warp_limited) {
+    state.announcement.show(
+        std::format("Cannot warp past x{:g} while throttle is on!", POWERED_WARP_CEILING)
+    );
+  } else if (input.scheduler.warp_cancel || input.scheduler.warp_steps != 0) {
+    state.announcement.show(std::format("Time Warp: x{:.0f}", schedule.warp));
+  }
   return present_frame(state, input, logical, drawable, real_elapsed);
 }
 
