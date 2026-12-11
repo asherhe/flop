@@ -1,6 +1,7 @@
 #include "flop/view/trajectory_path.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <numbers>
@@ -517,7 +518,6 @@ struct VisibleArcs {
 
   void emit(
       bool closed,
-      double period,
       double width,
       std::vector<std::vector<Vec2d>> &strips,
       std::vector<std::vector<double>> *strip_times
@@ -525,21 +525,33 @@ struct VisibleArcs {
     // A visible loop seam needs a join, even when the opposite side was clipped.
     const bool seam = closed && !lines.empty() && lines.front().front() == lines.back().back();
     const bool whole = seam && lines.size() == 1;
+    std::optional<TrajectoryInterval> joined_lap;
     if (seam && !whole) {
+      joined_lap = TrajectoryInterval{times.front().front(), times.back().back()};
       auto &last = lines.back();
       last.insert(last.end(), lines.front().begin() + 1, lines.front().end());
       lines.front() = std::move(last);
       lines.pop_back();
-      // Past the seam the loop continues into its next lap.
       auto &last_times = times.back();
-      for (auto time = times.front().begin() + 1; time != times.front().end(); ++time)
-        last_times.push_back(*time + period);
+      last_times.insert(last_times.end(), times.front().begin() + 1, times.front().end());
       times.front() = std::move(last_times);
       times.pop_back();
     }
     for (std::size_t i = 0; i < lines.size(); ++i) {
       auto mesh = build_trajectory_mesh(std::move(lines[i]), std::move(times[i]), width, whole);
       if (mesh.vertices.empty()) continue;
+      if (strip_times && i == 0 && joined_lap) {
+        // Both sides share the same join. Duplicate its vertex pair so the
+        // end-to-start time reset crosses only zero-area triangles.
+        const auto closing =
+            std::ranges::find(mesh.values.rbegin(), mesh.values.rend(), joined_lap->end_ut);
+        if (closing != mesh.values.rend()) {
+          const auto next = closing.base() - mesh.values.begin();
+          const std::array pair{mesh.vertices[next - 2], mesh.vertices[next - 1]};
+          mesh.vertices.insert(mesh.vertices.begin() + next, pair.begin(), pair.end());
+          mesh.values.insert(mesh.values.begin() + next, 2, joined_lap->begin_ut);
+        }
+      }
       strips.push_back(std::move(mesh.vertices));
       if (strip_times) strip_times->push_back(std::move(mesh.values));
     }
@@ -642,13 +654,7 @@ std::vector<TrajectoryInterval> draw_trajectory_path(
     refine(refine, previous, next, max_depth);
     previous = next;
   }
-  arcs.emit(
-      attached && path.closed,
-      samples.back().ut_sec - samples.front().ut_sec,
-      width_pixels,
-      strips,
-      strip_times
-  );
+  arcs.emit(attached && path.closed, width_pixels, strips, strip_times);
   return std::move(arcs.intervals);
 }
 

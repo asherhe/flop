@@ -28,8 +28,7 @@ public:
     double end_ut;
     double begin_u;
     double end_u;
-    // Lap duration of a closed patch, or zero for an open one.
-    double period;
+    std::vector<TrajectoryInterval> offscreen_gaps{};
   };
 
   [[nodiscard]] static SweepTimeline make(std::span<const SweepPatch> patches);

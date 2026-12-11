@@ -1182,7 +1182,87 @@ TEST_CASE("A complete visible lap sweeps without a seam") {
   const std::vector<SweepPatch> partial{{100, 200, true, {{120, 180}}}};
   const auto chord = SweepTimeline::make(partial);
   CHECK_FALSE(chord.periodic());
+  CHECK(*chord.position(0, 119) == 0);
   CHECK(*chord.position(0, 150) == Catch::Approx(0.5));
+  // Stroke padding can extend a little beyond the swept interval.
+  CHECK(*chord.position(0, 181) == 1);
+}
+
+TEST_CASE("A clipped solar arrival spends its sweep time on the visible arcs") {
+  using flop::view::SweepPatch;
+  using flop::view::SweepTimeline;
+  constexpr double day = 86400;
+  // The escape and two days of the year-long solar lap are in view.
+  // The first day is visible in both placements of the same patch.
+  const std::vector<SweepPatch> patches{
+      {0, 2 * day, false, {{0, 2 * day}}},
+      {2 * day,
+       367 * day,
+       true,
+       {{366 * day, 367 * day}, {2 * day, 3 * day}, {2.5 * day, 3 * day}}},
+  };
+  const auto timeline = SweepTimeline::make(patches);
+  REQUIRE(timeline.spans().size() == 2);
+  CHECK_FALSE(timeline.periodic());
+  CHECK(*timeline.position(0, 2 * day) == Catch::Approx(0.5));
+  CHECK(*timeline.position(1, 2 * day) == Catch::Approx(0.5));
+  CHECK(*timeline.position(1, 2.5 * day) == Catch::Approx(0.625));
+  CHECK(*timeline.position(1, 3 * day) == Catch::Approx(0.75));
+  CHECK(*timeline.position(1, 366 * day) == Catch::Approx(0.75));
+  CHECK(*timeline.position(1, 366.5 * day) == Catch::Approx(0.875));
+  CHECK(*timeline.position(1, 367 * day) == 1);
+}
+
+TEST_CASE("A clipped return ellipse never interpolates the sweep backward at its seam") {
+  using namespace flop;
+  world::Universe world({{"Root", 1000, 10, 86400, {}}});
+  const auto root = world.frame_id("Root");
+  const std::array paths{
+      view::TrajectoryPath{root, {{0, {80, -25}}, {20, {100, 0}}}, false},
+      view::TrajectoryPath{
+          root,
+          {{20, {100, 0}},
+           {30, {70, 35}},
+           {40, {0, 50}},
+           {60, {-100, 0}},
+           {80, {0, -50}},
+           {90, {70, -35}},
+           {100, {100, 0}}},
+          true
+      }
+  };
+  view::CameraState camera{std::string{"Root"}};
+  camera.position_meters = {100, 0};
+  camera.lens_span_meters = 720;
+
+  const auto map = view::build_map_frame(world, camera, {100, 120}, paths);
+  REQUIRE(map.draw.sweep.active);
+  REQUIRE(map.draw.trajectory_strips.size() == 2);
+  const auto &loop = map.draw.trajectory_strips.back();
+  REQUIRE(loop.sweep.size() == loop.vertices.size());
+  bool found_seam = false;
+  for (std::size_t i = 2; i < loop.vertices.size(); ++i) {
+    const auto a = loop.vertices[i - 2];
+    const auto b = loop.vertices[i - 1];
+    const auto c = loop.vertices[i];
+    if ((b - a).cross(c - a) == 0) {
+      found_seam |= loop.sweep[i] < loop.sweep[i - 1];
+      continue;
+    }
+    CHECK(loop.sweep[i - 2] <= loop.sweep[i - 1]);
+    CHECK(loop.sweep[i - 1] <= loop.sweep[i]);
+  }
+  CHECK(found_seam);
+
+  const auto wide = view::build_map_frame(world, camera, {500, 120}, std::span{paths}.last(1));
+  REQUIRE(wide.draw.trajectory_strips.size() == 1);
+  const auto &whole = wide.draw.trajectory_strips.front();
+  REQUIRE(whole.sweep.size() == whole.vertices.size());
+  REQUIRE(whole.sweep.size() >= 4);
+  CHECK(whole.vertices.front() == whole.vertices[whole.vertices.size() - 2]);
+  CHECK(whole.sweep.front() == 0);
+  CHECK(whole.sweep.back() == 1);
+  CHECK(std::ranges::is_sorted(whole.sweep));
 }
 
 TEST_CASE("Flight picking follows pan, zoom, resize, and pixel scaling") {
