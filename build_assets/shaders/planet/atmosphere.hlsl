@@ -6,6 +6,7 @@ cbuffer Atmosphere : register(b0, space3) {
   float4 density;
   float4 rayleigh;
   float4 mie;
+  float4 mie_absorption;
   float show_sample_count;
   float output_transmittance;
 };
@@ -50,7 +51,7 @@ float3 scatter(float2 ray, float3 light_direction, float2 phase) {
     const float2 optical_depth = exp(-altitude * density.xy) * step_size;
     const float3 rayleigh_depth = rayleigh.rgb * optical_depth.x;
     const float3 mie_depth = mie.rgb * optical_depth.y;
-    const float3 extinction = rayleigh_depth + mie_depth;
+    const float3 extinction = rayleigh_depth + mie_depth + mie_absorption.rgb * optical_depth.y;
     const float3 step_transmittance = exp(-extinction);
     // Integrate attenuation across each sample, including optically thick paths on Gus.
     const float3 weight = (1.0 - step_transmittance) / max(extinction, 1e-4);

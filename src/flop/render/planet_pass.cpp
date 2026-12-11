@@ -55,6 +55,7 @@ struct Atmosphere {
   shader::Float4 density; // inverse scale heights, Mie asymmetry and LUT width
   shader::Float4 rayleigh;
   shader::Float4 mie;
+  shader::Float4 mie_absorption;
   float show_sample_count;
   float output_transmittance;
 };
@@ -62,7 +63,7 @@ struct Atmosphere {
 struct Scattering {
   double height;
   float rayleigh_height, mie_height, mie_g;
-  shader::Float4 rayleigh, mie;
+  shader::Float4 rayleigh, mie, mie_absorption;
 };
 
 Scattering scattering(const config::AtmosphereVisualConfig &config) {
@@ -96,7 +97,8 @@ Scattering scattering(const config::AtmosphereVisualConfig &config) {
       std::max(1.0f, number("_MieScaleHeight", static_cast<float>(config.scale_height_meters))),
       std::clamp(number("_MiePhaseG", 0.0f), -0.99f, 0.99f),
       coefficient("_RayleighScatteringCoeff"),
-      coefficient("_MieScatteringCoeff")
+      coefficient("_MieScatteringCoeff"),
+    coefficient("_MieAbsorptionCoeff")
   };
 }
 
@@ -136,7 +138,8 @@ SDL_GPUTexture *prepare_transmittance(
       const auto texel = (row * transmittance_samples + i) * channels;
       for (int channel = 0; channel < 3; ++channel) {
         const double tau =
-            atmosphere.rayleigh[channel] * rayleigh_column + atmosphere.mie[channel] * mie_column;
+            atmosphere.rayleigh[channel] * rayleigh_column +
+            (atmosphere.mie[channel] + atmosphere.mie_absorption[channel]) * mie_column;
         pixels[texel + channel] = static_cast<std::uint16_t>(std::lround(65535.0 * std::exp(-tau)));
       }
       pixels[texel + 3] = 65535;
@@ -269,6 +272,7 @@ PlanetPass::PlanetPass(
        {"density", shader::uniform_source<Atmosphere, &Atmosphere::density>()},
        {"rayleigh", shader::uniform_source<Atmosphere, &Atmosphere::rayleigh>()},
        {"mie", shader::uniform_source<Atmosphere, &Atmosphere::mie>()},
+       {"mie_absorption", shader::uniform_source<Atmosphere, &Atmosphere::mie_absorption>()},
        {"show_sample_count", shader::uniform_source<Atmosphere, &Atmosphere::show_sample_count>()},
        {"output_transmittance",
         shader::uniform_source<Atmosphere, &Atmosphere::output_transmittance>()}}
@@ -429,10 +433,12 @@ void PlanetPass::record(
     if (atmosphere) {
       auto rayleigh = atmosphere->rayleigh;
       auto mie = atmosphere->mie;
+      auto mie_absorption = atmosphere->mie_absorption;
       const auto radius = static_cast<float>(body.radius_meters);
       for (int channel = 0; channel < 3; ++channel) {
         rayleigh[channel] *= radius;
         mie[channel] *= radius;
+        mie_absorption[channel] *= radius;
       }
       Atmosphere haze{
           {surface.disc[0],
@@ -446,6 +452,7 @@ void PlanetPass::record(
            static_cast<float>(transmittance_samples)},
           rayleigh,
           mie,
+          mie_absorption,
           show_sample_count ? 1.0f : 0.0f,
           0.0f
       };

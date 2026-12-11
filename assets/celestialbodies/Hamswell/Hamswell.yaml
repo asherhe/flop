@@ -55,19 +55,22 @@ atmosphere:
     properties:
       _RayleighScaleHeight:
         type: Float
-        value: 5000
+        value: 8000
       _MieScaleHeight:
         type: Float
-        value: 800
+        value: 1200
       _RayleighScatteringCoeff:
         type: Vector
-        value: [5.804542996261093e-6, 1.3562911419845635e-5, 3.026590629238531e-5, 1.2619774364741572e-5]
+        value: [4.908462e-6, 1.162181e-5, 2.900713e-5, 0.0]
       _MieScatteringCoeff:
         type: Vector
-        value: [7.1e-6, 7.1e-6, 7.1e-6, 7.1e-6]
+        value: [3.630460e-5, 4.302081e-5, 5.142882e-5, 0.0]
+      _MieAbsorptionCoeff:
+        type: Vector
+        value: [9.076149e-6, 1.075520e-5, 1.285721e-5, 0.0]
       _MiePhaseG:
         type: Float
-        value: 0.6
+        value: 0.7
 
 planet_shine:
   color: "#d3e7ff"

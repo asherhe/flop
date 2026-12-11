@@ -56,8 +56,10 @@ TEST_CASE("Hamswell decodes its surface textures, atmosphere, and planet shine")
   CHECK(visual.atmosphere->scale_height_meters == Approx(5000.0));
   CHECK(visual.atmosphere->sea_level_pressure_atm == Approx(1.0));
   const auto &scatter = visual.atmosphere->material.properties;
-  CHECK(scatter.at("_MiePhaseG").value == "0.6");
-  CHECK(scatter.at("_RayleighScaleHeight").value == "5000");
+  CHECK(scatter.at("_MiePhaseG").value == "0.7");
+  CHECK(scatter.at("_RayleighScaleHeight").value == "8000");
+  CHECK(scatter.at("_MieScaleHeight").value == "1200");
+  CHECK(scatter.at("_MieAbsorptionCoeff").type == "Vector");
 
   REQUIRE(visual.planet_shine.has_value());
   CHECK(visual.planet_shine->color.r == Approx(0.6514).margin(0.001));
