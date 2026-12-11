@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 
@@ -7,6 +8,8 @@
 
 namespace flop::craft::plugin {
 namespace {
+
+constexpr double hold_transition_sec = 0.1;
 
 double available_steering_torque(const CraftContext &ctx) {
   double torque = 0.0;
@@ -41,9 +44,38 @@ void CommandPlugin::set_auto_steer_enabled(bool enabled, double current_angle_ra
   if (!config_.auto_steerable || auto_steer_enabled_ == enabled) return;
 
   auto_steer_enabled_ = enabled;
+  hold_transition_.reset();
   previous_error_.reset();
   integral_error_ = 0.0;
   if (enabled) set_auto_steer_target(current_angle_rad);
+}
+
+void CommandPlugin::set_auto_steer_mode(AutoSteerMode mode) noexcept {
+  auto_steer_mode_ = mode;
+  hold_transition_.reset();
+}
+
+void CommandPlugin::select_auto_steer_hold(AutoSteerMode mode, double angle_rad) noexcept {
+  if (mode == auto_steer_mode_ || mode == AutoSteerMode::manual) {
+    set_auto_steer_mode(AutoSteerMode::manual);
+    return;
+  }
+
+  set_auto_steer_mode(mode);
+  hold_transition_ = HoldTransition{
+      auto_steer_target_rad_, shortest_angle_delta(auto_steer_target_rad_, wrap_angle(angle_rad))
+  };
+}
+
+void CommandPlugin::advance_auto_steer(double real_dt_sec) noexcept {
+  if (!hold_transition_ || !(real_dt_sec > 0.0)) return;
+
+  auto &transition = *hold_transition_;
+  transition.elapsed_sec = std::min(transition.elapsed_sec + real_dt_sec, hold_transition_sec);
+  const double remaining = 1.0 - transition.elapsed_sec / hold_transition_sec;
+  const double progress = 1.0 - remaining * remaining * remaining;
+  set_auto_steer_target(transition.start_rad + transition.delta_rad * progress);
+  if (transition.elapsed_sec == hold_transition_sec) hold_transition_.reset();
 }
 
 void CommandPlugin::set_auto_steer_target(double angle_rad) noexcept {
@@ -53,9 +85,11 @@ void CommandPlugin::set_auto_steer_target(double angle_rad) noexcept {
 void CommandPlugin::tick(CraftContext &ctx, const StepState &step) {
   if (!auto_steer_enabled_) return;
 
-  if (const auto direction = hold_direction(auto_steer_mode_, step)) {
-    // The craft's nose points along local +Y at zero attitude.
-    set_auto_steer_target(std::atan2(direction->y, direction->x) - std::numbers::pi / 2.0);
+  if (!hold_transition_) {
+    if (const auto direction = hold_direction(auto_steer_mode_, step)) {
+      // The craft's nose points along local +Y at zero attitude.
+      set_auto_steer_target(std::atan2(direction->y, direction->x) - std::numbers::pi / 2.0);
+    }
   }
   if (step.pilot_locked) return;
 
@@ -69,8 +103,7 @@ void CommandPlugin::tick(CraftContext &ctx, const StepState &step) {
     return;
   }
 
-  double error = wrap_angle(auto_steer_target_rad_ - ctx.newtonian().angle_rad());
-  if (error > std::numbers::pi) error -= 2.0 * std::numbers::pi;
+  const double error = shortest_angle_delta(ctx.newtonian().angle_rad(), auto_steer_target_rad_);
   const double previous = previous_error_.value_or(error);
   const double derivative = (error - previous) / step.dt_sec;
   const double pid = config_.kp * error + config_.ki * integral_error_ + config_.kd * derivative;

@@ -1,0 +1,89 @@
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <optional>
+
+#include "flop/craft/autosteer.hpp"
+#include "flop/view/ui_grid.hpp"
+#include "flop/world/craft_id.hpp"
+
+namespace flop::view {
+
+struct AutoSteerDraw {
+  world::CraftId craft;
+  Vec2d center_pixels;
+  double camera_orientation_rad;
+  bool enabled;
+  craft::AutoSteerMode mode;
+  // Unit directions in drawable axes (+X right, +Y down).
+  Vec2d target;
+  Vec2d prograde;
+  Vec2d radial_out;
+};
+
+inline constexpr std::array auto_steer_controls{
+    craft::AutoSteerMode::manual,
+    craft::AutoSteerMode::prograde,
+    craft::AutoSteerMode::retrograde,
+    craft::AutoSteerMode::radial_out,
+    craft::AutoSteerMode::radial_in,
+};
+
+struct AutoSteerAppearance {
+  double scale{};
+  std::optional<craft::AutoSteerMode> hovered;
+  bool dragging{};
+};
+
+class AutoSteerPresentation {
+public:
+  [[nodiscard]] AutoSteerAppearance advance(
+      bool enabled, std::optional<craft::AutoSteerMode> hovered, bool dragging, double real_dt_sec
+  );
+
+private:
+  bool enabled_{};
+  double scale_{};
+  double start_scale_{};
+  double elapsed_sec_{};
+};
+
+struct AutoSteerButton {
+  craft::AutoSteerMode mode;
+  Vec2d center;
+  Vec2d direction;
+  double size;
+  bool active;
+  bool hovered;
+};
+
+struct AutoSteerLayout {
+  world::CraftId craft;
+  Viewport drawable;
+  UiGrid grid;
+  Vec2d center;
+  double camera_orientation_rad;
+  double scale;
+  bool interactive;
+  std::array<AutoSteerButton, auto_steer_controls.size()> buttons;
+
+  [[nodiscard]] std::optional<std::size_t> button_at(Vec2d texels) const;
+  [[nodiscard]] double attitude_for(Vec2d screen_direction) const;
+};
+
+struct PresentedAutoSteer {
+  Viewport logical;
+  AutoSteerLayout layout;
+
+  [[nodiscard]] Vec2d to_ui(Vec2d logical_pixels) const;
+};
+
+[[nodiscard]] std::optional<AutoSteerLayout> layout_auto_steer(
+    const AutoSteerDraw &draw,
+    const AutoSteerAppearance &appearance,
+    Viewport drawable,
+    const UiGrid &grid
+);
+
+} // namespace flop::view

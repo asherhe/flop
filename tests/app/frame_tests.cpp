@@ -1736,7 +1736,8 @@ TEST_CASE("Flight HUD follows the active craft and omits apoapsis for an open or
   const std::vector<config::BodyVisualConfig> visuals{{"Root", "white", {}, {}, {}}};
   const view::CameraState camera{bound};
   const auto flight = camera.build_frame({world, visuals});
-  REQUIRE(flight.text.size() == 6);
+  REQUIRE(flight.text.size() == 7);
+  CHECK(flight.text.back().text == "AUTO\nOFF");
   using view::HudAnchor;
   CHECK(flight.text[0].text.starts_with("Ap "));
   CHECK(flight.text[0].anchor == HudAnchor::top_left);
@@ -1754,9 +1755,9 @@ TEST_CASE("Flight HUD follows the active craft and omits apoapsis for an open or
   world.controls().submit(world::ControlManager::SelectCraft{escape});
   (void)world.controls().apply_commands();
   const auto open_orbit = camera.build_frame({world, visuals});
-  REQUIRE(open_orbit.text.size() == 5);
+  REQUIRE(open_orbit.text.size() == 6);
   CHECK(open_orbit.text.front().text.starts_with("Pe "));
-  CHECK(open_orbit.text.back().text == "ORB 200.0 m/s");
+  CHECK(open_orbit.text[4].text == "ORB 200.0 m/s");
   CHECK(std::ranges::none_of(open_orbit.text, [](const auto &draw) {
     return draw.text.starts_with("Ap ");
   }));
@@ -2091,10 +2092,56 @@ TEST_CASE("Flight autosteer directions use the committed native orbit and camera
   REQUIRE(frame.auto_steer);
   const auto &hud = *frame.auto_steer;
   CHECK(hud.enabled);
+  CHECK(frame.text.back().text == "AUTO\nON");
+  CHECK(frame.text.back().tint == std::array{0.0f, 1.0f, 0.0f, 1.0f});
   CHECK(hud.mode == craft::AutoSteerMode::radial_out);
   CHECK(hud.center_pixels.x == 640.0f);
   CHECK(hud.center_pixels.y == 360.0f);
   CHECK(hud.target.approx({1, 0}));
   CHECK(hud.prograde.approx({-1, 0}));
   CHECK(hud.radial_out.approx({0, 1}));
+}
+
+TEST_CASE("Autosteer widget scales in and out in real time") {
+  using namespace flop;
+  view::AutoSteerPresentation presentation;
+  CHECK(presentation.advance(false, {}, false, 0.25).scale == 0.0);
+  CHECK(presentation.advance(true, {}, false, 0.125).scale > 1.0);
+  const auto shown = presentation.advance(true, craft::AutoSteerMode::manual, true, 0.25);
+  CHECK(shown.scale == 1.0);
+  CHECK(shown.dragging);
+  CHECK(shown.hovered == craft::AutoSteerMode::manual);
+  CHECK(presentation.advance(false, {}, false, 0.125).scale == Catch::Approx(0.875));
+  CHECK(presentation.advance(false, {}, false, 0.125).scale == 0.0);
+}
+
+TEST_CASE("Hover marks the button without changing its size or hit bounds") {
+  using namespace flop;
+  const view::Viewport drawable{1280, 720};
+  const auto grid = view::UiGrid::make(drawable).value();
+  const view::AutoSteerDraw draw{
+      static_cast<world::CraftId>(1),
+      {640, 360},
+      0.0,
+      true,
+      craft::AutoSteerMode::manual,
+      {1, 0},
+      {0, -1},
+      {1, 0},
+  };
+  view::AutoSteerPresentation presentation;
+  const auto idle =
+      view::layout_auto_steer(draw, presentation.advance(true, {}, false, 0.25), drawable, grid);
+  const auto hover = view::layout_auto_steer(
+      draw, presentation.advance(true, craft::AutoSteerMode::manual, false, 0.25), drawable, grid
+  );
+  REQUIRE(idle);
+  REQUIRE(hover);
+  const auto &button = hover->buttons.front();
+  CHECK_FALSE(idle->buttons.front().hovered);
+  CHECK(button.hovered);
+  CHECK(button.center == idle->buttons.front().center);
+  CHECK(button.size == idle->buttons.front().size);
+  const auto outside = button.center + Vec2d{button.size / 2.0, 0.0};
+  CHECK(hover->button_at(outside) == idle->button_at(outside));
 }

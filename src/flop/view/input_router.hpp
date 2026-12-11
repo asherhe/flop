@@ -20,6 +20,7 @@ struct InputRouteContext {
   const PresentedMap *presented_map{};
   bool field_focused{};
   MapSelection selection{};
+  const PresentedAutoSteer *presented_auto_steer{};
 };
 
 struct CameraGesture {
@@ -49,6 +50,8 @@ struct RoutedInput {
   bool invalidate_map{};
   MapSelection selection{};
   bool inset_hovered{};
+  std::optional<craft::AutoSteerMode> auto_steer_hovered;
+  bool auto_steer_dragging{};
 };
 
 class InputRouter {
@@ -68,11 +71,19 @@ private:
     bool dragging{};
   };
 
+  struct AutoSteerCapture {
+    world::CraftId craft;
+    craft::AutoSteerMode mode;
+    Vec2d start;
+    bool dragging{};
+  };
+
   void game_key(const platform::KeyInput &key, RoutedInput &result);
 
   std::optional<Vec2d> pointer_;
   PilotKeys held_;
   std::optional<Capture> capture_;
+  std::optional<AutoSteerCapture> auto_steer_capture_;
   bool inset_hovered_{};
   bool field_focused_{};
   bool window_focused_{true};

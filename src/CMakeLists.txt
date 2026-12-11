@@ -21,6 +21,7 @@ add_library(flop_core STATIC
     flop/orbit/prediction/soi_escape.cpp
     flop/orbit/prediction/soi_intercept.cpp
     flop/orbit/propagators/universal.cpp
+    flop/view/auto_steer.cpp
     flop/view/frame.cpp
     flop/view/input_router.cpp
     flop/view/lighting.cpp

@@ -25,6 +25,10 @@ class Universe;
 
 namespace flop::craft {
 
+namespace plugin {
+class CommandPlugin;
+}
+
 // owns one craft's parts, orbit and prediction
 class Craft : public CraftContext {
 public:
@@ -53,6 +57,9 @@ public:
   // that no longer exists fails cleanly.
   [[nodiscard]] const Part *find_part(const PartId &part_id) const;
   [[nodiscard]] Part *find_part(const PartId &part_id);
+
+  [[nodiscard]] const plugin::CommandPlugin *find_auto_steer_command() const;
+  [[nodiscard]] plugin::CommandPlugin *find_auto_steer_command();
 
   [[nodiscard]] const CraftControl &control() const noexcept override { return control_; }
   [[nodiscard]] CraftControl &control() noexcept override { return control_; }

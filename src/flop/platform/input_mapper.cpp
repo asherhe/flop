@@ -14,6 +14,7 @@ std::optional<InputKey> input_key(SDL_Keycode key) {
   case SDLK_LCTRL: return InputKey::left_ctrl;
   case SDLK_A: return InputKey::a;
   case SDLK_D: return InputKey::d;
+  case SDLK_E: return InputKey::e;
   case SDLK_F: return InputKey::f;
   case SDLK_M: return InputKey::m;
   case SDLK_O: return InputKey::o;
@@ -63,7 +64,9 @@ void InputMapper::handle_event(const SDL_Event &event) {
   case SDL_EVENT_KEY_DOWN:
   case SDL_EVENT_KEY_UP:
     if (const auto key = input_key(event.key.key)) {
-      frame_.events.emplace_back(KeyInput{*key, event.type == SDL_EVENT_KEY_DOWN, event.key.repeat});
+      frame_.events.emplace_back(
+          KeyInput{*key, event.type == SDL_EVENT_KEY_DOWN, event.key.repeat}
+      );
     }
     break;
   case SDL_EVENT_MOUSE_MOTION:

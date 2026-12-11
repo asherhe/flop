@@ -13,6 +13,7 @@ enum class InputKey : std::uint8_t {
   left_ctrl,
   a,
   d,
+  e,
   f,
   m,
   o,

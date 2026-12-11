@@ -20,4 +20,10 @@ namespace flop {
 }
 
 
+// Signed turn from one angle to the other, with +pi at the half-turn.
+[[nodiscard]] inline double shortest_angle_delta(double from, double to) {
+  const double delta = wrap_angle(to - from);
+  return delta > std::numbers::pi ? delta - 2.0 * std::numbers::pi : delta;
+}
+
 } // namespace flop

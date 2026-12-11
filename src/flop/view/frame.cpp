@@ -93,6 +93,13 @@ void append_flight_hud(FrameDrawData &frame, const world::Universe &world) {
   add(std::format("ORB {:.1f} m/s", sample->state.velocity.length()),
       HudAnchor::bottom_right,
       {-inset, -inset});
+  const bool enabled = frame.auto_steer && frame.auto_steer->enabled;
+  frame.text.push_back({
+      enabled ? "AUTO\nON" : "AUTO\nOFF",
+      HudAnchor::bottom_center,
+      {116, -inset},
+      enabled ? std::array{0.0f, 1.0f, 0.0f, 1.0f} : std::array{0.216f, 0.216f, 0.216f, 1.0f},
+  });
 }
 } // namespace
 
@@ -172,6 +179,26 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
     // subtract the focus before adding the local craft position to preserve small offsets
     const Vec2d center =
         (offset.position - focus.position) + craft_position - camera.position_meters;
+    if (id == universe.controls().active_craft_id()) {
+      if (const auto *command = craft.find_auto_steer_command()) {
+        const auto directions =
+            craft::auto_steer_directions(sample.state.velocity, sample.craft->orbital_orientation);
+        const auto to_screen = [this](Vec2d direction) {
+          const auto rotated = direction.rotate(-orientation_rad);
+          return Vec2d{rotated.x, -rotated.y};
+        };
+        result.auto_steer = AutoSteerDraw{
+            id,
+            projection.project(center),
+            orientation_rad,
+            command->auto_steer_enabled(),
+            command->auto_steer_mode(),
+            to_screen(Vec2d{0, 1}.rotate(command->auto_steer_target_rad())),
+            to_screen(directions.prograde),
+            to_screen(directions.radial_out),
+        };
+      }
+    }
     // assume position within craft has negligible effect
     Vec2d body_to_sun{};
     Vec2d to_sun{};
@@ -258,28 +285,6 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
           for (std::size_t i = 0; i < corners.size(); ++i)
             result.sprites.back().corners_pixels[i] =
                 project(pos + corners[i].rotate(sprite_angle));
-        } else if (
-            const auto *command = dynamic_cast<const craft::plugin::CommandPlugin *>(plugin.get())
-        ) {
-          if (id != universe.controls().active_craft_id() || result.auto_steer ||
-              !command->config().auto_steerable)
-            continue;
-
-          const auto directions = craft::auto_steer_directions(
-              sample.state.velocity, sample.craft->orbital_orientation
-          );
-          const auto to_screen = [this](Vec2d direction) {
-            const auto rotated = direction.rotate(-orientation_rad);
-            return Vec2d{rotated.x, -rotated.y};
-          };
-          result.auto_steer = AutoSteerDraw{
-              project(center),
-              command->auto_steer_enabled(),
-              command->auto_steer_mode(),
-              to_screen(Vec2d{0, 1}.rotate(command->auto_steer_target_rad())),
-              to_screen(directions.prograde),
-              to_screen(directions.radial_out),
-          };
         } else if (
             const auto *light = dynamic_cast<const craft::plugin::LightPlugin *>(plugin.get())
         ) {

@@ -19,6 +19,8 @@ struct FlightViewState {
   CameraState camera;
   ParticleScene particles;
   PostProcessSettings post_process;
+  AutoSteerPresentation auto_steer;
+  std::optional<PresentedAutoSteer> presented_auto_steer;
 };
 
 struct MapSelection {

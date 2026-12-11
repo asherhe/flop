@@ -1,0 +1,110 @@
+#include "flop/view/auto_steer.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <numbers>
+
+namespace flop::view {
+namespace {
+
+constexpr double transition_sec = 0.25;
+constexpr double handle_radius = 64.0;
+constexpr double hold_radius = 40.0;
+constexpr double sprite_size = 16.0;
+
+double back_out(double t) {
+  constexpr double overshoot = 1.70158;
+  const double offset = t - 1.0;
+  return 1.0 + (overshoot + 1.0) * offset * offset * offset + overshoot * offset * offset;
+}
+
+} // namespace
+
+AutoSteerAppearance AutoSteerPresentation::advance(
+    bool enabled, std::optional<craft::AutoSteerMode> hovered, bool dragging, double real_dt_sec
+) {
+  if (enabled_ != enabled) {
+    enabled_ = enabled;
+    start_scale_ = scale_;
+    elapsed_sec_ = 0.0;
+  }
+
+  elapsed_sec_ = std::min(elapsed_sec_ + real_dt_sec, transition_sec);
+  const double t = elapsed_sec_ / transition_sec;
+  const double ease = enabled ? back_out(t) : t * t * t;
+  scale_ = std::lerp(start_scale_, enabled ? 1.0 : 0.0, ease);
+
+  return {scale_, hovered, dragging};
+}
+
+std::optional<std::size_t> AutoSteerLayout::button_at(Vec2d texels) const {
+  // The handle is in front of the hold buttons.
+  for (std::size_t i = 0; i < buttons.size(); ++i) {
+    const auto &button = buttons[i];
+    const Vec2d offset = texels - button.center;
+    const double half = button.size * 0.5;
+    if (offset.x >= -half && offset.x < half && offset.y >= -half && offset.y < half) return i;
+  }
+  return std::nullopt;
+}
+
+double AutoSteerLayout::attitude_for(Vec2d screen_direction) const {
+  return std::atan2(-screen_direction.y, screen_direction.x) + camera_orientation_rad -
+         std::numbers::pi / 2.0;
+}
+
+Vec2d PresentedAutoSteer::to_ui(Vec2d logical_pixels) const {
+  return layout.grid.to_ui({
+      logical_pixels.x * layout.drawable.width / logical.width,
+      logical_pixels.y * layout.drawable.height / logical.height,
+  });
+}
+
+std::optional<AutoSteerLayout> layout_auto_steer(
+    const AutoSteerDraw &draw,
+    const AutoSteerAppearance &appearance,
+    Viewport drawable,
+    const UiGrid &grid
+) {
+  if (!(appearance.scale > 0.0) || !is_finite(draw.center_pixels)) return std::nullopt;
+
+  const auto ui_center = grid.to_ui(draw.center_pixels);
+  const double reach = (handle_radius + sprite_size) * appearance.scale;
+  if (ui_center.x + reach < 0 || ui_center.y + reach < 0 ||
+      ui_center.x - reach >= grid.extent.width || ui_center.y - reach >= grid.extent.height)
+    return std::nullopt;
+  const Vec2d center{std::round(ui_center.x), std::round(ui_center.y)};
+  const std::array directions{
+      draw.target,
+      draw.prograde,
+      -draw.prograde,
+      draw.radial_out,
+      -draw.radial_out,
+  };
+  AutoSteerLayout result{
+      draw.craft,
+      drawable,
+      grid,
+      center,
+      draw.camera_orientation_rad,
+      appearance.scale,
+      draw.enabled,
+      {},
+  };
+  for (std::size_t i = 0; i < auto_steer_controls.size(); ++i) {
+    const bool handle = i == 0;
+    const double radius = handle ? handle_radius : hold_radius;
+    const auto button_center = center + directions[i] * (radius * appearance.scale);
+    result.buttons[i] = {
+        auto_steer_controls[i],
+        {std::round(button_center.x), std::round(button_center.y)},
+        directions[i],
+        sprite_size * appearance.scale,
+        handle ? appearance.dragging : auto_steer_controls[i] == draw.mode,
+        draw.enabled && auto_steer_controls[i] == appearance.hovered,
+    };
+  }
+  return result;
+}
+
+} // namespace flop::view

@@ -28,7 +28,9 @@ public:
   [[nodiscard]] const CommandConfig &config() const noexcept { return config_; }
   [[nodiscard]] bool auto_steer_enabled() const noexcept { return auto_steer_enabled_; }
   [[nodiscard]] AutoSteerMode auto_steer_mode() const noexcept { return auto_steer_mode_; }
-  void set_auto_steer_mode(AutoSteerMode mode) noexcept { auto_steer_mode_ = mode; }
+  void set_auto_steer_mode(AutoSteerMode mode) noexcept;
+  void select_auto_steer_hold(AutoSteerMode mode, double angle_rad) noexcept;
+  void advance_auto_steer(double real_dt_sec) noexcept;
   [[nodiscard]] double auto_steer_target_rad() const noexcept { return auto_steer_target_rad_; }
 
   // Targets use the same attitude convention as CraftNewtonian::angle_rad().
@@ -36,7 +38,14 @@ public:
   void set_auto_steer_target(double angle_rad) noexcept;
 
 private:
+  struct HoldTransition {
+    double start_rad;
+    double delta_rad;
+    double elapsed_sec{};
+  };
+
   CommandConfig config_;
+  std::optional<HoldTransition> hold_transition_;
   bool auto_steer_enabled_{};
   AutoSteerMode auto_steer_mode_{AutoSteerMode::manual};
   double auto_steer_target_rad_{};

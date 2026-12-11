@@ -12,6 +12,7 @@
 #include "flop/config/asset_path.hpp"
 #include "flop/render/shader/registry.hpp"
 #include "flop/view/announcement.hpp"
+#include "flop/view/auto_steer.hpp"
 #include "flop/view/map_viewport.hpp"
 
 struct SDL_GPUCommandBuffer;
@@ -63,14 +64,19 @@ public:
   ~Renderer();
 
   void prepare_scene(const world::Universe &universe);
-  void present(const view::FrameDrawData &frame, view::AnnouncementDraw announcement = {});
+  void present(
+      const view::FrameDrawData &frame,
+      view::AnnouncementDraw announcement = {},
+      std::optional<view::AutoSteerLayout> *flight_auto_steer = nullptr
+  );
   [[nodiscard]] std::optional<view::PresentedMap> present_map(
       const view::MapFrame &frame,
       const view::MapViewport &viewport,
       view::Viewport logical,
       const view::PostProcessSettings &settings,
       const view::FrameDrawData *flight,
-      view::AnnouncementDraw announcement = {}
+      view::AnnouncementDraw announcement = {},
+      std::optional<view::AutoSteerLayout> *flight_auto_steer = nullptr
   );
 #ifdef FLOP_RENDER_TESTING
   std::array<std::uint8_t, 4> readback_pixel(
@@ -83,21 +89,22 @@ public:
 
 private:
   UiPass &ui_pass();
-  void record_flight(
+  std::optional<view::AutoSteerLayout> record_flight(
       SDL_GPUCommandBuffer *commands,
       SDL_GPUTexture *output,
       view::Viewport drawable,
       const view::FrameDrawData &frame,
       view::AnnouncementDraw announcement
   );
-  void record_flight_text(
+  void record_flight_ui(
       SDL_GPUCommandBuffer *commands,
       SDL_GPUTexture *output,
       const view::FrameDrawData &frame,
       view::Viewport drawable,
       const view::UiGrid &grid,
       SDL_GPUTexture *font,
-      view::AnnouncementDraw announcement
+      view::AnnouncementDraw announcement,
+      const std::optional<view::AutoSteerLayout> &auto_steer
   );
   struct LightingPasses;
   struct FlightTargets;

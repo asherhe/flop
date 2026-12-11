@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "flop/craft/plugins/part_plugin.hpp"
+#include "flop/craft/plugins/plugins.hpp"
 #include "flop/math/utils.hpp"
 #include "flop/orbit/propagators/universal.hpp"
 
@@ -129,6 +130,20 @@ const Part *Craft::find_part(const PartId &part_id) const {
 Part *Craft::find_part(const PartId &part_id) {
   const auto found = std::ranges::find(parts_, part_id.value(), &Part::id);
   return found == parts_.end() ? nullptr : &*found;
+}
+
+const plugin::CommandPlugin *Craft::find_auto_steer_command() const {
+  for (const auto &part : parts_) {
+    for (const auto &installed : part.installed_plugins()) {
+      const auto *command = dynamic_cast<const plugin::CommandPlugin *>(installed.get());
+      if (command && command->enabled() && command->config().auto_steerable) return command;
+    }
+  }
+  return nullptr;
+}
+
+plugin::CommandPlugin *Craft::find_auto_steer_command() {
+  return const_cast<plugin::CommandPlugin *>(std::as_const(*this).find_auto_steer_command());
 }
 
 const orbit::UniversalPropagator &Craft::propagator() const {
