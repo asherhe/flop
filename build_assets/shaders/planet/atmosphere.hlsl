@@ -1,43 +1,26 @@
 #include "../quad_geometry.hlsli"
 
-cbuffer Camera : register(b0, space1) {
-  float4 pixel_to_clip;
-};
-
-cbuffer PlanetComposite : register(b1, space1) {
-  float4 bounds;
-  float4 source_extent;
-};
-
 cbuffer Atmosphere : register(b0, space3) {
   float4 disc;
-  float4 grid;
   float4 sun;
   float4 density;
   float4 rayleigh;
   float4 mie;
 };
 
-[[vk::combinedImageSampler]] Texture2D ground : register(t0, space2);
-[[vk::combinedImageSampler]] SamplerState ground_sampler : register(s0, space2);
-
 float4 vertex(uint id : SV_VertexID) : SV_Position {
-  return project_quad_vertex(id, bounds.xy, float4(bounds.z, 0, 0, bounds.w), pixel_to_clip);
+  return project_quad_vertex(id, float2(0, 0), float4(1, 0, 0, 1), float4(2, -2, -1, 1));
 }
 
 float4 fragment(float4 position : SV_Position) : SV_Target0 {
-  const float2 ray = (position.xy - disc.xy) * disc.z;
+  // Use the same texel center and sphere intersection as the surface pass.
+  const float2 ray = disc.xy + position.xy * disc.z;
   const float ray_squared = dot(ray, ray);
   const float shell_squared = disc.w * disc.w;
   if (ray_squared >= shell_squared) return 0.0;
 
-  const float2 texel = floor((position.xy - grid.xy) / sun.w);
-  uint width, height;
-  ground.GetDimensions(width, height);
-  const float2 uv = (texel + 0.5) / float2(width, height);
   const float front = sqrt(shell_squared - ray_squared);
-  const bool covered = ground.SampleLevel(ground_sampler, uv, 0).a > 0.5;
-  // Only coverage is snapped to the texel grid. Solve depth along the display ray.
+  const bool covered = ray_squared <= 1.0;
   const float closest = covered ? sqrt(max(0.0, 1.0 - ray_squared)) : 0.0;
   const float span = front - closest;
 
@@ -46,7 +29,7 @@ float4 fragment(float4 position : SV_Position) : SV_Target0 {
   // The map is viewed perpendicular to the orbital plane, so the scattering angle is 90 degrees.
   const float g_squared = density.z * density.z;
   const float mie_phase = (1.0 - g_squared) / (4.0 * pi * pow(1.0 + g_squared, 1.5));
-  const float sun_side = dot(ray, sun.xy);
+  const float sun_side = dot(float2(ray.x, -ray.y), sun.xy);
   const float shadow_width = 1.0 / density.x;
   // Concentrate samples near the ground or tangent point. Integrate z = span * u^3
   // with two Gauss points per interval, weighting each by dz/du.
@@ -79,5 +62,5 @@ float4 fragment(float4 position : SV_Position) : SV_Target0 {
   }
   if (!covered) atmospheric_light += transmittance * far_light;
   // Surface diffuse lighting uses irradiance divided by pi as its sunlight unit.
-  return float4(atmospheric_light * (pi * sun.z), 0.0);
+  return float4(atmospheric_light * (pi * sun.w), 0.0);
 }

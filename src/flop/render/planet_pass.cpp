@@ -20,8 +20,9 @@ namespace flop::render {
 namespace {
 
 constexpr material::BlendState opaque{.enabled = false};
-constexpr material::BlendState alpha{
-    {material::BlendFactor::src_alpha, material::BlendFactor::one_minus_src_alpha},
+// Alpha masks the opaque surface. Scattered light also contributes outside that mask.
+constexpr material::BlendState planet_blend{
+    {material::BlendFactor::one, material::BlendFactor::one_minus_src_alpha},
     {material::BlendFactor::one, material::BlendFactor::one_minus_src_alpha}
 };
 
@@ -43,9 +44,8 @@ constexpr material::BlendState atmosphere_blend{
 };
 
 struct Atmosphere {
-  shader::Float4 disc;    // center in pixels, inverse pixel radius, normalized atmosphere radius
-  shader::Float4 grid;    // surface target origin and extent in texels
-  shader::Float4 sun;     // xy direction, intensity, display pixels per texel
+  shader::Float4 disc;    // normalized grid origin, texel size and atmosphere radius
+  shader::Float4 sun;     // xyz direction, w intensity
   shader::Float4 density; // normalized inverse scale heights and Mie asymmetry
   shader::Float4 rayleigh;
   shader::Float4 mie;
@@ -126,7 +126,6 @@ struct PlanetPass::Drawing {
   SDL_GPUTexture *target{};
   SDL_GPUGraphicsPipeline *atmosphere_pipeline{};
   shader::UniformBuffer<Atmosphere> atmosphere;
-  shader::TextureSlot atmosphere_layer;
   view::Viewport target_extent{};
   bool prepared{};
 
@@ -169,7 +168,7 @@ PlanetPass::PlanetPass(
       scene_format,
       nearest_sampler,
       pipelines.get(surface, opaque, scene_format),
-      pipelines.get(composite, alpha, scene_format),
+      pipelines.get(composite, planet_blend, scene_format),
       shader::prepare_uniform_buffer<Surface>(
           surface,
           format,
@@ -208,13 +207,11 @@ PlanetPass::PlanetPass(
       format,
       "Atmosphere",
       {{"disc", shader::uniform_source<Atmosphere, &Atmosphere::disc>()},
-       {"grid", shader::uniform_source<Atmosphere, &Atmosphere::grid>()},
        {"sun", shader::uniform_source<Atmosphere, &Atmosphere::sun>()},
        {"density", shader::uniform_source<Atmosphere, &Atmosphere::density>()},
        {"rayleigh", shader::uniform_source<Atmosphere, &Atmosphere::rayleigh>()},
        {"mie", shader::uniform_source<Atmosphere, &Atmosphere::mie>()}}
   );
-  drawing_->atmosphere_layer = shader::find_texture_slot(haze, format, "ground");
 }
 
 PlanetPass::~PlanetPass() {
@@ -307,6 +304,31 @@ void PlanetPass::record(
         surface_pass, drawing.night_lights, material.night_lights, drawing.sampler
     );
     SDL_DrawGPUPrimitives(surface_pass, 4, 1, 0, 0);
+    if (atmosphere) {
+      auto rayleigh = atmosphere->rayleigh;
+      auto mie = atmosphere->mie;
+      const auto radius = static_cast<float>(body.radius_meters);
+      for (int channel = 0; channel < 3; ++channel) {
+        rayleigh[channel] *= radius;
+        mie[channel] *= radius;
+      }
+      const Atmosphere haze{
+          {surface.disc[0],
+           surface.disc[1],
+           surface.disc[2],
+           static_cast<float>(1.0 + atmosphere->height / body.radius_meters)},
+          surface.sun_direction,
+          {radius / atmosphere->rayleigh_height,
+           radius / atmosphere->mie_height,
+           atmosphere->mie_g,
+           0},
+          rayleigh,
+          mie
+      };
+      SDL_BindGPUGraphicsPipeline(surface_pass, drawing.atmosphere_pipeline);
+      shader::push_uniforms(commands, drawing.atmosphere, haze, drawing.scratch);
+      SDL_DrawGPUPrimitives(surface_pass, 4, 1, 0, 0);
+    }
     surface_scope.reset();
 
     SDL_GPUColorTargetInfo scene_target{};
@@ -333,38 +355,6 @@ void PlanetPass::record(
     shader::push_uniforms(commands, drawing.composite, composite, drawing.scratch);
     shader::bind_texture(composite_pass, drawing.layer, drawing.target, drawing.sampler);
     SDL_DrawGPUPrimitives(composite_pass, 4, 1, 0, 0);
-    if (atmosphere) {
-      auto rayleigh = atmosphere->rayleigh;
-      auto mie = atmosphere->mie;
-      const auto radius = static_cast<float>(body.radius_meters);
-      for (int channel = 0; channel < 3; ++channel) {
-        rayleigh[channel] *= radius;
-        mie[channel] *= radius;
-      }
-      const Atmosphere haze{
-          {static_cast<float>(body.center_pixels.x),
-           static_cast<float>(body.center_pixels.y),
-           static_cast<float>(1.0 / body.radius_pixels),
-           static_cast<float>(1.0 + atmosphere->height / body.radius_meters)},
-          composite.bounds,
-          {surface.sun_direction[0],
-           surface.sun_direction[1],
-           surface.sun_direction[3],
-           static_cast<float>(view::PlanetGrid::pixels_per_texel)},
-          {radius / atmosphere->rayleigh_height,
-           radius / atmosphere->mie_height,
-           atmosphere->mie_g,
-           0},
-          rayleigh,
-          mie
-      };
-      SDL_BindGPUGraphicsPipeline(composite_pass, drawing.atmosphere_pipeline);
-      shader::push_uniforms(commands, drawing.atmosphere, haze, drawing.scratch);
-      shader::bind_texture(
-          composite_pass, drawing.atmosphere_layer, drawing.target, drawing.sampler
-      );
-      SDL_DrawGPUPrimitives(composite_pass, 4, 1, 0, 0);
-    }
   }
 }
 

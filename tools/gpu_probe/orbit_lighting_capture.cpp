@@ -60,7 +60,7 @@ void capture_atmosphere(
   view::PostProcessSettings settings;
   settings.solar_exposure_stops = exposure.update(to_sun, universe.ut_sec());
   const double radius = universe.body(name).config().radius_meters;
-  for (const double pixels : {48000.0, 96.0}) {
+  for (const double pixels : {48000.0, 312.0, 96.0}) {
     const bool close = pixels > capture_extent.height;
     camera.lens_span_meters = capture_extent.height * radius / pixels;
     // Center the close-up on a diagonal stretch of the sunlit horizon.
@@ -72,10 +72,14 @@ void capture_atmosphere(
     view::MapDrawData isolated{};
     isolated.viewport = capture_extent;
     isolated.bodies.push_back(*body);
-    const auto path = output / (close ? "Hamswell-edge.png" : "Hamswell-disc.png");
-    write_capture(path, renderer.readback_map(isolated, settings, visuals));
-    std::cout << path << " radius " << body->radius_pixels << " px, solar exposure "
-              << settings.solar_exposure_stops << " EV, sunlight " << body->sun_intensity << '\n';
+    const std::string shot = close ? "edge" : pixels == 96.0 ? "disc" : "medium";
+    for (const bool smaa : {true, false}) {
+      settings.antialiasing = smaa;
+      const auto path = output / ("Hamswell-" + shot + (smaa ? ".png" : "-no-smaa.png"));
+      write_capture(path, renderer.readback_map(isolated, settings, visuals));
+      std::cout << path << " radius " << body->radius_pixels << " px, solar exposure "
+                << settings.solar_exposure_stops << " EV, sunlight " << body->sun_intensity << '\n';
+    }
   }
 }
 
