@@ -65,7 +65,7 @@ TEST_CASE("Hamswell decodes its surface textures, atmosphere, and planet shine")
   CHECK(visual.planet_shine->color.r == Approx(0.6514).margin(0.001));
   CHECK(visual.planet_shine->color.g == Approx(0.7991).margin(0.001));
   CHECK(visual.planet_shine->color.b == Approx(1.0));
-  CHECK(visual.planet_shine->intensity == Approx(1.0));
+  CHECK(visual.planet_shine->intensity == Approx(0.55));
 }
 
 TEST_CASE("Surface albedo gain defaults to unity and accepts nonnegative linear values") {

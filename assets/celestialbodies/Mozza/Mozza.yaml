@@ -34,5 +34,5 @@ orbit:
 atmosphere: false
 
 planet_shine:
-  color: "#f0d995"
-  intensity: 1
+  color: "#f0e2b9"
+  intensity: 0.24
