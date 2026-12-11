@@ -15,6 +15,8 @@
 
 namespace flop::view {
 
+inline constexpr Color craft_trajectory_color{0.33f, 0.68f, 0.88f, 1.0f};
+
 struct MapDiscDraw {
   Vec2d center_pixels;
   double radius_pixels;
@@ -44,6 +46,9 @@ struct MapOrbitMarkerDraw {
   MapNameState state{MapNameState::hidden};
   float text_alpha{};
 
+  // Steady visibility of the attached arc for the UI marker fade.
+  float trajectory_opacity{1.0f};
+
   [[nodiscard]] float label_alpha(double icon_width_pixels) const {
     if (kind != OrbitMarkerKind::periapsis && kind != OrbitMarkerKind::apoapsis) return 1.0f;
     return static_cast<float>(
@@ -68,17 +73,21 @@ struct MapLabelDraw {
   float text_alpha{};
 };
 
+struct MapOrbitStripDraw {
+  std::vector<Vec2d> vertices;
+  // Linear RGB with straight alpha for the opacity of the entire strip.
+  Color color;
+};
+
 struct MapDrawData {
   Viewport viewport{};
   std::vector<MapDiscDraw> bodies;
   std::vector<MapCraftSymbolDraw> craft_symbols;
   // one triangle strip per continuous visible arc, in map target pixels
-  std::vector<std::vector<Vec2d>> trajectory_strips;
+  std::vector<MapOrbitStripDraw> trajectory_strips;
   std::vector<MapOrbitMarkerDraw> orbit_markers{};
-  std::vector<std::vector<Vec2d>> body_orbit_strips{};
+  std::vector<MapOrbitStripDraw> body_orbit_strips{};
   std::vector<MapSoiDraw> spheres_of_influence{};
-  // Each clipped arc inherits the orbiting body's linear color.
-  std::vector<Color> body_orbit_colors{};
   std::vector<MapLabelDraw> labels{};
   double label_elapsed_sec{};
   bool reset_label_positions{true};

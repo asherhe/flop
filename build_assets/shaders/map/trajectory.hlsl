@@ -3,6 +3,7 @@ cbuffer Camera : register(b0, space1) {
 };
 
 cbuffer TrajectoryStyle : register(b0, space3) {
+  // Linear RGB and straight alpha for the strip.
   float4 trajectory_color;
 };
 

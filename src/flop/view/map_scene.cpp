@@ -13,7 +13,52 @@ namespace {
 
 constexpr double trajectory_width_pixels = 3.0;
 constexpr double celestial_line_width_pixels = 1.5;
+constexpr double zoom_out_fade_start_pixels = 24.0;
+constexpr double zoom_out_fade_end_pixels = 8.0;
+constexpr double parent_frame_reveal_start = 0.8;
+constexpr double parent_frame_reveal_end = 1.5;
 
+double smoothstep(double low, double high, double value) {
+  const double t = std::clamp((value - low) / (high - low), 0.0, 1.0);
+  return t * t * (3.0 - 2.0 * t);
+}
+
+// Celestial orbits fade out once they are too small to read. Measure the whole
+// orbit so a camera pan does not fade it when only a short chord is visible.
+double body_orbit_extent_pixels(
+    const TrajectoryPath &path, const orbit::RefFrameManager &frames, double pixels_per_meter
+) {
+  if (path.samples.empty()) return 0;
+  if (path.closed && path.seed) {
+    const auto shape =
+        orbit::geometry(frames.frame(path.frame).gravitational_parameter, *path.seed);
+    return (shape.periapsis + shape.apoapsis) * pixels_per_meter;
+  }
+  Vec2d min = path.samples.front().position_meters;
+  Vec2d max = min;
+  for (const auto &sample : path.samples) {
+    min = {std::min(min.x, sample.position_meters.x), std::min(min.y, sample.position_meters.y)};
+    max = {std::max(max.x, sample.position_meters.x), std::max(max.y, sample.position_meters.y)};
+  }
+  return (max - min).length() * pixels_per_meter;
+}
+
+// One when the viewport sits snugly inside the SOI, zero once enough space
+// beyond its boundary is visible for the parent frame to matter. Measured to the
+// farthest viewport point, so a centered view reveals at 0.8 to 1.5 SOI radii of
+// half-diagonal and panning toward the boundary reveals sooner.
+double soi_containment(Vec2d center, double radius_meters, const OrthographicProjection &projection) {
+  const auto [width, height] = projection.viewport;
+  const double radius = radius_meters * projection.pixels_per_meter;
+  if (width <= 0 || height <= 0 || !is_finite(center) || !std::isfinite(radius) || radius <= 0)
+    return 0;
+  const double far_x = std::max(center.x, width - center.x);
+  const double far_y = std::max(center.y, height - center.y);
+  return 1 -
+         smoothstep(
+             parent_frame_reveal_start, parent_frame_reveal_end, std::hypot(far_x, far_y) / radius
+         );
+}
 double open_orbit_window(double mu, const orbit::StateVectors &state) {
   const double radius = state.position.length();
   const double speed = std::max(state.velocity.length(), std::sqrt(mu / radius));
@@ -187,6 +232,47 @@ MapFrame build_map_frame(
     const auto offset = frames.offset(frame, anchor->frame, sample_ut).position;
     return (offset - anchor->state.position) + position - camera.position_meters;
   };
+  const auto active = std::ranges::find(
+      result.samples, Focus{universe.controls().active_craft_id()}, &MapSample::id
+  );
+  // A route only answers to SOIs it enters, plus the craft's current primary.
+  const auto on_route = [&](orbit::FrameId frame) {
+    return (active != result.samples.end() && active->frame == frame) ||
+           std::ranges::any_of(trajectories, [&](const auto &path) {
+             return path.frame == frame && !path.samples.empty();
+           });
+  };
+  struct SoiContainment {
+    orbit::FrameId body;
+    double containment;
+    bool on_route;
+  };
+  std::vector<SoiContainment> containments;
+  for (const auto &frame : frames.frames()) {
+    if (!frame.parent) continue;
+    const double containment = soi_containment(
+        result.projection.project(camera_relative(frame.id, {}, ut)),
+        frame.sphere_of_influence_radius,
+        result.projection
+    );
+    if (containment > 0) containments.push_back({frame.id, containment, on_route(frame.id)});
+  }
+  const auto nested_below = [&](orbit::FrameId body, orbit::FrameId ancestor) {
+    for (auto parent = frames.frame(body).parent; parent; parent = frames.frame(*parent).parent) {
+      if (*parent == ancestor) return true;
+    }
+    return false;
+  };
+  // Lines placed in a frame fade while the viewport sits inside a smaller SOI
+  // nested below it. Zooming in never fades a line in the innermost frame.
+  const auto context_visibility = [&](orbit::FrameId attachment, bool route) {
+    double visibility = 1;
+    for (const auto &soi : containments) {
+      if ((!route || soi.on_route) && nested_below(soi.body, attachment))
+        visibility *= 1 - soi.containment;
+    }
+    return static_cast<float>(visibility);
+  };
   result.draw.labels.reserve(result.samples.size());
   for (const auto &sample : result.samples) {
     const auto relative = camera_relative(sample.frame, sample.state.position, sample.ut_sec);
@@ -215,9 +301,22 @@ MapFrame build_map_frame(
   }
   result.draw.trajectory_strips.reserve(trajectories.size());
   result.draw.body_orbit_strips.reserve(body_orbits.size());
+  std::vector<std::vector<Vec2d>> strips;
+  const auto append_strips = [&](std::vector<MapOrbitStripDraw> &draws, Color color) {
+    for (auto &strip : strips)
+      draws.push_back({std::move(strip), color});
+    strips.clear();
+  };
   for (const auto &orbit : body_orbits) {
     // Body orbits follow the parent's current position, including when it orbits another body.
     const auto origin = camera_relative(orbit.path.frame, {}, ut);
+    const auto &name = frames.frame(orbit.body).name;
+    const double extent =
+        body_orbit_extent_pixels(orbit.path, frames, result.projection.pixels_per_meter);
+    const float opacity =
+        context_visibility(orbit.path.frame, false) *
+        static_cast<float>(smoothstep(zoom_out_fade_end_pixels, zoom_out_fade_start_pixels, extent));
+    if (opacity == 0) continue;
     (void)draw_trajectory_path(
         orbit.path,
         frames,
@@ -225,20 +324,17 @@ MapFrame build_map_frame(
         origin,
         result.projection,
         celestial_line_width_pixels,
-        result.draw.body_orbit_strips
+        strips
     );
-    if (result.draw.body_orbit_colors.size() == result.draw.body_orbit_strips.size()) continue;
-    const auto &name = frames.frame(orbit.body).name;
+    if (strips.empty()) continue;
     const auto visual = std::ranges::find(visuals, name, &config::BodyVisualConfig::name);
     Color color{0.29f, 0.39f, 0.51f, 1.0f};
     if (visual != visuals.end()) {
       if (const auto tint = parse_hex_color(visual->color)) color = tint->srgb_to_linear();
     }
-    result.draw.body_orbit_colors.resize(result.draw.body_orbit_strips.size(), color);
+    color.a = opacity;
+    append_strips(result.draw.body_orbit_strips, color);
   }
-  const auto active = std::ranges::find(
-      result.samples, Focus{universe.controls().active_craft_id()}, &MapSample::id
-  );
   for (std::size_t i = 0; i < trajectories.size(); ++i) {
     const auto &path = trajectories[i];
     if (path.samples.empty()) continue;
@@ -255,7 +351,8 @@ MapFrame build_map_frame(
 
     // The attachment body stays at its current position. Only motion within
     // that body's frame is evaluated at the forecast time.
-    const auto draw_path = [&](orbit::FrameId attachment, Vec2d origin) {
+    const auto draw_path = [&](orbit::FrameId attachment, Vec2d origin, float opacity) {
+      if (opacity == 0) return;
       auto intervals = draw_trajectory_path(
           path,
           frames,
@@ -263,21 +360,28 @@ MapFrame build_map_frame(
           origin,
           result.projection,
           trajectory_width_pixels,
-          result.draw.trajectory_strips,
+          strips,
           live_start
       );
-      if (!intervals.empty())
-        result.visible_trajectories.push_back({i, attachment, std::move(intervals)});
+      if (strips.empty()) return;
+      result.visible_trajectories.push_back(
+          {i, attachment, result.draw.trajectory_strips.size(), strips.size(), std::move(intervals)}
+      );
+      auto color = craft_trajectory_color;
+      color.a = opacity;
+      append_strips(result.draw.trajectory_strips, color);
     };
+    // Route lines never fade with zoom-out, so short patches leave no gap.
     const auto &primary = frames.frame(path.frame);
     for (auto parent = primary.parent; parent; parent = frames.frame(*parent).parent) {
       if (std::ranges::any_of(trajectories, [&](const auto &other) {
             return other.frame == *parent && !other.samples.empty();
           }))
-        draw_path(*parent, camera_relative(*parent, {}, ut));
+        draw_path(*parent, camera_relative(*parent, {}, ut), context_visibility(*parent, true));
     }
     const auto origin = camera_relative(path.frame, {}, ut);
-    draw_path(path.frame, origin);
+    const float native_opacity = context_visibility(path.frame, true);
+    draw_path(path.frame, origin, native_opacity);
 
     const auto add_marker = [&](OrbitMarkerKind kind, const TrajectorySample &sample) {
       const bool apsis = kind == OrbitMarkerKind::periapsis || kind == OrbitMarkerKind::apoapsis;
@@ -291,7 +395,10 @@ MapFrame build_map_frame(
            {universe.controls().active_craft_id(),
             path.frame,
             kind,
-            apsis ? path.orbit_epoch : sample.ut_sec}}
+            apsis ? path.orbit_epoch : sample.ut_sec},
+           MapNameState::hidden,
+           0.0f,
+           native_opacity}
       );
     };
 

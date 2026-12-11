@@ -27,6 +27,10 @@ struct MapSample {
 struct VisibleTrajectory {
   std::size_t path_index;
   orbit::FrameId attachment;
+  // Range in MapDrawData::trajectory_strips for this placement.
+  std::size_t first_strip;
+  std::size_t strip_count;
+  // A stroke can reach the viewport even if its centerline never enters it.
   std::vector<TrajectoryInterval> intervals;
 };
 

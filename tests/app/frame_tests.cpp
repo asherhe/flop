@@ -156,13 +156,13 @@ TEST_CASE("Map samples the current world and projects nearby objects with an ind
 TEST_CASE("Map trajectory patches meet at their timed crossing through camera changes") {
   using namespace flop;
   world::Universe world(
-      {{"Root", 3e6, 9.8, 86400, {}},
-       {"Child", 1e5, 1, 86400, world::BodyOrbitConfig{"Root", 1e11, 0, 0, 0, 0}},
-       {"Sibling", 1e5, 1, 86400, world::BodyOrbitConfig{"Root", 2e11, 0, 0, 0, 0}}}
+      {{"Root", 1000, 100, 86400, {}},
+       {"Child", 1e4, 1, 86400, world::BodyOrbitConfig{"Root", 1e6, 0, 0, 0, 0}},
+       {"Sibling", 1e4, 1, 86400, world::BodyOrbitConfig{"Root", 2e6, 0, 0, 0, 0}}}
   );
   const auto root = world.frame_id("Root");
   const auto child = world.frame_id("Child");
-  constexpr double crossing_ut = 4500;
+  constexpr double crossing_ut = 1e5;
   const Vec2d child_position{1e4, 2e4};
   const auto origin = world.reference_frames().offset(child, root, crossing_ut).position;
   const auto crossing = origin + child_position;
@@ -175,9 +175,9 @@ TEST_CASE("Map trajectory patches meet at their timed crossing through camera ch
       },
       view::TrajectoryPath{
           child,
-          {{crossing_ut, child_position}, {5200, {2e4, 18e4}}},
+          {{crossing_ut, child_position}, {crossing_ut + 700, {2e4, 18e4}}},
           false,
-          {{view::OrbitMarkerKind::periapsis, {5200, {2e4, 18e4}}}}
+          {{view::OrbitMarkerKind::periapsis, {crossing_ut + 700, {2e4, 18e4}}}}
       },
   };
   view::CameraState camera{std::string{"Root"}};
@@ -188,17 +188,17 @@ TEST_CASE("Map trajectory patches meet at their timed crossing through camera ch
     const auto frame = view::build_map_frame(world, view_camera, size, paths);
     const auto &strips = frame.draw.trajectory_strips;
     REQUIRE(strips.size() == 3);
-    REQUIRE(strips[0].size() == 4);
-    REQUIRE(strips[1].size() == 4);
-    REQUIRE(strips[2].size() == 4);
-    const auto first_end = (strips[0][2] + strips[0][3]) * 0.5;
-    const auto next_start = (strips[1][0] + strips[1][1]) * 0.5;
+    REQUIRE(strips[0].vertices.size() == 4);
+    REQUIRE(strips[1].vertices.size() == 4);
+    REQUIRE(strips[2].vertices.size() == 4);
+    const auto first_end = (strips[0].vertices[2] + strips[0].vertices[3]) * 0.5;
+    const auto next_start = (strips[1].vertices[0] + strips[1].vertices[1]) * 0.5;
     CHECK(first_end.approx(next_start));
     const auto root_center = frame.draw.bodies[0].center_pixels;
     const auto child_center = frame.draw.bodies[1].center_pixels;
     const auto scale = frame.projection.pixels_per_meter;
     CHECK(next_start.approx(root_center + Vec2d{crossing.x, -crossing.y} * scale));
-    const auto entry = (strips[2][0] + strips[2][1]) * 0.5;
+    const auto entry = (strips[2].vertices[0] + strips[2].vertices[1]) * 0.5;
     CHECK(entry.approx(child_center + Vec2d{child_position.x, -child_position.y} * scale));
     CHECK_FALSE(entry.approx(next_start));
     REQUIRE(frame.draw.orbit_markers.size() == 3);
@@ -207,9 +207,17 @@ TEST_CASE("Map trajectory patches meet at their timed crossing through camera ch
     CHECK(frame.draw.orbit_markers[1].kind == view::OrbitMarkerKind::soi_capture);
     CHECK(frame.draw.orbit_markers[1].anchor_pixels.approx(entry));
     CHECK(frame.draw.orbit_markers[2].kind == view::OrbitMarkerKind::periapsis);
-    CHECK(frame.draw.orbit_markers[2].anchor_pixels.approx((strips[2][2] + strips[2][3]) * 0.5));
-    for (const auto &strip : strips)
-      CHECK((strip[0] - strip[1]).length() == Catch::Approx(3.0));
+    CHECK(frame.draw.orbit_markers[2].anchor_pixels.approx(
+        (strips[2].vertices[2] + strips[2].vertices[3]) * 0.5
+    ));
+    REQUIRE(frame.visible_trajectories.size() == strips.size());
+    for (std::size_t i = 0; i < strips.size(); ++i) {
+      const auto &strip = strips[i];
+      CHECK((strip.vertices[0] - strip.vertices[1]).length() == Catch::Approx(3.0));
+      CHECK(strip.color.a == 1.0f);
+      CHECK(frame.visible_trajectories[i].first_strip == i);
+      CHECK(frame.visible_trajectories[i].strip_count == 1);
+    }
   };
   check_crossing(camera, {800, 600});
   camera.update({25, -30, 2}, 660, 484, 990, 968);
@@ -223,7 +231,7 @@ TEST_CASE("Map trajectory patches meet at their timed crossing through camera ch
   }
 
   // Pan between the forecast position and the current body without changing the paths.
-  camera.lens_span_meters = 1e4;
+  camera.lens_span_meters = 2.5e5;
   camera.position_meters = crossing;
   const auto at_crossing = view::build_map_frame(world, camera, {800, 600}, paths);
   REQUIRE(at_crossing.visible_trajectories.size() == 2);
@@ -236,48 +244,78 @@ TEST_CASE("Map trajectory patches meet at their timed crossing through camera ch
   CHECK(at_child.visible_trajectories.front().attachment == child);
 }
 
+TEST_CASE("A clipped trajectory placement keeps all of its visible strips") {
+  using namespace flop;
+  world::Universe world({{"Root", 1000, 10, 86400, {}}});
+  const auto root = world.frame_id("Root");
+  const std::array paths{
+      view::TrajectoryPath{root, {{0, {-200, 35}}, {1, {200, 35}}}, false},
+      view::TrajectoryPath{
+          root,
+          {{1, {200, 35}}, {2, {200, 10}}, {6, {-200, 10}}, {7, {-200, -20}}, {11, {200, -20}}},
+          false
+      }
+  };
+  view::CameraState camera{std::string{"Root"}};
+  camera.lens_span_meters = 720;
+  const auto map = view::build_map_frame(world, camera, {200, 100}, paths);
+  REQUIRE(map.draw.trajectory_strips.size() == 3);
+  REQUIRE(map.visible_trajectories.size() == 2);
+  const auto &placement = map.visible_trajectories[1];
+  CHECK(placement.path_index == 1);
+  CHECK(placement.attachment == root);
+  CHECK(placement.first_strip == 1);
+  CHECK(placement.strip_count == 2);
+  REQUIRE(placement.intervals.size() == 2);
+  CHECK(placement.intervals[0].begin_ut == 3);
+  CHECK(placement.intervals[0].end_ut == 5);
+  CHECK(placement.intervals[1].begin_ut == 8);
+  CHECK(placement.intervals[1].end_ut == 10);
+}
+
 TEST_CASE("Map trajectories preserve separate endpoints for a loop in a moving frame") {
   using namespace flop;
   world::Universe world(
-      {{"Root", 3e6, 9.8, 86400, {}},
-       {"Planet", 1e6, 2, 86400, world::BodyOrbitConfig{"Root", 1e11, 0, 0, 0, 0}},
-       {"Child", 1e5, 1, 86400, world::BodyOrbitConfig{"Planet", 1e8, 0, 0, 0, 0}}}
+      {{"Root", 1000, 10, 86400, {}},
+       {"Planet", 1000, 10, 86400, world::BodyOrbitConfig{"Root", 1e6, 0, 0, 0, 0}},
+       {"Child", 100, 1, 86400, world::BodyOrbitConfig{"Planet", 1e5, 0, 0, 0, 0}}}
   );
   const auto root = world.frame_id("Root");
   const auto planet = world.frame_id("Planet");
   const auto child = world.frame_id("Child");
   const std::array paths{
-      view::TrajectoryPath{root, {{-2, {1e11, 0}}, {-1, {1e11, 1e6}}}, false},
-      view::TrajectoryPath{planet, {{-1, {1e8, 1e6}}, {0, {1e8, 0}}}, false},
+      view::TrajectoryPath{root, {{-2, {1e6, 0}}, {-1, {1e6, 5e4}}}, false},
+      view::TrajectoryPath{planet, {{-1, {1e5, 5e4}}, {0, {1e5, 0}}}, false},
       view::TrajectoryPath{
           child,
-          {{0, {2e5, 0}}, {200, {0, 2e5}}, {400, {-3e5, 0}}, {800, {2e5, 0}}},
+          {{0, {2e4, 0}}, {200, {0, 2e4}}, {400, {-2e4, 0}}, {800, {2e4, 0}}},
           true,
-          {{view::OrbitMarkerKind::soi_capture, {0, {2e5, 0}}},
-           {view::OrbitMarkerKind::periapsis, {0, {2e5, 0}}},
-           {view::OrbitMarkerKind::apoapsis, {400, {-3e5, 0}}}}
+          {{view::OrbitMarkerKind::soi_capture, {0, {2e4, 0}}},
+           {view::OrbitMarkerKind::periapsis, {0, {2e4, 0}}},
+           {view::OrbitMarkerKind::apoapsis, {400, {-2e3, 0}}}}
       }
   };
   const view::Viewport size{800, 600};
   view::CameraState inertial{std::string{"Root"}};
-  inertial.lens_span_meters = 1e9;
+  // Far enough out that the root frame is in view around the planet's SOI.
+  inertial.lens_span_meters = 3e6;
   inertial.position_meters = world.body_state("Planet", world.ut_sec()).position;
   const auto moving = view::build_map_frame(world, inertial, size, paths);
   // Root, planet (two placements), child (three placements).
   REQUIRE(moving.draw.trajectory_strips.size() == 6);
-  const auto &planet_strip = moving.draw.trajectory_strips[3];
+  const auto &planet_strip = moving.draw.trajectory_strips[3].vertices;
   REQUIRE(planet_strip.size() == 8);
   const auto planet_end = world.body_state("Planet", world.ut_sec()).position +
                           world.reference_frames().offset(child, planet, 800).position;
   CHECK(
       ((planet_strip[6] + planet_strip[7]) * 0.5)
-          .approx(moving.projection.project(planet_end - inertial.position_meters + Vec2d{2e5, 0}))
+          .approx(moving.projection.project(planet_end - inertial.position_meters + Vec2d{2e4, 0}))
   );
-  const auto &open_strip = moving.draw.trajectory_strips[4];
+  const auto &open_strip = moving.draw.trajectory_strips[4].vertices;
   REQUIRE(open_strip.size() == 8);
   const auto end = world.reference_frames().offset(child, root, 800).position;
   CHECK(((open_strip[6] + open_strip[7]) * 0.5)
-            .approx(moving.projection.project(end - inertial.position_meters + Vec2d{2e5, 0})));
+            .approx(moving.projection.project(end - inertial.position_meters + Vec2d{2e4, 0})));
   CHECK_FALSE(
       ((open_strip[0] + open_strip[1]) * 0.5).approx((open_strip[6] + open_strip[7]) * 0.5)
   );
@@ -287,8 +325,8 @@ TEST_CASE("Map trajectories preserve separate endpoints for a loop in a moving f
   const auto child_only = std::span{paths}.last(1);
   const auto stationary = view::build_map_frame(world, inertial, size, child_only);
   REQUIRE(stationary.draw.trajectory_strips.size() == 1);
-  const auto &closed_strip = stationary.draw.trajectory_strips.front();
-  CHECK(closed_strip == moving.draw.trajectory_strips.back());
+  const auto &closed_strip = stationary.draw.trajectory_strips.front().vertices;
+  CHECK(closed_strip == moving.draw.trajectory_strips.back().vertices);
   REQUIRE(closed_strip.size() == 8);
   CHECK(closed_strip[6] == closed_strip[0]);
   CHECK(closed_strip[7] == closed_strip[1]);
@@ -313,7 +351,8 @@ TEST_CASE("The map hides subterranean periapsis and apoapsis outside the primary
       false,
       {{view::OrbitMarkerKind::periapsis, periapsis}, {view::OrbitMarkerKind::apoapsis, apoapsis}}
   }};
-  const view::CameraState camera{std::string{"Child"}};
+  view::CameraState camera{std::string{"Child"}};
+  camera.lens_span_meters = 5e5;
   const auto frame = view::build_map_frame(world, camera, {800, 600}, paths);
   REQUIRE(frame.draw.trajectory_strips.size() == 1);
   CHECK(frame.draw.orbit_markers.empty());
@@ -336,27 +375,27 @@ TEST_CASE("The complete body catalog supplies one closed parent-relative orbit p
     CHECK(path.closed);
     CHECK(path.samples.front().position_meters.approx(body.orbit_about_parent->state.position));
     CHECK(path.samples.back().position_meters == path.samples.front().position_meters);
-  }
-  view::CameraState camera{std::string{"Sun"}};
-  camera.lens_span_meters = 5e12;
-  const auto map = view::build_map_frame(world, camera, {1280, 720}, {}, paths, scene.body_visuals);
-  CHECK(map.draw.bodies.size() == world.bodies().size());
-  CHECK(map.draw.body_orbit_strips.size() == paths.size());
-  REQUIRE(map.draw.body_orbit_colors.size() == paths.size());
-  for (std::size_t i = 0; i < paths.size(); ++i) {
-    const auto &name = frames.frame(paths[i].body).name;
+    view::CameraState camera{frames.frame(path.frame).name};
+    const auto mu = frames.frame(path.frame).gravitational_parameter;
+    camera.lens_span_meters = 3 * orbit::geometry(mu, *body.orbit_about_parent).apoapsis;
+    const auto map = view::build_map_frame(
+        world, camera, {1280, 720}, {}, std::span{&body_path, 1}, scene.body_visuals
+    );
+    CHECK(map.draw.bodies.size() == world.bodies().size());
+    CHECK(map.draw.trajectory_strips.empty());
+    REQUIRE(map.draw.body_orbit_strips.size() == 1);
     const auto visual =
-        std::ranges::find(scene.body_visuals, name, &config::BodyVisualConfig::name);
+        std::ranges::find(scene.body_visuals, body.name, &config::BodyVisualConfig::name);
     REQUIRE(visual != scene.body_visuals.end());
     const auto tint = parse_hex_color(visual->color);
     REQUIRE(tint);
     const auto expected = tint->srgb_to_linear();
-    const auto color = map.draw.body_orbit_colors[i];
+    const auto color = map.draw.body_orbit_strips.front().color;
+    CHECK(color.a == 1.0f);
     CHECK(color.r == expected.r);
     CHECK(color.g == expected.g);
     CHECK(color.b == expected.b);
   }
-  CHECK(map.draw.trajectory_strips.empty());
 }
 
 TEST_CASE("A moon's orbit follows its moving parent and its SOI follows the moon") {
@@ -373,11 +412,8 @@ TEST_CASE("A moon's orbit follows its moving parent and its SOI follows the moon
   camera.lens_span_meters = 1e5;
   const auto check_geometry = [&](view::Viewport size) {
     const auto map = view::build_map_frame(world, camera, size, {}, paths);
-    REQUIRE(map.draw.body_orbit_strips.size() == 2);
-    const auto &clipped = map.draw.body_orbit_strips.front();
-    REQUIRE(clipped.size() >= 4);
-    CHECK((clipped[0] - clipped[1]).length() == Catch::Approx(1.5));
-    const auto &orbit = map.draw.body_orbit_strips.back();
+    REQUIRE(map.draw.body_orbit_strips.size() == 1);
+    const auto &orbit = map.draw.body_orbit_strips.back().vertices;
     const auto planet = world.body_state("Planet", world.ut_sec()).position;
     const auto expected = map.projection.project(
         (planet - camera.position_meters) + paths.back().path.samples.front().position_meters
@@ -399,9 +435,12 @@ TEST_CASE("A moon's orbit follows its moving parent and its SOI follows the moon
   check_geometry({1080, 1080});
 
   camera.position_meters = world.body_state("Moon", world.ut_sec()).position;
-  camera.lens_span_meters = 500;
+  camera.lens_span_meters = 5500;
   const auto close = view::build_map_frame(world, camera, {800, 600}, {}, paths);
-  const auto &orbit = close.draw.body_orbit_strips.back();
+  REQUIRE(close.draw.body_orbit_strips.size() == 1);
+  const auto &orbit = close.draw.body_orbit_strips.back().vertices;
+  REQUIRE(orbit.size() >= 4);
+  CHECK((orbit[0] - orbit[1]).length() == Catch::Approx(1.5));
   const auto moon = close.draw.bodies.back().center_pixels;
   bool on_orbit = false;
   for (std::size_t i = 2; i < orbit.size(); i += 2) {
@@ -451,6 +490,370 @@ TEST_CASE("The SOI fill fades against the map viewport corners") {
   CHECK(view::build_map_frame(world, camera, size).draw.spheres_of_influence.empty());
 }
 
+TEST_CASE("Route lines in their own frame ignore zoom in both directions") {
+  using namespace flop;
+  world::Universe world({{"Root", 1000, 10, 86400, {}}});
+  const auto root = world.frame_id("Root");
+  const auto id = world.add_craft(
+      {"Test",
+       craft::CraftOrbitState{"Root", {{10000, 0}, {0, 50}}, 0},
+       {},
+       {{"Pod", "a", "A", {}, 0, {}, {}}},
+       true},
+      {{"Pod", "Pod", 1, true, {}}}
+  );
+  world.controls().submit(world::ControlManager::SelectCraft{id});
+  (void)world.controls().apply_commands();
+  const std::array paths{
+      view::TrajectoryPath{root, {{0, {10000, 0}}, {100, {10000, 200}}}, false},
+      view::TrajectoryPath{
+          root,
+          {{100, {10000, 200}}, {200, {10000, -200}}},
+          false,
+          {{view::OrbitMarkerKind::periapsis, {150, {10000, 0}}}}
+      }
+  };
+  view::CameraState camera{id};
+  const view::Viewport viewport{800, 600};
+  // From a fraction of a pixel across to far closer than the orbit's scale.
+  for (const double lens : {1e6, 1e3, 0.5}) {
+    camera.lens_span_meters = lens;
+    const auto map = view::build_map_frame(world, camera, viewport, paths);
+    REQUIRE(map.visible_trajectories.size() == 2);
+    REQUIRE(map.draw.trajectory_strips.size() == 2);
+    for (const auto &strip : map.draw.trajectory_strips)
+      CHECK(strip.color.a == 1.0f);
+    REQUIRE(map.draw.orbit_markers.size() == 1);
+    CHECK(map.draw.orbit_markers.front().trajectory_opacity == 1.0f);
+  }
+}
+
+TEST_CASE("The active orbit stays opaque when inspecting it away from the craft") {
+  using namespace flop;
+  world::Universe world(
+      {{"Sun", 3e6, 9.8, 86400, {}},
+       {"Planet", 1000, 100, 86400, world::BodyOrbitConfig{"Sun", 2e8, 0, 0, 0, 0}}}
+  );
+  constexpr double radius = 5000;
+  const double mu = world.body("Planet").gravitational_parameter();
+  const auto id = world.add_craft(
+      {"Local",
+       craft::CraftOrbitState{"Planet", {{radius, 0}, {0, std::sqrt(mu / radius)}}, 0},
+       {},
+       {{"Pod", "a", "A", {}, 0, {}, {}}},
+       true},
+      {{"Pod", "Pod", 1, true, {}}}
+  );
+  world.controls().submit(world::ControlManager::SelectCraft{id});
+  (void)world.controls().apply_commands();
+
+  view::MapTrajectory trajectory;
+  const auto paths = trajectory.update(world);
+  REQUIRE(paths.size() == 1);
+  REQUIRE(paths.front().closed);
+
+  view::CameraState camera{std::string{"Planet"}};
+  camera.position_meters = {0, radius};
+  const view::Viewport size{800, 600};
+  for (const double lens : {500.0, 50.0}) {
+    camera.lens_span_meters = lens;
+    const auto map = view::build_map_frame(world, camera, size, paths);
+    REQUIRE(map.draw.craft_symbols.size() == 1);
+    CHECK(map.draw.craft_symbols.front().center_pixels.x > size.width);
+    REQUIRE(map.draw.trajectory_strips.size() == 1);
+    CHECK(map.draw.trajectory_strips.front().color.a == 1.0f);
+  }
+}
+
+TEST_CASE("Celestial orbit opacity fades with its unclipped projected diameter") {
+  using namespace flop;
+  world::Universe world(
+      {{"Root", 1000, 10, 86400, {}},
+       {"Moon", 100, 1, 86400, world::BodyOrbitConfig{"Root", 1e4, 0, 0, 0, 0}}}
+  );
+  const auto paths = view::sample_body_orbits(world.reference_frames());
+  const view::Viewport size{800, 600};
+  view::CameraState camera{std::string{"Root"}};
+  for (const auto [diameter, opacity] : {std::pair{24.0, 1.0f}, {16.0, 0.5f}}) {
+    camera.lens_span_meters = 2e4 * 720 / diameter;
+    const auto frame = view::build_map_frame(world, camera, size, {}, paths);
+    REQUIRE(frame.draw.body_orbit_strips.size() == 1);
+    CHECK(frame.draw.body_orbit_strips.front().color.a == Catch::Approx(opacity));
+  }
+  camera.lens_span_meters = 2e4 * 720 / 7;
+  const auto distant = view::build_map_frame(world, camera, size, {}, paths);
+  CHECK(distant.draw.body_orbit_strips.empty());
+  CHECK(distant.draw.bodies.size() == 2);
+}
+
+TEST_CASE("The map reveals parent orbits at the active primary's SOI boundary") {
+  using namespace flop;
+  world::Universe world(
+      {{"Sun", 3e6, 9.8, 86400, {}},
+       {"Planet", 1000, 100, 86400, world::BodyOrbitConfig{"Sun", 2e8, 0, 0, 0, 0}}}
+  );
+  const auto id = world.add_craft(
+      {"Test",
+       craft::CraftOrbitState{"Planet", {{5000, 0}, {0, 50}}, 0},
+       {},
+       {{"Pod", "a", "A", {}, 0, {}, {}}},
+       true},
+      {{"Pod", "Pod", 1, true, {}}}
+  );
+  world.controls().submit(world::ControlManager::SelectCraft{id});
+  (void)world.controls().apply_commands();
+  const auto planet = world.frame_id("Planet");
+  const auto sun = world.frame_id("Sun");
+  const double soi = world.reference_frames().frame(planet).sphere_of_influence_radius;
+  const auto planet_position = world.body_state("Planet", world.ut_sec()).position;
+  const view::TrajectorySample marker{200, planet_position + Vec2d{0, 2 * soi}};
+  const std::array paths{view::TrajectoryPath{
+      sun,
+      {{100, planet_position - Vec2d{0, soi}}, marker, {300, planet_position + Vec2d{0, 3 * soi}}},
+      false,
+      {{view::OrbitMarkerKind::periapsis, marker}}
+  }};
+  const auto body_orbits = view::sample_body_orbits(world.reference_frames());
+  view::CameraState camera{std::string{"Planet"}};
+  const view::Viewport size{800, 600};
+  const auto frame_at_radius = [&](double viewport_radius) {
+    camera.lens_span_meters = 720 * viewport_radius / 500;
+    return view::build_map_frame(world, camera, size, paths, body_orbits);
+  };
+
+  const auto local = frame_at_radius(0.79 * soi);
+  CHECK(local.draw.trajectory_strips.empty());
+  CHECK(local.draw.body_orbit_strips.empty());
+
+  const auto fade_start = frame_at_radius(0.8 * soi);
+  for (const auto &strip : fade_start.draw.trajectory_strips)
+    CHECK(strip.color.a == Catch::Approx(0).margin(1e-6));
+  for (const auto &strip : fade_start.draw.body_orbit_strips)
+    CHECK(strip.color.a == Catch::Approx(0).margin(1e-6));
+
+  const auto approaching = frame_at_radius(1.15 * soi);
+  REQUIRE(approaching.draw.trajectory_strips.size() == 1);
+  REQUIRE(approaching.draw.body_orbit_strips.size() == 1);
+  CHECK(approaching.draw.trajectory_strips.front().color.a == Catch::Approx(0.5));
+  CHECK(approaching.draw.body_orbit_strips.front().color.a == Catch::Approx(0.5));
+
+  const auto boundary = frame_at_radius(1.5 * soi);
+  REQUIRE(boundary.draw.trajectory_strips.size() == 1);
+  REQUIRE(boundary.draw.body_orbit_strips.size() == 1);
+  CHECK(boundary.draw.trajectory_strips.front().color.a == 1.0f);
+  CHECK(boundary.draw.body_orbit_strips.front().color.a == 1.0f);
+
+  // Panning toward the boundary brings the space beyond it into view sooner.
+  camera.position_meters = {0, 0.5 * soi};
+  const auto toward_edge = frame_at_radius(0.5 * soi);
+  REQUIRE(toward_edge.draw.trajectory_strips.size() == 1);
+  // The planet sits 500 px below the center at 1000 px per SOI radius.
+  const double farthest = std::hypot(400.0, 800.0) / 1000.0;
+  const double t = (farthest - 0.8) / 0.7;
+  CHECK(toward_edge.draw.trajectory_strips.front().color.a == Catch::Approx(t * t * (3 - 2 * t)));
+
+  // Away from the SOI the parent frame is in view at any zoom.
+  camera.position_meters = {0, 2.5 * soi};
+  const auto outside = frame_at_radius(1.15 * soi);
+  CHECK(outside.draw.spheres_of_influence.empty());
+  REQUIRE(outside.draw.trajectory_strips.size() == 1);
+  REQUIRE(outside.draw.body_orbit_strips.size() == 1);
+  CHECK(outside.draw.trajectory_strips.front().color.a == 1.0f);
+  CHECK(outside.draw.body_orbit_strips.front().color.a == 1.0f);
+
+  camera.position_meters = {0, 2 * soi};
+  const auto remote = frame_at_radius(0.15 * soi);
+  REQUIRE(remote.draw.trajectory_strips.size() == 1);
+  REQUIRE(remote.draw.body_orbit_strips.size() == 1);
+  CHECK(remote.draw.trajectory_strips.front().color.a == 1.0f);
+  CHECK(remote.draw.body_orbit_strips.front().color.a == 1.0f);
+  REQUIRE(remote.draw.orbit_markers.size() == 1);
+  CHECK(remote.draw.orbit_markers.front().trajectory_opacity == 1.0f);
+}
+
+TEST_CASE("A solar route stays fully visible past a planet it does not enter") {
+  using namespace flop;
+  world::Universe world(
+      {{"Sun", 3e6, 9.8, 86400, {}},
+       {"Planet", 1000, 100, 86400, world::BodyOrbitConfig{"Sun", 2e8, 0, 0, 0, 0}},
+       {"Other", 1000, 100, 86400, world::BodyOrbitConfig{"Sun", 2e8, 0, 0, 1.0, 0}}}
+  );
+  const auto id = world.add_craft(
+      {"Transfer",
+       craft::CraftOrbitState{"Sun", {{1e8, 0}, {0, 900}}, 0},
+       {},
+       {{"Pod", "a", "A", {}, 0, {}, {}}},
+       true},
+      {{"Pod", "Pod", 1, true, {}}}
+  );
+  world.controls().submit(world::ControlManager::SelectCraft{id});
+  (void)world.controls().apply_commands();
+  const auto sun = world.frame_id("Sun");
+  const auto body_orbits = view::sample_body_orbits(world.reference_frames());
+  const auto planet = world.body_state("Planet", world.ut_sec()).position;
+  const std::array paths{view::TrajectoryPath{
+      sun, {{0, {1e8, 0}}, {100, planet}, {200, planet + Vec2d{0, 1e7}}}, false
+  }};
+  const view::Viewport size{800, 600};
+  view::CameraState camera{id};
+  camera.position_meters = planet - Vec2d{1e8, 0};
+  camera.lens_span_meters = 2e4;
+  const auto near = view::build_map_frame(world, camera, size, paths, body_orbits);
+  REQUIRE(near.draw.trajectory_strips.size() == 1);
+  CHECK(near.draw.trajectory_strips.front().color.a == 1.0f);
+  // Both orbits run through the planet, whose SOI hides the solar frame here.
+  CHECK(near.draw.body_orbit_strips.empty());
+
+  const auto &frames = world.reference_frames();
+  const double soi = frames.frame(world.frame_id("Planet")).sphere_of_influence_radius;
+  camera.position_meters.y += 1.3 * soi;
+  const auto leaving = view::build_map_frame(world, camera, size, paths, body_orbits);
+  CHECK(leaving.draw.spheres_of_influence.empty());
+  REQUIRE(leaving.draw.trajectory_strips.size() == 1);
+  CHECK(leaving.draw.trajectory_strips.front().color.a == 1.0f);
+
+  camera.position_meters.y += 0.3 * soi;
+  const auto panned = view::build_map_frame(world, camera, size, paths, body_orbits);
+  REQUIRE(panned.draw.trajectory_strips.size() == 1);
+  REQUIRE(panned.draw.body_orbit_strips.size() == 2);
+  CHECK(panned.draw.trajectory_strips.front().color.a == 1.0f);
+  for (const auto &strip : panned.draw.body_orbit_strips)
+    CHECK(strip.color.a == 1.0f);
+}
+
+TEST_CASE("A moon flyby stays readable while parent-frame lines fade inside the moon's SOI") {
+  using namespace flop;
+  world::Universe world(
+      {{"Sun", 3e6, 9.8, 86400, {}},
+       {"Planet", 1000, 100, 86400, world::BodyOrbitConfig{"Sun", 2e8, 0, 0, 0, 0}},
+       {"Moon", 50, 4, 86400, world::BodyOrbitConfig{"Planet", 2e5, 0, 0, 0, 0}}}
+  );
+  const auto &frames = world.reference_frames();
+  const auto planet = world.frame_id("Planet");
+  const auto moon = world.frame_id("Moon");
+  const double moon_soi = frames.frame(moon).sphere_of_influence_radius;
+  REQUIRE(2e5 < 0.5 * frames.frame(planet).sphere_of_influence_radius);
+  const double mu = world.body("Planet").gravitational_parameter();
+  const auto id = world.add_craft(
+      {"Flyby",
+       craft::CraftOrbitState{"Planet", {{2000, 0}, {0, std::sqrt(mu / 2000)}}, 0},
+       {},
+       {{"Pod", "a", "A", {}, 0, {}, {}}},
+       true},
+      {{"Pod", "Pod", 1, true, {}}}
+  );
+  world.controls().submit(world::ControlManager::SelectCraft{id});
+  (void)world.controls().apply_commands();
+
+  // A quarter lap of the moon later, the encounter is far from where the moon is now.
+  const double encounter = 0.5 * std::numbers::pi * std::sqrt(std::pow(2e5, 3) / mu);
+  const auto moon_at = [&](double t) { return frames.offset(moon, planet, t).position; };
+  const auto moon_now = moon_at(world.ut_sec());
+  const Vec2d entry{-0.9 * moon_soi, 0.3 * moon_soi};
+  const Vec2d exit{0.9 * moon_soi, 0.3 * moon_soi};
+  const view::TrajectorySample periapsis{encounter + 100, {0, 100}};
+  const view::TrajectorySample low_return{encounter + 2000, {-2000, 0}};
+  // The departure and the return both cross the moon's current position.
+  std::vector paths{
+      view::TrajectoryPath{
+          planet,
+          {{0, {2000, 0}}, {encounter / 2, moon_now}, {encounter, moon_at(encounter) + entry}},
+          false
+      },
+      view::TrajectoryPath{
+          moon,
+          {{encounter, entry}, periapsis, {encounter + 200, exit}},
+          false,
+          {{view::OrbitMarkerKind::periapsis, periapsis}}
+      },
+      view::TrajectoryPath{
+          planet,
+          {{encounter + 200, moon_at(encounter + 200) + exit},
+           {encounter + 1000, moon_now + Vec2d{0, 50}},
+           low_return},
+          false,
+          {{view::OrbitMarkerKind::periapsis, low_return}}
+      },
+  };
+  const auto body_orbits = view::sample_body_orbits(frames);
+  const view::Viewport size{800, 600};
+  const auto map_at = [&](view::CameraState &camera,
+                          double viewport_radius,
+                          std::span<const view::TrajectoryPath> route) {
+    camera.lens_span_meters = 720 * viewport_radius / 500;
+    return view::build_map_frame(world, camera, size, route, body_orbits);
+  };
+  const auto marker_at = [](const view::MapFrame &map, double marker_ut) {
+    const auto marker =
+        std::ranges::find(map.draw.orbit_markers, marker_ut, &view::MapOrbitMarkerDraw::ut_sec);
+    REQUIRE(marker != map.draw.orbit_markers.end());
+    return marker->trajectory_opacity;
+  };
+  const auto placement_opacity = [](const view::MapFrame &map, const view::VisibleTrajectory &p) {
+    return map.draw.trajectory_strips[p.first_strip].color.a;
+  };
+  view::CameraState at_moon{std::string{"Moon"}};
+
+  // Deep at the moon, only the attached flyby remains.
+  const auto close = map_at(at_moon, 0.1 * moon_soi, paths);
+  REQUIRE(close.visible_trajectories.size() == 1);
+  CHECK(close.visible_trajectories.front().path_index == 1);
+  CHECK(close.visible_trajectories.front().attachment == moon);
+  CHECK(placement_opacity(close, close.visible_trajectories.front()) == 1.0f);
+  CHECK(marker_at(close, periapsis.ut_sec) == 1.0f);
+  CHECK(marker_at(close, low_return.ut_sec) == 0.0f);
+  CHECK(close.draw.body_orbit_strips.empty());
+
+  // A route that never enters the moon's SOI ignores it.
+  const auto passing = map_at(at_moon, 0.1 * moon_soi, std::span{paths}.first(1));
+  REQUIRE(passing.visible_trajectories.size() == 1);
+  CHECK(passing.visible_trajectories.front().attachment == planet);
+  CHECK(placement_opacity(passing, passing.visible_trajectories.front()) == 1.0f);
+
+  // Zooming out reveals the planet frame. The solar frame stays hidden inside the planet's SOI.
+  const auto revealing = map_at(at_moon, 1.15 * moon_soi, paths);
+  REQUIRE(revealing.visible_trajectories.size() == 3);
+  for (const auto &placement : revealing.visible_trajectories) {
+    CHECK(
+        placement_opacity(revealing, placement) ==
+        Catch::Approx(placement.attachment == moon ? 1.0 : 0.5)
+    );
+  }
+  REQUIRE(revealing.draw.body_orbit_strips.size() == 1);
+  CHECK(revealing.draw.body_orbit_strips.front().color.a == Catch::Approx(0.5));
+
+  // A shorter verified forecast does not change the fade at a fixed camera.
+  auto prefix = paths;
+  prefix.back().samples.pop_back();
+  prefix.back().markers.clear();
+  const auto partial = map_at(at_moon, 1.15 * moon_soi, prefix);
+  const auto return_lap =
+      std::ranges::find(partial.visible_trajectories, std::size_t{2}, &view::VisibleTrajectory::path_index);
+  REQUIRE(return_lap != partial.visible_trajectories.end());
+  CHECK(placement_opacity(partial, *return_lap) == Catch::Approx(0.5));
+
+  // At the predicted encounter the parent-frame copy of the flyby is fully visible.
+  view::CameraState at_encounter{std::string{"Planet"}};
+  at_encounter.position_meters = moon_at(periapsis.ut_sec) + periapsis.position_meters;
+  const auto encounter_view = map_at(at_encounter, 0.1 * moon_soi, paths);
+  REQUIRE(encounter_view.visible_trajectories.size() == 1);
+  CHECK(encounter_view.visible_trajectories.front().path_index == 1);
+  CHECK(encounter_view.visible_trajectories.front().attachment == planet);
+  CHECK(placement_opacity(encounter_view, encounter_view.visible_trajectories.front()) == 1.0f);
+
+  // In low orbit the return lap and its periapsis stay visible; the solar frame does not.
+  view::CameraState low_orbit{std::string{"Planet"}};
+  low_orbit.position_meters = low_return.position_meters;
+  const auto returning = map_at(low_orbit, 3000, paths);
+  const auto lap =
+      std::ranges::find(returning.visible_trajectories, std::size_t{2}, &view::VisibleTrajectory::path_index);
+  REQUIRE(lap != returning.visible_trajectories.end());
+  CHECK(lap->attachment == planet);
+  CHECK(placement_opacity(returning, *lap) == 1.0f);
+  CHECK(marker_at(returning, low_return.ut_sec) == 1.0f);
+  CHECK(returning.draw.body_orbit_strips.empty());
+}
+
 TEST_CASE("The map requests forecast coverage and replaces its trajectory after a burn") {
   using namespace flop;
   const auto scene = app::load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));
@@ -474,7 +877,7 @@ TEST_CASE("The map requests forecast coverage and replaces its trajectory after 
   const auto initial = view::build_map_frame(world, camera, size, initial_paths);
   REQUIRE_FALSE(initial.draw.trajectory_strips.empty());
   REQUIRE(initial.draw.orbit_markers.size() == 2);
-  const auto &strip = initial.draw.trajectory_strips.front();
+  const auto &strip = initial.draw.trajectory_strips.front().vertices;
   for (const auto &marker : initial.draw.orbit_markers) {
     bool on_path = false;
     for (std::size_t i = 0; i + 1 < strip.size(); i += 2) {
@@ -492,7 +895,7 @@ TEST_CASE("The map requests forecast coverage and replaces its trajectory after 
   REQUIRE(coast.front().closed);
   const auto coasting_map = view::build_map_frame(world, camera, size, coast);
   REQUIRE_FALSE(coasting_map.draw.trajectory_strips.empty());
-  const auto &loop = coasting_map.draw.trajectory_strips.front();
+  const auto &loop = coasting_map.draw.trajectory_strips.front().vertices;
   REQUIRE(loop.size() >= 4);
   CHECK(loop[0] == loop[loop.size() - 2]);
   CHECK(loop[1] == loop.back());
@@ -510,7 +913,16 @@ TEST_CASE("The map requests forecast coverage and replaces its trajectory after 
   CHECK(updated_paths.front().samples.front().position_meters.approx(live->state.position));
   const auto updated = view::build_map_frame(world, camera, size, updated_paths);
   REQUIRE_FALSE(updated.draw.trajectory_strips.empty());
-  CHECK(updated.draw.trajectory_strips != initial.draw.trajectory_strips);
+  const auto strip_vertices = &view::MapOrbitStripDraw::vertices;
+  CHECK_FALSE(
+      std::ranges::equal(
+          updated.draw.trajectory_strips,
+          initial.draw.trajectory_strips,
+          {},
+          strip_vertices,
+          strip_vertices
+      )
+  );
 }
 
 TEST_CASE("The map draws the verified prefix while its forecast request is incomplete") {
@@ -563,10 +975,10 @@ TEST_CASE("The map draws the verified prefix while its forecast request is incom
     const auto frame = view::build_map_frame(world, camera, size, coast);
     REQUIRE(frame.draw.craft_symbols.size() == 1);
     REQUIRE(frame.draw.trajectory_strips.size() >= 2);
-    const auto &strip = frame.draw.trajectory_strips.front();
+    const auto &strip = frame.draw.trajectory_strips.front().vertices;
     REQUIRE(strip.size() >= 4);
     CHECK(((strip[0] + strip[1]) * 0.5).approx(frame.draw.craft_symbols.front().center_pixels));
-    const auto &next = frame.draw.trajectory_strips[1];
+    const auto &next = frame.draw.trajectory_strips[1].vertices;
     REQUIRE(next.size() >= 4);
     CHECK(((strip[strip.size() - 2] + strip.back()) * 0.5).approx((next[0] + next[1]) * 0.5));
   }
@@ -637,31 +1049,48 @@ TEST_CASE("The map extends an open forecast beyond one hour through verified esc
   view::CameraState camera{std::string{"Planet"}};
   camera.lens_span_meters = 2e4;
   auto following = view::make_map_camera(world, {800, 600});
-  following.lens_span_meters = 2e10;
+  following.lens_span_meters = 4 * frames.frame(planet).sphere_of_influence_radius;
   const auto local = view::build_map_frame(world, following, {800, 600}, paths);
-  REQUIRE(local.draw.trajectory_strips.size() == 3);
-  const auto &escape = local.draw.trajectory_strips[1];
+  REQUIRE(local.visible_trajectories.size() == 3);
+  CHECK(local.visible_trajectories[0].attachment == sun);
+  CHECK(local.visible_trajectories[0].path_index == 0);
+  const auto &native = local.visible_trajectories[1];
+  CHECK(native.attachment == planet);
+  CHECK(native.path_index == 0);
+  CHECK(local.visible_trajectories[2].attachment == sun);
+  CHECK(local.visible_trajectories[2].path_index == 1);
+  CHECK(local.draw.trajectory_strips[local.visible_trajectories[2].first_strip].color.a == 1.0f);
+  const auto &escape = local.draw.trajectory_strips[native.first_strip].vertices;
   REQUIRE(escape.size() >= 4);
   const auto marker = std::ranges::find(
       local.draw.orbit_markers, view::OrbitMarkerKind::soi_escape, &view::MapOrbitMarkerDraw::kind
   );
   REQUIRE(marker != local.draw.orbit_markers.end());
+  CHECK(marker->trajectory_opacity == 1.0f);
   CHECK(marker->anchor_pixels.approx((escape[escape.size() - 2] + escape.back()) * 0.5));
   view::CameraState solar{std::string{"Sun"}};
-  solar.lens_span_meters = following.lens_span_meters;
+  solar.lens_span_meters = 2e10;
   const auto overview = view::build_map_frame(world, solar, {800, 600}, paths);
-  CHECK(overview.draw.trajectory_strips.size() == local.draw.trajectory_strips.size());
-  const auto &arrival_strip = local.draw.trajectory_strips[2];
+  // Route lines never fade with zoom-out, so the escape is still drawn in the solar frame.
+  CHECK(std::ranges::any_of(overview.visible_trajectories, [&](const auto &placement) {
+    return placement.path_index == 0 && placement.attachment == sun;
+  }));
+  const auto arrival_placement =
+      std::ranges::find(overview.visible_trajectories, std::size_t{1}, &view::VisibleTrajectory::path_index);
+  REQUIRE(arrival_placement != overview.visible_trajectories.end());
+  const auto &arrival_strip =
+      overview.draw.trajectory_strips[arrival_placement->first_strip].vertices;
   REQUIRE(arrival_strip.size() >= 4);
   const auto arrival_start = (arrival_strip[0] + arrival_strip[1]) * 0.5;
-  const auto &displaced = local.draw.trajectory_strips[0];
-  REQUIRE(displaced.size() >= 4);
-  CHECK(arrival_start.approx((displaced[displaced.size() - 2] + displaced.back()) * 0.5));
+  const auto &exit_sample = paths.front().samples.back();
+  const auto exit_solar =
+      exit_sample.position_meters + frames.offset(planet, sun, exit_sample.ut_sec).position;
+  CHECK(arrival_start.approx(overview.projection.project(exit_solar)));
   CHECK(std::ranges::count_if(local.draw.orbit_markers, [](const auto &event) {
           return event.kind == view::OrbitMarkerKind::soi_escape;
         }) == 2);
-  CHECK(std::ranges::any_of(local.draw.orbit_markers, [&](const auto &event) {
-    return event.kind == view::OrbitMarkerKind::soi_escape &&
+  CHECK(std::ranges::any_of(overview.draw.orbit_markers, [&](const auto &event) {
+    return event.kind == view::OrbitMarkerKind::soi_escape && event.trajectory_opacity == 1.0f &&
            event.anchor_pixels.approx(arrival_start);
   }));
   for (const double step : {5.0, 5.0}) {
@@ -675,7 +1104,7 @@ TEST_CASE("The map extends an open forecast beyond one hour through verified esc
     REQUIRE(live);
     const auto map = view::build_map_frame(world, camera, {800, 600}, paths);
     REQUIRE_FALSE(map.draw.trajectory_strips.empty());
-    const auto &strip = map.draw.trajectory_strips.front();
+    const auto &strip = map.draw.trajectory_strips.front().vertices;
     REQUIRE(strip.size() >= 4);
     CHECK(((strip[0] + strip[1]) * 0.5).approx(map.projection.project(live->state.position)));
     CHECK(std::ranges::none_of(map.draw.orbit_markers, [&](const auto &marker) {

@@ -31,7 +31,12 @@ constexpr material::BlendState alpha{
     {material::BlendFactor::one, material::BlendFactor::one_minus_src_alpha}
 };
 constexpr float soi_opacity = 5.0f / 255.0f;
-constexpr shader::Float4 craft_trajectory_color{0.33f, 0.68f, 0.88f, 1.0f};
+constexpr shader::Float4 craft_marker_color{
+    view::craft_trajectory_color.r,
+    view::craft_trajectory_color.g,
+    view::craft_trajectory_color.b,
+    1.0f
+};
 constexpr float icon_tile_size = 16.0f;
 constexpr float icon_atlas_size = 256.0f;
 
@@ -151,7 +156,8 @@ std::vector<UiSprite> map_sprites(
   };
   // Paint selectable symbols above orbit markers, in the same order as the hit rectangles.
   for (const auto &marker : map.orbit_markers) {
-    const float alpha = marker.label_alpha(icon_width_pixels(viewport, grid));
+    const float alpha =
+        marker.trajectory_opacity * marker.label_alpha(icon_width_pixels(viewport, grid));
     if (alpha == 0) continue;
     const auto display = viewport.to_drawable(marker.anchor_pixels);
     if (!display) continue;
@@ -163,17 +169,40 @@ std::vector<UiSprite> map_sprites(
     case view::OrbitMarkerKind::apoapsis: {
       const float top = y - icon_tile_size;
       const float tile_x = marker.kind == view::OrbitMarkerKind::periapsis ? 16.0f : 32.0f;
-      auto color = craft_trajectory_color;
-      color[3] = alpha;
+      auto color = shader::Float4{
+          view::craft_trajectory_color.r,
+          view::craft_trajectory_color.g,
+          view::craft_trajectory_color.b,
+          alpha
+      };
+
       add_icon(left, top, 0.0f, 32, color);
       add_icon(left, top, tile_x, 32, {1, 1, 1, alpha});
       break;
     }
     case view::OrbitMarkerKind::soi_capture:
-      add_icon(left, y - icon_tile_size * 0.5f, 48.0f, 32, craft_trajectory_color);
+      add_icon(
+          left,
+          y - icon_tile_size * 0.5f,
+          48.0f,
+          32,
+          {view::craft_trajectory_color.r,
+           view::craft_trajectory_color.g,
+           view::craft_trajectory_color.b,
+           alpha}
+      );
       break;
     case view::OrbitMarkerKind::soi_escape:
-      add_icon(left, y - icon_tile_size * 0.5f, 64.0f, 32, craft_trajectory_color);
+      add_icon(
+          left,
+          y - icon_tile_size * 0.5f,
+          64.0f,
+          32,
+          {view::craft_trajectory_color.r,
+           view::craft_trajectory_color.g,
+           view::craft_trajectory_color.b,
+           alpha}
+      );
       break;
     }
     const auto &[x, top, w, h] = sprites.back().bounds;
@@ -327,11 +356,7 @@ void append_map_labels(
 
 using TrajectoryVertex = std::array<float, 2>;
 
-struct LineLayer {
-  std::span<const std::vector<Vec2d>> strips;
-  shader::Float4 color;
-  std::span<const Color> strip_colors{};
-};
+using OrbitStrips = std::span<const view::MapOrbitStripDraw>;
 
 struct TrajectoryStyle {
   shader::Float4 color;
@@ -362,15 +387,15 @@ struct TrajectoryBuffers {
     capacity = bytes;
   }
 
-  bool upload(SDL_GPUCommandBuffer *commands, std::span<const LineLayer> layers) {
+  bool upload(SDL_GPUCommandBuffer *commands, std::span<const OrbitStrips> layers) {
     constexpr auto max_vertices = std::numeric_limits<Uint32>::max() / sizeof(TrajectoryVertex);
     std::size_t count = 0;
     for (const auto &layer : layers) {
-      for (const auto &strip : layer.strips) {
-        if (strip.size() < 3) continue;
-        if (strip.size() > max_vertices - count)
+      for (const auto &strip : layer) {
+        if (strip.vertices.size() < 3) continue;
+        if (strip.vertices.size() > max_vertices - count)
           throw std::length_error("trajectory vertex buffer");
-        count += strip.size();
+        count += strip.vertices.size();
       }
     }
     if (count == 0) return false;
@@ -381,9 +406,9 @@ struct TrajectoryBuffers {
         static_cast<TrajectoryVertex *>(SDL_MapGPUTransferBuffer(device, transfer, true));
     if (!vertex) throw failure("map trajectory transfer buffer");
     for (const auto &layer : layers) {
-      for (const auto &strip : layer.strips) {
-        if (strip.size() < 3) continue;
-        for (const auto point : strip) {
+      for (const auto &strip : layer) {
+        if (strip.vertices.size() < 3) continue;
+        for (const auto point : strip.vertices) {
           *vertex++ = {static_cast<float>(point.x), static_cast<float>(point.y)};
         }
       }
@@ -470,7 +495,7 @@ MapPass::MapPass(
   drawing_ = std::make_unique<Drawing>(Drawing{
       pipelines.get(shader, opaque, scene_format),
       pipelines.get(shader, alpha, output_format),
-      pipelines.get(trajectory, opaque, output_format, PipelineCache::VertexLayout::position_xy),
+      pipelines.get(trajectory, alpha, output_format, PipelineCache::VertexLayout::position_xy),
       camera_binding(shader),
       camera_binding(trajectory),
       shader::prepare_uniform_buffer<TrajectoryStyle>(
@@ -563,10 +588,7 @@ std::vector<view::PresentedMapLabel> MapPass::record(
       static_cast<Uint32>(extent_.height),
       settings
   );
-  const std::array layers{
-      LineLayer{map.body_orbit_strips, {0.29f, 0.39f, 0.51f, 1.0f}, map.body_orbit_colors},
-      LineLayer{map.trajectory_strips, craft_trajectory_color},
-  };
+  const std::array<OrbitStrips, 2> layers{map.body_orbit_strips, map.trajectory_strips};
   const bool has_trajectory = drawing_->trajectory->upload(commands, layers);
   const auto grid = view::UiGrid::make(viewport.drawable);
   std::vector<UiSprite> sprites;
@@ -615,22 +637,17 @@ std::vector<view::PresentedMapLabel> MapPass::record(
     Uint32 first = 0;
     shader::Float4 previous_color{};
     for (const auto &layer : layers) {
-      if (layer.strips.empty()) continue;
-      for (std::size_t i = 0; i < layer.strips.size(); ++i) {
-        const auto &strip = layer.strips[i];
-        if (strip.size() < 3) continue;
-        auto color = layer.color;
-        if (i < layer.strip_colors.size()) {
-          const auto tint = layer.strip_colors[i];
-          color = {tint.r, tint.g, tint.b, tint.a};
-        }
+      for (const auto &strip : layer) {
+        if (strip.vertices.size() < 3) continue;
+        const auto tint = strip.color;
+        const shader::Float4 color{tint.r, tint.g, tint.b, tint.a};
         if (first == 0 || color != previous_color) {
           shader::push_uniforms(
               commands, drawing_->trajectory_style, TrajectoryStyle{color}, drawing_->scratch
           );
           previous_color = color;
         }
-        const auto count = static_cast<Uint32>(strip.size());
+        const auto count = static_cast<Uint32>(strip.vertices.size());
         SDL_DrawGPUPrimitives(overlay_pass, count, 1, first, 0);
         first += count;
       }
