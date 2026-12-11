@@ -18,7 +18,7 @@ enum class ViewMode : std::uint8_t { flight, map };
 struct FlightViewState {
   CameraState camera;
   ParticleScene particles;
-  PostProcessSettings post_process;
+  PostProcessSettings post_process{.view_exposure_stops = 1.0f};
   SolarExposure solar_exposure;
 };
 
@@ -94,7 +94,7 @@ private:
 struct MapViewState {
   CameraState camera;
   // Map objects own their edge treatment. Fullscreen SMAA softens the planet grid.
-  PostProcessSettings post_process{.antialiasing = false};
+  PostProcessSettings post_process{.antialiasing = false, .view_exposure_stops = 2.0f};
   SolarExposure solar_exposure;
   MapTrajectory trajectory;
   MapMarkerTracker marker_tracker;

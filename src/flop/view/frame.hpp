@@ -119,7 +119,8 @@ enum class ToneMapper { hable = 0, reinhard = 1, aces_fitted = 2 };
 struct PostProcessSettings {
   bool antialiasing{true};
   bool tonemapping{true};
-  float exposure_stops{0.0f}; // exposure adjustment in stops
+  float exposure_stops{0.0f}; // manual adjustment relative to the view baseline
+  float view_exposure_stops{};
   float white_point{11.2f};   // linear scene value mapped to display white
   float vignette_intensity{0.308f};
   float vignette_smoothness{0.454f};

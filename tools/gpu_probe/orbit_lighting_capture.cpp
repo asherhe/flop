@@ -67,6 +67,7 @@ void capture_atmosphere(
   if (mode == Capture::sample_count || mode == Capture::background) {
     settings.tonemapping = false;
     settings.vignette_intensity = 0.0f;
+    settings.view_exposure_stops = 0.0f;
     settings.solar_exposure_stops = 0.0f;
     if (mode == Capture::sample_count)
       std::cout << "Atmosphere rays per texel: blue = 1, green = 4, orange = 8\n";
@@ -224,12 +225,14 @@ void capture_orbits(
     universe.controls().submit(world::ControlManager::SelectCraft{id});
     universe.tick(0.0);
 
-    view::CameraState camera{id};
+    view::FlightViewState flight;
+    auto &camera = flight.camera;
+    camera = view::CameraState{id};
     camera.orientation_rad = attitude;
-    view::SolarExposure exposure;
+    flight.post_process.solar_exposure_stops =
+        flight.solar_exposure.update(camera.offset_to_sun(universe), universe.ut_sec());
     auto frame = camera.build_frame({universe, visuals, nullptr, capture_extent});
-    frame.post_process.solar_exposure_stops =
-        exposure.update(camera.offset_to_sun(universe), universe.ut_sec());
+    frame.post_process = flight.post_process;
     if (frame.sprites.empty() || frame.sprites.front().sun.color[0] <= 0.0f)
       throw std::runtime_error(std::string(destination) + ": missing sunlit craft");
     renderer.prepare_scene(universe);

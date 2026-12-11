@@ -523,7 +523,7 @@ int main() {
       pixel = renderer.readback_pixel(frame);
       const double normal_component = 1.0 / 255.0;
       const double multiplier =
-          2.0 * (normal_component + 0.3) /
+          (normal_component + 0.3) /
           (std::sqrt(1.0 + 2.0 * normal_component * normal_component) * std::sqrt(1.09));
       for (int i = 0; i < 3; ++i)
         if (std::abs(int(pixel[i]) - lit_expected(emission[i], multiplier)) > 3)
@@ -532,7 +532,7 @@ int main() {
       set_texture("normal_map", "assets/normal_x.png");
       frame.sprites[0].sun.color = {.5f, .5f, .5f, 0};
       pixel = renderer.readback_pixel(frame);
-      if (std::abs(int(pixel[0]) - 195) > 3)
+      if (std::abs(int(pixel[0]) - lit_expected(200, 0.5 / std::sqrt(1.09))) > 3)
         throw std::runtime_error("aligned normal pixel mismatch");
       frame.sprites[0].sun.direction = {-1, 0, 0, 0};
       pixel = renderer.readback_pixel(frame);
@@ -556,7 +556,7 @@ int main() {
       frame.sprites[0].corners_pixels = {{{1, 1}, {1, 0}, {0, 0}, {0, 1}}};
       frame.sprites[0].sun.direction = {1, 0, 0, 0};
       pixel = renderer.readback_pixel(frame);
-      if (std::abs(int(pixel[0]) - 195) > 3)
+      if (std::abs(int(pixel[0]) - lit_expected(200, 0.5 / std::sqrt(1.09))) > 3)
         throw std::runtime_error("rotated sprite pixel mismatch");
       frame.sprites[0].corners_pixels = {{{2, 2}, {3, 2}, {3, 3}, {2, 3}}};
       pixel = renderer.readback_pixel(frame);

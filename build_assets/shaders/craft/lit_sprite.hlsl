@@ -43,8 +43,7 @@ float4 fragment(VertexOutput input) : SV_Target0 {
   float3 normal = normalize(normal_map.Sample(normal_map_sampler, uv).xyz * 2.0 - 1.0);
   // set z to 0.3 so that parts are better illuminated
   float3 light_direction = normalize(float3(sun_direction.xy, 0.3));
-  // we scale by 2 because that makes the lighting look better
-  float3 shaded = main.rgb * sun_color.rgb * 2.0 * saturate(dot(normal, light_direction));
+  float3 shaded = main.rgb * sun_color.rgb * saturate(dot(normal, light_direction));
   // planet shine
   float spread = planet_shine_direction_and_spread.w;
   float shine = saturate(spread + (1.0 - spread) * dot(normal.xy, planet_shine_direction_and_spread.xy));

@@ -136,6 +136,7 @@ TEST_CASE("Tone mapping preview keys are opt-in and follow the active view in ev
   for (const auto &gesture : reset.tonemap)
     gesture.apply(views);
   CHECK(planet.exposure_stops == 0);
+  CHECK(planet.effective_exposure_stops() == 2.0f);
   CHECK_FALSE(planet.match_middle_gray);
   CHECK(pilot.exposure_stops == 0.25f);
   preview.field_focused = true;
@@ -149,15 +150,16 @@ TEST_CASE("Hable starts calibrated and cycling curves preserves the gray match")
   const TonemapGesture match{ViewMode::flight, TonemapGesture::Action::match_gray};
   CHECK(settings.tone_mapper == ToneMapper::hable);
   CHECK(settings.exposure_stops == 0);
-  CHECK(std::exp2(settings.effective_exposure_stops()) == Catch::Approx(2.9275228));
+  CHECK(settings.view_exposure_stops == 1.0f);
+  CHECK(std::exp2(settings.effective_exposure_stops() - 1.0f) == Catch::Approx(2.9275228));
   cycle.apply(views);
   CHECK(settings.tone_mapper == ToneMapper::reinhard);
-  CHECK(std::exp2(settings.effective_exposure_stops()) == Catch::Approx(1.2195122));
+  CHECK(std::exp2(settings.effective_exposure_stops() - 1.0f) == Catch::Approx(1.2195122));
   cycle.apply(views);
   CHECK(settings.tone_mapper == ToneMapper::aces_fitted);
-  CHECK(std::exp2(settings.effective_exposure_stops()) == Catch::Approx(0.7231708));
+  CHECK(std::exp2(settings.effective_exposure_stops() - 1.0f) == Catch::Approx(0.7231708));
   match.apply(views);
-  CHECK(settings.effective_exposure_stops() == 0);
+  CHECK(settings.effective_exposure_stops() == 1.0f);
   cycle.apply(views);
   CHECK(settings.tone_mapper == ToneMapper::hable);
 }

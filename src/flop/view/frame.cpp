@@ -98,6 +98,7 @@ void append_flight_hud(FrameDrawData &frame, const world::Universe &world) {
 
 float PostProcessSettings::effective_exposure_stops() const {
   float stops = std::isfinite(exposure_stops) ? exposure_stops : 0.0f;
+  if (std::isfinite(view_exposure_stops)) stops += view_exposure_stops;
   if (std::isfinite(solar_exposure_stops)) stops += solar_exposure_stops;
   if (tonemapping && match_middle_gray) {
     // Solve curve(0.18 * exp2(offset)) = 0.18 for each preview curve.
