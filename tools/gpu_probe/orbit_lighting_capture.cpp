@@ -24,6 +24,7 @@
 #include "flop/view/frame.hpp"
 #include "flop/view/lighting.hpp"
 #include "flop/view/map_scene.hpp"
+#include "flop/view/view_state.hpp"
 
 namespace {
 
@@ -53,12 +54,13 @@ void capture_atmosphere(
     const std::filesystem::path &output
 ) {
   const std::string name = "Hamswell";
-  view::CameraState camera{name};
+  view::MapViewState map_view;
+  auto &camera = map_view.camera;
+  camera = view::CameraState{name};
   const auto to_sun = camera.offset_to_sun(universe);
   camera.orientation_rad = std::atan2(to_sun.y, to_sun.x) - std::numbers::pi;
-  view::SolarExposure exposure;
-  view::PostProcessSettings settings;
-  settings.solar_exposure_stops = exposure.update(to_sun, universe.ut_sec());
+  auto &settings = map_view.post_process;
+  settings.solar_exposure_stops = map_view.solar_exposure.update(to_sun, universe.ut_sec());
   const double radius = universe.body(name).config().radius_meters;
   for (const double pixels : {48000.0, 312.0, 96.0}) {
     const bool close = pixels > capture_extent.height;
@@ -73,10 +75,12 @@ void capture_atmosphere(
     isolated.viewport = capture_extent;
     isolated.bodies.push_back(*body);
     const std::string shot = close ? "edge" : pixels == 96.0 ? "disc" : "medium";
-    for (const bool smaa : {true, false}) {
-      settings.antialiasing = smaa;
-      const auto path = output / ("Hamswell-" + shot + (smaa ? ".png" : "-no-smaa.png"));
-      write_capture(path, renderer.readback_map(isolated, settings, visuals));
+    auto with_smaa = settings;
+    with_smaa.antialiasing = true;
+    for (const auto &comparison : {settings, with_smaa}) {
+      const auto path =
+          output / ("Hamswell-" + shot + (comparison.antialiasing ? "-smaa.png" : ".png"));
+      write_capture(path, renderer.readback_map(isolated, comparison, visuals));
       std::cout << path << " radius " << body->radius_pixels << " px, solar exposure "
                 << settings.solar_exposure_stops << " EV, sunlight " << body->sun_intensity << '\n';
     }

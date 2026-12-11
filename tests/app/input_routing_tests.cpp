@@ -120,6 +120,8 @@ TEST_CASE("Tone mapping preview keys are opt-in and follow the active view in ev
     gesture.apply(views);
   const auto &pilot = views.flight.post_process;
   const auto &planet = views.map.post_process;
+  CHECK(pilot.antialiasing);
+  CHECK_FALSE(planet.antialiasing);
   CHECK(pilot.tone_mapper == ToneMapper::reinhard);
   CHECK(pilot.exposure_stops == 0.25f);
   CHECK(pilot.match_middle_gray);

@@ -21,7 +21,8 @@ struct FlightViewState {
 
 struct MapViewState {
   CameraState camera;
-  PostProcessSettings post_process;
+  // Map objects own their edge treatment. Fullscreen SMAA softens the planet grid.
+  PostProcessSettings post_process{.antialiasing = false};
   SolarExposure solar_exposure;
   MapTrajectory trajectory;
   std::vector<BodyOrbitPath> body_orbits;
