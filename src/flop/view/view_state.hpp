@@ -27,8 +27,9 @@ struct MapSelection {
   std::vector<MapLabelId> pinned;
 
   [[nodiscard]] MapNameState name_state(const MapLabelId &id) const {
-    if (std::ranges::find(pinned, id) != pinned.end()) return MapNameState::pinned;
-    return id == hovered ? MapNameState::hovered : MapNameState::hidden;
+    const auto key = pin_id(id);
+    if (std::ranges::find(pinned, key) != pinned.end()) return MapNameState::pinned;
+    return hovered && key == pin_id(*hovered) ? MapNameState::hovered : MapNameState::hidden;
   }
 
   void update_names(MapDrawData &draw) const {

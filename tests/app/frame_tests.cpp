@@ -1049,3 +1049,73 @@ TEST_CASE("Sprite sunlight is local to each part and independent of the camera")
   CHECK(moved.sprites[0].sun.color == a.color);
   CHECK(moved.sprites[0].planet_shine.color == frame.sprites[0].planet_shine.color);
 }
+
+TEST_CASE("Map closest approaches project a verified minimum for the selected moon") {
+  using namespace flop;
+  world::Universe world(
+      {{"Root", 1000, 100, 86400, {}},
+       {"Moon", 50, 1, 86400, world::BodyOrbitConfig{"Root", 10000, 0, 0, 0, 0}}},
+      {{"NTO", "N2O4", 1.0, craft::ResourceFlow::stage}}
+  );
+  constexpr double radius = 9000;
+  constexpr double phase = -0.2;
+  const double speed = std::sqrt(world.body("Root").gravitational_parameter() / radius);
+  using craft::plugin::EngineConfig;
+  using craft::plugin::ResourceConfig;
+  const auto craft = world.add_craft(
+      {"Probe",
+       craft::CraftOrbitState{
+           "Root", {Vec2d{radius, 0}.rotate(phase), Vec2d{0, speed}.rotate(phase)}, 0
+       },
+       {},
+       {{"Pod",
+         "a",
+         "A",
+         {},
+         0,
+         {},
+         {{"EnginePlugin", true, EngineConfig{100.0, 30.0, {0, 1}, {{"NTO", 1.0}}}},
+          {"ResourceContainerPlugin", true, ResourceConfig{{{"NTO", 1.0}}, {{"NTO", 1.0}}, {}}}}}},
+       true},
+      {{"Pod", "Pod", 1, true, {}}}
+  );
+  world.controls().submit(world::ControlManager::SelectCraft{craft});
+  (void)world.controls().apply_commands();
+  const view::Viewport viewport{800, 600};
+  const auto camera = view::make_map_camera(world, viewport);
+  view::MapTrajectory prediction;
+  (void)prediction.update(world, 4096);
+  const auto paths = prediction.update(world, 4096);
+  REQUIRE_FALSE(paths.empty());
+  const auto events = prediction.encounters(world, view::Focus{std::string("Moon")});
+  REQUIRE(events.size() == 1);
+  CHECK(events.front().separation_meters == Catch::Approx(1000));
+  CHECK(events.front().ut_sec > world.ut_sec());
+  CHECK(events.front().ut_sec < paths.front().samples.back().ut_sec);
+  const auto frame = view::build_map_frame(world, camera, viewport, paths, {}, {}, events);
+  const auto marker = std::ranges::find(
+      frame.draw.orbit_markers, view::OrbitMarkerKind::encounter, &view::MapOrbitMarkerDraw::kind
+  );
+  REQUIRE(marker != frame.draw.orbit_markers.end());
+  CHECK(marker->encounter_number == 1);
+  CHECK(marker->distance_meters == Catch::Approx(1000));
+  const auto endpoint = marker + 1;
+  REQUIRE(endpoint != frame.draw.orbit_markers.end());
+  CHECK(endpoint->id.target_endpoint);
+  CHECK(endpoint->encounter_number == marker->encounter_number);
+  CHECK(endpoint->ut_sec == marker->ut_sec);
+  CHECK(endpoint->anchor_pixels != marker->anchor_pixels);
+  CHECK(view::pin_id(endpoint->id) == view::pin_id(marker->id));
+
+  const auto previous = events.front();
+  const auto seed_revision = world.craft(craft).seed_revision();
+  world.controls().submit(world::ControlManager::SetThrottle{1});
+  REQUIRE_FALSE(world.tick(0.1).blocked);
+  REQUIRE(world.craft(craft).seed_revision() != seed_revision);
+  (void)prediction.update(world, 4096);
+  const auto after_burn = prediction.encounters(world, view::Focus{std::string("Moon")});
+  REQUIRE_FALSE(after_burn.empty());
+  CHECK(after_burn.front().id == previous.id);
+  CHECK(after_burn.front().ut_sec != previous.ut_sec);
+  CHECK(prediction.encounters(world, view::Focus{craft}).empty());
+}

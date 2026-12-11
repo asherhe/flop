@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <variant>
 
 #include "flop/math/vec2.hpp"
@@ -10,7 +11,13 @@
 
 namespace flop::view {
 
-enum class OrbitMarkerKind : std::uint8_t { periapsis, apoapsis, soi_capture, soi_escape };
+enum class OrbitMarkerKind : std::uint8_t {
+  periapsis,
+  apoapsis,
+  soi_capture,
+  soi_escape,
+  encounter
+};
 
 struct OrbitMarkerId {
   world::CraftId craft;
@@ -18,6 +25,9 @@ struct OrbitMarkerId {
   OrbitMarkerKind kind;
   // Use the orbit epoch for apsides and the event time for SOI transitions.
   double epoch;
+  std::optional<Focus> target{};
+  std::uint64_t encounter_serial{};
+  bool target_endpoint{};
 
   friend bool operator==(const OrbitMarkerId &, const OrbitMarkerId &) = default;
 };
@@ -33,6 +43,11 @@ struct OrbitMarkerId {
 }
 
 using MapLabelId = std::variant<Focus, OrbitMarkerId>;
+
+[[nodiscard]] inline MapLabelId pin_id(MapLabelId id) {
+  if (auto *marker = std::get_if<OrbitMarkerId>(&id)) marker->target_endpoint = false;
+  return id;
+}
 
 // Higher priority names get first choice of space beside their symbol.
 enum class MapNameState : std::uint8_t { hidden, hovered, pinned, target };

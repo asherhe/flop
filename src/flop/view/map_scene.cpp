@@ -8,6 +8,8 @@
 #include <stdexcept>
 #include <utility>
 
+#include "flop/orbit/prediction/encounter.hpp"
+
 namespace flop::view {
 namespace {
 
@@ -95,6 +97,7 @@ std::span<const TrajectoryPath> MapTrajectory::update(
 
   auto sampled = sample_trajectory_paths(forecast.segments, frames, request_->begin_ut);
   paths_ = std::move(sampled.paths);
+  encounter_target_revision_.reset();
   request_->reached_solar_limit = sampled.reached_solar_limit;
   sampled_revision_ = forecast.forecast_revision;
 
@@ -118,6 +121,106 @@ std::span<const TrajectoryPath> MapTrajectory::update(
   }
   if (std::isfinite(next_end) && next_end > requested_end) request_->end_ut = next_end;
   return paths_;
+}
+
+std::span<const MapEncounter> MapTrajectory::encounters(
+    const world::Universe &universe, const std::optional<Focus> &target
+) {
+  const auto active = universe.controls().active_craft_id();
+  if (encounter_target_ != target || encounter_craft_ != active) {
+    encounter_target_ = target;
+    encounter_craft_ = active;
+    encounter_target_revision_.reset();
+    encounters_.clear();
+  }
+  // A new burn can briefly leave no verified span. Retain the old identities during that gap.
+  if (!target || *target == Focus{active} || paths_.empty()) return {};
+
+  const auto &frames = universe.reference_frames();
+  std::span<const orbit::OrbitPatch> target_patches;
+  orbit::OrbitPatch body_patch;
+  std::uint64_t revision = 0;
+  double verified_end = std::numeric_limits<double>::infinity();
+  if (const auto *name = std::get_if<std::string>(&*target)) {
+    if (universe.find_body_id(*name)) {
+      const auto &frame = frames.frame(universe.frame_id(*name));
+      if (frame.orbit_about_parent) {
+        constexpr double infinity = std::numeric_limits<double>::infinity();
+        body_patch = {*frame.orbit_about_parent, -infinity, infinity};
+        target_patches = std::span{&body_patch, 1};
+      }
+    }
+  } else {
+    const auto craft_id = std::get<world::CraftId>(*target);
+    const auto *craft = universe.find_craft(craft_id);
+    const auto committed = universe.sample_live_craft(craft_id);
+    if (craft && committed &&
+        craft->forecast().source_seed_revision == committed->craft->seed_revision) {
+      const auto &forecast = craft->forecast();
+      revision = forecast.forecast_revision;
+      const auto &coverage = forecast.segments;
+      verified_end = coverage.endpoint_resolved
+                         ? coverage.searched_through
+                         : std::nextafter(coverage.searched_through, -verified_end);
+      target_patches = coverage.patches;
+    }
+  }
+  if (target_patches.empty()) return {};
+  if (encounter_target_revision_ == revision)
+    return have_encounter_results_ ? std::span<const MapEncounter>{encounters_}
+                                   : std::span<const MapEncounter>{};
+
+  encounter_target_revision_ = revision;
+  std::vector<MapEncounter> updated;
+  constexpr std::size_t search_steps = 1024;
+  for (const auto &path : paths_) {
+    if (!path.seed || path.samples.empty()) continue;
+    for (const auto &patch : target_patches) {
+      if (path.frame != patch.orbit.frame_id) continue;
+      const double begin =
+          std::max({universe.ut_sec(), path.samples.front().ut_sec, patch.begin_ut});
+      const double end = std::min({path.samples.back().ut_sec, patch.end_ut, verified_end});
+      if (begin >= end) continue;
+      const auto result =
+          orbit::closest_approaches(frames, *path.seed, patch.orbit, begin, end, search_steps);
+      for (const auto &event : result.encounters) {
+        updated.push_back(
+            {{active, path.frame, OrbitMarkerKind::encounter, 0, target},
+             event.first.position,
+             event.second.position,
+             (event.first.position - event.second.position).length(),
+             event.ut}
+        );
+      }
+    }
+  }
+  have_encounter_results_ = !updated.empty();
+  if (!have_encounter_results_) return {};
+  std::ranges::sort(updated, {}, &MapEncounter::ut_sec);
+  // Match future minima one-to-one by the closest time in their common frame.
+  // Resampling and burns can move a minimum without changing which encounter it represents.
+  std::vector<bool> used(encounters_.size());
+  for (auto &event : updated) {
+    auto match = encounters_.size();
+    double closest = std::numeric_limits<double>::infinity();
+    for (std::size_t i = 0; i < encounters_.size(); ++i) {
+      const auto &previous = encounters_[i];
+      if (used[i] || previous.id.frame != event.id.frame || previous.ut_sec < universe.ut_sec())
+        continue;
+      const double distance = std::abs(previous.ut_sec - event.ut_sec);
+      if (distance < closest) {
+        closest = distance;
+        match = i;
+      }
+    }
+    if (match == encounters_.size()) event.id.encounter_serial = ++next_encounter_id_;
+    else {
+      event.id = encounters_[match].id;
+      used[match] = true;
+    }
+  }
+  encounters_ = std::move(updated);
+  return encounters_;
 }
 
 CameraState make_map_camera(const world::Universe &universe, Viewport viewport) {
@@ -144,7 +247,8 @@ MapFrame build_map_frame(
     Viewport viewport,
     std::span<const TrajectoryPath> trajectories,
     std::span<const BodyOrbitPath> body_orbits,
-    std::span<const config::BodyVisualConfig> visuals
+    std::span<const config::BodyVisualConfig> visuals,
+    std::span<const MapEncounter> encounters
 ) {
   const double ut = universe.ut_sec();
   MapFrame result{
@@ -314,6 +418,30 @@ MapFrame build_map_frame(
       }
       add_marker(marker.kind, sample);
     }
+  }
+  unsigned number = 0;
+  for (const auto &event : encounters) {
+    if (event.ut_sec < ut) continue;
+    if (number == 9) break;
+    const auto origin = camera_relative(event.id.frame, {}, ut);
+    ++number;
+    const auto marker = [&](Vec2d position, bool target_endpoint) {
+      auto id = event.id;
+      id.target_endpoint = target_endpoint;
+      result.draw.orbit_markers.push_back(
+          {OrbitMarkerKind::encounter,
+           result.projection.project(origin + position),
+           std::numeric_limits<double>::infinity(),
+           event.separation_meters,
+           event.ut_sec,
+           id,
+           MapNameState::hidden,
+           0,
+           number}
+      );
+    };
+    marker(event.position_meters, false);
+    marker(event.target_position_meters, true);
   }
   return result;
 }

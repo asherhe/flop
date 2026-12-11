@@ -238,7 +238,10 @@ TEST_CASE("Map labels use displayed pixels and keep focus and targeting separate
   CHECK(draw.labels.front().state == MapNameState::target);
   CHECK(draw.labels.front().name == ">Child<");
   context.selection = click.selection;
-  const MapLabelId second{OrbitMarkerId{world::CraftId{2}, {}, OrbitMarkerKind::periapsis, 10}};
+  const OrbitMarkerId approach{world::CraftId{2}, {}, OrbitMarkerKind::encounter, 0};
+  auto endpoint = approach;
+  endpoint.target_endpoint = true;
+  const MapLabelId second{endpoint};
   shown.labels.push_back({second, {100, 60, 32, 32}, {}});
   const auto toggle_second = [&] {
     return route(
@@ -249,10 +252,13 @@ TEST_CASE("Map labels use displayed pixels and keep focus and targeting separate
     );
   };
   const auto both = toggle_second();
-  CHECK(both.selection.pinned == std::vector<MapLabelId>{body, second});
+  CHECK(both.selection.pinned == std::vector<MapLabelId>{body, pin_id(second)});
   MapOrbitMarkerDraw marker{};
   marker.id = std::get<OrbitMarkerId>(second);
   draw.orbit_markers.push_back(marker);
+  both.selection.update_names(draw);
+  CHECK(draw.orbit_markers.front().state == MapNameState::pinned);
+  draw.orbit_markers.front().id = approach;
   both.selection.update_names(draw);
   CHECK(draw.orbit_markers.front().state == MapNameState::pinned);
   context.selection = both.selection;

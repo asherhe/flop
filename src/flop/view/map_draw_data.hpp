@@ -38,11 +38,12 @@ struct MapOrbitMarkerDraw {
   OrbitMarkerKind kind;
   Vec2d anchor_pixels;
   double apsis_fade_size_pixels{std::numeric_limits<double>::infinity()};
-  double altitude_meters{};
+  double distance_meters{};
   double ut_sec{};
   OrbitMarkerId id{};
   MapNameState state{MapNameState::hidden};
   float text_alpha{};
+  unsigned encounter_number{};
 
   [[nodiscard]] float label_alpha(double icon_width_pixels) const {
     if (kind != OrbitMarkerKind::periapsis && kind != OrbitMarkerKind::apoapsis) return 1.0f;

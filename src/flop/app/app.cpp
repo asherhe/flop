@@ -243,8 +243,15 @@ bool present_frame(
     if (state.views.active == view::ViewMode::map) {
       auto &map = state.views.map;
       const auto paths = map.trajectory.update(universe);
+      const auto encounters = map.trajectory.encounters(universe, map.selection.target);
       auto snapshot = view::build_map_frame(
-          universe, map.camera, drawable, paths, map.body_orbits, state.scene.body_visuals
+          universe,
+          map.camera,
+          drawable,
+          paths,
+          map.body_orbits,
+          state.scene.body_visuals,
+          encounters
       );
       map.selection.update_names(snapshot.draw);
       map.name_fades.update(snapshot.draw, real_elapsed);
