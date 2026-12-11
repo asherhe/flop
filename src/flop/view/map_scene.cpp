@@ -380,11 +380,15 @@ MapFrame build_map_frame(
       const auto &orbit = universe.body(sample.name).config().orbit;
       const double scale = result.projection.pixels_per_meter;
       result.draw.labels.push_back({sample.id, sample.name, pixels, result.draw.bodies.size()});
+      const auto visual = std::ranges::find(visuals, sample.name, &config::BodyVisualConfig::name);
+      const auto tint = visual == visuals.end() ? std::nullopt : parse_hex_color(visual->color);
+      const Color fallback = sample.primary ? Color{0.14f, 0.32f, 0.52f} : Color{1, 0.675f, 0.265f};
       result.draw.bodies.push_back(
           {pixels,
            sample.radius_meters * scale,
            !sample.primary,
-           orbit ? orbit->semimajor_axis_meters * scale : 0.0}
+           orbit ? orbit->semimajor_axis_meters * scale : 0.0,
+           tint ? tint->srgb_to_linear() : fallback}
       );
       if (sample.primary) {
         const double radius = frames.frame(sample.frame).sphere_of_influence_radius *

@@ -242,7 +242,7 @@ std::vector<UiSprite> map_sprites(
     const float y = static_cast<float>(std::round(center.y)) - icon_tile_size * 0.5f;
     const float tile_x = body.root ? 0.0f : icon_tile_size;
     add_icon(x + 1, y + 1, tile_x, 0, {0, 0, 0, 0.85f * alpha});
-    add_icon(x, y, tile_x, 0, {1, 1, 1, alpha});
+    add_icon(x, y, tile_x, 0, {body.color.r, body.color.g, body.color.b, alpha});
   }
   for (const auto &symbol : map.craft_symbols) {
     const auto display = viewport.to_drawable(symbol.center_pixels);
@@ -596,8 +596,8 @@ std::vector<view::PresentedMapLabel> MapPass::record(
       commands, drawing_->camera, camera_uniforms(map.viewport), drawing_->scratch
   );
   for (const auto &body : map.bodies) {
-    const shader::Float4 color = body.root ? shader::Float4{2.0f, 1.35f, 0.53f, 1.0f}
-                                           : shader::Float4{0.14f, 0.32f, 0.52f, 1.0f};
+    const auto tint = body.color.scale_rgb(body.root ? 2.0 : 1.0);
+    const shader::Float4 color{tint.r, tint.g, tint.b, 1.0f};
     drawing_->draw(
         commands, body_pass, map.viewport, body.center_pixels, body.radius_pixels, color
     );

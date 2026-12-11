@@ -20,6 +20,7 @@ struct MapDiscDraw {
   double radius_pixels;
   bool root;
   double semimajor_axis_pixels{};
+  Color color{0.14f, 0.32f, 0.52f, 1.0f};
 
   // The sun has no parent orbit, but still fades as its disc grows.
   [[nodiscard]] float label_alpha(double icon_width_pixels) const {
