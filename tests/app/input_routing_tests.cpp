@@ -1,3 +1,4 @@
+#include <array>
 #include <cmath>
 #include <initializer_list>
 
@@ -268,4 +269,220 @@ TEST_CASE("Window focus loss cancels capture and clears held controls") {
   CHECK(actions.invalidate_map);
   CHECK(actions.pilot.throttle_rate == 0);
   CHECK(actions.picks.empty());
+}
+
+TEST_CASE("Map labels use displayed pixels and keep focus and targeting separate from piloting") {
+  InputRouter router;
+  auto shown = presented;
+  const Focus body{std::string("Child")};
+  shown.labels.push_back({body, {40, 60, 32, 32}, {}});
+  auto context = map;
+  context.presented_map = &shown;
+  const auto click = route(
+      router,
+      context,
+      {PointerEdge{PointerButton::left, {20, 20}, true},
+       PointerEdge{PointerButton::left, {20, 20}, false},
+       KeyInput{InputKey::f, true},
+       KeyInput{InputKey::t, true},
+       KeyInput{InputKey::t, true, true}}
+  );
+  CHECK(click.picks.empty());
+  CHECK(click.commands.empty());
+  REQUIRE(click.camera.size() == 1);
+  CHECK(click.camera.front().focus == body);
+  CHECK(click.selection.hovered == MapLabelId{body});
+  CHECK(click.selection.pinned == std::vector<MapLabelId>{body});
+  CHECK(click.selection.target == body);
+  MapDrawData draw;
+  draw.labels.push_back({body, "Child", {56, 76}});
+  MapSelection peek;
+  peek.hovered = MapLabelId{body};
+  peek.update_names(draw);
+  CHECK(name_opacity(draw.labels.front().state) == 0.5f);
+  peek.pinned = {body};
+  peek.update_names(draw);
+  CHECK(name_opacity(draw.labels.front().state) == 1.0f);
+  click.selection.update_names(draw);
+  CHECK(draw.labels.front().state == MapNameState::target);
+  CHECK(draw.labels.front().name == ">Child<");
+  context.selection = click.selection;
+  const OrbitMarkerId approach{world::CraftId{2}, {}, OrbitMarkerKind::encounter, 0};
+  auto endpoint = approach;
+  endpoint.target_endpoint = true;
+  const MapLabelId second{endpoint};
+  shown.labels.push_back({second, {100, 60, 32, 32}, {}});
+  const auto toggle_second = [&] {
+    return route(
+        router,
+        context,
+        {PointerEdge{PointerButton::left, {55, 25}, true},
+         PointerEdge{PointerButton::left, {55, 25}, false}}
+    );
+  };
+  const auto both = toggle_second();
+  CHECK(both.selection.pinned == std::vector<MapLabelId>{body, pin_id(second)});
+  MapOrbitMarkerDraw marker{};
+  marker.id = std::get<OrbitMarkerId>(second);
+  draw.orbit_markers.push_back(marker);
+  both.selection.update_names(draw);
+  CHECK(draw.orbit_markers.front().state == MapNameState::pinned);
+  draw.orbit_markers.front().id = approach;
+  both.selection.update_names(draw);
+  CHECK(draw.orbit_markers.front().state == MapNameState::pinned);
+  context.selection = both.selection;
+  const auto unpinned = toggle_second();
+  CHECK(unpinned.selection.pinned == std::vector<MapLabelId>{body});
+  context.selection = unpinned.selection;
+  shown.labels.front().name = {78, 64, 80, 28};
+  CHECK(shown.label_at({37, 24}) == MapLabelId{body});
+  CHECK(shown.label_at({39, 24}) == MapLabelId{body});
+  CHECK_FALSE(shown.label_at({79, 24}));
+  const auto away =
+      route(router, context, {PointerMotion{{85, 40}, {}}, KeyInput{InputKey::t, true}});
+  CHECK_FALSE(away.selection.hovered);
+  CHECK_FALSE(away.selection.target);
+  CHECK(away.selection.pinned == std::vector<MapLabelId>{body});
+  const auto drag = route(
+      router,
+      context,
+      {PointerEdge{PointerButton::left, {25, 25}, true},
+       PointerMotion{{35, 25}, {10, 0}},
+       PointerEdge{PointerButton::left, {35, 25}, false}}
+  );
+  CHECK(drag.selection.pinned == std::vector<MapLabelId>{body});
+  REQUIRE(drag.camera.size() == 1);
+  CHECK_FALSE(drag.camera.front().focus);
+  CHECK_FALSE(
+      route(router, context, {WindowInput::resized, KeyInput{InputKey::f, true}}).selection.hovered
+  );
+}
+
+TEST_CASE("Map names switch sides around occupied space and leave crowded symbols selectable") {
+  const PixelRect area{0, 0, 200, 80};
+  const PixelRect symbol{92, 32, 16, 16};
+  const Viewport size{48, 14};
+  std::vector<PixelRect> occupied{symbol};
+  const auto right = place_map_name(symbol, size, area, occupied);
+  CHECK(right.x == 111);
+  occupied.push_back(right);
+  const auto left = place_map_name(symbol, size, area, occupied);
+  CHECK(left.x == 41);
+  occupied.push_back(left);
+  CHECK(place_map_name(symbol, size, area, occupied).width == 0);
+  occupied = {{84, 24, 32, 32}};
+  CHECK(place_map_name(symbol, size, area, occupied).x == 119);
+  CHECK(place_map_name(symbol, size, {0, 0, 150, 80}, occupied).x == 33);
+
+  auto shown = presented;
+  const Focus craft{world::CraftId{1}};
+  shown.labels = {{Focus{std::string("Body")}, symbol, right}, {craft, symbol, {}}};
+  CHECK(shown.label_at({50, 13}) == MapLabelId{craft});
+  CHECK(shown.label_at({60, 13}) == MapLabelId{Focus{std::string("Body")}});
+}
+
+TEST_CASE("Map label fades reverse from their current opacity") {
+  const Focus body{std::string("Hamswell")};
+  MapDrawData draw;
+  draw.labels.push_back({body, "Hamswell", {}});
+  auto &label = draw.labels.front();
+  MapNameFades fades;
+
+  label.state = MapNameState::hovered;
+  fades.update(draw, 0.075);
+  CHECK(label.text_alpha == 0.375f);
+  label.state = MapNameState::pinned;
+  fades.update(draw, 0);
+  CHECK(label.text_alpha == 0.375f);
+  fades.update(draw, 0.15);
+  CHECK(label.text_alpha == 1.0f);
+  label.state = MapNameState::hidden;
+  fades.update(draw, 0.075);
+  CHECK(label.text_alpha == 0.25f);
+  fades.update(draw, 0.075);
+  CHECK(label.text_alpha == 0);
+}
+
+TEST_CASE("Map label moves ease from their current offset") {
+  MapNameMotion motion({20, -6});
+  CHECK(motion.move_to({-40, -6}, 0.075).approx({-25, -6}));
+  CHECK(motion.move_to({20, -8}, 0).approx({-25, -6}));
+  CHECK(motion.move_to({20, -8}, 0.15).approx({20, -8}));
+}
+
+TEST_CASE("Only endpoints of the same SOI crossing at the same UI texel coalesce") {
+  const OrbitMarkerId exit{world::CraftId{2}, orbit::FrameId{1}, OrbitMarkerKind::soi_escape, 100};
+  auto entry = exit;
+  entry.frame = orbit::FrameId{2};
+  CHECK(coincident_soi_markers(exit, {20, 30}, entry, {20, 30}));
+  CHECK_FALSE(coincident_soi_markers(exit, {20, 30}, entry, {20, 31}));
+  entry.epoch += 1;
+  CHECK_FALSE(coincident_soi_markers(exit, {20, 30}, entry, {20, 30}));
+  entry = exit;
+  entry.kind = OrbitMarkerKind::periapsis;
+  CHECK_FALSE(coincident_soi_markers(entry, {20, 30}, entry, {20, 30}));
+}
+
+TEST_CASE("Forecast pins survive reseeding and SOI endpoints share one pin") {
+  const world::CraftId craft{1};
+  const orbit::FrameId planet{1}, moon{2};
+  std::array<MapOrbitMarkerDraw, 3> markers{};
+  auto &periapsis = markers[0];
+  periapsis.id = {craft, planet, OrbitMarkerKind::periapsis, 10};
+  periapsis.ut_sec = 20;
+  periapsis.forecast_interval = {10, 100};
+  periapsis.recurring = true;
+  auto &exit = markers[1];
+  exit.id = {craft, moon, OrbitMarkerKind::soi_escape, 70};
+  exit.id.crossing = SoiCrossing{moon, planet};
+  exit.ut_sec = 70;
+  exit.forecast_interval = {10, 70};
+  auto &entry = markers[2];
+  entry = exit;
+  entry.id.frame = planet;
+  entry.forecast_interval = {70, 100};
+  MapMarkerTracker tracker;
+  CHECK(tracker.update(markers, 10, craft, {}, {}).empty());
+  const auto apsis_pin = pin_id(periapsis.id);
+  const auto crossing_pin = pin_id(exit.id);
+  CHECK(crossing_pin == pin_id(entry.id));
+  CHECK(exit.id != entry.id);
+  CHECK(apsis_pin != crossing_pin);
+
+  CHECK(tracker.update({}, 25, craft, {}, {}).empty());
+  periapsis.id.epoch = 25;
+  periapsis.ut_sec = 35;
+  periapsis.forecast_interval = {25, 110};
+  for (auto *marker : {&exit, &entry}) {
+    marker->id.epoch = 75;
+    marker->ut_sec = 75;
+  }
+  CHECK(tracker.update(markers, 25, craft, {}, {110}).empty());
+  CHECK(pin_id(periapsis.id) == apsis_pin);
+  CHECK(pin_id(entry.id) == crossing_pin);
+
+  const auto retired = tracker.update(std::span{markers}.first(1), 25, craft, {}, {110});
+  REQUIRE(retired.size() == 1);
+  CHECK(retired.front() == exit.id.event_serial);
+}
+
+TEST_CASE("An ambiguous forecast refresh does not transfer a marker pin") {
+  const world::CraftId craft{1};
+  const orbit::FrameId planet{1}, moon{2};
+  std::array<MapOrbitMarkerDraw, 2> markers{};
+  markers[0].id = {craft, planet, OrbitMarkerKind::soi_capture, 20};
+  markers[0].id.crossing = SoiCrossing{planet, moon};
+  markers[0].ut_sec = 20;
+  markers[0].forecast_interval = {0, 100};
+  markers[1] = markers[0];
+  markers[1].ut_sec = 40;
+  MapMarkerTracker tracker;
+  CHECK(tracker.update(markers, 0, craft, {}, {100}).empty());
+  const auto first = markers[0].id.event_serial;
+  const auto second = markers[1].id.event_serial;
+  markers[0].ut_sec = 30;
+  const auto retired = tracker.update(std::span{markers}.first(1), 0, craft, {}, {100});
+  CHECK(retired.size() == 2);
+  CHECK(markers[0].id.event_serial != first);
+  CHECK(markers[0].id.event_serial != second);
 }

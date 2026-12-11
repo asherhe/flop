@@ -24,6 +24,8 @@ struct FrameSchedule {
   // warp selected when this frame was scheduled
   double warp{1.0};
   bool paused{false};
+  // a requested warp increase hit the powered ceiling
+  bool warp_limited{};
   // real time seconds dropped this frame because the catch-up cap was hit. reported
   // for telemetry
   double discarded_real_time_sec{0.0};
@@ -43,12 +45,8 @@ public:
   [[nodiscard]] static std::span<const double> warp_ladder() noexcept;
 
   // advance one frame. real_dt is the elapsed time since the last advance() call.
-  // max_warp is the current ceiling that the selected warp may not exceed
+  // max_warp caps increases. the current selection only drops on user input
   FrameSchedule advance(double real_dt, FrameActions actions, double max_warp);
-
-  // clamp the selected warp and return the effective factor. recheck before a tick
-  // if input can change the ceiling after scheduling the frame
-  [[nodiscard]] double clamp_warp(double max_warp) noexcept;
 
   [[nodiscard]] bool paused() const noexcept { return paused_; }
   [[nodiscard]] double warp() const noexcept;

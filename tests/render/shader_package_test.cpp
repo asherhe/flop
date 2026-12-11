@@ -23,8 +23,10 @@ constexpr UniformMember particle_members[] = {{"origin_pixels", 2}, {"xy_axis"},
 constexpr UniformMember light_members[] = {
     {"center_radii"}, {"falloff_z_offset", 2}, {"light_color"}
 };
-constexpr UniformMember map_shape_members[] = {{"bounds"}, {"silhouette"}, {"shape_color"}};
-constexpr UniformMember ui_sprite_members[] = {{"bounds"}, {"uv_rect"}, {"tint"}};
+constexpr UniformMember map_shape_members[] = {{"bounds"}, {"silhouette", 3}, {"shape_color"}};
+constexpr UniformMember ui_sprite_members[] = {
+    {"bounds"}, {"uv_rect"}, {"tint"}, {"rotation_axes"}
+};
 constexpr UniformMember lighting_members[] = {
     {"sun_direction"}, {"sun_color"}, {"planet_shine_direction_and_spread"}, {"planet_shine_color"}
 };
@@ -36,7 +38,9 @@ unsigned check_buffer(
   const auto buffer = std::ranges::find(buffers, name, &ReflectedUniformBuffer::name);
   REQUIRE(buffer != buffers.end());
   CHECK(buffer->slot < entry.uniform_buffers);
-  CHECK(buffer->size == members.size() * 16);
+  const auto padded_size = members.size() * 16;
+  const auto trailing_padding = 16 - members.back().components * sizeof(float);
+  CHECK(buffer->size == (entry.format == "spirv" ? padded_size - trailing_padding : padded_size));
   REQUIRE(buffer->members.size() == members.size());
   for (std::size_t i = 0; i < members.size(); ++i) {
     const auto &[member_name, components] = members[i];
@@ -124,7 +128,7 @@ TEST_CASE("The map trajectory shader uses the shared camera binding") {
              entry.format == format;
     });
     REQUIRE(fragment != manifest.end());
-    constexpr UniformMember style_members[] = {{"trajectory_color"}};
+    constexpr UniformMember style_members[] = {{"trajectory_color"}, {"sweep_phase", 1}};
     CHECK(check_buffer(*fragment, "TrajectoryStyle", style_members) == 0);
   }
 }

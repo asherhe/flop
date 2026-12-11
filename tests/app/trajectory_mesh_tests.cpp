@@ -1,4 +1,5 @@
 #include <array>
+#include <vector>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -68,4 +69,24 @@ TEST_CASE("Trajectory joins stay bounded at sharp bends and repeated points") {
   CHECK(strip[3] == strip[4]);
   CHECK(strip[5] == strip[6]);
   CHECK((strip[6] - strip[7]).length() == Approx(4.0));
+}
+
+TEST_CASE("Trajectory mesh vertices carry the value of their source point") {
+  using flop::view::TrajectoryMesh;
+  const TrajectoryMesh open = build_trajectory_mesh(
+      {Vec2d{0, 0}, Vec2d{10, 0}, Vec2d{10, 0}, Vec2d{0, 0}}, {1, 2, 9, 3}, 4.0, false
+  );
+  // The repeated point keeps its first value, and the reversal repeats its pair.
+  REQUIRE(open.vertices.size() == 10);
+  CHECK(open.values == std::vector<double>{1, 1, 2, 2, 2, 2, 2, 2, 3, 3});
+
+  const TrajectoryMesh loop = build_trajectory_mesh(
+      {Vec2d{-10, -10}, Vec2d{10, -10}, Vec2d{10, 10}, Vec2d{-10, -10}}, {0, 1, 2, 3}, 4.0, true
+  );
+  REQUIRE(loop.vertices.size() == 8);
+  // The closing pair repeats the first vertices with the value at the end of the loop.
+  CHECK(loop.vertices[6] == loop.vertices[0]);
+  CHECK(loop.values == std::vector<double>{0, 0, 1, 1, 2, 2, 3, 3});
+
+  CHECK(build_trajectory_mesh({Vec2d{0, 0}, Vec2d{1, 0}}, {}, 4.0, false).values.empty());
 }

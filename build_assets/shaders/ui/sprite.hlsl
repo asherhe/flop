@@ -8,6 +8,7 @@ cbuffer UiSprite : register(b1, space1) {
   float4 bounds;
   float4 uv_rect;
   float4 tint;
+  float4 rotation_axes; // unit x and y axes in target pixels
 };
 
 [[vk::combinedImageSampler]] Texture2D atlas : register(t0, space2);
@@ -21,9 +22,10 @@ struct VertexOutput {
 
 VertexOutput vertex(uint id : SV_VertexID) {
   VertexOutput result;
-  result.position = project_quad_vertex(
-      id, bounds.xy, float4(bounds.z, 0.0, 0.0, bounds.w), pixel_to_clip
-  );
+  const float2 x_axis = rotation_axes.xy * bounds.z;
+  const float2 y_axis = rotation_axes.zw * bounds.w;
+  const float2 origin = bounds.xy + (bounds.zw - x_axis - y_axis) * 0.5;
+  result.position = project_quad_vertex(id, origin, float4(x_axis, y_axis), pixel_to_clip);
   result.uv = quad_vertex_pixels(id, uv_rect.xy, float4(uv_rect.z, 0.0, 0.0, uv_rect.w));
   result.color = tint;
   return result;

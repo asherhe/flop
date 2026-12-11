@@ -19,6 +19,7 @@ struct InputRouteContext {
   Viewport drawable{};
   const PresentedMap *presented_map{};
   bool field_focused{};
+  MapSelection selection{};
   bool tonemap_preview{};
 };
 
@@ -27,6 +28,7 @@ struct CameraGesture {
   platform::CameraInput input;
   Viewport logical;
   Viewport drawable;
+  std::optional<Focus> focus{};
 };
 
 struct TonemapGesture {
@@ -55,6 +57,7 @@ struct RoutedInput {
   std::vector<PickIntent> picks;
   std::vector<FieldInput> field;
   bool invalidate_map{};
+  MapSelection selection{};
 };
 
 class InputRouter {
@@ -75,6 +78,7 @@ private:
 
   void game_key(const platform::KeyInput &key, RoutedInput &result);
 
+  std::optional<Vec2d> pointer_;
   PilotKeys held_;
   std::optional<Capture> capture_;
   std::optional<ViewMode> previous_view_;

@@ -55,8 +55,14 @@ public:
   // submit order.
   void submit(Command command) { pending_.push_back(std::move(command)); }
 
+  // high time warp disables piloting and clears the active craft's inputs.
+  void set_pilot_locked(bool locked);
+  [[nodiscard]] bool pilot_locked() const noexcept { return pilot_locked_; }
+
   // replace the held sample; apply it explicitly before each world step
-  void set_pilot_sample(const PilotSample &sample) noexcept { pilot_sample_ = sample; }
+  void set_pilot_sample(const PilotSample &sample) noexcept {
+    if (!pilot_locked_) pilot_sample_ = sample;
+  }
   [[nodiscard]] PilotSample pilot_sample() const noexcept { return pilot_sample_; }
 
   // the craft currently receiving held pilot input, or CraftId::invalid when no
@@ -75,6 +81,7 @@ private:
   std::vector<Command> pending_;
   CraftId active_craft_{CraftId::invalid};
   PilotSample pilot_sample_{};
+  bool pilot_locked_{};
 };
 
 } // namespace flop::world

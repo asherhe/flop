@@ -19,9 +19,11 @@
 #include "flop/render/post_processor.hpp"
 #include "flop/render/shader/binding.hpp"
 #include "flop/render/texture_cache.hpp"
+#include "flop/render/ui_pass.hpp"
 #include "flop/utils/color.hpp"
+#include "flop/view/font7x9.hpp"
 #include "flop/view/frame.hpp"
-#include "flop/view/map_draw_data.hpp"
+#include "flop/view/map_scene.hpp"
 
 namespace flop::render {
 namespace {
@@ -401,6 +403,7 @@ Renderer::~Renderer() {
     sprite_materials_.clear();
     particle_materials_.clear();
     map_pass_.reset();
+    ui_pass_.reset();
     post_processor_.reset();
     pipelines_.reset();
     textures_.reset();
@@ -458,8 +461,25 @@ void Renderer::prepare_scene(const world::Universe &universe) {
   }
 }
 
-void Renderer::present(const view::FrameDrawData &frame) {
+UiPass &Renderer::ui_pass() {
+  if (!ui_pass_) {
+    ui_pass_ = std::make_unique<UiPass>(
+        device_,
+        shader_registry_.find("shader:ui/sprite"),
+        shader_format_,
+        *pipelines_,
+        SDL_GetGPUSwapchainTextureFormat(device_, window_),
+        sprite_sampler_
+    );
+  }
+  return *ui_pass_;
+}
+
+void Renderer::present(const view::FrameDrawData &frame, view::AnnouncementDraw announcement) {
   post_processor_->prepare(*textures_);
+  auto *font = frame.text.empty() && announcement.text.empty()
+                   ? nullptr
+                   : textures_->get("assets/shared/ui/font7x9.png", ColorSpace::srgb);
 
   std::vector<const PreparedMaterial *> sprites;
   sprites.reserve(frame.sprites.size());
@@ -640,6 +660,12 @@ void Renderer::present(const view::FrameDrawData &frame) {
     post_processor_->record(
         commands, targets.scene, output, targets.width, targets.height, frame.post_process
     );
+
+  if (output_available && draw_geometry && font) {
+    const view::Viewport drawable{static_cast<int>(output_width), static_cast<int>(output_height)};
+    if (const auto grid = view::UiGrid::make(drawable))
+      record_flight_text(commands, output, frame, drawable, *grid, font, announcement);
+  }
 #ifdef FLOP_RENDER_TESTING
 
   if (capture_) {
@@ -676,6 +702,51 @@ void Renderer::present(const view::FrameDrawData &frame) {
   window_frame.submit();
 }
 
+void Renderer::record_flight_text(
+    SDL_GPUCommandBuffer *commands,
+    SDL_GPUTexture *output,
+    const view::FrameDrawData &frame,
+    view::Viewport drawable,
+    const view::UiGrid &grid,
+    SDL_GPUTexture *font,
+    view::AnnouncementDraw announcement
+) {
+  std::vector<UiSprite> sprites;
+  for (const auto &draw : frame.text) {
+    const auto run = view::font7x9::layout(draw.text);
+    Vec2d position = draw.offset_texels;
+    switch (draw.anchor) {
+    case view::HudAnchor::top_left: break;
+    case view::HudAnchor::bottom_center:
+      position.x += (grid.extent.width - run.extent.x) * 0.5;
+      position.y += grid.extent.height - run.extent.y;
+      break;
+    case view::HudAnchor::bottom_right:
+      position.x += grid.extent.width - run.extent.x;
+      position.y += grid.extent.height - run.extent.y;
+      break;
+    }
+    const Vec2d anchor{std::round(position.x), std::round(position.y)};
+    append_text_sprites(sprites, font, run, anchor + Vec2d{1, 1}, grid.extent, {0, 0, 0, 0.85f});
+    append_text_sprites(sprites, font, run, anchor, grid.extent);
+  }
+  append_announcement_sprites(sprites, font, grid.extent, announcement);
+  if (sprites.empty()) return;
+
+  auto &ui = ui_pass();
+  ui.rasterize(commands, grid, sprites);
+  SDL_GPUColorTargetInfo target{};
+  target.texture = output;
+  target.load_op = SDL_GPU_LOADOP_LOAD;
+  target.store_op = SDL_GPU_STOREOP_STORE;
+  auto *pass = SDL_BeginGPURenderPass(commands, &target, 1, nullptr);
+  if (!pass) throw failure("begin flight UI composite");
+  const std::unique_ptr<SDL_GPURenderPass, decltype(&SDL_EndGPURenderPass)> overlay{
+      pass, SDL_EndGPURenderPass
+  };
+  ui.composite(commands, pass, grid, drawable);
+}
+
 void Renderer::prepare_map(
     const view::MapDrawData &map, std::span<const config::BodyVisualConfig> visuals
 ) {
@@ -692,11 +763,14 @@ void Renderer::prepare_map(
   map_pass_->prepare(*textures_, map, visuals);
 }
 
-std::optional<view::MapViewport> Renderer::present_map(
-    const view::MapDrawData &map,
+std::optional<view::PresentedMap> Renderer::present_map(
+    const view::MapFrame &frame_data,
+    view::Viewport logical,
     const view::PostProcessSettings &settings,
-    std::span<const config::BodyVisualConfig> visuals
+    std::span<const config::BodyVisualConfig> visuals,
+    view::AnnouncementDraw announcement
 ) {
+  const auto &map = frame_data.draw;
   if (map.viewport.width <= 0 || map.viewport.height <= 0) return std::nullopt;
   prepare_map(map, visuals);
   WindowFrame frame(device_, window_);
@@ -704,9 +778,13 @@ std::optional<view::MapViewport> Renderer::present_map(
   const auto viewport = view::MapViewport::full(
       {static_cast<int>(frame.width), static_cast<int>(frame.height)}, map.viewport
   );
-  map_pass_->record(frame.commands, frame.output, map, viewport, settings);
+  auto labels = map_pass_->record(
+      frame.commands, frame.output, map, viewport, settings, ui_pass(), announcement
+  );
   frame.submit();
-  return viewport;
+  return view::PresentedMap{
+      viewport, logical, frame_data.projection, frame_data.camera_position_meters, std::move(labels)
+  };
 }
 #ifdef FLOP_RENDER_TESTING
 std::vector<std::uint8_t> Renderer::readback_map(
@@ -723,7 +801,7 @@ std::vector<std::uint8_t> Renderer::readback_map(
   capture.create(format, width, height, width * height * 4);
   WindowFrame frame(device_, window_);
   const auto viewport = view::MapViewport::full(map.viewport, map.viewport);
-  map_pass_->record(frame.commands, capture.texture, map, viewport, settings);
+  map_pass_->record(frame.commands, capture.texture, map, viewport, settings, ui_pass(), {});
   const auto *pixels = capture.read(frame, capture.texture, width, height);
   auto result =
       rgba_frame(pixels, width, height, format == SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM_SRGB);

@@ -2,6 +2,7 @@
 
 #include <memory>
 #include <span>
+#include <vector>
 
 #include "flop/render/post_processor.hpp"
 #include "flop/render/shader/shader.hpp"
@@ -12,13 +13,16 @@ struct BodyVisualConfig;
 }
 
 namespace flop::view {
+struct AnnouncementDraw;
 struct MapDrawData;
 struct MapViewport;
+struct PresentedMapLabel;
 } // namespace flop::view
 
 namespace flop::render {
 
 class PlanetPass;
+class UiPass;
 
 class MapPass {
 public:
@@ -39,12 +43,14 @@ public:
       const view::MapDrawData &map,
       std::span<const config::BodyVisualConfig> visuals
   );
-  void record(
+  std::vector<view::PresentedMapLabel> record(
       SDL_GPUCommandBuffer *commands,
       SDL_GPUTexture *output,
       const view::MapDrawData &map,
       const view::MapViewport &viewport,
-      const view::PostProcessSettings &settings
+      const view::PostProcessSettings &settings,
+      UiPass &ui,
+      view::AnnouncementDraw announcement
   );
 
 private:
@@ -56,6 +62,7 @@ private:
   std::unique_ptr<PlanetPass> planets_;
   PostProcessor post_process_;
   SDL_GPUTexture *scene_{};
+  SDL_GPUTexture *world_ui_{};
   view::Viewport extent_{};
 };
 

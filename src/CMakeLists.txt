@@ -24,6 +24,7 @@ add_library(flop_core STATIC
     flop/view/input_router.cpp
     flop/view/lighting.cpp
     flop/view/map_scene.cpp
+    flop/view/map_sweep.cpp
     flop/view/map_viewport.cpp
     flop/view/particle_scene.cpp
     flop/view/particles.cpp
@@ -54,6 +55,7 @@ if(FLOP_BUILD_GAME)
         flop/render/shader/binding.cpp
         flop/render/shader/registry.cpp
         flop/render/texture_cache.cpp
+        flop/render/ui_pass.cpp
     )
 
     set_target_properties(flop PROPERTIES

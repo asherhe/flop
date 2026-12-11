@@ -13,7 +13,7 @@ namespace flop::render {
 
 class PipelineCache {
 public:
-  enum class VertexLayout { procedural, position_xy };
+  enum class VertexLayout { procedural, trajectory };
 
   PipelineCache(SDL_GPUDevice *device, shader::ShaderFormat format);
   PipelineCache(const PipelineCache &) = delete;
