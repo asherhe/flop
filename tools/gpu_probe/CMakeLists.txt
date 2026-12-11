@@ -18,7 +18,8 @@ set(flop_gpu_renderer_sources
     "${flop_source_dir}/render/renderer.cpp"
     "${flop_source_dir}/render/shader/binding.cpp"
     "${flop_source_dir}/render/shader/registry.cpp"
-    "${flop_source_dir}/render/texture_cache.cpp")
+    "${flop_source_dir}/render/texture_cache.cpp"
+    "${flop_source_dir}/render/ui_pass.cpp")
 add_executable(flop_renderer_probe renderer_probe.cpp ${flop_gpu_renderer_sources})
 target_link_libraries(flop_renderer_probe PRIVATE flop_core SDL3::SDL3 flop_shader_assets)
 target_include_directories(flop_renderer_probe SYSTEM PRIVATE "${stb_SOURCE_DIR}")

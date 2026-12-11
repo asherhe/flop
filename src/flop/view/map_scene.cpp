@@ -176,7 +176,8 @@ MapFrame build_map_frame(
          sample.output_frame_id,
          sample.state,
          sample.craft.value().primary_frame_id,
-         0.0}
+         0.0,
+         craft.newtonian().angle_rad()}
     );
   }
 
@@ -186,12 +187,19 @@ MapFrame build_map_frame(
     const auto offset = frames.offset(frame, anchor->frame, sample_ut).position;
     return (offset - anchor->state.position) + position - camera.position_meters;
   };
+  result.draw.labels.reserve(result.samples.size());
   for (const auto &sample : result.samples) {
     const auto relative = camera_relative(sample.frame, sample.state.position, sample.ut_sec);
     const auto pixels = result.projection.project(relative);
     if (sample.radius_meters > 0.0) {
+      const auto &orbit = universe.body(sample.name).config().orbit;
+      const double scale = result.projection.pixels_per_meter;
+      result.draw.labels.push_back({sample.id, sample.name, pixels, result.draw.bodies.size()});
       result.draw.bodies.push_back(
-          {pixels, sample.radius_meters * result.projection.pixels_per_meter, !sample.primary}
+          {pixels,
+           sample.radius_meters * scale,
+           !sample.primary,
+           orbit ? orbit->semimajor_axis_meters * scale : 0.0}
       );
       if (sample.primary) {
         const double radius = frames.frame(sample.frame).sphere_of_influence_radius *
@@ -201,7 +209,8 @@ MapFrame build_map_frame(
           result.draw.spheres_of_influence.push_back({pixels, radius, visibility});
       }
     } else {
-      result.draw.craft_symbols.push_back(pixels);
+      if (!sample.name.empty()) result.draw.labels.push_back({sample.id, sample.name, pixels});
+      result.draw.craft_symbols.push_back({pixels, sample.heading_rad - camera.orientation_rad});
     }
   }
   result.draw.trajectory_strips.reserve(trajectories.size());
@@ -270,13 +279,26 @@ MapFrame build_map_frame(
     const auto origin = camera_relative(path.frame, {}, ut);
     draw_path(path.frame, origin);
 
+    const auto add_marker = [&](OrbitMarkerKind kind, const TrajectorySample &sample) {
+      const bool apsis = kind == OrbitMarkerKind::periapsis || kind == OrbitMarkerKind::apoapsis;
+      const auto relative = origin + sample.position_meters;
+      result.draw.orbit_markers.push_back(
+          {kind,
+           result.projection.project(relative),
+           path.apsis_fade_size_meters * result.projection.pixels_per_meter,
+           sample.position_meters.length() - universe.body(primary.name).config().radius_meters,
+           sample.ut_sec,
+           {universe.controls().active_craft_id(),
+            path.frame,
+            kind,
+            apsis ? path.orbit_epoch : sample.ut_sec}}
+      );
+    };
+
     // A crossing has one event time but an endpoint on each attached conic.
     if (i > 0) {
-      const auto &previous = trajectories[i - 1];
-      if (const auto crossing = crossing_at_end(previous, start_ut))
-        result.draw.orbit_markers.push_back(
-            {*crossing, result.projection.project(origin + path.samples.front().position_meters)}
-        );
+      if (const auto crossing = crossing_at_end(trajectories[i - 1], start_ut))
+        add_marker(*crossing, path.samples.front());
     }
     for (const auto &marker : path.markers) {
       const auto &sample = marker.sample;
@@ -290,8 +312,7 @@ MapFrame build_map_frame(
           radius > primary.sphere_of_influence_radius) {
         continue;
       }
-      const auto relative = origin + sample.position_meters;
-      result.draw.orbit_markers.push_back({marker.kind, result.projection.project(relative)});
+      add_marker(marker.kind, sample);
     }
   }
   return result;

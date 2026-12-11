@@ -9,10 +9,12 @@
 
 #include "flop/app/game_scene.hpp"
 #include "flop/orbit/prediction/encounter.hpp"
+#include "flop/view/font7x9.hpp"
 #include "flop/view/frame.hpp"
 #include "flop/view/map_scene.hpp"
 #include "flop/view/map_viewport.hpp"
 #include "flop/view/orthographic_projection.hpp"
+#include "flop/view/ui_grid.hpp"
 
 TEST_CASE("Orthographic projection round trips at multiple zooms") {
   const flop::Vec2d position{3.123456789, -7.987654321};
@@ -20,6 +22,63 @@ TEST_CASE("Orthographic projection round trips at multiple zooms") {
     const flop::view::OrthographicProjection projection{{1279, 721}, pixels_per_meter, 0.35};
     CHECK(projection.unproject(projection.project(position)).approx(position));
   }
+}
+
+TEST_CASE("UI grid maps integer texels and excludes odd drawable remainders") {
+  using namespace flop;
+  const view::Viewport drawable{1001, 601};
+  const auto grid = view::UiGrid::make(drawable);
+  REQUIRE(grid);
+  const auto size = grid->drawable_extent();
+  CHECK(size.width == 1000);
+  CHECK(size.height == 600);
+  const Vec2d center{10.5, 20.5};
+  CHECK(grid->to_drawable(center) == Vec2d{21, 41});
+  CHECK(grid->pick(grid->to_drawable(center)) == center);
+  CHECK(grid->pick({999.5, 599.5}) == Vec2d{499.75, 299.75});
+  CHECK_FALSE(grid->pick({1000, 20}));
+  CHECK_FALSE(grid->pick({20, 600}));
+  CHECK_FALSE(grid->pick({-0.5, 20}));
+  const auto compact = view::UiGrid::make(drawable, 1);
+  REQUIRE(compact);
+  CHECK(compact->pick({1000.5, 600.5}) == Vec2d{1000.5, 600.5});
+  CHECK_FALSE(view::UiGrid::make({1, 601}));
+  CHECK_FALSE(view::UiGrid::make(drawable, 0));
+}
+
+TEST_CASE("Bitmap text measures glyph advances and preserves space and fallback") {
+  using namespace flop;
+  CHECK(view::font7x9::layout("").extent == Vec2d{});
+  const auto layout = view::font7x9::layout("1. \xc2\xb5\n7");
+  CHECK(layout.extent == Vec2d{32, 28});
+  REQUIRE(layout.glyphs.size() == 4);
+  CHECK(layout.glyphs[0].position == Vec2d{});
+  CHECK(layout.glyphs[1].atlas_x == 156);
+  CHECK(layout.glyphs[1].atlas_y == 1);
+  CHECK(layout.glyphs[2].position == Vec2d{24, 0});
+  CHECK(layout.glyphs[2].atlas_x == 167);
+  CHECK(layout.glyphs[2].atlas_y == 15);
+  CHECK(layout.glyphs[3].position == Vec2d{0, 14});
+}
+
+TEST_CASE("Apsis markers fade between half and one icon width") {
+  using namespace flop::view;
+  CHECK(MapOrbitMarkerDraw{OrbitMarkerKind::periapsis, {}, 16}.label_alpha(32) == 0);
+  CHECK(MapOrbitMarkerDraw{OrbitMarkerKind::apoapsis, {}, 24}.label_alpha(32) == 0.5f);
+  CHECK(MapOrbitMarkerDraw{OrbitMarkerKind::apoapsis, {}, 32}.label_alpha(32) == 1);
+  CHECK(MapOrbitMarkerDraw{OrbitMarkerKind::soi_capture, {}, 0}.label_alpha(32) == 1);
+}
+
+TEST_CASE("Map body labels fade near the surface and near their parent") {
+  using flop::view::MapDiscDraw;
+  CHECK(MapDiscDraw{{}, 1, true}.label_alpha(32) == 1);
+  CHECK(MapDiscDraw{{}, 6.4, true}.label_alpha(32) == 0.5f);
+  CHECK(MapDiscDraw{{}, 8, true}.label_alpha(32) == 0);
+  CHECK(MapDiscDraw{{}, 8, false, 80}.label_alpha(32) == 0);
+  CHECK(MapDiscDraw{{}, 6.4, false, 80}.label_alpha(32) == 0.5f);
+  CHECK(MapDiscDraw{{}, 1, false, 48}.label_alpha(32) == 1);
+  CHECK(MapDiscDraw{{}, 1, false, 40}.label_alpha(32) == 0.5f);
+  CHECK(MapDiscDraw{{}, 1, false, 32}.label_alpha(32) == 0);
 }
 
 TEST_CASE("Map samples the current world and projects nearby objects with an independent camera") {
@@ -31,7 +90,7 @@ TEST_CASE("Map samples the current world and projects nearby objects with an ind
   const auto id = world.add_craft(
       {"Test",
        craft::CraftOrbitState{"Child", {{4, 2}, {0, 1}}, 0},
-       {},
+       {std::numbers::pi / 2},
        {{"Pod", "a", "A", {}, 0, {}, {}}},
        true},
       {{"Pod", "Pod", 1, true, {}}}
@@ -63,7 +122,24 @@ TEST_CASE("Map samples the current world and projects nearby objects with an ind
   CHECK(craft.state.velocity.approx({0, 1}));
   CHECK(frame.draw.bodies[1].center_pixels.approx({150, 350}));
   REQUIRE(frame.draw.craft_symbols.size() == 1);
-  CHECK(frame.draw.craft_symbols[0].approx({350, 250}));
+  CHECK(frame.draw.craft_symbols[0].center_pixels.approx({350, 250}));
+  CHECK(frame.draw.craft_symbols[0].heading_rad == Catch::Approx(std::numbers::pi / 2));
+  REQUIRE(frame.draw.labels.size() == 3);
+  CHECK(frame.draw.labels[1].name == "Child");
+  CHECK(frame.draw.labels[1].body_index == 1);
+  CHECK(
+      frame.draw.bodies[1].semimajor_axis_pixels ==
+      Catch::Approx(1e11 * frame.projection.pixels_per_meter)
+  );
+  CHECK(frame.draw.labels[1].anchor_pixels == frame.draw.bodies[1].center_pixels);
+  CHECK(frame.draw.labels[2].id == view::Focus{id});
+  CHECK(frame.draw.labels[2].name == "Test");
+  CHECK(frame.draw.labels[2].anchor_pixels == frame.draw.craft_symbols[0].center_pixels);
+  view::CameraState rotated{id};
+  rotated.orientation_rad = std::numbers::pi / 4;
+  const auto turned = view::build_map_frame(world, rotated, viewport);
+  REQUIRE(turned.draw.craft_symbols.size() == 1);
+  CHECK(turned.draw.craft_symbols[0].heading_rad == Catch::Approx(std::numbers::pi / 4));
 
   world.tick(0.02);
   const auto updated = view::build_map_frame(world, map, viewport);
@@ -174,7 +250,12 @@ TEST_CASE("Map trajectories preserve separate endpoints for a loop in a moving f
       view::TrajectoryPath{root, {{-2, {1e11, 0}}, {-1, {1e11, 1e6}}}, false},
       view::TrajectoryPath{planet, {{-1, {1e8, 1e6}}, {0, {1e8, 0}}}, false},
       view::TrajectoryPath{
-          child, {{0, {20, 0}}, {200, {0, 20}}, {400, {-20, 0}}, {800, {20, 0}}}, true
+          child,
+          {{0, {2e5, 0}}, {200, {0, 2e5}}, {400, {-3e5, 0}}, {800, {2e5, 0}}},
+          true,
+          {{view::OrbitMarkerKind::soi_capture, {0, {2e5, 0}}},
+           {view::OrbitMarkerKind::periapsis, {0, {2e5, 0}}},
+           {view::OrbitMarkerKind::apoapsis, {400, {-3e5, 0}}}}
       }
   };
   const view::Viewport size{800, 600};
@@ -190,16 +271,18 @@ TEST_CASE("Map trajectories preserve separate endpoints for a loop in a moving f
                           world.reference_frames().offset(child, planet, 800).position;
   CHECK(
       ((planet_strip[6] + planet_strip[7]) * 0.5)
-          .approx(moving.projection.project(planet_end - inertial.position_meters + Vec2d{20, 0}))
+          .approx(moving.projection.project(planet_end - inertial.position_meters + Vec2d{2e5, 0}))
   );
   const auto &open_strip = moving.draw.trajectory_strips[4];
   REQUIRE(open_strip.size() == 8);
   const auto end = world.reference_frames().offset(child, root, 800).position;
   CHECK(((open_strip[6] + open_strip[7]) * 0.5)
-            .approx(moving.projection.project(end - inertial.position_meters + Vec2d{20, 0})));
+            .approx(moving.projection.project(end - inertial.position_meters + Vec2d{2e5, 0})));
   CHECK_FALSE(
       ((open_strip[0] + open_strip[1]) * 0.5).approx((open_strip[6] + open_strip[7]) * 0.5)
   );
+  REQUIRE(moving.draw.orbit_markers.size() == 3);
+  CHECK(moving.draw.orbit_markers.front().kind == view::OrbitMarkerKind::soi_capture);
 
   const auto child_only = std::span{paths}.last(1);
   const auto stationary = view::build_map_frame(world, inertial, size, child_only);
@@ -209,6 +292,9 @@ TEST_CASE("Map trajectories preserve separate endpoints for a loop in a moving f
   REQUIRE(closed_strip.size() == 8);
   CHECK(closed_strip[6] == closed_strip[0]);
   CHECK(closed_strip[7] == closed_strip[1]);
+  REQUIRE(stationary.draw.orbit_markers.size() == 3);
+  CHECK(stationary.draw.orbit_markers[1].kind == view::OrbitMarkerKind::periapsis);
+  CHECK(stationary.draw.orbit_markers[2].kind == view::OrbitMarkerKind::apoapsis);
 }
 
 TEST_CASE("The map hides subterranean periapsis and apoapsis outside the primary SOI") {
@@ -479,7 +565,7 @@ TEST_CASE("The map draws the verified prefix while its forecast request is incom
     REQUIRE(frame.draw.trajectory_strips.size() >= 2);
     const auto &strip = frame.draw.trajectory_strips.front();
     REQUIRE(strip.size() >= 4);
-    CHECK(((strip[0] + strip[1]) * 0.5).approx(frame.draw.craft_symbols.front()));
+    CHECK(((strip[0] + strip[1]) * 0.5).approx(frame.draw.craft_symbols.front().center_pixels));
     const auto &next = frame.draw.trajectory_strips[1];
     REQUIRE(next.size() >= 4);
     CHECK(((strip[strip.size() - 2] + strip.back()) * 0.5).approx((next[0] + next[1]) * 0.5));

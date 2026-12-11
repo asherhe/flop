@@ -201,3 +201,136 @@ TEST_CASE("Window focus loss cancels capture and clears held controls") {
   CHECK(actions.pilot.throttle_rate == 0);
   CHECK(actions.picks.empty());
 }
+
+TEST_CASE("Map labels use displayed pixels and keep focus and targeting separate from piloting") {
+  InputRouter router;
+  auto shown = presented;
+  const Focus body{std::string("Child")};
+  shown.labels.push_back({body, {40, 60, 32, 32}, {}});
+  auto context = map;
+  context.presented_map = &shown;
+  const auto click = route(
+      router,
+      context,
+      {PointerEdge{PointerButton::left, {20, 20}, true},
+       PointerEdge{PointerButton::left, {20, 20}, false},
+       KeyInput{InputKey::f, true},
+       KeyInput{InputKey::t, true},
+       KeyInput{InputKey::t, true, true}}
+  );
+  CHECK(click.picks.empty());
+  CHECK(click.commands.empty());
+  REQUIRE(click.camera.size() == 1);
+  CHECK(click.camera.front().focus == body);
+  CHECK(click.selection.hovered == MapLabelId{body});
+  CHECK(click.selection.pinned == std::vector<MapLabelId>{body});
+  CHECK(click.selection.target == body);
+  MapDrawData draw;
+  draw.labels.push_back({body, "Child", {56, 76}});
+  MapSelection peek;
+  peek.hovered = MapLabelId{body};
+  peek.update_names(draw);
+  CHECK(name_opacity(draw.labels.front().state) == 0.5f);
+  peek.pinned = {body};
+  peek.update_names(draw);
+  CHECK(name_opacity(draw.labels.front().state) == 1.0f);
+  click.selection.update_names(draw);
+  CHECK(draw.labels.front().state == MapNameState::target);
+  CHECK(draw.labels.front().name == ">Child<");
+  context.selection = click.selection;
+  const MapLabelId second{OrbitMarkerId{world::CraftId{2}, {}, OrbitMarkerKind::periapsis, 10}};
+  shown.labels.push_back({second, {100, 60, 32, 32}, {}});
+  const auto toggle_second = [&] {
+    return route(
+        router,
+        context,
+        {PointerEdge{PointerButton::left, {55, 25}, true},
+         PointerEdge{PointerButton::left, {55, 25}, false}}
+    );
+  };
+  const auto both = toggle_second();
+  CHECK(both.selection.pinned == std::vector<MapLabelId>{body, second});
+  MapOrbitMarkerDraw marker{};
+  marker.id = std::get<OrbitMarkerId>(second);
+  draw.orbit_markers.push_back(marker);
+  both.selection.update_names(draw);
+  CHECK(draw.orbit_markers.front().state == MapNameState::pinned);
+  context.selection = both.selection;
+  const auto unpinned = toggle_second();
+  CHECK(unpinned.selection.pinned == std::vector<MapLabelId>{body});
+  context.selection = unpinned.selection;
+  shown.labels.front().name = {78, 64, 80, 28};
+  CHECK(shown.label_at({37, 24}) == MapLabelId{body});
+  CHECK(shown.label_at({39, 24}) == MapLabelId{body});
+  CHECK_FALSE(shown.label_at({79, 24}));
+  const auto away =
+      route(router, context, {PointerMotion{{85, 40}, {}}, KeyInput{InputKey::t, true}});
+  CHECK_FALSE(away.selection.hovered);
+  CHECK_FALSE(away.selection.target);
+  CHECK(away.selection.pinned == std::vector<MapLabelId>{body});
+  const auto drag = route(
+      router,
+      context,
+      {PointerEdge{PointerButton::left, {25, 25}, true},
+       PointerMotion{{35, 25}, {10, 0}},
+       PointerEdge{PointerButton::left, {35, 25}, false}}
+  );
+  CHECK(drag.selection.pinned == std::vector<MapLabelId>{body});
+  REQUIRE(drag.camera.size() == 1);
+  CHECK_FALSE(drag.camera.front().focus);
+  CHECK_FALSE(
+      route(router, context, {WindowInput::resized, KeyInput{InputKey::f, true}}).selection.hovered
+  );
+}
+
+TEST_CASE("Map names switch sides around occupied space and leave crowded symbols selectable") {
+  const PixelRect area{0, 0, 200, 80};
+  const PixelRect symbol{92, 32, 16, 16};
+  const Viewport size{48, 14};
+  std::vector<PixelRect> occupied{symbol};
+  const auto right = place_map_name(symbol, size, area, occupied);
+  CHECK(right.x == 111);
+  occupied.push_back(right);
+  const auto left = place_map_name(symbol, size, area, occupied);
+  CHECK(left.x == 41);
+  occupied.push_back(left);
+  CHECK(place_map_name(symbol, size, area, occupied).width == 0);
+  occupied = {{84, 24, 32, 32}};
+  CHECK(place_map_name(symbol, size, area, occupied).x == 119);
+  CHECK(place_map_name(symbol, size, {0, 0, 150, 80}, occupied).x == 33);
+
+  auto shown = presented;
+  const Focus craft{world::CraftId{1}};
+  shown.labels = {{Focus{std::string("Body")}, symbol, right}, {craft, symbol, {}}};
+  CHECK(shown.label_at({50, 13}) == MapLabelId{craft});
+  CHECK(shown.label_at({60, 13}) == MapLabelId{Focus{std::string("Body")}});
+}
+
+TEST_CASE("Map label fades reverse from their current opacity") {
+  const Focus body{std::string("Hamswell")};
+  MapDrawData draw;
+  draw.labels.push_back({body, "Hamswell", {}});
+  auto &label = draw.labels.front();
+  MapNameFades fades;
+
+  label.state = MapNameState::hovered;
+  fades.update(draw, 0.075);
+  CHECK(label.text_alpha == 0.375f);
+  label.state = MapNameState::pinned;
+  fades.update(draw, 0);
+  CHECK(label.text_alpha == 0.375f);
+  fades.update(draw, 0.15);
+  CHECK(label.text_alpha == 1.0f);
+  label.state = MapNameState::hidden;
+  fades.update(draw, 0.075);
+  CHECK(label.text_alpha == 0.25f);
+  fades.update(draw, 0.075);
+  CHECK(label.text_alpha == 0);
+}
+
+TEST_CASE("Map label moves ease from their current offset") {
+  MapNameMotion motion({20, -6});
+  CHECK(motion.move_to({-40, -6}, 0.075).approx({-25, -6}));
+  CHECK(motion.move_to({20, -8}, 0).approx({-25, -6}));
+  CHECK(motion.move_to({20, -8}, 0.15).approx({20, -8}));
+}

@@ -216,34 +216,41 @@ void run_fixed_steps(
 // render phase: update the camera from this frame's input and present the
 // world. returns false on a rendering failure, setting state.exit_code.
 bool present_frame(
-    AppState &state, const view::RoutedInput &input, view::Viewport logical, view::Viewport drawable
+    AppState &state,
+    const view::RoutedInput &input,
+    view::Viewport logical,
+    view::Viewport drawable,
+    double real_elapsed
 ) {
   world::Universe &universe = *state.scene.universe;
 
   try {
     for (const auto &gesture : input.camera) {
-      auto &camera = gesture.view == view::ViewMode::map ? state.views.map.camera
-                                                        : state.views.flight.camera;
+      auto &camera =
+          gesture.view == view::ViewMode::map ? state.views.map.camera : state.views.flight.camera;
+      if (gesture.focus) {
+        camera.focus_on(*gesture.focus);
+        continue;
+      }
       camera.update(
-          gesture.input, gesture.logical.width, gesture.logical.height, gesture.drawable.width,
+          gesture.input,
+          gesture.logical.width,
+          gesture.logical.height,
+          gesture.drawable.width,
           gesture.drawable.height
       );
     }
     if (state.views.active == view::ViewMode::map) {
       auto &map = state.views.map;
       const auto paths = map.trajectory.update(universe);
-      const auto snapshot = view::build_map_frame(
+      auto snapshot = view::build_map_frame(
           universe, map.camera, drawable, paths, map.body_orbits, state.scene.body_visuals
       );
-      const auto viewport = state.renderer->present_map(snapshot.draw, map.post_process);
-      if (viewport) {
-        map.presented = view::PresentedMap{
-            *viewport,
-            logical,
-            snapshot.projection,
-            snapshot.camera_position_meters
-        };
-      }
+      map.selection.update_names(snapshot.draw);
+      map.name_fades.update(snapshot.draw, real_elapsed);
+      snapshot.draw.label_elapsed_sec = real_elapsed;
+      snapshot.draw.reset_label_positions = !map.presented;
+      map.presented = state.renderer->present_map(snapshot, logical, map.post_process);
       return true;
     }
     auto &flight = state.views.flight;
@@ -279,14 +286,23 @@ bool App::loop_once(AppState &state) {
   state.platform->drawable_size(drawable.width, drawable.height);
   auto &presented = state.views.map.presented;
   const auto input = state.input_router.route(
-      frame->events, {state.views.active, logical, drawable, presented ? &*presented : nullptr}
+      frame->events,
+      {state.views.active,
+       logical,
+       drawable,
+       presented ? &*presented : nullptr,
+       false,
+       state.views.map.selection}
   );
+  if (state.views.active == view::ViewMode::map && input.active != view::ViewMode::map)
+    state.views.map.name_fades = {};
   state.views.active = input.active;
+  state.views.map.selection = input.selection;
   if (input.invalidate_map) presented.reset();
   apply_frame_commands(*state.scene.universe, input);
   const FrameSchedule schedule = schedule_ticks(state, input.scheduler, real_elapsed);
   run_fixed_steps(state, input.pilot, schedule);
-  return present_frame(state, input, logical, drawable);
+  return present_frame(state, input, logical, drawable, real_elapsed);
 }
 
 int App::run(int argc, char **argv) {

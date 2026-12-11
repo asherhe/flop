@@ -13,6 +13,7 @@
 #include "flop/render/shader/registry.hpp"
 #include "flop/view/map_viewport.hpp"
 
+struct SDL_GPUCommandBuffer;
 struct SDL_GPUDevice;
 struct SDL_GPUSampler;
 struct SDL_GPUTexture;
@@ -20,8 +21,9 @@ struct SDL_Window;
 
 namespace flop::view {
 struct FrameDrawData;
-struct MapDrawData;
+struct MapFrame;
 struct PostProcessSettings;
+struct UiGrid;
 } // namespace flop::view
 namespace flop::config {
 class AssetResolver;
@@ -40,6 +42,7 @@ class TextureCache;
 class PipelineCache;
 class PostProcessor;
 class MapPass;
+class UiPass;
 namespace material {
 class MaterialRegistry;
 enum class DrawKind;
@@ -60,8 +63,8 @@ public:
 
   void prepare_scene(const world::Universe &universe);
   void present(const view::FrameDrawData &frame);
-  [[nodiscard]] std::optional<view::MapViewport> present_map(
-      const view::MapDrawData &map, const view::PostProcessSettings &settings
+  [[nodiscard]] std::optional<view::PresentedMap> present_map(
+      const view::MapFrame &frame, view::Viewport logical, const view::PostProcessSettings &settings
   );
 #ifdef FLOP_RENDER_TESTING
   std::array<std::uint8_t, 4> readback_pixel(
@@ -73,6 +76,15 @@ public:
 #endif
 
 private:
+  UiPass &ui_pass();
+  void record_flight_text(
+      SDL_GPUCommandBuffer *commands,
+      SDL_GPUTexture *output,
+      const view::FrameDrawData &frame,
+      view::Viewport drawable,
+      const view::UiGrid &grid,
+      SDL_GPUTexture *font
+  );
   struct LightingPasses;
   struct FlightTargets;
   struct PreparedMaterial;
@@ -103,6 +115,7 @@ private:
   std::unique_ptr<material::MaterialRegistry> materials_;
   std::unique_ptr<PostProcessor> post_processor_;
   std::unique_ptr<MapPass> map_pass_;
+  std::unique_ptr<UiPass> ui_pass_;
   PreparedMaterialCache sprite_materials_, particle_materials_;
   std::vector<std::byte> uniform_scratch_;
 #ifdef FLOP_RENDER_TESTING

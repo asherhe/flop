@@ -5,19 +5,18 @@
 #include <optional>
 #include <string>
 #include <utility>
-#include <variant>
 #include <vector>
 
 #include "flop/config/body_visual_config.hpp"
 #include "flop/math/vec2.hpp"
 #include "flop/platform/frame_input.hpp"
+#include "flop/view/focus.hpp"
 #include "flop/view/lighting.hpp"
 #include "flop/view/orthographic_projection.hpp"
 #include "flop/world/universe.hpp"
 
 namespace flop::view {
 
-using Focus = std::variant<std::string, world::CraftId>;
 class ParticleScene;
 struct FrameBuildContext {
   const world::Universe &universe;
@@ -32,6 +31,11 @@ struct CameraState {
   CameraState &operator=(CameraState &&) noexcept = default;
 
   [[nodiscard]] const Focus &anchor() const { return anchor_; }
+
+  void focus_on(const Focus &object) {
+    anchor_ = object;
+    position_meters = {};
+  }
 
   Vec2d position_meters{};
   double lens_span_meters{14.4};

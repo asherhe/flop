@@ -19,9 +19,11 @@
 #include "flop/render/post_processor.hpp"
 #include "flop/render/shader/binding.hpp"
 #include "flop/render/texture_cache.hpp"
+#include "flop/render/ui_pass.hpp"
 #include "flop/utils/color.hpp"
+#include "flop/view/font7x9.hpp"
 #include "flop/view/frame.hpp"
-#include "flop/view/map_draw_data.hpp"
+#include "flop/view/map_scene.hpp"
 
 namespace flop::render {
 namespace {
@@ -347,6 +349,7 @@ Renderer::~Renderer() {
     sprite_materials_.clear();
     particle_materials_.clear();
     map_pass_.reset();
+    ui_pass_.reset();
     post_processor_.reset();
     pipelines_.reset();
     textures_.reset();
@@ -404,8 +407,25 @@ void Renderer::prepare_scene(const world::Universe &universe) {
   }
 }
 
+UiPass &Renderer::ui_pass() {
+  if (!ui_pass_) {
+    ui_pass_ = std::make_unique<UiPass>(
+        device_,
+        shader_registry_.find("shader:ui/sprite"),
+        shader_format_,
+        *pipelines_,
+        SDL_GetGPUSwapchainTextureFormat(device_, window_),
+        sprite_sampler_
+    );
+  }
+  return *ui_pass_;
+}
+
 void Renderer::present(const view::FrameDrawData &frame) {
   post_processor_->prepare(*textures_);
+  auto *font = frame.text.empty()
+                   ? nullptr
+                   : textures_->get("assets/shared/ui/font7x9.png", ColorSpace::srgb);
 
   std::vector<const PreparedMaterial *> sprites;
   sprites.reserve(frame.sprites.size());
@@ -595,6 +615,12 @@ void Renderer::present(const view::FrameDrawData &frame) {
     post_processor_->record(
         commands, targets.scene, output, targets.width, targets.height, frame.post_process
     );
+
+  if (output_available && draw_geometry && font) {
+    const view::Viewport drawable{static_cast<int>(output_width), static_cast<int>(output_height)};
+    if (const auto grid = view::UiGrid::make(drawable))
+      record_flight_text(commands, output, frame, drawable, *grid, font);
+  }
 #ifdef FLOP_RENDER_TESTING
 
   if (capture_) {
@@ -636,9 +662,47 @@ void Renderer::present(const view::FrameDrawData &frame) {
   window_frame.submit();
 }
 
-std::optional<view::MapViewport> Renderer::present_map(
-    const view::MapDrawData &map, const view::PostProcessSettings &settings
+void Renderer::record_flight_text(
+    SDL_GPUCommandBuffer *commands,
+    SDL_GPUTexture *output,
+    const view::FrameDrawData &frame,
+    view::Viewport drawable,
+    const view::UiGrid &grid,
+    SDL_GPUTexture *font
 ) {
+  std::vector<UiSprite> sprites;
+  for (const auto &draw : frame.text) {
+    // The readout anchor starts in the projected scene and follows its resize transform.
+    const Vec2d position = grid.to_ui(
+        {static_cast<double>(draw.position_pixels.x) * drawable.width / frame.viewport.width,
+         static_cast<double>(draw.position_pixels.y) * drawable.height / frame.viewport.height}
+    );
+    if (!is_finite(position)) continue;
+    const Vec2d anchor{std::round(position.x), std::round(position.y)};
+    append_text_sprites(sprites, font, view::font7x9::layout(draw.text), anchor, grid.extent);
+  }
+  if (sprites.empty()) return;
+
+  auto &ui = ui_pass();
+  ui.rasterize(commands, grid, sprites);
+  SDL_GPUColorTargetInfo target{};
+  target.texture = output;
+  target.load_op = SDL_GPU_LOADOP_LOAD;
+  target.store_op = SDL_GPU_STOREOP_STORE;
+  auto *pass = SDL_BeginGPURenderPass(commands, &target, 1, nullptr);
+  if (!pass) throw failure("begin flight UI composite");
+  const std::unique_ptr<SDL_GPURenderPass, decltype(&SDL_EndGPURenderPass)> overlay{
+      pass, SDL_EndGPURenderPass
+  };
+  ui.composite(commands, pass, grid, drawable);
+}
+
+std::optional<view::PresentedMap> Renderer::present_map(
+    const view::MapFrame &frame_data,
+    view::Viewport logical,
+    const view::PostProcessSettings &settings
+) {
+  const auto &map = frame_data.draw;
   if (map.viewport.width <= 0 || map.viewport.height <= 0) return std::nullopt;
   if (!map_pass_) {
     map_pass_ = std::make_unique<MapPass>(
@@ -656,9 +720,11 @@ std::optional<view::MapViewport> Renderer::present_map(
   const auto viewport = view::MapViewport::full(
       {static_cast<int>(frame.width), static_cast<int>(frame.height)}, map.viewport
   );
-  map_pass_->record(frame.commands, frame.output, map, viewport, settings);
+  auto labels = map_pass_->record(frame.commands, frame.output, map, viewport, settings, ui_pass());
   frame.submit();
-  return viewport;
+  return view::PresentedMap{
+      viewport, logical, frame_data.projection, frame_data.camera_position_meters, std::move(labels)
+  };
 }
 #ifdef FLOP_RENDER_TESTING
 std::array<std::uint8_t, 4> Renderer::readback_pixel(

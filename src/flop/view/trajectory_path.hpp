@@ -1,11 +1,13 @@
 #pragma once
 
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <vector>
 
 #include "flop/math/vec2.hpp"
 #include "flop/orbit/state.hpp"
+#include "flop/view/map_label.hpp"
 #include "flop/view/orthographic_projection.hpp"
 
 namespace flop::orbit {
@@ -19,8 +21,6 @@ struct TrajectorySample {
   double ut_sec;
   Vec2d position_meters;
 };
-
-enum class OrbitMarkerKind : std::uint8_t { periapsis, apoapsis, soi_capture, soi_escape };
 
 struct TrajectoryMarker {
   OrbitMarkerKind kind;
@@ -37,6 +37,8 @@ struct TrajectoryPath {
   std::vector<TrajectorySample> samples;
   bool closed;
   std::vector<TrajectoryMarker> markers{};
+  double apsis_fade_size_meters{std::numeric_limits<double>::infinity()};
+  double orbit_epoch{};
   // Retain the source conic and coarse frame offsets across camera changes.
   std::optional<orbit::OrbitState> seed{};
   std::vector<TrajectoryDisplacement> displacements{};

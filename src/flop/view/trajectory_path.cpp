@@ -387,6 +387,10 @@ SampledTrajectories sample_trajectory_paths(
       continue;
     }
 
+    path.orbit_epoch = patch.orbit.epoch;
+    path.apsis_fade_size_meters = std::isfinite(geometry.apoapsis)
+                                      ? std::midpoint(geometry.periapsis, geometry.apoapsis)
+                                      : frames.frame(path.frame).sphere_of_influence_radius;
     const auto &first = path.samples.front();
     const auto &last = path.samples.back();
     if (i > 0 && first.ut_sec == patch.begin_ut && coverage.patches[i - 1].end_ut == first.ut_sec &&
