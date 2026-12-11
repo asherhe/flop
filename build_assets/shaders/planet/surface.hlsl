@@ -47,6 +47,6 @@ float4 fragment(float4 position : SV_Position) : SV_Target0 {
   const float3 base = albedo.Sample(albedo_sampler, uv).rgb * albedo_gain;
   const float3 reflected = specular.Sample(specular_sampler, uv).rgb * shine;
   const float3 emission = night_lights.Sample(night_sampler, uv).rgb * night * 0.2;
-  const float3 surface_light = base * (float3(0.08, 0.1, 0.1) + daylight) + reflected;
+  const float3 surface_light = base * (float3(0.008, 0.009, 0.01) + daylight) + reflected;
   return float4(surface_light * sun_direction.w + emission, 1.0);
 }
