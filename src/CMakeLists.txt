@@ -1,5 +1,6 @@
 add_library(flop_core STATIC
     flop/app/game_scene.cpp
+    flop/app/maneuver_planner.cpp
     flop/app/tick_scheduler.cpp
     flop/craft/craft.cpp
     flop/craft/newtonian.cpp
