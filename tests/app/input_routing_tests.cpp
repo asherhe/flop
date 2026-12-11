@@ -334,3 +334,16 @@ TEST_CASE("Map label moves ease from their current offset") {
   CHECK(motion.move_to({20, -8}, 0).approx({-25, -6}));
   CHECK(motion.move_to({20, -8}, 0.15).approx({20, -8}));
 }
+
+TEST_CASE("Only endpoints of the same SOI crossing at the same UI texel coalesce") {
+  const OrbitMarkerId exit{world::CraftId{2}, orbit::FrameId{1}, OrbitMarkerKind::soi_escape, 100};
+  auto entry = exit;
+  entry.frame = orbit::FrameId{2};
+  CHECK(coincident_soi_markers(exit, {20, 30}, entry, {20, 30}));
+  CHECK_FALSE(coincident_soi_markers(exit, {20, 30}, entry, {20, 31}));
+  entry.epoch += 1;
+  CHECK_FALSE(coincident_soi_markers(exit, {20, 30}, entry, {20, 30}));
+  entry = exit;
+  entry.kind = OrbitMarkerKind::periapsis;
+  CHECK_FALSE(coincident_soi_markers(entry, {20, 30}, entry, {20, 30}));
+}

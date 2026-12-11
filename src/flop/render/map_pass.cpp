@@ -149,15 +149,36 @@ std::vector<UiSprite> map_sprites(
          tint}
     );
   };
-  // Paint selectable symbols above orbit markers, in the same order as the hit rectangles.
+  struct MarkerIcon {
+    const view::MapOrbitMarkerDraw *marker;
+    Vec2d texel;
+    float alpha;
+  };
+  std::vector<MarkerIcon> markers;
+  markers.reserve(map.orbit_markers.size());
   for (const auto &marker : map.orbit_markers) {
     const float alpha = marker.label_alpha(icon_width_pixels(viewport, grid));
     if (alpha == 0) continue;
     const auto display = viewport.to_drawable(marker.anchor_pixels);
     if (!display) continue;
-    const Vec2d anchor = grid.to_ui(*display);
-    const float left = static_cast<float>(std::round(anchor.x)) - icon_tile_size * 0.5f;
-    const float y = static_cast<float>(std::round(anchor.y));
+    const auto anchor = grid.to_ui(*display);
+    const Vec2d texel{std::round(anchor.x), std::round(anchor.y)};
+    const auto duplicate = std::ranges::find_if(markers, [&](const MarkerIcon &icon) {
+      return view::coincident_soi_markers(marker.id, texel, icon.marker->id, icon.texel);
+    });
+    if (duplicate == markers.end()) markers.push_back({&marker, texel, alpha});
+    else if (
+        marker.state > duplicate->marker->state ||
+        (marker.state == duplicate->marker->state && alpha >= duplicate->alpha)
+    )
+      *duplicate = {&marker, texel, alpha};
+  }
+
+  // Paint selectable symbols above orbit markers, in the same order as the hit rectangles.
+  for (const auto &[source, texel, alpha] : markers) {
+    const auto &marker = *source;
+    const float left = static_cast<float>(texel.x) - icon_tile_size * 0.5f;
+    const float y = static_cast<float>(texel.y);
     switch (marker.kind) {
     case view::OrbitMarkerKind::periapsis:
     case view::OrbitMarkerKind::apoapsis: {

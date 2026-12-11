@@ -22,6 +22,16 @@ struct OrbitMarkerId {
   friend bool operator==(const OrbitMarkerId &, const OrbitMarkerId &) = default;
 };
 
+// Each attached endpoint has its own label ID. Match the event independently of attachment.
+[[nodiscard]] inline bool coincident_soi_markers(
+    const OrbitMarkerId &first, Vec2d first_texel, const OrbitMarkerId &second, Vec2d second_texel
+) {
+  return (first.kind == OrbitMarkerKind::soi_capture ||
+          first.kind == OrbitMarkerKind::soi_escape) &&
+         first.kind == second.kind && first.craft == second.craft && first.epoch == second.epoch &&
+         first_texel == second_texel;
+}
+
 using MapLabelId = std::variant<Focus, OrbitMarkerId>;
 
 // Higher priority names get first choice of space beside their symbol.
