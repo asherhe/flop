@@ -163,6 +163,33 @@ TEST_CASE("Pointer gestures follow the displayed map rectangle during a transiti
   CHECK(reversed.camera[1].view == ViewMode::map);
 }
 
+TEST_CASE("Dragging a fitted map moves by the displayed number of pixels") {
+  InputRouter router;
+  const Viewport size{1280, 720};
+  const auto viewport = MapPresentation{}.viewport(size).value();
+  const auto pivot = viewport.to_drawable({640, 360}).value();
+  CameraState camera;
+  const auto reference = camera.projection(size);
+  auto projection = reference;
+  projection.pixels_per_meter *= viewport.fit_scale();
+  const PresentedMap shown{viewport, size, projection, {}};
+  REQUIRE(shown.pick(pivot));
+  CHECK(shown.pick(pivot)->approx({}));
+  const InputRouteContext context{ViewMode::flight, size, size, &shown};
+  const Vec2d delta{16, 8};
+  const auto drag = route(
+      router,
+      context,
+      {PointerEdge{PointerButton::left, pivot, true}, PointerMotion{pivot + delta, delta}}
+  );
+  REQUIRE(drag.camera.size() == 1);
+  const auto &gesture = drag.camera.front();
+  CHECK(gesture.view == ViewMode::map);
+  camera.update(gesture.input, size.width, size.height, size.width, size.height);
+  CHECK(camera.position_meters.approx(Vec2d{-delta.x, delta.y} / projection.pixels_per_meter));
+  CHECK(camera.projection(size).pixels_per_meter == reference.pixels_per_meter);
+}
+
 TEST_CASE("Inset hover enters through the resting rectangle and holds through a map drag") {
   InputRouter router;
   const Viewport size{1280, 720};

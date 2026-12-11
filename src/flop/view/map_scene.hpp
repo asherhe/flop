@@ -14,6 +14,8 @@
 
 namespace flop::view {
 
+struct MapViewport;
+
 struct MapSample {
   Focus id;
   std::string name;
@@ -120,7 +122,8 @@ private:
     std::span<const TrajectoryPath> trajectories = {},
     std::span<const BodyOrbitPath> body_orbits = {},
     std::span<const config::BodyVisualConfig> visuals = {},
-    std::span<const MapEncounter> encounters = {}
+    std::span<const MapEncounter> encounters = {},
+    const MapViewport *layout = nullptr
 );
 
 } // namespace flop::view

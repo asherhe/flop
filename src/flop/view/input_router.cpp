@@ -99,7 +99,11 @@ RoutedInput InputRouter::route(
       const auto pixels = map->viewport.delta_to_target(delta, map->logical);
       if (!pixels) return;
       const auto target = map->viewport.target;
-      result.camera.push_back({ViewMode::map, {pixels->x, pixels->y, zoom}, target, target});
+      // CameraState pans in full-map pixels, so undo the viewport's fit scale.
+      const auto reference_delta = *pixels / map->viewport.fit_scale();
+      result.camera.push_back(
+          {ViewMode::map, {reference_delta.x, reference_delta.y, zoom}, target, target}
+      );
     }
   };
 

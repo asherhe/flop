@@ -21,6 +21,7 @@ struct MapViewport {
 
   [[nodiscard]] static MapViewport full(Viewport drawable, Viewport target);
   [[nodiscard]] bool covers_drawable() const;
+  [[nodiscard]] double fit_scale() const;
   [[nodiscard]] MapViewport with_drawable(Viewport next) const;
   [[nodiscard]] std::optional<Vec2d> to_target(Vec2d pixels, Viewport logical) const;
   [[nodiscard]] std::optional<Vec2d> delta_to_target(Vec2d delta, Viewport logical) const;

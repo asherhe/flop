@@ -70,14 +70,8 @@ std::optional<MapViewport> MapPresentation::viewport(Viewport drawable) const {
   const auto extent = [scale](int size, double growth) {
     return std::max(1, static_cast<int>(std::lround(size * scale * growth)));
   };
-  const Viewport resting{extent(inset_width, 1.0), extent(inset_height, 1.0)};
-  const int resting_source_x = (drawable.width - resting.width) / 2;
-  const int resting_source_y = (drawable.height - resting.height) / 2;
   const double growth = std::lerp(1.0, hover_growth, smoothstep(hover_progress_));
-  const Viewport inset{
-      std::min(extent(inset_width, growth), resting.width + resting_source_x),
-      std::min(extent(inset_height, growth), drawable.height - resting_source_y)
-  };
+  const Viewport inset{extent(inset_width, growth), extent(inset_height, growth)};
   const double progress = smoothstep(fullscreen_progress_);
 
   const int left = interpolate_pixel(drawable.width - margin - inset.width, 0, progress);
@@ -86,19 +80,9 @@ std::optional<MapViewport> MapPresentation::viewport(Viewport drawable) const {
   const int bottom = interpolate_pixel(margin + inset.height, drawable.height, progress);
   const PixelRect destination{left, top, right - left, bottom - top};
 
-  // Offset the centered crop so hover reveals pixels without moving the map.
-  const int inset_source_x = resting_source_x - (inset.width - resting.width);
-  const int hover_offset_x = inset_source_x - (drawable.width - inset.width) / 2;
-  const int hover_offset_y = resting_source_y - (drawable.height - inset.height) / 2;
-  const int max_source_x = drawable.width - destination.width;
-  const int max_source_y = drawable.height - destination.height;
   const PixelRect source{
-      std::clamp(
-          max_source_x / 2 + interpolate_pixel(hover_offset_x, 0, progress), 0, max_source_x
-      ),
-      std::clamp(
-          max_source_y / 2 + interpolate_pixel(hover_offset_y, 0, progress), 0, max_source_y
-      ),
+      (drawable.width - destination.width) / 2,
+      (drawable.height - destination.height) / 2,
       destination.width,
       destination.height
   };
@@ -114,6 +98,11 @@ MapViewport MapViewport::full(Viewport drawable, Viewport target) {
 bool MapViewport::covers_drawable() const {
   return destination.x == 0 && destination.y == 0 && destination.width == drawable.width &&
          destination.height == drawable.height;
+}
+
+double MapViewport::fit_scale() const {
+  // Preserve the full map's world bounds along the limiting axis.
+  return std::min(double(source.width) / target.width, double(source.height) / target.height);
 }
 
 MapViewport MapViewport::with_drawable(Viewport next) const {

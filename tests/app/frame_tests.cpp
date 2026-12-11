@@ -45,7 +45,7 @@ TEST_CASE("Orthographic projection round trips at multiple zooms") {
   }
 }
 
-TEST_CASE("Map hover reveals more pixels around the same on-screen point") {
+TEST_CASE("Map hover grows the viewport at the same world range") {
   using namespace flop;
   view::MapPresentation presentation;
   const view::Viewport drawable{1280, 720};
@@ -56,9 +56,9 @@ TEST_CASE("Map hover reveals more pixels around the same on-screen point") {
   CHECK(resting->destination.width == 320);
   CHECK(resting->destination.height == 220);
 
-  const Vec2d point{1000, 150};
-  const auto before_hover = resting->to_target(point, drawable);
-  REQUIRE(before_hover);
+  CHECK(resting->fit_scale() == 0.25);
+  CHECK(resting->source.width / resting->fit_scale() == drawable.width);
+  CHECK(resting->source.height / resting->fit_scale() == 880);
 
   presentation.advance(1.0, false, true);
   const auto hovered = presentation.viewport(drawable);
@@ -69,7 +69,12 @@ TEST_CASE("Map hover reveals more pixels around the same on-screen point") {
   CHECK(hovered->destination.height == 264);
   CHECK(hovered->source.width == hovered->destination.width);
   CHECK(hovered->source.height == hovered->destination.height);
-  CHECK(hovered->to_target(point, drawable) == before_hover);
+  CHECK(hovered->fit_scale() > resting->fit_scale());
+  CHECK(hovered->source.width / hovered->fit_scale() == Catch::Approx(drawable.width));
+  CHECK(hovered->source.height / hovered->fit_scale() == Catch::Approx(880));
+  const Vec2d center{640, 360};
+  CHECK(resting->to_drawable(center) == Vec2d{1104, 126});
+  CHECK(hovered->to_drawable(center) == Vec2d{1072, 148});
 }
 
 TEST_CASE("Map expansion reverses in place and fills an odd drawable") {
@@ -113,6 +118,7 @@ TEST_CASE("Map expansion reverses in place and fills an odd drawable") {
   CHECK(full->destination.y == 0);
   CHECK(full->destination.width == drawable.width);
   CHECK(full->destination.height == drawable.height);
+  CHECK(full->fit_scale() == 1);
   CHECK(full->to_target({1280.5, 720.5}, drawable) == Vec2d{1280.5, 720.5});
 }
 
@@ -129,17 +135,17 @@ TEST_CASE("Map presentation fits after a resize during hover") {
   CHECK(map->destination.x + map->destination.width <= drawable.width);
   CHECK(map->destination.y + map->destination.height <= drawable.height);
 
-  const Vec2d point{28, 10};
-  const auto resting = view::MapPresentation{}.viewport(drawable);
-  REQUIRE(resting);
-  const auto target = resting->to_target(point, drawable);
-  REQUIRE(target);
-  CHECK(map->to_target(point, drawable) == target);
+  CHECK(map->source.width / map->fit_scale() >= drawable.width);
+  CHECK(map->source.height / map->fit_scale() >= drawable.height);
+  CHECK(map->source.y == (drawable.height - map->source.height) / 2);
+}
 
-  presentation.advance(1.0, false, true);
-  const auto hovered = presentation.viewport(drawable);
-  REQUIRE(hovered);
-  CHECK(hovered->to_target(point, drawable) == target);
+TEST_CASE("Map fitting can use height when the crop is proportionally wider") {
+  using namespace flop::view;
+  const MapViewport layout{{800, 800}, {800, 800}, {0, 0, 400, 200}, {200, 300, 400, 200}};
+  CHECK(layout.fit_scale() == 0.25);
+  CHECK(layout.source.width / layout.fit_scale() == 1600);
+  CHECK(layout.source.height / layout.fit_scale() == 800);
 }
 
 TEST_CASE(
@@ -303,6 +309,17 @@ TEST_CASE("Map samples the current world and projects nearby objects with an ind
   CHECK(frame.draw.labels[2].id == view::Focus{id});
   CHECK(frame.draw.labels[2].name == "Test");
   CHECK(frame.draw.labels[2].anchor_pixels == frame.draw.craft_symbols[0].center_pixels);
+  const auto inset = view::MapPresentation{}.viewport(viewport);
+  REQUIRE(inset);
+  const auto fitted = view::build_map_frame(world, map, viewport, {}, {}, {}, {}, &*inset);
+  CHECK(
+      fitted.projection.pixels_per_meter ==
+      Catch::Approx(frame.projection.pixels_per_meter * inset->fit_scale())
+  );
+  REQUIRE(fitted.draw.craft_symbols.size() == 1);
+  CHECK(fitted.draw.craft_symbols[0].center_pixels.approx(
+      Vec2d{400, 300} + Vec2d{-50, -50} * inset->fit_scale()
+  ));
   view::CameraState rotated{id};
   rotated.orientation_rad = std::numbers::pi / 4;
   const auto turned = view::build_map_frame(world, rotated, viewport);

@@ -293,7 +293,14 @@ bool present_frame(
     const auto paths = map.trajectory.update(universe);
     const auto encounters = map.trajectory.encounters(universe, map.selection.target);
     auto snapshot = view::build_map_frame(
-        universe, map.camera, drawable, paths, map.body_orbits, state.scene.body_visuals, encounters
+        universe,
+        map.camera,
+        drawable,
+        paths,
+        map.body_orbits,
+        state.scene.body_visuals,
+        encounters,
+        &*viewport
     );
     const auto retired = map.marker_tracker.update(
         snapshot.draw.orbit_markers,
