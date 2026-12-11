@@ -13,7 +13,6 @@ struct BodyVisualConfig;
 }
 
 namespace flop::view {
-struct AnnouncementDraw;
 struct MapDrawData;
 struct MapViewport;
 struct PresentedMapLabel;
@@ -49,8 +48,7 @@ public:
       const view::MapDrawData &map,
       const view::MapViewport &viewport,
       const view::PostProcessSettings &settings,
-      UiPass &ui,
-      view::AnnouncementDraw announcement
+      UiPass &ui
   );
 
 private:

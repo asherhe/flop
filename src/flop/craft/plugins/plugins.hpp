@@ -1,8 +1,10 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <utility>
 
+#include "flop/craft/autosteer.hpp"
 #include "flop/craft/control.hpp"
 #include "flop/craft/craft_context.hpp"
 #include "flop/craft/newtonian.hpp"
@@ -12,23 +14,43 @@
 
 namespace flop::craft::plugin {
 
-// the command pod. the universe writes the pilot's throttle and steering into the craft's control
-// state before each step, and the pod's tick is the hook where later control logic (autosteer)
-// will override steering. autosteer is not modeled yet. a single command pod drives the craft;
-// arbitration between multiple pods is a later addition.
+// The pilot supplies throttle and manual steering. The command pod can write
+// automatic steering during the control phase when manual steering is neutral.
 class CommandPlugin : public PartPlugin {
 public:
   CommandPlugin(CommandConfig config, bool enabled) :
       PartPlugin(enabled), config_(std::move(config)) {}
 
-  void tick(CraftContext & /*ctx*/, const StepState & /*step*/) override {}
+  void tick(CraftContext &ctx, const StepState &step) override;
 
   [[nodiscard]] TickPhase tick_phase() const noexcept override { return TickPhase::control; }
 
   [[nodiscard]] const CommandConfig &config() const noexcept { return config_; }
+  [[nodiscard]] bool auto_steer_enabled() const noexcept { return auto_steer_enabled_; }
+  [[nodiscard]] AutoSteerMode auto_steer_mode() const noexcept { return auto_steer_mode_; }
+  void set_auto_steer_mode(AutoSteerMode mode) noexcept;
+  void select_auto_steer_hold(AutoSteerMode mode, double angle_rad) noexcept;
+  void advance_auto_steer(double real_dt_sec) noexcept;
+  [[nodiscard]] double auto_steer_target_rad() const noexcept { return auto_steer_target_rad_; }
+
+  // Targets use the same attitude convention as CraftNewtonian::angle_rad().
+  void set_auto_steer_enabled(bool enabled, double current_angle_rad) noexcept;
+  void set_auto_steer_target(double angle_rad) noexcept;
 
 private:
+  struct HoldTransition {
+    double start_rad;
+    double delta_rad;
+    double elapsed_sec{};
+  };
+
   CommandConfig config_;
+  std::optional<HoldTransition> hold_transition_;
+  bool auto_steer_enabled_{};
+  AutoSteerMode auto_steer_mode_{AutoSteerMode::manual};
+  double auto_steer_target_rad_{};
+  std::optional<double> previous_error_;
+  double integral_error_{};
 };
 
 // converts steering commands into torque about the craft's center of mass. it

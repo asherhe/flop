@@ -46,11 +46,50 @@ FramePosition focus_position(const world::Universe &world, const Focus &focus) {
       focus
   );
 }
-void append_flight_hud(FrameDrawData &frame, const world::Universe &world) {
+std::optional<AutoSteerDraw> auto_steer_draw(
+    const craft::Craft &craft,
+    const world::LiveOrbitSample &sample,
+    double camera_orientation_rad,
+    Vec2d center,
+    AutoSteerPlacement placement
+) {
+  const auto *command = craft.find_auto_steer_command();
+  if (!command || !sample.craft) return std::nullopt;
+
+  const auto directions =
+      craft::auto_steer_directions(sample.state.velocity, sample.craft->orbital_orientation);
+  const auto to_screen = [camera_orientation_rad](Vec2d direction) {
+    const auto rotated = direction.rotate(-camera_orientation_rad);
+    return Vec2d{rotated.x, -rotated.y};
+  };
+  return AutoSteerDraw{
+      static_cast<world::CraftId>(craft.runtime_id()),
+      center,
+      camera_orientation_rad,
+      command->auto_steer_enabled(),
+      command->auto_steer_mode(),
+      to_screen(Vec2d{0, 1}.rotate(command->auto_steer_target_rad())),
+      to_screen(directions.prograde),
+      to_screen(directions.radial_out),
+      placement,
+  };
+}
+
+void append_auto_steer_status(HudDrawData &hud, HudAnchor anchor, Vec2d offset) {
+  const bool enabled = hud.auto_steer && hud.auto_steer->enabled;
+  hud.text.push_back({
+      enabled ? "AUTO\nON" : "AUTO\nOFF",
+      anchor,
+      offset,
+      enabled ? std::array{0.0f, 1.0f, 0.0f, 1.0f} : std::array{0.216f, 0.216f, 0.216f, 1.0f},
+  });
+}
+
+void append_flight_hud(HudDrawData &hud, const world::Universe &world) {
   // FlightScene anchors.
   constexpr double inset = 8;
   const auto add = [&](std::string text, HudAnchor anchor, Vec2d offset) {
-    frame.text.push_back({std::move(text), anchor, offset});
+    hud.text.push_back({std::move(text), anchor, offset});
   };
   const auto id = world.controls().active_craft_id();
   const auto *craft = world.find_craft(id);
@@ -93,6 +132,7 @@ void append_flight_hud(FrameDrawData &frame, const world::Universe &world) {
   add(std::format("ORB {:.1f} m/s", sample->state.velocity.length()),
       HudAnchor::bottom_right,
       {-inset, -inset});
+  append_auto_steer_status(hud, HudAnchor::bottom_center, {116, -inset});
 }
 } // namespace
 
@@ -109,6 +149,20 @@ float PostProcessSettings::effective_exposure_stops() const {
     }
   }
   return std::clamp(stops, -16.0f, 16.0f);
+}
+
+HudDrawData build_map_hud(const world::Universe &world, double camera_orientation_rad) {
+  HudDrawData hud;
+  const auto id = world.controls().active_craft_id();
+  const auto *craft = world.find_craft(id);
+  const auto sample = world.sample_live_craft(id);
+  if (craft && sample) {
+    hud.auto_steer = auto_steer_draw(
+        *craft, *sample, camera_orientation_rad, {}, AutoSteerPlacement::bottom_right
+    );
+    append_auto_steer_status(hud, HudAnchor::bottom_right, {-8, -8});
+  }
+  return hud;
 }
 
 void CameraState::update(
@@ -195,6 +249,15 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
     // subtract the focus before adding the local craft position to preserve small offsets
     const Vec2d center =
         (offset.position - focus.position) + craft_position - camera.position_meters;
+    if (id == universe.controls().active_craft_id()) {
+      result.hud.auto_steer = auto_steer_draw(
+          craft,
+          sample,
+          orientation_rad,
+          projection.project(center),
+          AutoSteerPlacement::craft_center
+      );
+    }
     // assume position within craft has negligible effect
     Vec2d body_to_sun{};
     Vec2d to_sun{};
@@ -321,7 +384,7 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
   if (context.particles)
     context.particles->append_draw_data(result, projection, camera.position_meters);
 
-  append_flight_hud(result, universe);
+  append_flight_hud(result.hud, universe);
   return result;
 }
 } // namespace flop::view

@@ -7,6 +7,7 @@ add_library(flop_core STATIC
     flop/craft/resource_registry.cpp
     flop/craft/parts/part.cpp
     flop/craft/plugins/plugin_factory.cpp
+    flop/craft/plugins/command.cpp
     flop/craft/plugins/engine.cpp
     flop/craft/plugins/resource.cpp
     flop/config/asset_path.cpp
@@ -20,6 +21,7 @@ add_library(flop_core STATIC
     flop/orbit/prediction/soi_escape.cpp
     flop/orbit/prediction/soi_intercept.cpp
     flop/orbit/propagators/universal.cpp
+    flop/view/auto_steer.cpp
     flop/view/frame.cpp
     flop/view/input_router.cpp
     flop/view/lighting.cpp

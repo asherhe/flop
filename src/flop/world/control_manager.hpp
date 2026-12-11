@@ -4,6 +4,7 @@
 #include <variant>
 #include <vector>
 
+#include "flop/craft/autosteer.hpp"
 #include "flop/world/craft_access.hpp"
 #include "flop/world/craft_id.hpp"
 #include "flop/world/pilot_sample.hpp"
@@ -29,9 +30,26 @@ public:
     bool enabled;
   };
 
+  struct ToggleAutoSteer {};
+  struct AimAutoSteer {
+    CraftId craft;
+    double angle_rad;
+  };
+  struct SelectAutoSteerHold {
+    CraftId craft;
+    craft::AutoSteerMode mode;
+    double angle_rad;
+  };
+
   // a typed external command. no opaque payloads: each alternative names its
   // own data and the exact craft or plugin it affects.
-  using Command = std::variant<SelectCraft, SetThrottle, SetPluginEnabled>;
+  using Command = std::variant<
+      SelectCraft,
+      SetThrottle,
+      SetPluginEnabled,
+      ToggleAutoSteer,
+      AimAutoSteer,
+      SelectAutoSteerHold>;
 
   // outcome of executing one command, in submit order
   enum class Status : std::uint8_t {
@@ -74,6 +92,7 @@ public:
   // drain commands in submission order, including while the simulation is paused
   std::vector<Result> apply_commands();
   void apply_pilot_sample();
+  void advance_auto_steer(double real_dt_sec);
 
 private:
   void clear_active_pilot_input();

@@ -1,6 +1,7 @@
 #include "flop/world/control_manager.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <type_traits>
 #include <utility>
 
@@ -32,6 +33,31 @@ std::vector<ControlManager::Result> ControlManager::apply_commands() {
               active_craft_ = value.craft;
             }
             return ControlManager::Status::applied;
+          } else if constexpr (std::is_same_v<T, ToggleAutoSteer>) {
+            auto *active = access_->mutable_craft(active_craft_);
+            auto *pod = active ? active->find_auto_steer_command() : nullptr;
+            if (!pod) return Status::unsupported;
+            pod->set_auto_steer_enabled(
+                !pod->auto_steer_enabled(), active->newtonian().angle_rad()
+            );
+            return Status::applied;
+          } else if constexpr (
+              std::is_same_v<T, AimAutoSteer> || std::is_same_v<T, SelectAutoSteerHold>
+          ) {
+            auto *active = access_->mutable_craft(value.craft);
+            if (!active) return Status::missing_target;
+            auto *pod = active->find_auto_steer_command();
+            if (value.craft != active_craft_ || !pod || !pod->auto_steer_enabled() ||
+                !std::isfinite(value.angle_rad))
+              return Status::unsupported;
+
+            if constexpr (std::is_same_v<T, AimAutoSteer>) {
+              pod->set_auto_steer_mode(craft::AutoSteerMode::manual);
+              pod->set_auto_steer_target(value.angle_rad);
+            } else {
+              pod->select_auto_steer_hold(value.mode, value.angle_rad);
+            }
+            return Status::applied;
           } else if (pilot_locked_) {
             return ControlManager::Status::unsupported;
           } else if constexpr (std::is_same_v<T, ControlManager::SetThrottle>) {
@@ -64,6 +90,12 @@ std::vector<ControlManager::Result> ControlManager::apply_commands() {
     results.push_back({std::move(command), status});
   }
   return results;
+}
+
+void ControlManager::advance_auto_steer(double real_dt_sec) {
+  if (auto *active = access_->mutable_craft(active_craft_)) {
+    if (auto *pod = active->find_auto_steer_command()) pod->advance_auto_steer(real_dt_sec);
+  }
 }
 
 void ControlManager::clear_active_pilot_input() {

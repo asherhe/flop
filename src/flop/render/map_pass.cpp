@@ -19,7 +19,6 @@
 #include "flop/render/shader/registry.hpp"
 #include "flop/render/texture_cache.hpp"
 #include "flop/render/ui_pass.hpp"
-#include "flop/view/announcement.hpp"
 #include "flop/view/font7x9.hpp"
 #include "flop/view/map_draw_data.hpp"
 #include "flop/view/map_viewport.hpp"
@@ -677,8 +676,7 @@ std::vector<view::PresentedMapLabel> MapPass::record(
     const view::MapDrawData &map,
     const view::MapViewport &viewport,
     const view::PostProcessSettings &settings,
-    UiPass &ui,
-    view::AnnouncementDraw announcement
+    UiPass &ui
 ) {
   resize(map.viewport);
   std::vector<view::MapOrbitStripDraw> connectors;
@@ -835,7 +833,6 @@ std::vector<view::PresentedMapLabel> MapPass::record(
   append_map_labels(
       map, viewport, *grid, drawing_->font_atlas, labels, names, sprites, drawing_->name_positions
   );
-  append_announcement_sprites(sprites, drawing_->font_atlas, grid->extent, announcement);
   if (sprites.empty()) return labels;
 
   ui.rasterize(commands, *grid, viewport.drawable, sprites);

@@ -1,5 +1,7 @@
 #include <limits>
+#include <numbers>
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include "flop/craft/control.hpp"
@@ -117,6 +119,8 @@ TEST_CASE("CommandPlugin leaves throttle and steering to the universe") {
   control.set_steering(-0.3);
 
   flop::craft::plugin::CommandPlugin command({}, true);
+  command.set_auto_steer_enabled(true, 0.0);
+  CHECK_FALSE(command.auto_steer_enabled());
   command.tick(ctx, {0.0, 1.0});
 
   CHECK(control.throttle() == 0.4);
@@ -126,4 +130,133 @@ TEST_CASE("CommandPlugin leaves throttle and steering to the universe") {
 TEST_CASE("CommandPlugin ticks in the control phase") {
   const flop::craft::plugin::CommandPlugin command({}, true);
   CHECK(command.tick_phase() == flop::craft::plugin::TickPhase::control);
+}
+
+TEST_CASE("Autosteer wraps attitude error and normalizes against enabled wheels") {
+  using Catch::Approx;
+  using namespace flop::craft;
+  using namespace flop::craft::plugin;
+
+  const flop::testing::StubUniverseContext context(frames());
+  std::vector<Part> parts(1);
+  auto &part = parts.front();
+  part.plugins = {
+      {"ReactionWheelPlugin", true, ReactionWheelConfig{40.0}, "first"},
+      {"ReactionWheelPlugin", true, ReactionWheelConfig{60.0}, "second"},
+      {"ReactionWheelPlugin", false, ReactionWheelConfig{80.0}, "disabled"},
+  };
+  part.install_plugins(context.resources(), 0);
+  CraftControl control;
+  control.set_throttle(0.4);
+  CraftNewtonian newtonian;
+  flop::testing::StubCraftContext ctx;
+  ctx.with_parts(parts).with_control(control).with_newtonian(newtonian).with_mass_properties(
+      MassProperties{100.0, {0, 0}, 100.0}
+  );
+
+  CommandPlugin command(CommandConfig{true, 1.0, 0.0, 1.0}, true);
+  CHECK_FALSE(command.auto_steer_enabled());
+  command.set_auto_steer_enabled(true, newtonian.angle_rad());
+  CHECK(command.auto_steer_target_rad() == newtonian.angle_rad());
+
+  command.set_auto_steer_target(-0.2);
+  command.tick(ctx, {0.0, 1.0});
+  CHECK(control.steering() == Approx(-0.2));
+  CHECK(control.throttle() == 0.4);
+
+  control.set_steering(0.3);
+  command.set_auto_steer_target(-0.8);
+  command.tick(ctx, {1.0, 1.0});
+  CHECK(control.steering() == 0.3);
+
+  control.set_steering(0.0);
+  command.set_auto_steer_target(-0.7);
+  command.tick(ctx, {.ut_sec = 2.0, .dt_sec = 1.0, .pilot_locked = true});
+  CHECK(control.steering() == 0.0);
+
+  command.set_auto_steer_target(-0.1);
+  command.tick(ctx, {2.5, 0.5});
+  CHECK(control.steering() == Approx(0.1));
+
+  command.set_auto_steer_enabled(false, 0.0);
+  command.set_auto_steer_enabled(true, 0.0);
+  command.set_auto_steer_target(0.2);
+  command.tick(ctx, {3.0, 0.5});
+  CHECK(control.steering() == Approx(0.2));
+
+  part.find_plugin(PluginId("first"))->set_enabled(false);
+  part.find_plugin(PluginId("second"))->set_enabled(false);
+  command.tick(ctx, {3.5, 0.5});
+  CHECK(control.steering() == 0.0);
+
+  part.find_plugin(PluginId("first"))->set_enabled(true);
+  ctx.with_mass_properties(MassProperties{100.0, {0, 0}, 0.0});
+  command.tick(ctx, {4.0, 0.5});
+  CHECK(control.steering() == 0.0);
+}
+
+TEST_CASE("Autosteer integral skips saturation and resets after crossing the target") {
+  using Catch::Approx;
+  using namespace flop::craft;
+  using namespace flop::craft::plugin;
+
+  const flop::testing::StubUniverseContext context(frames());
+  std::vector<Part> parts(1);
+  parts.front().plugins = {{"ReactionWheelPlugin", true, ReactionWheelConfig{100.0}}};
+  parts.front().install_plugins(context.resources(), 0);
+  CraftControl control;
+  CraftNewtonian newtonian;
+  flop::testing::StubCraftContext ctx;
+  ctx.with_parts(parts).with_control(control).with_newtonian(newtonian).with_mass_properties(
+      MassProperties{100.0, {0, 0}, 100.0}
+  );
+
+  CommandPlugin command(CommandConfig{true, 1.0, 1.0, 0.0}, true);
+  command.set_auto_steer_enabled(true, 0.0);
+  command.set_auto_steer_target(1.5);
+  command.tick(ctx, {0.0, 1.0});
+  CHECK(control.steering() == 1.0);
+
+  command.set_auto_steer_target(0.25);
+  command.tick(ctx, {1.0, 1.0});
+  CHECK(control.steering() == Approx(0.25));
+
+  command.set_auto_steer_target(-0.125);
+  command.tick(ctx, {2.0, 1.0});
+  CHECK(control.steering() == Approx(0.125));
+  command.tick(ctx, {3.0, 1.0});
+  CHECK(control.steering() == Approx(-0.25));
+}
+
+TEST_CASE("Orbital autosteer holds use the native velocity and signed orbit orientation") {
+  using Catch::Approx;
+  using flop::Vec2d;
+  using flop::craft::AutoSteerMode;
+  using namespace flop::craft::plugin;
+  constexpr double pi = std::numbers::pi;
+
+  CommandPlugin command(CommandConfig{true}, true);
+  command.set_auto_steer_enabled(true, 0.0);
+  StepState step{.ut_sec = 1.0, .dt_sec = 1.0, .pilot_locked = true};
+  flop::testing::StubCraftContext ctx;
+  const auto target_for = [&](AutoSteerMode mode, Vec2d velocity, int orientation) {
+    step.state.velocity = velocity;
+    step.orbital_orientation = orientation;
+    command.set_auto_steer_mode(mode);
+    command.tick(ctx, step);
+    return command.auto_steer_target_rad();
+  };
+
+  CHECK(target_for(AutoSteerMode::prograde, {0, 2}, 1) == 0.0);
+  CHECK(target_for(AutoSteerMode::retrograde, {0, 2}, 1) == Approx(pi));
+  CHECK(target_for(AutoSteerMode::prograde, {0, -2}, -1) == Approx(pi));
+  CHECK(target_for(AutoSteerMode::retrograde, {0, -2}, -1) == 0.0);
+  CHECK(target_for(AutoSteerMode::radial_out, {0, 2}, 1) == Approx(1.5 * pi));
+  CHECK(target_for(AutoSteerMode::radial_out, {0, -2}, -1) == Approx(1.5 * pi));
+  CHECK(target_for(AutoSteerMode::radial_in, {0, 2}, 1) == Approx(0.5 * pi));
+  CHECK(target_for(AutoSteerMode::radial_in, {2, 0}, 0) == Approx(pi));
+  CHECK(target_for(AutoSteerMode::radial_out, {2, 0}, 0) == 0.0);
+  CHECK(target_for(AutoSteerMode::radial_out, {}, 0) == 0.0);
+  CHECK(target_for(AutoSteerMode::prograde, {}, 0) == Approx(1.5 * pi));
+  CHECK(target_for(AutoSteerMode::manual, {0, 2}, 1) == Approx(1.5 * pi));
 }

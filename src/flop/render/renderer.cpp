@@ -475,19 +475,15 @@ UiPass &Renderer::ui_pass() {
   return *ui_pass_;
 }
 
-void Renderer::record_flight(
+std::optional<view::AutoSteerLayout> Renderer::record_flight(
     SDL_GPUCommandBuffer *commands,
     SDL_GPUTexture *output,
     view::Viewport drawable,
     const view::FrameDrawData &frame,
     view::AnnouncementDraw announcement
 ) {
-  if (!output || drawable.width <= 0 || drawable.height <= 0) return;
+  if (!output || drawable.width <= 0 || drawable.height <= 0) return std::nullopt;
   post_processor_->prepare(*textures_);
-  auto *font = frame.text.empty() && announcement.text.empty()
-                   ? nullptr
-                   : textures_->get("assets/shared/ui/font7x9.png", ColorSpace::srgb);
-
   std::vector<const PreparedMaterial *> sprites;
   sprites.reserve(frame.sprites.size());
   for (const auto &sprite : frame.sprites)
@@ -643,13 +639,24 @@ void Renderer::record_flight(
       commands, targets.scene, output, targets.width, targets.height, frame.post_process
   );
 
-  if (draw_geometry && font) {
-    if (const auto grid = view::UiGrid::make(drawable))
-      record_flight_text(commands, output, frame, drawable, *grid, font, announcement);
-  }
+  if (!draw_geometry) return std::nullopt;
+  // On resize, wait for the next craft projection at the actual drawable size.
+  return record_hud(
+      commands,
+      output,
+      drawable,
+      frame.hud,
+      announcement,
+      frame.viewport.width == drawable.width && frame.viewport.height == drawable.height
+  );
 }
 
-void Renderer::present(const view::FrameDrawData &frame, view::AnnouncementDraw announcement) {
+void Renderer::present(
+    const view::FrameDrawData &frame,
+    view::AnnouncementDraw announcement,
+    std::optional<view::AutoSteerLayout> *presented_auto_steer
+) {
+  if (presented_auto_steer) presented_auto_steer->reset();
 #ifdef FLOP_RENDER_TESTING
   CaptureResources capture{device_};
 #endif
@@ -675,7 +682,7 @@ void Renderer::present(const view::FrameDrawData &frame, view::AnnouncementDraw 
   }
 #endif
 
-  record_flight(
+  auto auto_steer = record_flight(
       commands,
       output,
       {static_cast<int>(output_width), static_cast<int>(output_height)},
@@ -717,51 +724,121 @@ void Renderer::present(const view::FrameDrawData &frame, view::AnnouncementDraw 
 #endif
 
   window_frame.submit();
+  if (presented_auto_steer) *presented_auto_steer = std::move(auto_steer);
 }
 
-void Renderer::record_flight_text(
+namespace {
+
+void append_auto_steer_sprites(
+    std::vector<UiSprite> &sprites, SDL_GPUTexture *atlas, const view::AutoSteerLayout &layout
+) {
+  constexpr float atlas_size = 64.0f;
+  // Atlas coordinates follow auto_steer_controls, with the free-direction handle first.
+  constexpr std::array<Vec2d, 5> idle{{{0, 0}, {0, 16}, {16, 16}, {0, 32}, {16, 32}}};
+  constexpr std::array<Vec2d, 5> active{{{16, 0}, {32, 16}, {48, 16}, {32, 32}, {48, 32}}};
+
+  const auto &handle = layout.buttons.front();
+  const Vec2d line = handle.center - layout.center;
+  const double length = line.length();
+  if (length > 0.0) {
+    const auto axis = line / length;
+    const double thickness = layout.scale;
+    sprites.push_back({
+        atlas,
+        {static_cast<float>(layout.center.x + (line.x - length) * 0.5),
+         static_cast<float>(layout.center.y + (line.y - thickness) * 0.5),
+         static_cast<float>(length),
+         static_cast<float>(thickness)},
+        {32 / atlas_size, 0, 1 / atlas_size, 1 / atlas_size},
+        {1, 1, 1, 1},
+        {static_cast<float>(axis.x),
+         static_cast<float>(axis.y),
+         static_cast<float>(-axis.y),
+         static_cast<float>(axis.x)},
+    });
+  }
+
+  for (std::size_t i = layout.buttons.size(); i-- > 0;) {
+    const auto &button = layout.buttons[i];
+    const auto tile = button.active || button.hovered ? active[i] : idle[i];
+    const float size = static_cast<float>(button.size);
+    sprites.push_back({
+        atlas,
+        {static_cast<float>(button.center.x - size * 0.5),
+         static_cast<float>(button.center.y - size * 0.5),
+         size,
+         size},
+        {static_cast<float>(tile.x) / atlas_size,
+         static_cast<float>(tile.y) / atlas_size,
+         16 / atlas_size,
+         16 / atlas_size},
+        {1, 1, 1, 1},
+        {1, 0, 0, 1},
+        button.hovered && !button.active ? 0.5f : 1.0f,
+    });
+  }
+}
+
+} // namespace
+
+std::optional<view::AutoSteerLayout> Renderer::record_hud(
     SDL_GPUCommandBuffer *commands,
     SDL_GPUTexture *output,
-    const view::FrameDrawData &frame,
     view::Viewport drawable,
-    const view::UiGrid &grid,
-    SDL_GPUTexture *font,
-    view::AnnouncementDraw announcement
+    const view::HudDrawData &hud,
+    view::AnnouncementDraw announcement,
+    bool layout_current
 ) {
+  const auto grid = view::UiGrid::make(drawable);
+  if (!grid) return std::nullopt;
+
+  std::optional<view::AutoSteerLayout> auto_steer;
+  if (layout_current && hud.auto_steer)
+    auto_steer =
+        view::layout_auto_steer(*hud.auto_steer, hud.auto_steer_appearance, drawable, *grid);
+
   std::vector<UiSprite> sprites;
-  for (const auto &draw : frame.text) {
+  if (auto_steer)
+    append_auto_steer_sprites(
+        sprites, textures_->get("assets/shared/ui/directions.png", ColorSpace::srgb), *auto_steer
+    );
+  auto *font = hud.text.empty() && announcement.text.empty()
+                   ? nullptr
+                   : textures_->get("assets/shared/ui/font7x9.png", ColorSpace::srgb);
+  for (const auto &draw : hud.text) {
     const auto run = view::font7x9::layout(draw.text);
     Vec2d position = draw.offset_texels;
     switch (draw.anchor) {
     case view::HudAnchor::top_left: break;
     case view::HudAnchor::bottom_center:
-      position.x += (grid.extent.width - run.extent.x) * 0.5;
-      position.y += grid.extent.height - run.extent.y;
+      position.x += (grid->extent.width - run.extent.x) * 0.5;
+      position.y += grid->extent.height - run.extent.y;
       break;
     case view::HudAnchor::bottom_right:
-      position.x += grid.extent.width - run.extent.x;
-      position.y += grid.extent.height - run.extent.y;
+      position.x += grid->extent.width - run.extent.x;
+      position.y += grid->extent.height - run.extent.y;
       break;
     }
     const Vec2d anchor{std::round(position.x), std::round(position.y)};
-    append_text_sprites(sprites, font, run, anchor + Vec2d{1, 1}, grid.extent, {0, 0, 0, 0.85f});
-    append_text_sprites(sprites, font, run, anchor, grid.extent);
+    append_text_sprites(sprites, font, run, anchor + Vec2d{1, 1}, grid->extent, {0, 0, 0, 0.85f});
+    append_text_sprites(sprites, font, run, anchor, grid->extent, draw.tint);
   }
-  append_announcement_sprites(sprites, font, grid.extent, announcement);
-  if (sprites.empty()) return;
+  append_announcement_sprites(sprites, font, grid->extent, announcement);
+  if (sprites.empty()) return std::nullopt;
 
   auto &ui = ui_pass();
-  ui.rasterize(commands, grid, drawable, sprites);
+  ui.rasterize(commands, *grid, drawable, sprites);
   SDL_GPUColorTargetInfo target{};
   target.texture = output;
   target.load_op = SDL_GPU_LOADOP_LOAD;
   target.store_op = SDL_GPU_STOREOP_STORE;
   auto *pass = SDL_BeginGPURenderPass(commands, &target, 1, nullptr);
-  if (!pass) throw failure("begin flight UI composite");
+  if (!pass) throw failure("begin HUD composite");
   const std::unique_ptr<SDL_GPURenderPass, decltype(&SDL_EndGPURenderPass)> overlay{
       pass, SDL_EndGPURenderPass
   };
-  ui.composite(commands, pass, grid, drawable);
+  ui.composite(commands, pass, *grid, drawable);
+  return auto_steer;
 }
 
 void Renderer::prepare_map(
@@ -787,8 +864,11 @@ std::optional<view::PresentedMap> Renderer::present_map(
     const view::PostProcessSettings &settings,
     std::span<const config::BodyVisualConfig> visuals,
     const view::FrameDrawData *flight,
-    view::AnnouncementDraw announcement
+    const view::HudDrawData &map_hud,
+    view::AnnouncementDraw announcement,
+    std::optional<view::AutoSteerLayout> *presented_auto_steer
 ) {
+  if (presented_auto_steer) presented_auto_steer->reset();
   const auto &map = frame_data.draw;
   if (map.viewport.width <= 0 || map.viewport.height <= 0) return std::nullopt;
   prepare_map(map, visuals);
@@ -796,17 +876,15 @@ std::optional<view::PresentedMap> Renderer::present_map(
   if (!frame.output || frame.width == 0 || frame.height == 0) return std::nullopt;
   const view::Viewport drawable{static_cast<int>(frame.width), static_cast<int>(frame.height)};
   const auto viewport = map_viewport.with_drawable(drawable);
-  if (flight) record_flight(frame.commands, frame.output, drawable, *flight, announcement);
-  auto labels = map_pass_->record(
-      frame.commands,
-      frame.output,
-      map,
-      viewport,
-      settings,
-      ui_pass(),
-      flight ? view::AnnouncementDraw{} : announcement
-  );
+  std::optional<view::AutoSteerLayout> auto_steer;
+  if (flight)
+    auto_steer = record_flight(frame.commands, frame.output, drawable, *flight, announcement);
+  auto labels = map_pass_->record(frame.commands, frame.output, map, viewport, settings, ui_pass());
+  // The inset shares the map scene and its labels, but only the full map owns a HUD.
+  if (viewport.covers_drawable())
+    auto_steer = record_hud(frame.commands, frame.output, drawable, map_hud, announcement);
   frame.submit();
+  if (presented_auto_steer) *presented_auto_steer = std::move(auto_steer);
   return view::PresentedMap{
       viewport, logical, frame_data.projection, frame_data.camera_position_meters, std::move(labels)
   };
@@ -826,7 +904,7 @@ std::vector<std::uint8_t> Renderer::readback_map(
   capture.create(format, width, height, width * height * 4);
   WindowFrame frame(device_, window_);
   const auto viewport = view::MapViewport::full(map.viewport, map.viewport);
-  map_pass_->record(frame.commands, capture.texture, map, viewport, settings, ui_pass(), {});
+  map_pass_->record(frame.commands, capture.texture, map, viewport, settings, ui_pass());
   const auto *pixels = capture.read(frame, capture.texture, width, height);
   auto result =
       rgba_frame(pixels, width, height, format == SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM_SRGB);

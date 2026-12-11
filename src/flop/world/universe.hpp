@@ -27,6 +27,8 @@ namespace flop::world {
 struct CraftOrbitStamp {
   orbit::FrameId primary_frame_id;
   std::uint64_t seed_revision;
+  // Sign of the published seed's angular momentum in the primary frame.
+  int orbital_orientation{};
 };
 
 struct LiveOrbitSample {

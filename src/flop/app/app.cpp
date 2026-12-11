@@ -19,6 +19,7 @@
 #include "flop/app/warp_policy.hpp"
 #include "flop/config/asset_path.hpp"
 #include "flop/craft/craft.hpp"
+#include "flop/craft/plugins/plugins.hpp"
 #include "flop/input/pilot_control.hpp"
 #include "flop/platform/frame_input.hpp"
 #include "flop/platform/input_mapper.hpp"
@@ -322,19 +323,36 @@ bool present_frame(
       update_tonemap_title(state);
     const auto announcement = state.announcement.draw();
 
+    const auto *active = universe.find_craft(universe.controls().active_craft_id());
+    const auto *command = active ? active->find_auto_steer_command() : nullptr;
+    const auto appearance = state.views.auto_steer.advance(
+        command && command->auto_steer_enabled(),
+        input.auto_steer_hovered,
+        input.auto_steer_dragging,
+        real_elapsed
+    );
+    std::optional<view::AutoSteerLayout> presented_widget;
+    const auto publish_widget = [&] {
+      state.views.presented_auto_steer.reset();
+      if (presented_widget)
+        state.views.presented_auto_steer =
+            view::PresentedAutoSteer{logical, std::move(*presented_widget)};
+    };
     const auto build_flight = [&] {
       auto &flight = state.views.flight;
       auto draw_data = flight.camera.build_frame(
           {universe, state.scene.body_visuals, &flight.particles, drawable}
       );
       draw_data.post_process = flight.post_process;
+      draw_data.hud.auto_steer_appearance = appearance;
       return draw_data;
     };
     auto &map = state.views.map;
     const auto viewport = map.presentation.viewport(drawable);
     if (!viewport) {
       map.presented.reset();
-      state.renderer->present(build_flight(), announcement);
+      state.renderer->present(build_flight(), announcement, &presented_widget);
+      publish_widget();
       return true;
     }
 
@@ -376,6 +394,10 @@ bool present_frame(
     snapshot.draw.sweep.phase =
         static_cast<float>(map.sweep_elapsed_sec / view::map_sweep_period_sec);
     snapshot.draw.reset_label_positions = !map.presented;
+    auto map_hud = input.active == view::ViewMode::map && viewport->covers_drawable()
+                       ? view::build_map_hud(universe, map.camera.orientation_rad)
+                       : view::HudDrawData{};
+    map_hud.auto_steer_appearance = appearance;
     map.presented = state.renderer->present_map(
         snapshot,
         *viewport,
@@ -383,8 +405,11 @@ bool present_frame(
         map.post_process,
         state.scene.body_visuals,
         flight ? &*flight : nullptr,
-        announcement
+        map_hud,
+        announcement,
+        &presented_widget
     );
+    publish_widget();
   } catch (const std::exception &error) {
     std::fprintf(stderr, "flop: rendering failed: %s\n", error.what());
     state.exit_code = 1;
@@ -411,6 +436,7 @@ bool App::loop_once(AppState &state) {
   state.platform->logical_size(logical.width, logical.height);
   state.platform->drawable_size(drawable.width, drawable.height);
   auto &presented = state.views.map.presented;
+  const auto &presented_widget = state.views.presented_auto_steer;
   const auto input = state.input_router.route(
       frame->events,
       {.active = state.views.active,
@@ -418,7 +444,8 @@ bool App::loop_once(AppState &state) {
        .drawable = drawable,
        .presented_map = presented ? &*presented : nullptr,
        .selection = state.views.map.selection,
-       .tonemap_preview = state.tonemap_preview}
+       .tonemap_preview = state.tonemap_preview,
+       .presented_auto_steer = presented_widget ? &*presented_widget : nullptr}
   );
   for (const auto &gesture : input.tonemap)
     gesture.apply(state.views);
@@ -433,6 +460,7 @@ bool App::loop_once(AppState &state) {
   selection = input.selection;
   if (input.invalidate_map) presented.reset();
 
+  state.scene.universe->controls().advance_auto_steer(real_elapsed);
   apply_frame_commands(*state.scene.universe, input);
   const FrameSchedule schedule = schedule_ticks(state, input.scheduler, real_elapsed);
   run_fixed_steps(state, input.pilot, schedule);

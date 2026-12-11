@@ -42,6 +42,17 @@ struct OrbitState {
   friend constexpr bool operator==(const OrbitState &, const OrbitState &) = default;
 };
 
+// The sign of the specific angular momentum in the native frame.
+[[nodiscard]] int orbital_orientation(const StateVectors &native_state);
+
+struct SteeringBasis {
+  std::optional<Vec2d> prograde;
+  std::optional<Vec2d> radial_out;
+};
+
+// Use sampled native velocity and the established orbit orientation from its seed.
+[[nodiscard]] SteeringBasis steering_basis(Vec2d native_velocity, int orientation);
+
 struct ConicSample {
   double ut_sec;
   FrameId native_frame_id;

@@ -10,6 +10,7 @@
 #include "flop/config/body_visual_config.hpp"
 #include "flop/math/vec2.hpp"
 #include "flop/platform/frame_input.hpp"
+#include "flop/view/auto_steer.hpp"
 #include "flop/view/focus.hpp"
 #include "flop/view/lighting.hpp"
 #include "flop/view/orthographic_projection.hpp"
@@ -105,7 +106,19 @@ struct TextDraw {
   std::string text;
   HudAnchor anchor;
   Vec2d offset_texels;
+  std::array<float, 4> tint{1, 1, 1, 1};
 };
+// Screen-space presentation layered over a view's scene.
+struct HudDrawData {
+  std::vector<TextDraw> text;
+  std::optional<AutoSteerDraw> auto_steer;
+  AutoSteerAppearance auto_steer_appearance;
+};
+
+[[nodiscard]] HudDrawData build_map_hud(
+    const world::Universe &world, double camera_orientation_rad
+);
+
 struct ParticleDraw {
   PointF center_pixels;
   float size_pixels{};
@@ -138,7 +151,7 @@ struct FrameDrawData {
   std::vector<SpriteDraw> sprites;
   std::vector<LightDraw> lights;
   std::vector<ParticleDraw> particles;
-  std::vector<TextDraw> text;
+  HudDrawData hud;
 };
 
 } // namespace flop::view

@@ -25,7 +25,7 @@ constexpr UniformMember light_members[] = {
 };
 constexpr UniformMember map_shape_members[] = {{"bounds"}, {"silhouette", 3}, {"shape_color"}};
 constexpr UniformMember ui_sprite_members[] = {
-    {"bounds"}, {"uv_rect"}, {"tint"}, {"rotation_axes"}
+    {"bounds"}, {"uv_rect"}, {"tint"}, {"rotation_axes"}, {"white_opacity", 1}
 };
 constexpr UniformMember lighting_members[] = {
     {"sun_direction"}, {"sun_color"}, {"planet_shine_direction_and_spread"}, {"planet_shine_color"}

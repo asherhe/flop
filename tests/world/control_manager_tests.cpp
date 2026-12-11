@@ -3,8 +3,11 @@
 // stale target fails cleanly without touching another craft, and changing the
 // active selection neutralizes the previous craft's held pilot input.
 
+#include <numbers>
+#include <utility>
 #include <vector>
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include "flop/craft/config.hpp"
@@ -339,4 +342,87 @@ TEST_CASE("Reselecting the active craft preserves steering") {
   (void)controls.apply_commands();
   CHECK(universe.craft(id).control().steering() == 0.5);
   CHECK(universe.craft(id).control().throttle() == 0.4);
+}
+
+TEST_CASE("A locked pilot cannot apply autosteer torque through the world tick") {
+  Universe universe({root_body()}, resource_types());
+  auto config = pod_craft("Only");
+  config.orbit->state.position = {3.4e6, 0.0};
+  config.parts.front().plugins.front().values = CommandConfig{true, 1.0, 0.0, 0.0};
+  auto ballast = config.parts.front();
+  ballast.id = "ballast";
+  ballast.position_meters = {1.0, 0.0};
+  ballast.plugins.clear();
+  config.parts.push_back(std::move(ballast));
+
+  const auto id = universe.add_craft(std::move(config), pod_types());
+  auto &craft = *static_cast<flop::world::CraftAccess &>(universe).mutable_craft(id);
+  auto *command = craft.part("pod").get_plugin<CommandPlugin>();
+  REQUIRE(command);
+  command->set_auto_steer_enabled(true, craft.newtonian().angle_rad());
+  command->set_auto_steer_target(0.5);
+
+  auto &controls = universe.controls();
+  controls.submit(ControlManager::SelectCraft{id});
+  controls.submit(ControlManager::SetThrottle{0.5});
+  (void)controls.apply_commands();
+  controls.set_pilot_locked(true);
+  REQUIRE_FALSE(universe.tick(1.0).blocked);
+  CHECK(craft.control().steering() == 0.0);
+  CHECK(craft.control().throttle() == 0.0);
+  CHECK(craft.newtonian().angular_momentum_kg_m2_per_s() == 0.0);
+
+  controls.set_pilot_locked(false);
+  REQUIRE_FALSE(universe.tick(1.0).blocked);
+  CHECK(craft.control().steering() == 1.0);
+  CHECK(craft.newtonian().angular_momentum_kg_m2_per_s() == 40.0);
+
+  command->set_auto_steer_enabled(false, craft.newtonian().angle_rad());
+  REQUIRE_FALSE(universe.tick(1.0).blocked);
+  CHECK(craft.control().steering() == 0.0);
+  CHECK(craft.newtonian().angular_momentum_kg_m2_per_s() == 40.0);
+}
+
+TEST_CASE("Autosteer configuration and hold tween remain available with the pilot locked") {
+  using flop::craft::AutoSteerMode;
+  Universe universe({root_body()}, resource_types());
+  auto config = pod_craft("Only");
+  config.parts.front().plugins.front().values = CommandConfig{true};
+  const auto id = universe.add_craft(std::move(config), pod_types());
+  auto &controls = universe.controls();
+  controls.set_pilot_locked(true);
+  controls.submit(ControlManager::SelectCraft{id});
+  controls.submit(ControlManager::ToggleAutoSteer{});
+  controls.submit(ControlManager::SelectAutoSteerHold{id, AutoSteerMode::prograde, -0.4});
+  controls.submit(ControlManager::SetThrottle{1.0});
+  const auto results = controls.apply_commands();
+  REQUIRE(results.size() == 4);
+  CHECK(results[1].status == Status::applied);
+  CHECK(results[2].status == Status::applied);
+  CHECK(results[3].status == Status::unsupported);
+
+  const auto *command = universe.craft(id).find_auto_steer_command();
+  REQUIRE(command);
+  CHECK(command->auto_steer_enabled());
+  CHECK(command->auto_steer_mode() == AutoSteerMode::prograde);
+  CHECK(command->auto_steer_target_rad() == 0.0);
+  controls.advance_auto_steer(0.05);
+  CHECK(command->auto_steer_target_rad() == Catch::Approx(2.0 * std::numbers::pi - 0.35));
+
+  controls.submit(ControlManager::SelectAutoSteerHold{id, AutoSteerMode::prograde, -0.4});
+  (void)controls.apply_commands();
+  CHECK(command->auto_steer_mode() == AutoSteerMode::manual);
+  controls.advance_auto_steer(0.2);
+  CHECK(command->auto_steer_target_rad() == Catch::Approx(2.0 * std::numbers::pi - 0.35));
+
+  controls.submit(ControlManager::SelectAutoSteerHold{id, AutoSteerMode::radial_in, 1.5});
+  controls.submit(ControlManager::AimAutoSteer{id, 0.75});
+  (void)controls.apply_commands();
+  controls.advance_auto_steer(0.2);
+  CHECK(command->auto_steer_target_rad() == 0.75);
+  CHECK(command->auto_steer_mode() == AutoSteerMode::manual);
+  controls.submit(ControlManager::ToggleAutoSteer{});
+  (void)controls.apply_commands();
+  CHECK_FALSE(command->auto_steer_enabled());
+  CHECK(universe.craft(id).control().throttle() == 0.0);
 }

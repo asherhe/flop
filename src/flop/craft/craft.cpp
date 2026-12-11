@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "flop/craft/plugins/part_plugin.hpp"
+#include "flop/craft/plugins/plugins.hpp"
 #include "flop/math/utils.hpp"
 #include "flop/orbit/propagators/universal.hpp"
 
@@ -131,6 +132,20 @@ Part *Craft::find_part(const PartId &part_id) {
   return found == parts_.end() ? nullptr : &*found;
 }
 
+const plugin::CommandPlugin *Craft::find_auto_steer_command() const {
+  for (const auto &part : parts_) {
+    for (const auto &installed : part.installed_plugins()) {
+      const auto *command = dynamic_cast<const plugin::CommandPlugin *>(installed.get());
+      if (command && command->enabled() && command->config().auto_steerable) return command;
+    }
+  }
+  return nullptr;
+}
+
+plugin::CommandPlugin *Craft::find_auto_steer_command() {
+  return const_cast<plugin::CommandPlugin *>(std::as_const(*this).find_auto_steer_command());
+}
+
 const orbit::UniversalPropagator &Craft::propagator() const {
   if (!propagator_.has_value()) {
     const double mu =
@@ -166,7 +181,14 @@ void Craft::install_orbit_seed(const orbit::OrbitState &seed) {
 }
 
 Vec2d Craft::step(double endpoint_ut, double dt_sec) {
-  return step({endpoint_ut, dt_sec, frame_id(), state_at(endpoint_ut)});
+  return step({
+      endpoint_ut,
+      dt_sec,
+      frame_id(),
+      state_at(endpoint_ut),
+      false,
+      orbit::orbital_orientation(orbit_state_.state),
+  });
 }
 
 Vec2d Craft::step(const plugin::StepState &step) {
@@ -176,6 +198,8 @@ Vec2d Craft::step(const plugin::StepState &step) {
     for (const auto &plugin : part.installed_plugins())
       plugin->reset_step();
   }
+
+  control_.reset_steering();
 
   // control-phase plugins (the command pod) write steering before actuation-phase
   // plugins read it, regardless of the order parts were installed in

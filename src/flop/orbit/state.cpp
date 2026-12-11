@@ -176,23 +176,29 @@ OrbitState state_at_epoch_from_elements(
   return {epoch, {position, velocity}, frame_id};
 }
 
+int orbital_orientation(const StateVectors &native_state) {
+  const double momentum =
+      scale_for_direction(native_state.position).cross(scale_for_direction(native_state.velocity));
+  return (momentum > 0) - (momentum < 0);
+}
+
+SteeringBasis steering_basis(Vec2d native_velocity, int orientation) {
+  const auto scaled_velocity = scale_for_direction(native_velocity);
+  if (scaled_velocity == Vec2d{}) return {};
+
+  const auto prograde = scaled_velocity / scaled_velocity.length();
+  SteeringBasis basis{prograde, {}};
+  if (orientation != 0) {
+    basis.radial_out = orientation > 0 ? -prograde.perpendicular() : prograde.perpendicular();
+  }
+  return basis;
+}
+
 ConicSample sample_conic(const RefFrameManager &frames, const OrbitState &seed, double ut_sec) {
   const double mu = frames.frame(seed.frame_id).gravitational_parameter;
   const auto state = UniversalPropagator(mu, seed).state_at(ut_sec);
-  ConicSample sample{ut_sec, seed.frame_id, state, {}, {}};
-  const auto scaled_velocity = scale_for_direction(state.velocity);
-  if (scaled_velocity == Vec2d{}) {
-    return sample;
-  }
-
-  const auto prograde = scaled_velocity / scaled_velocity.length();
-  sample.prograde = prograde;
-  const double orientation =
-      scale_for_direction(seed.state.position).cross(scale_for_direction(seed.state.velocity));
-  if (orientation != 0) {
-    sample.radial_out = orientation > 0 ? -prograde.perpendicular() : prograde.perpendicular();
-  }
-  return sample;
+  const auto basis = steering_basis(state.velocity, orbital_orientation(seed.state));
+  return {ut_sec, seed.frame_id, state, basis.prograde, basis.radial_out};
 }
 
 OrbitGeometry geometry(double mu, const OrbitState &orbit) {
