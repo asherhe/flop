@@ -25,6 +25,7 @@ struct TrajectorySample {
 struct TrajectoryMarker {
   OrbitMarkerKind kind;
   TrajectorySample sample;
+  std::optional<SoiCrossing> crossing{};
 };
 
 struct TrajectoryDisplacement {

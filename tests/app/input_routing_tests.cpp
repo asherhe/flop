@@ -1,3 +1,4 @@
+#include <array>
 #include <initializer_list>
 
 #include <catch2/catch_test_macros.hpp>
@@ -352,4 +353,68 @@ TEST_CASE("Only endpoints of the same SOI crossing at the same UI texel coalesce
   entry = exit;
   entry.kind = OrbitMarkerKind::periapsis;
   CHECK_FALSE(coincident_soi_markers(entry, {20, 30}, entry, {20, 30}));
+}
+
+TEST_CASE("Forecast pins survive reseeding and SOI endpoints share one pin") {
+  const world::CraftId craft{1};
+  const orbit::FrameId planet{1}, moon{2};
+  std::array<MapOrbitMarkerDraw, 3> markers{};
+  auto &periapsis = markers[0];
+  periapsis.id = {craft, planet, OrbitMarkerKind::periapsis, 10};
+  periapsis.ut_sec = 20;
+  periapsis.forecast_interval = {10, 100};
+  periapsis.recurring = true;
+  auto &exit = markers[1];
+  exit.id = {craft, moon, OrbitMarkerKind::soi_escape, 70};
+  exit.id.crossing = SoiCrossing{moon, planet};
+  exit.ut_sec = 70;
+  exit.forecast_interval = {10, 70};
+  auto &entry = markers[2];
+  entry = exit;
+  entry.id.frame = planet;
+  entry.forecast_interval = {70, 100};
+  MapMarkerTracker tracker;
+  CHECK(tracker.update(markers, 10, craft, {}, {}).empty());
+  const auto apsis_pin = pin_id(periapsis.id);
+  const auto crossing_pin = pin_id(exit.id);
+  CHECK(crossing_pin == pin_id(entry.id));
+  CHECK(exit.id != entry.id);
+  CHECK(apsis_pin != crossing_pin);
+
+  CHECK(tracker.update({}, 25, craft, {}, {}).empty());
+  periapsis.id.epoch = 25;
+  periapsis.ut_sec = 35;
+  periapsis.forecast_interval = {25, 110};
+  for (auto *marker : {&exit, &entry}) {
+    marker->id.epoch = 75;
+    marker->ut_sec = 75;
+  }
+  CHECK(tracker.update(markers, 25, craft, {}, {110}).empty());
+  CHECK(pin_id(periapsis.id) == apsis_pin);
+  CHECK(pin_id(entry.id) == crossing_pin);
+
+  const auto retired = tracker.update(std::span{markers}.first(1), 25, craft, {}, {110});
+  REQUIRE(retired.size() == 1);
+  CHECK(retired.front() == exit.id.event_serial);
+}
+
+TEST_CASE("An ambiguous forecast refresh does not transfer a marker pin") {
+  const world::CraftId craft{1};
+  const orbit::FrameId planet{1}, moon{2};
+  std::array<MapOrbitMarkerDraw, 2> markers{};
+  markers[0].id = {craft, planet, OrbitMarkerKind::soi_capture, 20};
+  markers[0].id.crossing = SoiCrossing{planet, moon};
+  markers[0].ut_sec = 20;
+  markers[0].forecast_interval = {0, 100};
+  markers[1] = markers[0];
+  markers[1].ut_sec = 40;
+  MapMarkerTracker tracker;
+  CHECK(tracker.update(markers, 0, craft, {}, {100}).empty());
+  const auto first = markers[0].id.event_serial;
+  const auto second = markers[1].id.event_serial;
+  markers[0].ut_sec = 30;
+  const auto retired = tracker.update(std::span{markers}.first(1), 0, craft, {}, {100});
+  CHECK(retired.size() == 2);
+  CHECK(markers[0].id.event_serial != first);
+  CHECK(markers[0].id.event_serial != second);
 }

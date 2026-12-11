@@ -253,6 +253,21 @@ bool present_frame(
           state.scene.body_visuals,
           encounters
       );
+      const auto retired = map.marker_tracker.update(
+          snapshot.draw.orbit_markers,
+          snapshot.ut_sec,
+          universe.controls().active_craft_id(),
+          map.selection.target,
+          map.trajectory.coverage()
+      );
+      std::erase_if(map.selection.pinned, [&](const view::MapLabelId &id) {
+        if (const auto *marker = std::get_if<view::OrbitMarkerId>(&id))
+          return std::ranges::find(retired, marker->event_serial) != retired.end();
+        const auto &object = std::get<view::Focus>(id);
+        if (const auto *body = std::get_if<std::string>(&object))
+          return !universe.find_body_id(*body);
+        return !universe.find_craft(std::get<world::CraftId>(object));
+      });
       map.selection.update_names(snapshot.draw);
       map.name_fades.update(snapshot.draw, real_elapsed);
       snapshot.draw.label_elapsed_sec = real_elapsed;

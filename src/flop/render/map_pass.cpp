@@ -166,6 +166,7 @@ std::vector<UiSprite> map_sprites(
   std::vector<MarkerIcon> markers;
   markers.reserve(map.orbit_markers.size());
   for (const auto &marker : map.orbit_markers) {
+    if (marker.encounter_number > 9) continue;
     const float alpha = marker.label_alpha(icon_width_pixels(viewport, grid));
     if (alpha == 0) continue;
     const auto display = viewport.to_drawable(marker.anchor_pixels);

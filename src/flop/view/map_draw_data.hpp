@@ -44,6 +44,8 @@ struct MapOrbitMarkerDraw {
   MapNameState state{MapNameState::hidden};
   float text_alpha{};
   unsigned encounter_number{};
+  TrajectoryInterval forecast_interval{};
+  bool recurring{};
 
   [[nodiscard]] float label_alpha(double icon_width_pixels) const {
     if (kind != OrbitMarkerKind::periapsis && kind != OrbitMarkerKind::apoapsis) return 1.0f;

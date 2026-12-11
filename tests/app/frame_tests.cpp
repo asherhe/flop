@@ -1092,7 +1092,12 @@ TEST_CASE("Map closest approaches project a verified minimum for the selected mo
   CHECK(events.front().separation_meters == Catch::Approx(1000));
   CHECK(events.front().ut_sec > world.ut_sec());
   CHECK(events.front().ut_sec < paths.front().samples.back().ut_sec);
-  const auto frame = view::build_map_frame(world, camera, viewport, paths, {}, {}, events);
+  auto frame = view::build_map_frame(world, camera, viewport, paths, {}, {}, events);
+  view::MapMarkerTracker tracker;
+  const view::Focus target{std::string("Moon")};
+  CHECK(tracker
+            .update(frame.draw.orbit_markers, world.ut_sec(), craft, target, prediction.coverage())
+            .empty());
   const auto marker = std::ranges::find(
       frame.draw.orbit_markers, view::OrbitMarkerKind::encounter, &view::MapOrbitMarkerDraw::kind
   );
@@ -1108,14 +1113,23 @@ TEST_CASE("Map closest approaches project a verified minimum for the selected mo
   CHECK(view::pin_id(endpoint->id) == view::pin_id(marker->id));
 
   const auto previous = events.front();
+  const auto previous_pin = view::pin_id(marker->id);
   const auto seed_revision = world.craft(craft).seed_revision();
   world.controls().submit(world::ControlManager::SetThrottle{1});
   REQUIRE_FALSE(world.tick(0.1).blocked);
   REQUIRE(world.craft(craft).seed_revision() != seed_revision);
-  (void)prediction.update(world, 4096);
+  const auto updated_paths = prediction.update(world, 4096);
   const auto after_burn = prediction.encounters(world, view::Focus{std::string("Moon")});
   REQUIRE_FALSE(after_burn.empty());
-  CHECK(after_burn.front().id == previous.id);
+  auto updated = view::build_map_frame(world, camera, viewport, updated_paths, {}, {}, after_burn);
+  (void)tracker.update(
+      updated.draw.orbit_markers, world.ut_sec(), craft, target, prediction.coverage()
+  );
+  const auto updated_marker = std::ranges::find(
+      updated.draw.orbit_markers, view::OrbitMarkerKind::encounter, &view::MapOrbitMarkerDraw::kind
+  );
+  REQUIRE(updated_marker != updated.draw.orbit_markers.end());
+  CHECK(view::pin_id(updated_marker->id) == previous_pin);
   CHECK(after_burn.front().ut_sec != previous.ut_sec);
   CHECK(prediction.encounters(world, view::Focus{craft}).empty());
 }

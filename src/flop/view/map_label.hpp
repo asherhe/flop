@@ -19,6 +19,11 @@ enum class OrbitMarkerKind : std::uint8_t {
   encounter
 };
 
+struct SoiCrossing {
+  orbit::FrameId from, to;
+  friend bool operator==(const SoiCrossing &, const SoiCrossing &) = default;
+};
+
 struct OrbitMarkerId {
   world::CraftId craft;
   orbit::FrameId frame;
@@ -26,8 +31,9 @@ struct OrbitMarkerId {
   // Use the orbit epoch for apsides and the event time for SOI transitions.
   double epoch;
   std::optional<Focus> target{};
-  std::uint64_t encounter_serial{};
+  std::uint64_t event_serial{};
   bool target_endpoint{};
+  std::optional<SoiCrossing> crossing{};
 
   friend bool operator==(const OrbitMarkerId &, const OrbitMarkerId &) = default;
 };
@@ -38,14 +44,23 @@ struct OrbitMarkerId {
 ) {
   return (first.kind == OrbitMarkerKind::soi_capture ||
           first.kind == OrbitMarkerKind::soi_escape) &&
-         first.kind == second.kind && first.craft == second.craft && first.epoch == second.epoch &&
+         first.kind == second.kind && first.craft == second.craft &&
+         (first.event_serial || second.event_serial
+              ? first.event_serial == second.event_serial
+              : first.epoch == second.epoch && first.crossing == second.crossing) &&
          first_texel == second_texel;
 }
 
 using MapLabelId = std::variant<Focus, OrbitMarkerId>;
 
 [[nodiscard]] inline MapLabelId pin_id(MapLabelId id) {
-  if (auto *marker = std::get_if<OrbitMarkerId>(&id)) marker->target_endpoint = false;
+  if (auto *marker = std::get_if<OrbitMarkerId>(&id)) {
+    marker->target_endpoint = false;
+    if (marker->event_serial) {
+      marker->frame = {};
+      marker->epoch = 0;
+    }
+  }
   return id;
 }
 

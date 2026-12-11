@@ -94,6 +94,7 @@ struct MapViewState {
   CameraState camera;
   PostProcessSettings post_process;
   MapTrajectory trajectory;
+  MapMarkerTracker marker_tracker;
   std::vector<BodyOrbitPath> body_orbits;
   MapSelection selection;
   MapNameFades name_fades;
