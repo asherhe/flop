@@ -711,7 +711,7 @@ void Renderer::record_flight_text(
   if (sprites.empty()) return;
 
   auto &ui = ui_pass();
-  ui.rasterize(commands, grid, sprites);
+  ui.rasterize(commands, grid, drawable, sprites);
   SDL_GPUColorTargetInfo target{};
   target.texture = output;
   target.load_op = SDL_GPU_LOADOP_LOAD;

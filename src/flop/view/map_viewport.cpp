@@ -143,10 +143,14 @@ std::optional<Vec2d> MapViewport::to_target(Vec2d pixels, Viewport logical) cons
   return remap(point, destination, source);
 }
 
-std::optional<Vec2d> MapViewport::to_drawable(Vec2d pixels) const {
-  if (!fits(destination, drawable) || !fits(source, target) || !contains(source, pixels))
-    return std::nullopt;
-  return remap(pixels, source, destination);
+std::optional<Vec2d> MapViewport::to_drawable(Vec2d pixels, int padding) const {
+  if (!fits(destination, drawable) || !fits(source, target)) return std::nullopt;
+  const auto point = remap(pixels, source, destination);
+  if (point.x >= double(destination.x) - padding && point.y >= double(destination.y) - padding &&
+      point.x < double(destination.x) + destination.width + padding &&
+      point.y < double(destination.y) + destination.height + padding)
+    return point;
+  return std::nullopt;
 }
 
 std::optional<Vec2d> MapViewport::delta_to_target(Vec2d delta, Viewport logical) const {
@@ -197,6 +201,8 @@ std::optional<MapLabelId> PresentedMap::label_at(Vec2d logical_pixels) const {
       {0, 0, logical.width, logical.height},
       {0, 0, viewport.drawable.width, viewport.drawable.height}
   );
+  if (!fits(viewport.destination, viewport.drawable) || !contains(viewport.destination, point))
+    return {};
   // Names are painted over symbols. Within each layer the last draw wins.
   for (auto it = labels.rbegin(); it != labels.rend(); ++it)
     if (contains(it->name, point)) return it->id;

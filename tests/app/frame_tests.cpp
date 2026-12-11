@@ -187,6 +187,33 @@ TEST_CASE("UI grid maps integer texels and excludes odd drawable remainders") {
   CHECK_FALSE(view::UiGrid::make(drawable, 0));
 }
 
+TEST_CASE("Inset UI texels move with the map at odd drawable positions") {
+  using namespace flop;
+  const auto grid = view::UiGrid::make({7, 5}, {101, 17});
+  REQUIRE(grid);
+  CHECK(grid->to_drawable({1, 1}) == Vec2d{103, 19});
+  CHECK(grid->pick({106, 20}) == Vec2d{2.5, 1.5});
+  CHECK_FALSE(grid->pick({100, 17}));
+  CHECK_FALSE(grid->pick({107, 17}));
+  CHECK_FALSE(grid->pick({101, 21}));
+  const auto shifted = view::UiGrid::make({7, 5}, {102, 18});
+  REQUIRE(shifted);
+  CHECK(shifted->to_drawable({1, 1}) - grid->to_drawable({1, 1}) == Vec2d{1, 1});
+
+  const auto unscaled = view::UiGrid::make({7, 5}, {101, 17}, 1);
+  REQUIRE(unscaled);
+  CHECK(unscaled->to_drawable({1, 1}) == Vec2d{102, 18});
+  CHECK(unscaled->pick({107, 21}) == Vec2d{6, 4});
+}
+
+TEST_CASE("A map icon anchor can project just beyond the crop for clipping") {
+  using namespace flop;
+  const view::MapViewport viewport{{200, 100}, {200, 100}, {101, 17, 71, 51}, {60, 20, 71, 51}};
+  CHECK_FALSE(viewport.to_drawable({59, 31}));
+  CHECK(viewport.to_drawable({59, 31}, 16) == Vec2d{100, 28});
+  CHECK_FALSE(viewport.to_drawable({43, 31}, 16));
+}
+
 TEST_CASE("Bitmap text measures glyph advances and preserves space and fallback") {
   using namespace flop;
   CHECK(view::font7x9::layout("").extent == Vec2d{});
