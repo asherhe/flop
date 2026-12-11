@@ -201,3 +201,55 @@ TEST_CASE("Window focus loss cancels capture and clears held controls") {
   CHECK(actions.pilot.throttle_rate == 0);
   CHECK(actions.picks.empty());
 }
+
+TEST_CASE("Map labels use displayed pixels and keep focus and targeting separate from piloting") {
+  InputRouter router;
+  auto shown = presented;
+  const Focus body{std::string("Child")};
+  shown.labels.push_back({body, {40, 60, 32, 32}, {}});
+  auto context = map;
+  context.presented_map = &shown;
+  const auto click = route(
+      router,
+      context,
+      {PointerEdge{PointerButton::left, {20, 20}, true},
+       PointerEdge{PointerButton::left, {20, 20}, false},
+       KeyInput{InputKey::f, true},
+       KeyInput{InputKey::t, true},
+       KeyInput{InputKey::t, true, true}}
+  );
+  CHECK(click.picks.empty());
+  CHECK(click.commands.empty());
+  REQUIRE(click.camera.size() == 1);
+  CHECK(click.camera.front().focus == body);
+  CHECK(click.selection.hovered == body);
+  CHECK(click.selection.pinned == body);
+  CHECK(click.selection.target == body);
+  MapDrawData draw;
+  draw.labels.push_back({body, "Child", {56, 76}});
+  click.selection.update_names(draw);
+  CHECK(draw.labels.front().name == ">Child<");
+  context.selection = click.selection;
+  shown.labels.front().name = {78, 64, 80, 28};
+  CHECK(shown.label_at({37, 24}) == body);
+  CHECK(shown.label_at({39, 24}) == body);
+  CHECK_FALSE(shown.label_at({79, 24}));
+  const auto away =
+      route(router, context, {PointerMotion{{85, 40}, {}}, KeyInput{InputKey::t, true}});
+  CHECK_FALSE(away.selection.hovered);
+  CHECK_FALSE(away.selection.target);
+  CHECK(away.selection.pinned == body);
+  const auto drag = route(
+      router,
+      context,
+      {PointerEdge{PointerButton::left, {25, 25}, true},
+       PointerMotion{{35, 25}, {10, 0}},
+       PointerEdge{PointerButton::left, {35, 25}, false}}
+  );
+  CHECK(drag.selection.pinned == body);
+  REQUIRE(drag.camera.size() == 1);
+  CHECK_FALSE(drag.camera.front().focus);
+  CHECK_FALSE(
+      route(router, context, {WindowInput::resized, KeyInput{InputKey::f, true}}).selection.hovered
+  );
+}

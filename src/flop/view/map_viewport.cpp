@@ -1,5 +1,7 @@
 #include "flop/view/map_viewport.hpp"
 
+#include <algorithm>
+
 namespace flop::view {
 namespace {
 
@@ -56,6 +58,28 @@ std::optional<Vec2d> MapViewport::delta_to_target(Vec2d delta, Viewport logical)
       {0, 0, destination.width, destination.height},
       {0, 0, source.width, source.height}
   );
+}
+
+std::optional<Focus> PresentedMap::label_at(Vec2d logical_pixels) const {
+  if (logical.width <= 0 || logical.height <= 0) return {};
+  const auto point = remap(
+      logical_pixels,
+      {0, 0, logical.width, logical.height},
+      {0, 0, viewport.drawable.width, viewport.drawable.height}
+  );
+  // Names are painted over symbols. Within each layer the last draw wins.
+  for (auto it = labels.rbegin(); it != labels.rend(); ++it)
+    if (contains(it->name, point)) return it->id;
+  for (auto it = labels.rbegin(); it != labels.rend(); ++it)
+    if (contains(it->symbol, point)) return it->id;
+  // Keep a revealed name reachable across the gap beside the symbol.
+  for (const auto &[id, symbol, name] : labels) {
+    if (!symbol.width || !name.width) continue;
+    const int left = std::min(symbol.x + symbol.width, name.x + name.width);
+    const int right = std::max(symbol.x, name.x);
+    if (contains({left, name.y, right - left, name.height}, point)) return id;
+  }
+  return {};
 }
 
 std::optional<Vec2d> PresentedMap::pick(Vec2d logical_pixels) const {

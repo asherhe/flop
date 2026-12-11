@@ -224,6 +224,10 @@ bool present_frame(
     for (const auto &gesture : input.camera) {
       auto &camera =
           gesture.view == view::ViewMode::map ? state.views.map.camera : state.views.flight.camera;
+      if (gesture.focus) {
+        camera.focus_on(*gesture.focus);
+        continue;
+      }
       camera.update(
           gesture.input,
           gesture.logical.width,
@@ -235,8 +239,8 @@ bool present_frame(
     if (state.views.active == view::ViewMode::map) {
       auto &map = state.views.map;
       const auto paths = map.trajectory.update(universe);
-      const auto snapshot =
-          view::build_map_frame(universe, map.camera, drawable, paths, map.body_orbits);
+      auto snapshot = view::build_map_frame(universe, map.camera, drawable, paths, map.body_orbits);
+      map.selection.update_names(snapshot.draw);
       map.presented = state.renderer->present_map(snapshot, logical, map.post_process);
       return true;
     }
@@ -273,9 +277,16 @@ bool App::loop_once(AppState &state) {
   state.platform->drawable_size(drawable.width, drawable.height);
   auto &presented = state.views.map.presented;
   const auto input = state.input_router.route(
-      frame->events, {state.views.active, logical, drawable, presented ? &*presented : nullptr}
+      frame->events,
+      {state.views.active,
+       logical,
+       drawable,
+       presented ? &*presented : nullptr,
+       false,
+       state.views.map.selection}
   );
   state.views.active = input.active;
+  state.views.map.selection = input.selection;
   if (input.invalidate_map) presented.reset();
   apply_frame_commands(*state.scene.universe, input);
   const FrameSchedule schedule = schedule_ticks(state, input.scheduler, real_elapsed);

@@ -18,12 +18,23 @@ struct FlightViewState {
   PostProcessSettings post_process;
 };
 
+struct MapSelection {
+  std::optional<Focus> hovered, pinned, target;
+
+  void update_names(MapDrawData &draw) const {
+    for (auto &label : draw.labels) {
+      if (label.id == target) label.name = ">" + label.name + "<";
+      else if (label.id != hovered && label.id != pinned) label.name.clear();
+    }
+  }
+};
+
 struct MapViewState {
   CameraState camera;
   PostProcessSettings post_process;
   MapTrajectory trajectory;
   std::vector<BodyOrbitPath> body_orbits;
-  std::optional<Focus> target;
+  MapSelection selection;
   std::optional<PresentedMap> presented;
 };
 

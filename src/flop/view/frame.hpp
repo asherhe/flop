@@ -32,6 +32,11 @@ struct CameraState {
 
   [[nodiscard]] const Focus &anchor() const { return anchor_; }
 
+  void focus_on(const Focus &object) {
+    anchor_ = object;
+    position_meters = {};
+  }
+
   Vec2d position_meters{};
   double lens_span_meters{14.4};
   double orientation_rad{};

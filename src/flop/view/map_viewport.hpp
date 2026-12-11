@@ -38,6 +38,8 @@ struct PresentedMap {
   Vec2d camera_position_meters;
   std::vector<PresentedMapLabel> labels{};
 
+  [[nodiscard]] std::optional<Focus> label_at(Vec2d logical_pixels) const;
+
   // return anchor-relative metres for a logical pixel in the displayed map
   [[nodiscard]] std::optional<Vec2d> pick(Vec2d logical_pixels) const;
 };
