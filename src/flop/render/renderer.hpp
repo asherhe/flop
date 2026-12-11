@@ -72,12 +72,18 @@ public:
       const view::FrameDrawData &frame, std::array<unsigned, 2> output_extent = {}
   );
   std::vector<std::uint8_t> readback_frame(const view::FrameDrawData &frame);
+  std::vector<std::uint8_t> readback_map(
+      const view::MapDrawData &map,
+      const view::PostProcessSettings &settings,
+      std::span<const config::BodyVisualConfig> visuals
+  );
   std::array<std::uint16_t, 4> readback_normal(const view::FrameDrawData &frame);
   std::array<std::uint16_t, 4> readback_scene(const view::FrameDrawData &frame);
   std::array<std::uint16_t, 4> readback_sanitized(const view::FrameDrawData &frame);
 #endif
 
 private:
+  void prepare_map(std::span<const config::BodyVisualConfig> visuals);
   struct LightingPasses;
   struct FlightTargets;
   struct PreparedMaterial;

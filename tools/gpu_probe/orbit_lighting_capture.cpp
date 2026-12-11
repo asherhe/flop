@@ -4,8 +4,10 @@
 #include <filesystem>
 #include <iostream>
 #include <memory>
+#include <numbers>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -21,6 +23,7 @@
 #include "flop/render/shader/shader_embed.hpp"
 #include "flop/view/frame.hpp"
 #include "flop/view/lighting.hpp"
+#include "flop/view/map_scene.hpp"
 
 namespace {
 
@@ -28,7 +31,57 @@ using namespace flop;
 constexpr view::Viewport capture_extent{1280, 720};
 constexpr std::array destinations{"Pyrov", "Hamswell", "Gus", "Discus"};
 
-void capture_orbits(const config::AssetResolver &resolver, const std::filesystem::path &output) {
+void write_capture(const std::filesystem::path &path, const std::vector<std::uint8_t> &pixels) {
+  constexpr int channels = 4;
+  if (pixels.size() != std::size_t(capture_extent.width) * capture_extent.height * channels)
+    throw std::runtime_error("incomplete screenshot buffer");
+  if (!stbi_write_png(
+          path.string().c_str(),
+          capture_extent.width,
+          capture_extent.height,
+          channels,
+          pixels.data(),
+          capture_extent.width * channels
+      ))
+    throw std::runtime_error("could not write " + path.string());
+}
+
+void capture_atmosphere(
+    render::Renderer &renderer,
+    const world::Universe &universe,
+    const std::vector<config::BodyVisualConfig> &visuals,
+    const std::filesystem::path &output
+) {
+  const std::string name = "Hamswell";
+  view::CameraState camera{name};
+  const auto to_sun = camera.offset_to_sun(universe);
+  camera.orientation_rad = std::atan2(to_sun.y, to_sun.x) - std::numbers::pi;
+  view::SolarExposure exposure;
+  view::PostProcessSettings settings;
+  settings.solar_exposure_stops = exposure.update(to_sun, universe.ut_sec());
+  const double radius = universe.body(name).config().radius_meters;
+  for (const double pixels : {48000.0, 96.0}) {
+    const bool close = pixels > capture_extent.height;
+    camera.lens_span_meters = capture_extent.height * radius / pixels;
+    // Center the close-up on a diagonal stretch of the sunlit horizon.
+    camera.position_meters =
+        close ? Vec2d{-radius, 0}.rotate(camera.orientation_rad - 0.5) : Vec2d{};
+    const auto map = view::build_map_frame(universe, camera, capture_extent);
+    const auto body = std::ranges::find(map.draw.bodies, name, &view::MapDiscDraw::name);
+    if (body == map.draw.bodies.end()) throw std::runtime_error("missing map body");
+    view::MapDrawData isolated{};
+    isolated.viewport = capture_extent;
+    isolated.bodies.push_back(*body);
+    const auto path = output / (close ? "Hamswell-edge.png" : "Hamswell-disc.png");
+    write_capture(path, renderer.readback_map(isolated, settings, visuals));
+    std::cout << path << " radius " << body->radius_pixels << " px, solar exposure "
+              << settings.solar_exposure_stops << " EV, sunlight " << body->sun_intensity << '\n';
+  }
+}
+
+void capture_orbits(
+    const config::AssetResolver &resolver, const std::filesystem::path &output, bool atmosphere
+) {
   const auto definitions = config::load_body_catalog(resolver);
   std::vector<world::BodyConfig> bodies;
   std::vector<config::BodyVisualConfig> visuals;
@@ -39,9 +92,6 @@ void capture_orbits(const config::AssetResolver &resolver, const std::filesystem
   const auto resources = config::load_config<std::vector<craft::ResourceTypeConfig>>(
       resolver, config::AssetPath("assets/resources.yaml")
   );
-  const auto save = config::load_save(resolver, app::scene_save_path());
-  if (save.crafts.empty()) throw std::runtime_error("orbital save has no craft");
-
   const std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(
       SDL_CreateWindow(
           "Orbit lighting capture", capture_extent.width, capture_extent.height, SDL_WINDOW_HIDDEN
@@ -52,6 +102,14 @@ void capture_orbits(const config::AssetResolver &resolver, const std::filesystem
   render::Renderer renderer(
       window.get(), resolver, render::shader::ShaderRegistry(render::shader::embedded_manifest())
   );
+
+  if (atmosphere) {
+    capture_atmosphere(renderer, world::Universe(bodies, resources), visuals, output);
+    return;
+  }
+
+  const auto save = config::load_save(resolver, app::scene_save_path());
+  if (save.crafts.empty()) throw std::runtime_error("orbital save has no craft");
 
   for (const char *destination : destinations) {
     world::Universe universe(bodies, resources);
@@ -84,18 +142,7 @@ void capture_orbits(const config::AssetResolver &resolver, const std::filesystem
     renderer.prepare_scene(universe);
     const auto pixels = renderer.readback_frame(frame);
     const auto path = output / (std::string(destination) + ".png");
-    constexpr int channels = 4;
-    if (pixels.size() != std::size_t(capture_extent.width) * capture_extent.height * channels)
-      throw std::runtime_error("incomplete screenshot buffer");
-    if (!stbi_write_png(
-            path.string().c_str(),
-            capture_extent.width,
-            capture_extent.height,
-            channels,
-            pixels.data(),
-            capture_extent.width * channels
-        ))
-      throw std::runtime_error("could not write " + path.string());
+    write_capture(path, pixels);
     std::cout << destination << " UT " << ut << ", altitude "
               << (radius - primary.config().radius_meters) / 1000 << " km, solar exposure "
               << frame.post_process.solar_exposure_stops << " EV, sunlight "
@@ -107,15 +154,17 @@ void capture_orbits(const config::AssetResolver &resolver, const std::filesystem
 } // namespace
 
 int main(int argc, char **argv) {
-  if (argc != 3) {
-    std::cerr << "usage: flop_orbit_lighting_capture <assets-directory> <output-directory>\n";
+  const bool atmosphere = argc == 4 && std::string_view(argv[3]) == "--atmosphere";
+  if (argc != 3 && !atmosphere) {
+    std::cerr << "usage: flop_orbit_lighting_capture <assets-directory> <output-directory> "
+                 "[--atmosphere]\n";
     return 2;
   }
   try {
     if (!SDL_Init(SDL_INIT_VIDEO)) throw std::runtime_error(SDL_GetError());
     const std::filesystem::path output(argv[2]);
     std::filesystem::create_directories(output);
-    capture_orbits(config::AssetResolver(argv[1]), output);
+    capture_orbits(config::AssetResolver(argv[1]), output, atmosphere);
     SDL_Quit();
     return 0;
   } catch (const std::exception &error) {
