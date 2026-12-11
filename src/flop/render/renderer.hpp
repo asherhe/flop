@@ -23,6 +23,7 @@ struct SDL_Window;
 
 namespace flop::view {
 struct FrameDrawData;
+struct HudDrawData;
 struct MapFrame;
 struct PostProcessSettings;
 struct UiGrid;
@@ -67,7 +68,7 @@ public:
   void present(
       const view::FrameDrawData &frame,
       view::AnnouncementDraw announcement = {},
-      std::optional<view::AutoSteerLayout> *flight_auto_steer = nullptr
+      std::optional<view::AutoSteerLayout> *presented_auto_steer = nullptr
   );
   [[nodiscard]] std::optional<view::PresentedMap> present_map(
       const view::MapFrame &frame,
@@ -75,8 +76,9 @@ public:
       view::Viewport logical,
       const view::PostProcessSettings &settings,
       const view::FrameDrawData *flight,
+      const view::HudDrawData &map_hud,
       view::AnnouncementDraw announcement = {},
-      std::optional<view::AutoSteerLayout> *flight_auto_steer = nullptr
+      std::optional<view::AutoSteerLayout> *presented_auto_steer = nullptr
   );
 #ifdef FLOP_RENDER_TESTING
   std::array<std::uint8_t, 4> readback_pixel(
@@ -96,15 +98,13 @@ private:
       const view::FrameDrawData &frame,
       view::AnnouncementDraw announcement
   );
-  void record_flight_ui(
+  std::optional<view::AutoSteerLayout> record_hud(
       SDL_GPUCommandBuffer *commands,
       SDL_GPUTexture *output,
-      const view::FrameDrawData &frame,
       view::Viewport drawable,
-      const view::UiGrid &grid,
-      SDL_GPUTexture *font,
+      const view::HudDrawData &hud,
       view::AnnouncementDraw announcement,
-      const std::optional<view::AutoSteerLayout> &auto_steer
+      bool layout_current = true
   );
   struct LightingPasses;
   struct FlightTargets;

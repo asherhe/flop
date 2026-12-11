@@ -624,3 +624,95 @@ TEST_CASE("Autosteer takes the E press and captures drag and hold input from its
   CHECK(stale.commands.empty());
   CHECK_FALSE(stale.auto_steer_dragging);
 }
+
+TEST_CASE("Full-map autosteer captures its buttons before map interactions") {
+  using craft::AutoSteerMode;
+  const auto id = static_cast<world::CraftId>(1);
+  const Viewport drawable{1280, 720};
+  const auto grid = UiGrid::make(drawable).value();
+  const AutoSteerDraw draw{
+      id,
+      {},
+      0.0,
+      true,
+      AutoSteerMode::manual,
+      {0, 1},
+      {1, 0},
+      {0, -1},
+      AutoSteerPlacement::bottom_right,
+  };
+  const PresentedAutoSteer widget{drawable, layout_auto_steer(draw, {1.0}, drawable, grid).value()};
+  const Vec2d prograde = grid.to_drawable(widget.layout.buttons[1].center);
+  const Vec2d handle = grid.to_drawable(widget.layout.buttons.front().center);
+  PresentedMap full{
+      MapViewport::full(drawable, drawable),
+      drawable,
+      {drawable, 2.0},
+      {},
+  };
+  full.labels.push_back({
+      Focus{std::string("Root")},
+      {static_cast<int>(prograde.x) - 4, static_cast<int>(prograde.y) - 4, 8, 8},
+      {},
+  });
+
+  InputRouteContext context{ViewMode::map, drawable, drawable, &full};
+  context.presented_auto_steer = &widget;
+  InputRouter router;
+  const auto select = route(
+      router,
+      context,
+      {
+          PointerWheel{prograde, 1},
+          PointerEdge{PointerButton::left, prograde, true},
+          PointerEdge{PointerButton::left, prograde, false},
+      }
+  );
+  CHECK(select.camera.empty());
+  CHECK(select.picks.empty());
+  CHECK(select.selection.pinned.empty());
+  CHECK_FALSE(select.selection.hovered);
+  REQUIRE(select.commands.size() == 1);
+  CHECK(
+      std::holds_alternative<world::ControlManager::SelectAutoSteerHold>(select.commands.front())
+  );
+
+  const auto drag = route(
+      router,
+      context,
+      {
+          PointerEdge{PointerButton::left, handle, true},
+          PointerMotion{handle + Vec2d{-30, -30}, {-30, -30}},
+      }
+  );
+  CHECK(drag.camera.empty());
+  REQUIRE(drag.commands.size() == 1);
+  CHECK(std::holds_alternative<world::ControlManager::AimAutoSteer>(drag.commands.front()));
+
+  const auto switched = route(
+      router,
+      context,
+      {
+          KeyInput{InputKey::m, true},
+          PointerMotion{handle, {30, 30}},
+          PointerEdge{PointerButton::left, handle, false},
+      }
+  );
+  CHECK(switched.active == ViewMode::flight);
+  CHECK(switched.commands.empty());
+  CHECK_FALSE(switched.auto_steer_dragging);
+
+  auto inset = full;
+  inset.viewport.destination = {800, 400, 450, 280};
+  context.presented_map = &inset;
+  const auto uncovered = route(
+      router,
+      context,
+      {
+          PointerEdge{PointerButton::left, prograde, true},
+          PointerEdge{PointerButton::left, prograde, false},
+      }
+  );
+  CHECK(uncovered.commands.empty());
+  REQUIRE(uncovered.selection.pinned.size() == 1);
+}

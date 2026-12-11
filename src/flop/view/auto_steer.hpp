@@ -10,6 +10,8 @@
 
 namespace flop::view {
 
+enum class AutoSteerPlacement { craft_center, bottom_right };
+
 struct AutoSteerDraw {
   world::CraftId craft;
   Vec2d center_pixels;
@@ -20,6 +22,7 @@ struct AutoSteerDraw {
   Vec2d target;
   Vec2d prograde;
   Vec2d radial_out;
+  AutoSteerPlacement placement{AutoSteerPlacement::craft_center};
 };
 
 inline constexpr std::array auto_steer_controls{

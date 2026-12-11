@@ -430,10 +430,6 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
 ) {
   if (!output || drawable.width <= 0 || drawable.height <= 0) return std::nullopt;
   post_processor_->prepare(*textures_);
-  auto *font = frame.text.empty() && announcement.text.empty()
-                   ? nullptr
-                   : textures_->get("assets/shared/ui/font7x9.png", ColorSpace::srgb);
-
   std::vector<const PreparedMaterial *> sprites;
   sprites.reserve(frame.sprites.size());
   for (const auto &sprite : frame.sprites)
@@ -589,28 +585,24 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
       commands, targets.scene, output, targets.width, targets.height, frame.post_process
   );
 
-  std::optional<view::AutoSteerLayout> auto_steer;
-  if (draw_geometry && font) {
-    if (const auto grid = view::UiGrid::make(drawable)) {
-      // On resize, wait for the next craft projection at the actual drawable size.
-      if (frame.auto_steer && frame.viewport.width == drawable.width &&
-          frame.viewport.height == drawable.height) {
-        auto_steer = view::layout_auto_steer(
-            *frame.auto_steer, frame.auto_steer_appearance, drawable, *grid
-        );
-      }
-      record_flight_ui(commands, output, frame, drawable, *grid, font, announcement, auto_steer);
-    }
-  }
-  return auto_steer;
+  if (!draw_geometry) return std::nullopt;
+  // On resize, wait for the next craft projection at the actual drawable size.
+  return record_hud(
+      commands,
+      output,
+      drawable,
+      frame.hud,
+      announcement,
+      frame.viewport.width == drawable.width && frame.viewport.height == drawable.height
+  );
 }
 
 void Renderer::present(
     const view::FrameDrawData &frame,
     view::AnnouncementDraw announcement,
-    std::optional<view::AutoSteerLayout> *flight_auto_steer
+    std::optional<view::AutoSteerLayout> *presented_auto_steer
 ) {
-  if (flight_auto_steer) flight_auto_steer->reset();
+  if (presented_auto_steer) presented_auto_steer->reset();
 #ifdef FLOP_RENDER_TESTING
   CaptureResources capture{device_};
 #endif
@@ -692,7 +684,7 @@ void Renderer::present(
 #endif
 
   window_frame.submit();
-  if (flight_auto_steer) *flight_auto_steer = std::move(auto_steer);
+  if (presented_auto_steer) *presented_auto_steer = std::move(auto_steer);
 }
 
 namespace {
@@ -749,54 +741,64 @@ void append_auto_steer_sprites(
 
 } // namespace
 
-void Renderer::record_flight_ui(
+std::optional<view::AutoSteerLayout> Renderer::record_hud(
     SDL_GPUCommandBuffer *commands,
     SDL_GPUTexture *output,
-    const view::FrameDrawData &frame,
     view::Viewport drawable,
-    const view::UiGrid &grid,
-    SDL_GPUTexture *font,
+    const view::HudDrawData &hud,
     view::AnnouncementDraw announcement,
-    const std::optional<view::AutoSteerLayout> &auto_steer
+    bool layout_current
 ) {
+  const auto grid = view::UiGrid::make(drawable);
+  if (!grid) return std::nullopt;
+
+  std::optional<view::AutoSteerLayout> auto_steer;
+  if (layout_current && hud.auto_steer)
+    auto_steer =
+        view::layout_auto_steer(*hud.auto_steer, hud.auto_steer_appearance, drawable, *grid);
+
   std::vector<UiSprite> sprites;
   if (auto_steer)
     append_auto_steer_sprites(
         sprites, textures_->get("assets/shared/ui/directions.png", ColorSpace::srgb), *auto_steer
     );
-  for (const auto &draw : frame.text) {
+  auto *font = hud.text.empty() && announcement.text.empty()
+                   ? nullptr
+                   : textures_->get("assets/shared/ui/font7x9.png", ColorSpace::srgb);
+  for (const auto &draw : hud.text) {
     const auto run = view::font7x9::layout(draw.text);
     Vec2d position = draw.offset_texels;
     switch (draw.anchor) {
     case view::HudAnchor::top_left: break;
     case view::HudAnchor::bottom_center:
-      position.x += (grid.extent.width - run.extent.x) * 0.5;
-      position.y += grid.extent.height - run.extent.y;
+      position.x += (grid->extent.width - run.extent.x) * 0.5;
+      position.y += grid->extent.height - run.extent.y;
       break;
     case view::HudAnchor::bottom_right:
-      position.x += grid.extent.width - run.extent.x;
-      position.y += grid.extent.height - run.extent.y;
+      position.x += grid->extent.width - run.extent.x;
+      position.y += grid->extent.height - run.extent.y;
       break;
     }
     const Vec2d anchor{std::round(position.x), std::round(position.y)};
-    append_text_sprites(sprites, font, run, anchor + Vec2d{1, 1}, grid.extent, {0, 0, 0, 0.85f});
-    append_text_sprites(sprites, font, run, anchor, grid.extent, draw.tint);
+    append_text_sprites(sprites, font, run, anchor + Vec2d{1, 1}, grid->extent, {0, 0, 0, 0.85f});
+    append_text_sprites(sprites, font, run, anchor, grid->extent, draw.tint);
   }
-  append_announcement_sprites(sprites, font, grid.extent, announcement);
-  if (sprites.empty()) return;
+  append_announcement_sprites(sprites, font, grid->extent, announcement);
+  if (sprites.empty()) return std::nullopt;
 
   auto &ui = ui_pass();
-  ui.rasterize(commands, grid, drawable, sprites);
+  ui.rasterize(commands, *grid, drawable, sprites);
   SDL_GPUColorTargetInfo target{};
   target.texture = output;
   target.load_op = SDL_GPU_LOADOP_LOAD;
   target.store_op = SDL_GPU_STOREOP_STORE;
   auto *pass = SDL_BeginGPURenderPass(commands, &target, 1, nullptr);
-  if (!pass) throw failure("begin flight UI composite");
+  if (!pass) throw failure("begin HUD composite");
   const std::unique_ptr<SDL_GPURenderPass, decltype(&SDL_EndGPURenderPass)> overlay{
       pass, SDL_EndGPURenderPass
   };
-  ui.composite(commands, pass, grid, drawable);
+  ui.composite(commands, pass, *grid, drawable);
+  return auto_steer;
 }
 
 std::optional<view::PresentedMap> Renderer::present_map(
@@ -805,10 +807,11 @@ std::optional<view::PresentedMap> Renderer::present_map(
     view::Viewport logical,
     const view::PostProcessSettings &settings,
     const view::FrameDrawData *flight,
+    const view::HudDrawData &map_hud,
     view::AnnouncementDraw announcement,
-    std::optional<view::AutoSteerLayout> *flight_auto_steer
+    std::optional<view::AutoSteerLayout> *presented_auto_steer
 ) {
-  if (flight_auto_steer) flight_auto_steer->reset();
+  if (presented_auto_steer) presented_auto_steer->reset();
   const auto &map = frame_data.draw;
   if (map.viewport.width <= 0 || map.viewport.height <= 0) return std::nullopt;
   if (!map_pass_) {
@@ -829,17 +832,12 @@ std::optional<view::PresentedMap> Renderer::present_map(
   std::optional<view::AutoSteerLayout> auto_steer;
   if (flight)
     auto_steer = record_flight(frame.commands, frame.output, drawable, *flight, announcement);
-  auto labels = map_pass_->record(
-      frame.commands,
-      frame.output,
-      map,
-      viewport,
-      settings,
-      ui_pass(),
-      flight ? view::AnnouncementDraw{} : announcement
-  );
+  auto labels = map_pass_->record(frame.commands, frame.output, map, viewport, settings, ui_pass());
+  // The inset shares the map scene and its labels, but only the full map owns a HUD.
+  if (viewport.covers_drawable())
+    auto_steer = record_hud(frame.commands, frame.output, drawable, map_hud, announcement);
   frame.submit();
-  if (flight_auto_steer) *flight_auto_steer = std::move(auto_steer);
+  if (presented_auto_steer) *presented_auto_steer = std::move(auto_steer);
   return view::PresentedMap{
       viewport, logical, frame_data.projection, frame_data.camera_position_meters, std::move(labels)
   };

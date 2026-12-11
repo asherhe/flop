@@ -19,8 +19,6 @@ struct FlightViewState {
   CameraState camera;
   ParticleScene particles;
   PostProcessSettings post_process;
-  AutoSteerPresentation auto_steer;
-  std::optional<PresentedAutoSteer> presented_auto_steer;
 };
 
 struct MapSelection {
@@ -110,6 +108,8 @@ struct ViewState {
   ViewMode active{ViewMode::flight};
   FlightViewState flight;
   MapViewState map;
+  AutoSteerPresentation auto_steer;
+  std::optional<PresentedAutoSteer> presented_auto_steer;
 };
 
 } // namespace flop::view

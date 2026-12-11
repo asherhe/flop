@@ -273,10 +273,9 @@ bool present_frame(
     }
     const auto announcement = state.announcement.draw();
 
-    auto &flight_view = state.views.flight;
     const auto *active = universe.find_craft(universe.controls().active_craft_id());
     const auto *command = active ? active->find_auto_steer_command() : nullptr;
-    const auto appearance = flight_view.auto_steer.advance(
+    const auto appearance = state.views.auto_steer.advance(
         command && command->auto_steer_enabled(),
         input.auto_steer_hovered,
         input.auto_steer_dragging,
@@ -284,9 +283,9 @@ bool present_frame(
     );
     std::optional<view::AutoSteerLayout> presented_widget;
     const auto publish_widget = [&] {
-      flight_view.presented_auto_steer.reset();
+      state.views.presented_auto_steer.reset();
       if (presented_widget)
-        flight_view.presented_auto_steer =
+        state.views.presented_auto_steer =
             view::PresentedAutoSteer{logical, std::move(*presented_widget)};
     };
     const auto build_flight = [&] {
@@ -295,7 +294,7 @@ bool present_frame(
           {universe, state.scene.body_visuals, &flight.particles, drawable}
       );
       draw_data.post_process = flight.post_process;
-      draw_data.auto_steer_appearance = appearance;
+      draw_data.hud.auto_steer_appearance = appearance;
       return draw_data;
     };
     auto &map = state.views.map;
@@ -345,12 +344,17 @@ bool present_frame(
     snapshot.draw.sweep.phase =
         static_cast<float>(map.sweep_elapsed_sec / view::map_sweep_period_sec);
     snapshot.draw.reset_label_positions = !map.presented;
+    auto map_hud = input.active == view::ViewMode::map && viewport->covers_drawable()
+                       ? view::build_map_hud(universe, map.camera.orientation_rad)
+                       : view::HudDrawData{};
+    map_hud.auto_steer_appearance = appearance;
     map.presented = state.renderer->present_map(
         snapshot,
         *viewport,
         logical,
         map.post_process,
         flight ? &*flight : nullptr,
+        map_hud,
         announcement,
         &presented_widget
     );
@@ -381,7 +385,7 @@ bool App::loop_once(AppState &state) {
   state.platform->logical_size(logical.width, logical.height);
   state.platform->drawable_size(drawable.width, drawable.height);
   auto &presented = state.views.map.presented;
-  const auto &presented_widget = state.views.flight.presented_auto_steer;
+  const auto &presented_widget = state.views.presented_auto_steer;
   const auto input = state.input_router.route(
       frame->events,
       {state.views.active,

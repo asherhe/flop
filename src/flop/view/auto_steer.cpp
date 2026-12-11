@@ -4,6 +4,8 @@
 #include <cmath>
 #include <numbers>
 
+#include "flop/view/font7x9.hpp"
+
 namespace flop::view {
 namespace {
 
@@ -66,9 +68,20 @@ std::optional<AutoSteerLayout> layout_auto_steer(
     Viewport drawable,
     const UiGrid &grid
 ) {
-  if (!(appearance.scale > 0.0) || !is_finite(draw.center_pixels)) return std::nullopt;
+  if (!(appearance.scale > 0.0)) return std::nullopt;
 
-  const auto ui_center = grid.to_ui(draw.center_pixels);
+  auto ui_center = grid.to_ui(draw.center_pixels);
+  if (draw.placement == AutoSteerPlacement::bottom_right) {
+    // Keep clearance for the reveal overshoot and the two-line status below.
+    constexpr double margin = 8.0;
+    constexpr double corner_padding = handle_radius + sprite_size + margin;
+    constexpr double status_height = 2 * font7x9::line_height;
+    ui_center = {
+        std::max(grid.extent.width * 0.5, grid.extent.width - corner_padding),
+        std::max(grid.extent.height * 0.5, grid.extent.height - corner_padding - status_height),
+    };
+  }
+  if (!is_finite(ui_center)) return std::nullopt;
   const double reach = (handle_radius + sprite_size) * appearance.scale;
   if (ui_center.x + reach < 0 || ui_center.y + reach < 0 ||
       ui_center.x - reach >= grid.extent.width || ui_center.y - reach >= grid.extent.height)

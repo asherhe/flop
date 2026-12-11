@@ -75,10 +75,10 @@ RoutedInput InputRouter::route(
     capture_.reset();
 
   auto *widget = context.presented_auto_steer;
-  if (widget &&
-      (!usable_window || context.field_focused || !widget->layout.interactive ||
-       context.active != ViewMode::flight || !same_size(widget->logical, context.logical) ||
-       !same_size(widget->layout.drawable, context.drawable)))
+  if (widget && (!usable_window || context.field_focused || !widget->layout.interactive ||
+                 (context.active == ViewMode::map && (!map || !map->viewport.covers_drawable())) ||
+                 !same_size(widget->logical, context.logical) ||
+                 !same_size(widget->layout.drawable, context.drawable)))
     widget = nullptr;
   if (!widget || (auto_steer_capture_ && auto_steer_capture_->craft != widget->layout.craft))
     auto_steer_capture_.reset();
@@ -99,7 +99,7 @@ RoutedInput InputRouter::route(
     return {};
   };
   const auto widget_button = [&](Vec2d pixels) -> const AutoSteerButton * {
-    if (!widget || result.active != ViewMode::flight || view_at(pixels) != ViewMode::flight)
+    if (!widget || result.active != context.active || view_at(pixels) != context.active)
       return nullptr;
     const auto texels = widget->to_ui(pixels);
     const auto extent = widget->layout.grid.extent;
@@ -118,7 +118,7 @@ RoutedInput InputRouter::route(
     );
   };
   const auto pointer_over_map = [&] {
-    return window_focused_ && pointer_ && !auto_steer_capture_ &&
+    return window_focused_ && pointer_ && !auto_steer_capture_ && !widget_button(*pointer_) &&
            view_at(*pointer_) == ViewMode::map;
   };
   const auto hovered = [&]() -> std::optional<MapLabelId> {
@@ -189,7 +189,7 @@ RoutedInput InputRouter::route(
           continue;
         }
         game_key(*key, result);
-        if (result.active != ViewMode::flight) {
+        if (result.active != context.active) {
           widget = nullptr;
           auto_steer_capture_.reset();
         }
@@ -199,7 +199,9 @@ RoutedInput InputRouter::route(
     } else if (const auto *wheel = std::get_if<PointerWheel>(&event)) {
       pointer_ = wheel->pixels;
       const auto view = view_at(wheel->pixels);
-      if (view && std::isfinite(wheel->steps)) camera(*view, {}, wheel->steps);
+      if (view && (*view != ViewMode::map || !widget_button(wheel->pixels)) &&
+          std::isfinite(wheel->steps))
+        camera(*view, {}, wheel->steps);
     } else if (const auto *edge = std::get_if<PointerEdge>(&event)) {
       pointer_ = edge->pixels;
       if (edge->button != PointerButton::left) continue;
