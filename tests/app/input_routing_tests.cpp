@@ -227,6 +227,13 @@ TEST_CASE("Map labels use displayed pixels and keep focus and targeting separate
   CHECK(click.selection.target == body);
   MapDrawData draw;
   draw.labels.push_back({body, "Child", {56, 76}});
+  MapSelection peek;
+  peek.hovered = body;
+  peek.update_names(draw);
+  CHECK(draw.labels.front().name_alpha == 0.5f);
+  peek.pinned = body;
+  peek.update_names(draw);
+  CHECK(draw.labels.front().name_alpha == 1.0f);
   click.selection.update_names(draw);
   CHECK(draw.labels.front().name == ">Child<");
   context.selection = click.selection;

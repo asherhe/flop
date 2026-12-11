@@ -191,7 +191,8 @@ std::vector<view::PresentedMapLabel> append_map_labels(
     if (alpha == 0) continue;
     const auto anchor = grid.to_ui(*display);
     const Vec2d center{std::round(anchor.x), std::round(anchor.y)};
-    const auto run = layout(label.name);
+    const float name_alpha = alpha * label.name_alpha;
+    const auto run = name_alpha > 0 ? layout(label.name) : Layout{};
     // Keep three texels clear of the symbol, including the craft's heading pointer.
     const double offset = (std::holds_alternative<world::CraftId>(label.id) ? 16 : half_icon) + 3;
     const double left = center.x - offset - run.extent.x;
@@ -210,9 +211,9 @@ std::vector<view::PresentedMapLabel> append_map_labels(
     auto name = run.glyphs.empty() ? view::PixelRect{} : clip_label(origin, run.extent, grid, clip);
     if (name.width > 0) {
       append_text_sprites(
-          sprites, font, run, origin + Vec2d{1, 1}, grid.extent, {0, 0, 0, 0.85f * alpha}
+          sprites, font, run, origin + Vec2d{1, 1}, grid.extent, {0, 0, 0, 0.85f * name_alpha}
       );
-      append_text_sprites(sprites, font, run, origin, grid.extent, {1, 1, 1, alpha});
+      append_text_sprites(sprites, font, run, origin, grid.extent, {1, 1, 1, name_alpha});
     }
     const auto symbol = clip_label(
         center - Vec2d{half_icon, half_icon}, {icon_tile_size, icon_tile_size}, grid, clip

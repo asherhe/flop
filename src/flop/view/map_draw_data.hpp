@@ -47,6 +47,7 @@ struct MapLabelDraw {
   std::string name;
   Vec2d anchor_pixels;
   std::optional<std::size_t> body_index{};
+  float name_alpha{1.0f};
 };
 
 struct MapDrawData {

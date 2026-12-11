@@ -24,7 +24,9 @@ struct MapSelection {
   void update_names(MapDrawData &draw) const {
     for (auto &label : draw.labels) {
       if (label.id == target) label.name = ">" + label.name + "<";
-      else if (label.id != hovered && label.id != pinned) label.name.clear();
+      label.name_alpha = label.id == pinned || label.id == target ? 1.0f
+                         : label.id == hovered                    ? 0.5f
+                                                                  : 0.0f;
     }
   }
 };
