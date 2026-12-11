@@ -2,6 +2,7 @@
 
 #include <vector>
 
+#include "flop/utils/color.hpp"
 #include "flop/view/orthographic_projection.hpp"
 #include "flop/view/trajectory_path.hpp"
 
@@ -33,6 +34,8 @@ struct MapDrawData {
   std::vector<MapOrbitMarkerDraw> orbit_markers{};
   std::vector<std::vector<Vec2d>> body_orbit_strips{};
   std::vector<MapSoiDraw> spheres_of_influence{};
+  // Each clipped arc inherits the orbiting body's linear color.
+  std::vector<Color> body_orbit_colors{};
 };
 
 } // namespace flop::view

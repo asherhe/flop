@@ -11,8 +11,8 @@
 namespace flop::view {
 namespace {
 
-constexpr double trajectory_width_pixels = 2.0;
-constexpr double celestial_line_width_pixels = 1.0;
+constexpr double trajectory_width_pixels = 3.0;
+constexpr double celestial_line_width_pixels = 1.5;
 
 double open_orbit_window(double mu, const orbit::StateVectors &state) {
   const double radius = state.position.length();
@@ -143,7 +143,8 @@ MapFrame build_map_frame(
     const CameraState &camera,
     Viewport viewport,
     std::span<const TrajectoryPath> trajectories,
-    std::span<const BodyOrbitPath> body_orbits
+    std::span<const BodyOrbitPath> body_orbits,
+    std::span<const config::BodyVisualConfig> visuals
 ) {
   const double ut = universe.ut_sec();
   MapFrame result{
@@ -217,6 +218,14 @@ MapFrame build_map_frame(
         celestial_line_width_pixels,
         result.draw.body_orbit_strips
     );
+    if (result.draw.body_orbit_colors.size() == result.draw.body_orbit_strips.size()) continue;
+    const auto &name = frames.frame(orbit.body).name;
+    const auto visual = std::ranges::find(visuals, name, &config::BodyVisualConfig::name);
+    Color color{0.29f, 0.39f, 0.51f, 1.0f};
+    if (visual != visuals.end()) {
+      if (const auto tint = parse_hex_color(visual->color)) color = tint->srgb_to_linear();
+    }
+    result.draw.body_orbit_colors.resize(result.draw.body_orbit_strips.size(), color);
   }
   const auto active = std::ranges::find(
       result.samples, Focus{universe.controls().active_craft_id()}, &MapSample::id

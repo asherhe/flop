@@ -75,6 +75,7 @@ using TrajectoryVertex = std::array<float, 2>;
 struct LineLayer {
   std::span<const std::vector<Vec2d>> strips;
   shader::Float4 color;
+  std::span<const Color> strip_colors{};
 };
 
 struct TrajectoryStyle {
@@ -332,7 +333,7 @@ void MapPass::record(
       settings
   );
   const std::array layers{
-      LineLayer{map.body_orbit_strips, {0.29f, 0.39f, 0.51f, 1.0f}},
+      LineLayer{map.body_orbit_strips, {0.29f, 0.39f, 0.51f, 1.0f}, map.body_orbit_colors},
       LineLayer{map.trajectory_strips, craft_trajectory_color},
   };
   const bool has_trajectory = drawing_->trajectory->upload(commands, layers);
@@ -372,13 +373,23 @@ void MapPass::record(
     const SDL_GPUBufferBinding binding{drawing_->trajectory->vertices, 0};
     SDL_BindGPUVertexBuffers(ui_pass, 0, &binding, 1);
     Uint32 first = 0;
+    shader::Float4 previous_color{};
     for (const auto &layer : layers) {
       if (layer.strips.empty()) continue;
-      shader::push_uniforms(
-          commands, drawing_->trajectory_style, TrajectoryStyle{layer.color}, drawing_->scratch
-      );
-      for (const auto &strip : layer.strips) {
+      for (std::size_t i = 0; i < layer.strips.size(); ++i) {
+        const auto &strip = layer.strips[i];
         if (strip.size() < 3) continue;
+        auto color = layer.color;
+        if (i < layer.strip_colors.size()) {
+          const auto tint = layer.strip_colors[i];
+          color = {tint.r, tint.g, tint.b, tint.a};
+        }
+        if (first == 0 || color != previous_color) {
+          shader::push_uniforms(
+              commands, drawing_->trajectory_style, TrajectoryStyle{color}, drawing_->scratch
+          );
+          previous_color = color;
+        }
         const auto count = static_cast<Uint32>(strip.size());
         SDL_DrawGPUPrimitives(ui_pass, count, 1, first, 0);
         first += count;

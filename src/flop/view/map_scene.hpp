@@ -66,7 +66,8 @@ private:
     const CameraState &camera,
     Viewport viewport,
     std::span<const TrajectoryPath> trajectories = {},
-    std::span<const BodyOrbitPath> body_orbits = {}
+    std::span<const BodyOrbitPath> body_orbits = {},
+    std::span<const config::BodyVisualConfig> visuals = {}
 );
 
 } // namespace flop::view

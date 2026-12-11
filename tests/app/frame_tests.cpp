@@ -132,7 +132,8 @@ TEST_CASE("Map trajectory patches meet at their timed crossing through camera ch
     CHECK(frame.draw.orbit_markers[1].anchor_pixels.approx(entry));
     CHECK(frame.draw.orbit_markers[2].kind == view::OrbitMarkerKind::periapsis);
     CHECK(frame.draw.orbit_markers[2].anchor_pixels.approx((strips[2][2] + strips[2][3]) * 0.5));
-    CHECK((strips[1][0] - strips[1][1]).length() == Catch::Approx(2.0));
+    for (const auto &strip : strips)
+      CHECK((strip[0] - strip[1]).length() == Catch::Approx(3.0));
   };
   check_crossing(camera, {800, 600});
   camera.update({25, -30, 2}, 660, 484, 990, 968);
@@ -252,9 +253,23 @@ TEST_CASE("The complete body catalog supplies one closed parent-relative orbit p
   }
   view::CameraState camera{std::string{"Sun"}};
   camera.lens_span_meters = 5e12;
-  const auto map = view::build_map_frame(world, camera, {1280, 720}, {}, paths);
+  const auto map = view::build_map_frame(world, camera, {1280, 720}, {}, paths, scene.body_visuals);
   CHECK(map.draw.bodies.size() == world.bodies().size());
   CHECK(map.draw.body_orbit_strips.size() == paths.size());
+  REQUIRE(map.draw.body_orbit_colors.size() == paths.size());
+  for (std::size_t i = 0; i < paths.size(); ++i) {
+    const auto &name = frames.frame(paths[i].body).name;
+    const auto visual =
+        std::ranges::find(scene.body_visuals, name, &config::BodyVisualConfig::name);
+    REQUIRE(visual != scene.body_visuals.end());
+    const auto tint = parse_hex_color(visual->color);
+    REQUIRE(tint);
+    const auto expected = tint->srgb_to_linear();
+    const auto color = map.draw.body_orbit_colors[i];
+    CHECK(color.r == expected.r);
+    CHECK(color.g == expected.g);
+    CHECK(color.b == expected.b);
+  }
   CHECK(map.draw.trajectory_strips.empty());
 }
 
@@ -273,6 +288,9 @@ TEST_CASE("A moon's orbit follows its moving parent and its SOI follows the moon
   const auto check_geometry = [&](view::Viewport size) {
     const auto map = view::build_map_frame(world, camera, size, {}, paths);
     REQUIRE(map.draw.body_orbit_strips.size() == 2);
+    const auto &clipped = map.draw.body_orbit_strips.front();
+    REQUIRE(clipped.size() >= 4);
+    CHECK((clipped[0] - clipped[1]).length() == Catch::Approx(1.5));
     const auto &orbit = map.draw.body_orbit_strips.back();
     const auto planet = world.body_state("Planet", world.ut_sec()).position;
     const auto expected = map.projection.project(
