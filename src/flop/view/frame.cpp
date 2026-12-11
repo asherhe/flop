@@ -96,6 +96,21 @@ void append_flight_hud(FrameDrawData &frame, const world::Universe &world) {
 }
 } // namespace
 
+float PostProcessSettings::effective_exposure_stops() const {
+  float stops = std::isfinite(exposure_stops) ? exposure_stops : 0.0f;
+  if (std::isfinite(view_exposure_stops)) stops += view_exposure_stops;
+  if (std::isfinite(solar_exposure_stops)) stops += solar_exposure_stops;
+  if (tonemapping && match_middle_gray) {
+    // Solve curve(0.18 * exp2(offset)) = 0.18 for each preview curve.
+    switch (tone_mapper) {
+    case ToneMapper::hable: stops += 1.549680f; break; // white point 11.2
+    case ToneMapper::reinhard: stops += 0.286304f; break;
+    case ToneMapper::aces_fitted: stops -= 0.467592f; break;
+    }
+  }
+  return std::clamp(stops, -16.0f, 16.0f);
+}
+
 void CameraState::update(
     const platform::CameraInput &input,
     int logical_width,
@@ -125,6 +140,14 @@ std::optional<Vec2d> CameraState::pick(Vec2d pixels, Viewport logical, Viewport 
     return std::nullopt;
   return position_meters +
          projection(drawable).unproject(drawable_pixels(pixels, logical, drawable));
+}
+
+Vec2d CameraState::offset_to_sun(const world::Universe &universe) const {
+  const auto sun = universe.find_body_id("Sun");
+  if (!sun) return {};
+  const auto focus = focus_position(universe, anchor_);
+  const auto sample = universe.sample_live_body(*sun, focus.frame).value();
+  return sample.state.position - focus.position;
 }
 
 FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
@@ -204,7 +227,7 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
             {static_cast<float>(body_to_sun.x), static_cast<float>(body_to_sun.y)},
             {static_cast<float>(craft_position.x), static_cast<float>(craft_position.y)},
             static_cast<float>(body.config().radius_meters),
-            static_cast<float>(visual->planet_shine->intensity)
+            static_cast<float>(visual->planet_shine->intensity * visual->albedo_gain)
         );
         const auto color = visual->planet_shine->color;
         shine_rgb = {color.r, color.g, color.b};

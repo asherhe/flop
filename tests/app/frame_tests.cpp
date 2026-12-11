@@ -16,6 +16,7 @@
 #include "flop/view/map_sweep.hpp"
 #include "flop/view/map_viewport.hpp"
 #include "flop/view/orthographic_projection.hpp"
+#include "flop/view/planet_grid.hpp"
 #include "flop/view/ui_grid.hpp"
 
 TEST_CASE("Announcements hold, fade, and restart when replaced") {
@@ -193,6 +194,65 @@ TEST_CASE(
   CHECK(full.covers_drawable());
   CHECK(full.destination.width == next.width);
   CHECK(full.destination.height == next.height);
+}
+
+TEST_CASE("A planet's fixed 4px grid follows fractional pan and crops to the viewport") {
+  using namespace flop;
+  const view::Viewport size{801, 601};
+  const Vec2d center{400.25, 300.75};
+  const auto grid = view::PlanetGrid::visible(center, 99.5, size);
+  REQUIRE(grid);
+  CHECK(grid->origin_pixels.approx({300.25, 200.75}));
+  CHECK(grid->normalized_step * 99.5 == Catch::Approx(4.0));
+  const Vec2d pan{0.5, -0.25};
+  const auto translated = view::PlanetGrid::visible(center + pan, 99.5, size);
+  REQUIRE(translated);
+  CHECK(translated->origin_pixels.approx(grid->origin_pixels + pan));
+  CHECK(translated->normalized_origin == grid->normalized_origin);
+
+  const auto clipped = view::PlanetGrid::visible(center, 20000.0, size);
+  REQUIRE(clipped);
+  CHECK(clipped->extent.width <= 202);
+  CHECK(clipped->extent.height <= 152);
+  CHECK(clipped->origin_pixels.approx({-3.75, -3.25}));
+  CHECK(clipped->normalized_step * 20000.0 == Catch::Approx(4.0));
+  CHECK(clipped->origin_pixels.x + clipped->extent.width * 4.0 >= size.width);
+  CHECK(clipped->origin_pixels.y + clipped->extent.height * 4.0 >= size.height);
+  CHECK_FALSE(view::PlanetGrid::visible(center, 3.5, size));
+  CHECK_FALSE(view::PlanetGrid::visible({-100.0, 5.0}, 10.0, size));
+}
+
+TEST_CASE("A visible atmosphere keeps the same grid when the surface is offscreen") {
+  using namespace flop;
+  const Vec2d center{-11.5, 24.0};
+  const view::Viewport viewport{50, 50};
+  CHECK_FALSE(view::PlanetGrid::visible(center, 10.0, viewport));
+  const auto haze = view::PlanetGrid::visible(center, 10.0, viewport, 2.0);
+  REQUIRE(haze);
+  CHECK(haze->origin_pixels.x == Catch::Approx(-3.5));
+  CHECK(haze->normalized_origin.x == Catch::Approx(0.8));
+  CHECK(haze->normalized_step == Catch::Approx(0.4));
+  CHECK(haze->extent.width == 1);
+}
+
+TEST_CASE("The planet surface rotates at committed UT without rotating the camera grid") {
+  using namespace flop;
+  world::Universe world(
+      {{"Root", 3e6, 9.8, 86400, {}},
+       {"Planet", 1000, 100, 8, world::BodyOrbitConfig{"Root", 2e8, 0, 0, 0, 0}}}
+  );
+  view::CameraState camera{std::string{"Planet"}};
+  camera.orientation_rad = 0.25;
+  const auto before = view::build_map_frame(world, camera, {801, 601});
+  REQUIRE_FALSE(world.tick(2.0).blocked);
+  const auto after = view::build_map_frame(world, camera, {801, 601});
+  const auto &first = before.draw.bodies.back();
+  const auto &second = after.draw.bodies.back();
+  CHECK(first.name == "Planet");
+  CHECK(first.surface_angle_rad == Catch::Approx(-0.25));
+  CHECK(second.surface_angle_rad - first.surface_angle_rad == Catch::Approx(std::numbers::pi / 2));
+  CHECK(second.center_pixels == first.center_pixels);
+  CHECK(second.radius_pixels == first.radius_pixels);
 }
 
 TEST_CASE("UI grid maps integer texels and excludes odd drawable remainders") {
@@ -1696,6 +1756,39 @@ TEST_CASE("World sunlight is shared across sprite rotations") {
   CHECK(flop::view::to_sprite_local(absent, 1).direction[2] == 1);
 }
 
+TEST_CASE("Solar exposure compensates partially and adapts only with committed time") {
+  using namespace flop;
+  const Vec2d reference{9.219544e10f, 0};
+  view::SolarExposure flight, map;
+  CHECK(flight.update(reference, 20) == Catch::Approx(0));
+  CHECK(map.update(reference * 4, 20) == Catch::Approx(2.8));
+  CHECK(flight.update(reference * 4, 20) == Catch::Approx(0));
+  CHECK(flight.update(reference * 4, 22) == Catch::Approx(2.8 * -std::expm1(-1.0)));
+  CHECK(map.update(reference * 4, 22) == Catch::Approx(2.8));
+  CHECK(flight.update(reference * 4, 220) == Catch::Approx(2.8));
+  CHECK(flight.update(reference / 2, 0) == Catch::Approx(-1.4));
+  CHECK(map.update(reference * 8, 220) == Catch::Approx(3));
+  CHECK(map.update(reference / 128, 0) == Catch::Approx(-8));
+}
+
+TEST_CASE("Map discs carry the inverse square sunlight intensity of their bodies") {
+  using namespace flop;
+  world::Universe universe(
+      {{"Sun", 1e8, 100, 86400, {}},
+       {"Near", 1e6, 9.8, 86400, world::BodyOrbitConfig{"Sun", 9.2e10, 0, 0, 0, 0}},
+       {"Far", 1e6, 9.8, 86400, world::BodyOrbitConfig{"Sun", 18.4e10, 0, 0, 0, 0}}}
+  );
+  const view::CameraState camera{std::string{"Near"}};
+  const auto frame = view::build_map_frame(universe, camera, {1280, 720});
+  const auto near = std::ranges::find(frame.draw.bodies, "Near", &view::MapDiscDraw::name);
+  const auto far = std::ranges::find(frame.draw.bodies, "Far", &view::MapDiscDraw::name);
+  REQUIRE(near != frame.draw.bodies.end());
+  REQUIRE(far != frame.draw.bodies.end());
+  const auto sunlight = view::compute_sunlight(camera.offset_to_sun(universe));
+  CHECK(near->sun_intensity == Catch::Approx(sunlight.color[0]));
+  CHECK(far->sun_intensity == Catch::Approx(near->sun_intensity / 4.0));
+}
+
 TEST_CASE("Planet shine follows illuminated body geometry") {
   using flop::view::compute_planet_shine;
   const auto day = compute_planet_shine({9.2e10f, 0}, {4e6f, 0}, 3e6f, 1.0f);
@@ -1707,6 +1800,12 @@ TEST_CASE("Planet shine follows illuminated body geometry") {
   CHECK(day.spread > 0);
   CHECK(night.intensity == 0);
   CHECK(far.intensity < day.intensity);
+
+  // Equal apparent radius, phase, and reflectance give equal relative fill.
+  const auto giant = compute_planet_shine({9.2e10f, 0}, {8e7f, 0}, 6e7f, 1.0f);
+  CHECK(giant.intensity == Catch::Approx(day.intensity));
+  const auto dim = compute_planet_shine({18.4e10f, 0}, {8e7f, 0}, 6e7f, 0.2f);
+  CHECK(dim.intensity == Catch::Approx(day.intensity * 0.25f * 0.2f));
   CHECK(compute_planet_shine({0, 0}, {4e6f, 0}, 3e6f, 1).intensity == 0);
   CHECK(compute_planet_shine({9.2e10f, 0}, {0, 0}, 3e6f, 1).intensity == 0);
   CHECK(compute_planet_shine({9.2e10f, 0}, {4e6f, 0}, 3e6f, 0).intensity == 0);

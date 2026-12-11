@@ -226,12 +226,15 @@ void PostProcessor::record(
       {post_source, nearest_sampler_}, {bloom_result, linear_sampler_}
   };
   SDL_BindGPUFragmentSamplers(post_pass, 0, post_inputs, 2);
-  const float exposure = std::isfinite(settings.exposure_stops)
-                             ? std::clamp(settings.exposure_stops, -16.0f, 16.0f)
-                             : 0.0f;
+  const float exposure = settings.effective_exposure_stops();
   const float white = std::isfinite(settings.white_point)
                           ? std::clamp(settings.white_point, 0.001f, 65504.0f)
                           : 11.2f;
+  // Match the rational form in tonemap.hlsli and map the configured white point to one.
+  constexpr float hable_quadratic = 0.14f;
+  constexpr float hable_linear = 1.0f / 60.0f;
+  const float hable_scale = (white * (0.15f * white + 0.50f) + 0.06f) /
+                            (white * (hable_quadratic * white + hable_linear));
   const float intensity = std::isfinite(settings.vignette_intensity)
                               ? std::clamp(settings.vignette_intensity, 0.0f, 1.0f)
                               : 0.0f;
@@ -239,7 +242,14 @@ void PostProcessor::record(
                                ? std::clamp(settings.vignette_smoothness, 0.01f, 1.0f)
                                : 0.454f;
   const std::array<float, 8> display{
-      std::exp2(exposure), white, intensity, smoothness, settings.tonemapping ? 1.0f : 0.0f, 0, 0, 0
+      std::exp2(exposure),
+      0.0f,
+      intensity,
+      smoothness,
+      settings.tonemapping ? 1.0f : 0.0f,
+      static_cast<float>(settings.tone_mapper),
+      hable_quadratic * hable_scale,
+      hable_linear * hable_scale
   };
   SDL_PushGPUFragmentUniformData(commands, 0, display.data(), sizeof(display));
   SDL_DrawGPUPrimitives(post_pass, 3, 1, 0, 0);

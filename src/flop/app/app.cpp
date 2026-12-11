@@ -38,10 +38,13 @@ namespace {
 
 namespace fs = std::filesystem;
 
-// pick assets folder root
-// use an explicit --assets <path> cli flag, if given. otherwise, use the assets folder beside the
-// executable. returns nullopt when --assets is present but not given a value
-std::optional<config::AssetResolver> resolve_assets(int argc, char **argv) {
+struct StartupOptions {
+  config::AssetResolver assets;
+  bool tonemap_preview;
+};
+
+std::optional<StartupOptions> startup_options(int argc, char **argv) {
+  bool tonemap_preview = false;
   std::optional<fs::path> explicit_root;
   for (int i = 1; i < argc; ++i) {
     const std::string_view arg = argv[i];
@@ -50,6 +53,8 @@ std::optional<config::AssetResolver> resolve_assets(int argc, char **argv) {
         return std::nullopt;
       }
       explicit_root = fs::path(argv[++i]);
+    } else if (arg == "--tonemap-preview") {
+      tonemap_preview = true;
     }
   }
   fs::path base;
@@ -58,22 +63,57 @@ std::optional<config::AssetResolver> resolve_assets(int argc, char **argv) {
   } else {
     base = fs::current_path();
   }
-  return config::AssetResolver::from_startup(base, explicit_root);
+  return StartupOptions{config::AssetResolver::from_startup(base, explicit_root), tonemap_preview};
+}
+
+void update_solar_exposure(AppState &state) {
+  const auto &universe = *state.scene.universe;
+  const auto ut = universe.ut_sec();
+  auto &flight = state.views.flight;
+  auto &map = state.views.map;
+  flight.post_process.solar_exposure_stops =
+      flight.solar_exposure.update(flight.camera.offset_to_sun(universe), ut);
+  map.post_process.solar_exposure_stops =
+      map.solar_exposure.update(map.camera.offset_to_sun(universe), ut);
+}
+
+void update_tonemap_title(const AppState &state) {
+  const bool map = state.views.active == view::ViewMode::map;
+  const auto &settings = map ? state.views.map.post_process : state.views.flight.post_process;
+  const char *curve = "Hable";
+  switch (settings.tone_mapper) {
+  case view::ToneMapper::hable: break;
+  case view::ToneMapper::reinhard: curve = "Reinhard"; break;
+  case view::ToneMapper::aces_fitted: curve = "ACES fitted"; break;
+  }
+  char title[192];
+  std::snprintf(
+      title,
+      sizeof(title),
+      "flop | %s | %s | %s | %+.2f EV (total %+.2f) | T curve, G gray, [ ] EV, \\ reset",
+      map ? "Map" : "Flight",
+      curve,
+      settings.match_middle_gray ? "Matched gray" : "Raw exposure",
+      settings.exposure_stops,
+      settings.effective_exposure_stops()
+  );
+  SDL_SetWindowTitle(state.platform->window(), title);
 }
 
 } // namespace
 
 std::optional<AppState> App::setup(int argc, char **argv, int &exit_code) {
-  const auto resolver = resolve_assets(argc, argv);
-  if (!resolver) {
+  const auto options = startup_options(argc, argv);
+  if (!options) {
     std::fprintf(stderr, "flop: --assets requires a path argument\n");
     exit_code = 2;
     return std::nullopt;
   }
 
   AppState state;
+  state.tonemap_preview = options->tonemap_preview;
   try {
-    state.scene = load_game_scene(*resolver);
+    state.scene = load_game_scene(options->assets);
   } catch (const std::exception &error) {
     std::fprintf(stderr, "flop: failed to load scene: %s\n", error.what());
     exit_code = 1;
@@ -109,7 +149,7 @@ std::optional<AppState> App::setup(int argc, char **argv, int &exit_code) {
 
   try {
     state.renderer = std::make_unique<render::Renderer>(
-        state.platform->window(), *resolver, std::move(*shader_registry)
+        state.platform->window(), options->assets, std::move(*shader_registry)
     );
     state.renderer->prepare_scene(universe);
   } catch (const std::exception &error) {
@@ -128,6 +168,8 @@ std::optional<AppState> App::setup(int argc, char **argv, int &exit_code) {
   state.views.map.camera = view::make_map_camera(universe, drawable);
   state.views.map.body_orbits = view::sample_body_orbits(universe.reference_frames());
 
+  update_solar_exposure(state);
+  if (state.tonemap_preview) update_tonemap_title(state);
   return state;
 }
 
@@ -270,6 +312,14 @@ bool present_frame(
       const auto name = focus_name(universe, *announced_focus);
       if (!name.empty()) state.announcement.show(std::format("Focus: {}", name));
     }
+    const auto &settings = input.active == view::ViewMode::map ? state.views.map.post_process
+                                                               : state.views.flight.post_process;
+    const auto previous = settings.effective_exposure_stops();
+    update_solar_exposure(state);
+    if (state.tonemap_preview &&
+        (view_changed || !input.tonemap.empty() ||
+         std::round(100 * previous) != std::round(100 * settings.effective_exposure_stops())))
+      update_tonemap_title(state);
     const auto announcement = state.announcement.draw();
 
     const auto build_flight = [&] {
@@ -327,7 +377,13 @@ bool present_frame(
         static_cast<float>(map.sweep_elapsed_sec / view::map_sweep_period_sec);
     snapshot.draw.reset_label_positions = !map.presented;
     map.presented = state.renderer->present_map(
-        snapshot, *viewport, logical, map.post_process, flight ? &*flight : nullptr, announcement
+        snapshot,
+        *viewport,
+        logical,
+        map.post_process,
+        state.scene.body_visuals,
+        flight ? &*flight : nullptr,
+        announcement
     );
   } catch (const std::exception &error) {
     std::fprintf(stderr, "flop: rendering failed: %s\n", error.what());
@@ -357,13 +413,15 @@ bool App::loop_once(AppState &state) {
   auto &presented = state.views.map.presented;
   const auto input = state.input_router.route(
       frame->events,
-      {state.views.active,
-       logical,
-       drawable,
-       presented ? &*presented : nullptr,
-       false,
-       state.views.map.selection}
+      {.active = state.views.active,
+       .logical = logical,
+       .drawable = drawable,
+       .presented_map = presented ? &*presented : nullptr,
+       .selection = state.views.map.selection,
+       .tonemap_preview = state.tonemap_preview}
   );
+  for (const auto &gesture : input.tonemap)
+    gesture.apply(state.views);
   state.announcement.advance(real_elapsed);
   auto &selection = state.views.map.selection;
   if (selection.target != input.selection.target) {

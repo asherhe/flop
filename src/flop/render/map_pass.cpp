@@ -14,6 +14,7 @@
 #include <utility>
 
 #include "flop/render/pipeline_cache.hpp"
+#include "flop/render/planet_pass.hpp"
 #include "flop/render/shader/binding.hpp"
 #include "flop/render/shader/registry.hpp"
 #include "flop/render/texture_cache.hpp"
@@ -564,6 +565,11 @@ MapPass::MapPass(
     SDL_GPUSampler *nearest_sampler
 ) :
     device_(device), output_format_(output_format),
+    planets_(
+        std::make_unique<PlanetPass>(
+            device, shaders, format, pipelines, scene_format, nearest_sampler
+        )
+    ),
     post_process_(device, shaders, pipelines, output_format, nearest_sampler) {
   const auto &shader = shaders.find("shader:map/shape");
   const auto &trajectory = shaders.find("shader:map/trajectory");
@@ -611,8 +617,13 @@ MapPass::~MapPass() {
   if (world_ui_) SDL_ReleaseGPUTexture(device_, world_ui_);
 }
 
-void MapPass::prepare(TextureCache &textures) {
+void MapPass::prepare(
+    TextureCache &textures,
+    const view::MapDrawData &map,
+    std::span<const config::BodyVisualConfig> visuals
+) {
   post_process_.prepare(textures);
+  planets_->prepare(textures, map, visuals);
   if (!drawing_->icon_atlas)
     drawing_->icon_atlas = textures.get("assets/shared/ui/icons.png", ColorSpace::srgb);
   if (!drawing_->font_atlas)
@@ -685,7 +696,7 @@ std::vector<view::PresentedMapLabel> MapPass::record(
 
   SDL_GPUColorTargetInfo target{};
   target.texture = scene_;
-  target.clear_color = {0.005f, 0.009f, 0.018f, 1.0f};
+  target.clear_color = {0.0005f, 0.0005f, 0.0005f, 1.0f};
   target.load_op = SDL_GPU_LOADOP_CLEAR;
   target.store_op = SDL_GPU_STOREOP_STORE;
   if (world_grid) {
@@ -775,6 +786,7 @@ std::vector<view::PresentedMapLabel> MapPass::record(
       commands, drawing_->camera, camera_uniforms(map.viewport), drawing_->scratch
   );
   for (const auto &body : map.bodies) {
+    if (planets_->can_draw(body)) continue;
     const auto tint = body.color.scale_rgb(body.root ? 2.0 : 1.0);
     const shader::Float4 color{tint.r, tint.g, tint.b, 1.0f};
     drawing_->draw(
@@ -782,6 +794,7 @@ std::vector<view::PresentedMapLabel> MapPass::record(
     );
   }
   bodies.reset();
+  planets_->record(commands, scene_, map);
 
   post_process_.record(
       commands,

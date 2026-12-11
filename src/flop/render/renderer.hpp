@@ -5,6 +5,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 #ifdef FLOP_RENDER_TESTING
 #include <cstdint>
@@ -22,12 +23,14 @@ struct SDL_Window;
 
 namespace flop::view {
 struct FrameDrawData;
+struct MapDrawData;
 struct MapFrame;
 struct PostProcessSettings;
 struct UiGrid;
 } // namespace flop::view
 namespace flop::config {
 class AssetResolver;
+struct BodyVisualConfig;
 struct MaterialOverrideConfig;
 } // namespace flop::config
 namespace flop::craft::plugin {
@@ -69,6 +72,7 @@ public:
       const view::MapViewport &viewport,
       view::Viewport logical,
       const view::PostProcessSettings &settings,
+      std::span<const config::BodyVisualConfig> visuals,
       const view::FrameDrawData *flight,
       view::AnnouncementDraw announcement = {}
   );
@@ -76,12 +80,19 @@ public:
   std::array<std::uint8_t, 4> readback_pixel(
       const view::FrameDrawData &frame, std::array<unsigned, 2> output_extent = {}
   );
+  std::vector<std::uint8_t> readback_frame(const view::FrameDrawData &frame);
+  std::vector<std::uint8_t> readback_map(
+      const view::MapDrawData &map,
+      const view::PostProcessSettings &settings,
+      std::span<const config::BodyVisualConfig> visuals
+  );
   std::array<std::uint16_t, 4> readback_normal(const view::FrameDrawData &frame);
   std::array<std::uint16_t, 4> readback_scene(const view::FrameDrawData &frame);
   std::array<std::uint16_t, 4> readback_sanitized(const view::FrameDrawData &frame);
 #endif
 
 private:
+  void prepare_map(const view::MapDrawData &map, std::span<const config::BodyVisualConfig> visuals);
   UiPass &ui_pass();
   void record_flight(
       SDL_GPUCommandBuffer *commands,
@@ -134,11 +145,13 @@ private:
   std::vector<std::byte> uniform_scratch_;
 #ifdef FLOP_RENDER_TESTING
   bool capture_{};
+  bool capture_full_frame_{};
   bool capture_normal_{};
   bool capture_scene_{};
   bool capture_sanitized_{};
   std::array<unsigned, 2> capture_output_extent_{};
   std::array<std::uint8_t, 4> captured_{};
+  std::vector<std::uint8_t> captured_frame_;
   std::array<std::uint16_t, 4> captured_normal_{};
 #endif
 };

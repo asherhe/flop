@@ -24,6 +24,12 @@ struct MapDiscDraw {
   double semimajor_axis_pixels{};
   Color color{0.14f, 0.32f, 0.52f, 1.0f};
 
+  std::string name;
+  Vec2d sun_direction;
+  double surface_angle_rad;
+  float sun_intensity{};
+  double radius_meters{};
+
   // The sun has no parent orbit, but still fades as its disc grows.
   [[nodiscard]] float label_alpha(double icon_width_pixels) const {
     const double close = (icon_width_pixels / radius_pixels - 4) / 2;
@@ -117,6 +123,7 @@ struct MapDrawData {
   MapSweep sweep{};
   double label_elapsed_sec{};
   bool reset_label_positions{true};
+  bool show_atmosphere_sample_count{};
 };
 
 } // namespace flop::view

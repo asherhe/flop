@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <numbers>
 #include <numeric>
 #include <stdexcept>
 #include <utility>
@@ -466,6 +467,8 @@ MapFrame build_map_frame(
 
   const auto anchor = std::ranges::find(result.samples, camera.anchor(), &MapSample::id);
   if (anchor == result.samples.end()) throw std::invalid_argument("unknown map camera anchor");
+  const auto root =
+      std::ranges::find_if(result.samples, [](const MapSample &sample) { return !sample.primary; });
   const auto camera_relative = [&](orbit::FrameId frame, Vec2d position, double sample_ut) {
     const auto offset = frames.offset(frame, anchor->frame, sample_ut).position;
     return (offset - anchor->state.position) + position - camera.position_meters;
@@ -522,12 +525,24 @@ MapFrame build_map_frame(
       const auto visual = std::ranges::find(visuals, sample.name, &config::BodyVisualConfig::name);
       const auto tint = visual == visuals.end() ? std::nullopt : parse_hex_color(visual->color);
       const Color fallback = sample.primary ? Color{0.14f, 0.32f, 0.52f} : Color{1, 0.675f, 0.265f};
+      Sunlight sunlight;
+      if (sample.primary) {
+        const auto offset = frames.offset(root->frame, sample.frame, ut).position;
+        sunlight = compute_sunlight(offset.rotate(-camera.orientation_rad));
+      }
+      const double day = universe.body(sample.name).config().day_length_sec;
+      const double spin = 2.0 * std::numbers::pi * (std::remainder(ut, day) / day);
       result.draw.bodies.push_back(
-          {pixels,
-           sample.radius_meters * scale,
-           !sample.primary,
-           orbit ? orbit->semimajor_axis_meters * scale : 0.0,
-           tint ? tint->srgb_to_linear() : fallback}
+          {.center_pixels = pixels,
+           .radius_pixels = sample.radius_meters * scale,
+           .root = !sample.primary,
+           .semimajor_axis_pixels = orbit ? orbit->semimajor_axis_meters * scale : 0.0,
+           .color = tint ? tint->srgb_to_linear() : fallback,
+           .name = sample.name,
+           .sun_direction = {sunlight.direction[0], sunlight.direction[1]},
+           .surface_angle_rad = spin - camera.orientation_rad,
+           .sun_intensity = sunlight.color[0],
+           .radius_meters = sample.radius_meters}
       );
       if (sample.primary) {
         const double radius = frames.frame(sample.frame).sphere_of_influence_radius *

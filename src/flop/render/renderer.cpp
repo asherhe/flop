@@ -103,12 +103,66 @@ struct CaptureResources {
   SDL_GPUTransferBuffer *download{};
   SDL_GPUFence *fence{};
 
+  void create(
+      SDL_GPUTextureFormat format, Uint32 output_width, Uint32 output_height, Uint32 bytes
+  ) {
+    SDL_GPUTextureCreateInfo info{};
+    info.type = SDL_GPU_TEXTURETYPE_2D;
+    info.format = format;
+    info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+    info.width = output_width;
+    info.height = output_height;
+    info.layer_count_or_depth = info.num_levels = 1;
+    info.sample_count = SDL_GPU_SAMPLECOUNT_1;
+    texture = SDL_CreateGPUTexture(device, &info);
+    if (!texture) throw failure("create capture texture");
+    SDL_GPUTransferBufferCreateInfo transfer{};
+    transfer.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
+    transfer.size = bytes;
+    download = SDL_CreateGPUTransferBuffer(device, &transfer);
+    if (!download) throw failure("create capture buffer");
+  }
+
+  const std::uint8_t *read(
+      WindowFrame &window_frame, SDL_GPUTexture *source, Uint32 width, Uint32 height
+  ) {
+    auto *copy = SDL_BeginGPUCopyPass(window_frame.commands);
+    if (!copy) throw failure("begin capture copy");
+    SDL_GPUTextureRegion region{};
+    region.texture = source;
+    region.w = width;
+    region.h = height;
+    region.d = 1;
+    SDL_GPUTextureTransferInfo destination{};
+    destination.transfer_buffer = download;
+    SDL_DownloadFromGPUTexture(copy, &region, &destination);
+    SDL_EndGPUCopyPass(copy);
+    fence = SDL_SubmitGPUCommandBufferAndAcquireFence(window_frame.take());
+    if (!fence || !SDL_WaitForGPUFences(device, true, &fence, 1))
+      throw failure("capture submission");
+    const auto *pixels =
+        static_cast<const std::uint8_t *>(SDL_MapGPUTransferBuffer(device, download, false));
+    if (!pixels) throw failure("map capture");
+    return pixels;
+  }
+
   ~CaptureResources() {
     if (fence) SDL_ReleaseGPUFence(device, fence);
     if (download) SDL_ReleaseGPUTransferBuffer(device, download);
     if (texture) SDL_ReleaseGPUTexture(device, texture);
   }
 };
+
+std::vector<std::uint8_t> rgba_frame(
+    const std::uint8_t *pixels, Uint32 width, Uint32 height, bool bgra
+) {
+  std::vector<std::uint8_t> result(pixels, pixels + std::size_t(width) * height * 4);
+  if (bgra) {
+    for (std::size_t i = 0; i < result.size(); i += 4)
+      std::swap(result[i], result[i + 2]);
+  }
+  return result;
+}
 #endif
 
 void bind_material(
@@ -605,27 +659,18 @@ void Renderer::present(const view::FrameDrawData &frame, view::AnnouncementDraw 
   auto *output = window_frame.output;
 #ifdef FLOP_RENDER_TESTING
   if (capture_) {
-    SDL_GPUTextureCreateInfo info{};
-    info.type = SDL_GPU_TEXTURETYPE_2D;
-    info.format = SDL_GetGPUSwapchainTextureFormat(device_, window_);
-    info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
     output_width = capture_output_extent_[0]
                        ? capture_output_extent_[0]
                        : static_cast<Uint32>(std::max(1, frame.viewport.width));
     output_height = capture_output_extent_[1]
                         ? capture_output_extent_[1]
                         : static_cast<Uint32>(std::max(1, frame.viewport.height));
-    info.width = output_width;
-    info.height = output_height;
-    info.layer_count_or_depth = info.num_levels = 1;
-    info.sample_count = SDL_GPU_SAMPLECOUNT_1;
-    capture.texture = SDL_CreateGPUTexture(device_, &info);
-    if (!capture.texture) throw failure("create capture texture");
-    SDL_GPUTransferBufferCreateInfo transfer{};
-    transfer.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
-    transfer.size = (capture_normal_ || capture_scene_ || capture_sanitized_) ? 8 : 4;
-    capture.download = SDL_CreateGPUTransferBuffer(device_, &transfer);
-    if (!capture.download) throw failure("create capture buffer");
+    const Uint32 bytes = capture_full_frame_ ? output_width * output_height * 4
+                         : (capture_normal_ || capture_scene_ || capture_sanitized_) ? 8
+                                                                                     : 4;
+    capture.create(
+        SDL_GetGPUSwapchainTextureFormat(device_, window_), output_width, output_height, bytes
+    );
     output = capture.texture;
   }
 #endif
@@ -641,35 +686,30 @@ void Renderer::present(const view::FrameDrawData &frame, view::AnnouncementDraw 
 
   if (capture_) {
     const auto &targets = *flight_targets_;
-    auto *copy = SDL_BeginGPUCopyPass(commands);
-    if (!copy) throw failure("begin capture copy");
-    SDL_GPUTextureRegion region{};
-    region.texture = capture.texture;
+    auto *source = capture.texture;
     if (capture_normal_) {
-      region.texture = targets.normal;
+      source = targets.normal;
     } else if (capture_scene_) {
-      region.texture = targets.scene;
+      source = targets.scene;
     } else if (capture_sanitized_) {
-      region.texture = post_processor_->sanitized_texture();
+      source = post_processor_->sanitized_texture();
     }
-    region.w = region.h = region.d = 1;
-    SDL_GPUTextureTransferInfo destination{};
-    destination.transfer_buffer = capture.download;
-    SDL_DownloadFromGPUTexture(copy, &region, &destination);
-    SDL_EndGPUCopyPass(copy);
-    capture.fence = SDL_SubmitGPUCommandBufferAndAcquireFence(window_frame.take());
-    if (!capture.fence || !SDL_WaitForGPUFences(device_, true, &capture.fence, 1))
-      throw failure("capture submission");
-    const auto *pixels = static_cast<const std::uint8_t *>(
-        SDL_MapGPUTransferBuffer(device_, capture.download, false)
+    const auto *pixels = capture.read(
+        window_frame,
+        source,
+        capture_full_frame_ ? output_width : 1,
+        capture_full_frame_ ? output_height : 1
     );
-    if (!pixels) throw failure("map capture");
     if (capture_normal_ || capture_scene_ || capture_sanitized_) {
       std::memcpy(captured_normal_.data(), pixels, 8);
     } else {
       const auto format = SDL_GetGPUSwapchainTextureFormat(device_, window_);
       const bool bgra = format == SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM_SRGB;
-      captured_ = {pixels[bgra ? 2 : 0], pixels[1], pixels[bgra ? 0 : 2], pixels[3]};
+      if (capture_full_frame_) {
+        captured_frame_ = rgba_frame(pixels, output_width, output_height, bgra);
+      } else {
+        captured_ = {pixels[bgra ? 2 : 0], pixels[1], pixels[bgra ? 0 : 2], pixels[3]};
+      }
     }
     SDL_UnmapGPUTransferBuffer(device_, capture.download);
     return;
@@ -724,16 +764,9 @@ void Renderer::record_flight_text(
   ui.composite(commands, pass, grid, drawable);
 }
 
-std::optional<view::PresentedMap> Renderer::present_map(
-    const view::MapFrame &frame_data,
-    const view::MapViewport &map_viewport,
-    view::Viewport logical,
-    const view::PostProcessSettings &settings,
-    const view::FrameDrawData *flight,
-    view::AnnouncementDraw announcement
+void Renderer::prepare_map(
+    const view::MapDrawData &map, std::span<const config::BodyVisualConfig> visuals
 ) {
-  const auto &map = frame_data.draw;
-  if (map.viewport.width <= 0 || map.viewport.height <= 0) return std::nullopt;
   if (!map_pass_) {
     map_pass_ = std::make_unique<MapPass>(
         device_,
@@ -744,7 +777,21 @@ std::optional<view::PresentedMap> Renderer::present_map(
         sprite_sampler_
     );
   }
-  map_pass_->prepare(*textures_);
+  map_pass_->prepare(*textures_, map, visuals);
+}
+
+std::optional<view::PresentedMap> Renderer::present_map(
+    const view::MapFrame &frame_data,
+    const view::MapViewport &map_viewport,
+    view::Viewport logical,
+    const view::PostProcessSettings &settings,
+    std::span<const config::BodyVisualConfig> visuals,
+    const view::FrameDrawData *flight,
+    view::AnnouncementDraw announcement
+) {
+  const auto &map = frame_data.draw;
+  if (map.viewport.width <= 0 || map.viewport.height <= 0) return std::nullopt;
+  prepare_map(map, visuals);
   WindowFrame frame(device_, window_);
   if (!frame.output || frame.width == 0 || frame.height == 0) return std::nullopt;
   const view::Viewport drawable{static_cast<int>(frame.width), static_cast<int>(frame.height)};
@@ -765,6 +812,28 @@ std::optional<view::PresentedMap> Renderer::present_map(
   };
 }
 #ifdef FLOP_RENDER_TESTING
+std::vector<std::uint8_t> Renderer::readback_map(
+    const view::MapDrawData &map,
+    const view::PostProcessSettings &settings,
+    std::span<const config::BodyVisualConfig> visuals
+) {
+  if (map.viewport.width <= 0 || map.viewport.height <= 0)
+    throw std::invalid_argument("empty map capture");
+  prepare_map(map, visuals);
+  const Uint32 width = map.viewport.width, height = map.viewport.height;
+  const auto format = SDL_GetGPUSwapchainTextureFormat(device_, window_);
+  CaptureResources capture{device_};
+  capture.create(format, width, height, width * height * 4);
+  WindowFrame frame(device_, window_);
+  const auto viewport = view::MapViewport::full(map.viewport, map.viewport);
+  map_pass_->record(frame.commands, capture.texture, map, viewport, settings, ui_pass(), {});
+  const auto *pixels = capture.read(frame, capture.texture, width, height);
+  auto result =
+      rgba_frame(pixels, width, height, format == SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM_SRGB);
+  SDL_UnmapGPUTransferBuffer(device_, capture.download);
+  return result;
+}
+
 std::array<std::uint8_t, 4> Renderer::readback_pixel(
     const view::FrameDrawData &frame, std::array<unsigned, 2> output_extent
 ) {
@@ -782,6 +851,21 @@ std::array<std::uint8_t, 4> Renderer::readback_pixel(
   capture_output_extent_ = {};
   return captured_;
 }
+std::vector<std::uint8_t> Renderer::readback_frame(const view::FrameDrawData &frame) {
+  capture_ = true;
+  capture_full_frame_ = true;
+  try {
+    present(frame);
+  } catch (...) {
+    capture_ = false;
+    capture_full_frame_ = false;
+    throw;
+  }
+  capture_ = false;
+  capture_full_frame_ = false;
+  return std::exchange(captured_frame_, {});
+}
+
 std::array<std::uint16_t, 4> Renderer::readback_normal(const view::FrameDrawData &frame) {
   capture_ = true;
   capture_normal_ = true;

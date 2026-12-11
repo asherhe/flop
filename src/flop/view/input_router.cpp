@@ -1,5 +1,6 @@
 #include "flop/view/input_router.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 namespace flop::view {
@@ -19,7 +20,38 @@ bool in_window(Vec2d pixels, Viewport logical) {
   return pixels.x >= 0 && pixels.y >= 0 && pixels.x < logical.width && pixels.y < logical.height;
 }
 
+std::optional<TonemapGesture::Action> tonemap_action(platform::InputKey key) {
+  using platform::InputKey;
+  using enum TonemapGesture::Action;
+  switch (key) {
+  case InputKey::t: return cycle;
+  case InputKey::g: return match_gray;
+  case InputKey::left_bracket: return decrease;
+  case InputKey::right_bracket: return increase;
+  case InputKey::backslash: return reset;
+  default: return std::nullopt;
+  }
+}
+
 } // namespace
+
+void TonemapGesture::apply(ViewState &views) const {
+  auto &settings = view == ViewMode::map ? views.map.post_process : views.flight.post_process;
+  auto &stops = settings.exposure_stops;
+  switch (action) {
+  case Action::cycle:
+    switch (settings.tone_mapper) {
+    case ToneMapper::hable: settings.tone_mapper = ToneMapper::reinhard; break;
+    case ToneMapper::reinhard: settings.tone_mapper = ToneMapper::aces_fitted; break;
+    case ToneMapper::aces_fitted: settings.tone_mapper = ToneMapper::hable; break;
+    }
+    break;
+  case Action::match_gray: settings.match_middle_gray = !settings.match_middle_gray; break;
+  case Action::decrease: stops = std::max(-16.0f, stops - 0.25f); break;
+  case Action::increase: stops = std::min(16.0f, stops + 0.25f); break;
+  case Action::reset: stops = 0.0f; break;
+  }
+}
 
 void InputRouter::game_key(const platform::KeyInput &key, RoutedInput &result) {
   using platform::InputKey;
@@ -132,6 +164,12 @@ RoutedInput InputRouter::route(
       if (field_focused_) {
         result.field.emplace_back(*key);
       } else {
+        if (context.tonemap_preview && key->pressed && !key->repeat) {
+          if (const auto action = tonemap_action(key->key)) {
+            result.tonemap.push_back({result.active, *action});
+            continue;
+          }
+        }
         if (key->pressed && !key->repeat && (key->key == InputKey::f || key->key == InputKey::t) &&
             map && (map->viewport.covers_drawable() || pointer_over_map())) {
           const auto label = hovered();

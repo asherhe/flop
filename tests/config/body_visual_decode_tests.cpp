@@ -56,14 +56,32 @@ TEST_CASE("Hamswell decodes its surface textures, atmosphere, and planet shine")
   CHECK(visual.atmosphere->scale_height_meters == Approx(5000.0));
   CHECK(visual.atmosphere->sea_level_pressure_atm == Approx(1.0));
   const auto &scatter = visual.atmosphere->material.properties;
-  CHECK(scatter.at("_MiePhaseG").value == "0.6");
-  CHECK(scatter.at("_RayleighScaleHeight").value == "5000");
+  CHECK(scatter.at("_MiePhaseG").value == "0.7");
+  CHECK(scatter.at("_RayleighScaleHeight").value == "8000");
+  CHECK(scatter.at("_MieScaleHeight").value == "1200");
+  CHECK(scatter.at("_MieAbsorptionCoeff").type == "Vector");
 
   REQUIRE(visual.planet_shine.has_value());
   CHECK(visual.planet_shine->color.r == Approx(0.6514).margin(0.001));
   CHECK(visual.planet_shine->color.g == Approx(0.7991).margin(0.001));
   CHECK(visual.planet_shine->color.b == Approx(1.0));
   CHECK(visual.planet_shine->intensity == Approx(1.0));
+}
+
+TEST_CASE("Surface albedo gain defaults to unity and accepts nonnegative linear values") {
+  const auto surface = [](const std::string &fields) {
+    return decode(
+        "name: Planet\ncolor: '#ffffff'\natmosphere: false\n"
+        "surface_material:\n  path: assets/shared/materials/surface.mat\n" +
+        fields
+    );
+  };
+  CHECK(surface("").albedo_gain == 1.0f);
+  CHECK(surface("  albedo_gain: 0").albedo_gain == 0.0f);
+  CHECK(surface("  albedo_gain: 0.5").albedo_gain == 0.5f);
+  CHECK(surface("  albedo_gain: 1.5").albedo_gain == 1.5f);
+  CHECK_THROWS_WITH(surface("  albedo_gain: -1"), ContainsSubstring("albedo_gain"));
+  CHECK_THROWS_WITH(surface("  albedo_gain: .nan"), ContainsSubstring("albedo_gain"));
 }
 
 TEST_CASE("Hex colors decode to srgb and convert to linear explicitly") {

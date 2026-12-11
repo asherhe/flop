@@ -23,7 +23,7 @@ struct AtmosphereVisualConfig {
 // body authors no planet_shine block.
 struct PlanetShineConfig {
   Color color;
-  double intensity{};
+  double intensity{}; // authored reflected-light strength before surface albedo gain
 };
 
 // the visual side of a celestial body, kept separate from world::BodyConfig so
@@ -38,6 +38,7 @@ struct BodyVisualConfig {
   craft::plugin::MaterialConfig surface_material;
   std::optional<AtmosphereVisualConfig> atmosphere;
   std::optional<PlanetShineConfig> planet_shine;
+  float albedo_gain{1.0f}; // linear surface color multiplier
 };
 
 } // namespace flop::config

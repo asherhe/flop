@@ -37,6 +37,7 @@ struct AppState {
   view::ViewState views;
   view::Announcement announcement;
   bool physics_blocked{};
+  bool tonemap_preview{};
 
   // wall-clock mark used to measure elapsed real time between frames
   std::chrono::steady_clock::time_point last_time{std::chrono::steady_clock::now()};
