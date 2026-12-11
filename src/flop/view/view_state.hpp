@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -42,12 +43,59 @@ struct MapSelection {
   }
 };
 
+class MapNameFades {
+public:
+  void update(MapDrawData &draw, double real_elapsed) {
+    for (auto &entry : entries_)
+      entry.seen = false;
+    for (auto &marker : draw.orbit_markers)
+      marker.text_alpha = advance(marker.id, marker.state, real_elapsed);
+    for (auto &label : draw.labels)
+      label.text_alpha = advance(label.id, label.state, real_elapsed);
+    std::erase_if(entries_, [](const Entry &entry) {
+      return !entry.seen || (entry.target == 0 && entry.alpha == 0);
+    });
+  }
+
+private:
+  struct Entry {
+    MapLabelId id;
+    float alpha{}, start{}, target{};
+    double elapsed{};
+    bool seen{};
+  };
+
+  float advance(const MapLabelId &id, MapNameState state, double real_elapsed) {
+    const float target = name_opacity(state);
+    auto entry = std::ranges::find(entries_, id, &Entry::id);
+    if (entry == entries_.end()) {
+      if (target == 0) return 0;
+      entries_.push_back({id});
+      entry = entries_.end() - 1;
+    }
+    if (entry->seen) return entry->alpha;
+    entry->seen = true;
+    if (entry->target != target) {
+      entry->start = entry->alpha;
+      entry->target = target;
+      entry->elapsed = 0;
+    }
+    entry->elapsed = std::min(entry->elapsed + real_elapsed, map_label_tween_sec);
+    const float remaining = static_cast<float>(1 - entry->elapsed / map_label_tween_sec);
+    entry->alpha = std::lerp(entry->target, entry->start, remaining * remaining);
+    return entry->alpha;
+  }
+
+  std::vector<Entry> entries_;
+};
+
 struct MapViewState {
   CameraState camera;
   PostProcessSettings post_process;
   MapTrajectory trajectory;
   std::vector<BodyOrbitPath> body_orbits;
   MapSelection selection;
+  MapNameFades name_fades;
   std::optional<PresentedMap> presented;
 };
 

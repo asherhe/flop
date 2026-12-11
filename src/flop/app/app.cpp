@@ -216,7 +216,11 @@ void run_fixed_steps(
 // render phase: update the camera from this frame's input and present the
 // world. returns false on a rendering failure, setting state.exit_code.
 bool present_frame(
-    AppState &state, const view::RoutedInput &input, view::Viewport logical, view::Viewport drawable
+    AppState &state,
+    const view::RoutedInput &input,
+    view::Viewport logical,
+    view::Viewport drawable,
+    double real_elapsed
 ) {
   world::Universe &universe = *state.scene.universe;
 
@@ -241,6 +245,9 @@ bool present_frame(
       const auto paths = map.trajectory.update(universe);
       auto snapshot = view::build_map_frame(universe, map.camera, drawable, paths, map.body_orbits);
       map.selection.update_names(snapshot.draw);
+      map.name_fades.update(snapshot.draw, real_elapsed);
+      snapshot.draw.label_elapsed_sec = real_elapsed;
+      snapshot.draw.reset_label_positions = !map.presented;
       map.presented = state.renderer->present_map(snapshot, logical, map.post_process);
       return true;
     }
@@ -285,13 +292,15 @@ bool App::loop_once(AppState &state) {
        false,
        state.views.map.selection}
   );
+  if (state.views.active == view::ViewMode::map && input.active != view::ViewMode::map)
+    state.views.map.name_fades = {};
   state.views.active = input.active;
   state.views.map.selection = input.selection;
   if (input.invalidate_map) presented.reset();
   apply_frame_commands(*state.scene.universe, input);
   const FrameSchedule schedule = schedule_ticks(state, input.scheduler, real_elapsed);
   run_fixed_steps(state, input.pilot, schedule);
-  return present_frame(state, input, logical, drawable);
+  return present_frame(state, input, logical, drawable, real_elapsed);
 }
 
 int App::run(int argc, char **argv) {

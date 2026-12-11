@@ -41,6 +41,7 @@ struct MapOrbitMarkerDraw {
   double ut_sec{};
   OrbitMarkerId id{};
   MapNameState state{MapNameState::hidden};
+  float text_alpha{};
 
   [[nodiscard]] float label_alpha(double icon_width_pixels) const {
     if (kind != OrbitMarkerKind::periapsis && kind != OrbitMarkerKind::apoapsis) return 1.0f;
@@ -63,7 +64,7 @@ struct MapLabelDraw {
   std::optional<std::size_t> body_index{};
   MapNameState state{MapNameState::hidden};
 
-  [[nodiscard]] float name_alpha() const { return name_opacity(state); }
+  float text_alpha{};
 };
 
 struct MapDrawData {
@@ -76,6 +77,8 @@ struct MapDrawData {
   std::vector<std::vector<Vec2d>> body_orbit_strips{};
   std::vector<MapSoiDraw> spheres_of_influence{};
   std::vector<MapLabelDraw> labels{};
+  double label_elapsed_sec{};
+  bool reset_label_positions{true};
 };
 
 } // namespace flop::view

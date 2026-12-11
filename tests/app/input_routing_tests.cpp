@@ -230,10 +230,10 @@ TEST_CASE("Map labels use displayed pixels and keep focus and targeting separate
   MapSelection peek;
   peek.hovered = MapLabelId{body};
   peek.update_names(draw);
-  CHECK(draw.labels.front().name_alpha() == 0.5f);
+  CHECK(name_opacity(draw.labels.front().state) == 0.5f);
   peek.pinned = {body};
   peek.update_names(draw);
-  CHECK(draw.labels.front().name_alpha() == 1.0f);
+  CHECK(name_opacity(draw.labels.front().state) == 1.0f);
   click.selection.update_names(draw);
   CHECK(draw.labels.front().state == MapNameState::target);
   CHECK(draw.labels.front().name == ">Child<");
@@ -304,4 +304,33 @@ TEST_CASE("Map names switch sides around occupied space and leave crowded symbol
   shown.labels = {{Focus{std::string("Body")}, symbol, right}, {craft, symbol, {}}};
   CHECK(shown.label_at({50, 13}) == MapLabelId{craft});
   CHECK(shown.label_at({60, 13}) == MapLabelId{Focus{std::string("Body")}});
+}
+
+TEST_CASE("Map label fades reverse from their current opacity") {
+  const Focus body{std::string("Hamswell")};
+  MapDrawData draw;
+  draw.labels.push_back({body, "Hamswell", {}});
+  auto &label = draw.labels.front();
+  MapNameFades fades;
+
+  label.state = MapNameState::hovered;
+  fades.update(draw, 0.075);
+  CHECK(label.text_alpha == 0.375f);
+  label.state = MapNameState::pinned;
+  fades.update(draw, 0);
+  CHECK(label.text_alpha == 0.375f);
+  fades.update(draw, 0.15);
+  CHECK(label.text_alpha == 1.0f);
+  label.state = MapNameState::hidden;
+  fades.update(draw, 0.075);
+  CHECK(label.text_alpha == 0.25f);
+  fades.update(draw, 0.075);
+  CHECK(label.text_alpha == 0);
+}
+
+TEST_CASE("Map label moves ease from their current offset") {
+  MapNameMotion motion({20, -6});
+  CHECK(motion.move_to({-40, -6}, 0.075).approx({-25, -6}));
+  CHECK(motion.move_to({20, -8}, 0).approx({-25, -6}));
+  CHECK(motion.move_to({20, -8}, 0.15).approx({20, -8}));
 }

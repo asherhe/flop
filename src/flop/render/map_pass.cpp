@@ -180,14 +180,14 @@ std::vector<UiSprite> map_sprites(
     const auto symbol = clip_label({x, top}, {w, h}, grid, viewport.destination);
     if (!symbol.width) continue;
     presented.push_back({marker.id, symbol, {}});
-    if (marker.state == view::MapNameState::hidden) continue;
+    if (marker.text_alpha == 0) continue;
     const bool apsis = marker.kind == view::OrbitMarkerKind::periapsis ||
                        marker.kind == view::OrbitMarkerKind::apoapsis;
     names.push_back(
         {presented.size() - 1,
          {int(x), int(top), int(w), int(h)},
          marker.state,
-         alpha * view::name_opacity(marker.state),
+         alpha * marker.text_alpha,
          apsis
              ? format_distance(marker.altitude_meters)
              : std::format(
@@ -233,6 +233,11 @@ std::vector<UiSprite> map_sprites(
   return sprites;
 }
 
+struct MapNamePosition {
+  view::MapLabelId id;
+  view::MapNameMotion motion;
+};
+
 void append_map_labels(
     const view::MapDrawData &map,
     const view::MapViewport &viewport,
@@ -240,7 +245,8 @@ void append_map_labels(
     SDL_GPUTexture *font,
     std::vector<view::PresentedMapLabel> &presented,
     std::vector<MapText> &names,
-    std::vector<UiSprite> &sprites
+    std::vector<UiSprite> &sprites,
+    std::vector<MapNamePosition> &positions
 ) {
   using namespace view::font7x9;
   const auto &clip = viewport.destination;
@@ -260,18 +266,21 @@ void append_map_labels(
     );
     if (!symbol.width) continue;
     presented.push_back({label.id, symbol, {}});
-    if (label.state == view::MapNameState::hidden) continue;
+    if (label.text_alpha == 0) continue;
     // Keep the craft's heading pointer clear without expanding its click area.
     const int half = std::holds_alternative<world::CraftId>(label.id) ? 16 : 8;
     names.push_back(
         {presented.size() - 1,
          {int(center.x) - half, int(center.y) - half, 2 * half, 2 * half},
          label.state,
-         alpha * label.name_alpha(),
+         alpha * label.text_alpha,
          label.name}
     );
   }
+  if (map.reset_label_positions || names.empty()) positions.clear();
   if (names.empty()) return;
+  std::vector<MapNamePosition> placed;
+  placed.reserve(names.size());
 
   // Resolve ties in symbol order and preserve that order for picking.
   std::ranges::stable_sort(names, std::greater{}, &MapText::state);
@@ -297,13 +306,23 @@ void append_map_labels(
     );
     if (!rect.width) continue;
     occupied.push_back(rect);
-    const Vec2d origin{double(rect.x), double(rect.y)};
-    presented[name.index].name = clip_label(origin, run.extent, grid, clip);
+    // Tween only the offset so the text still follows its projected anchor immediately.
+    const Vec2d anchor{double(name.footprint.x), double(name.footprint.y)};
+    const Vec2d destination{double(rect.x), double(rect.y)};
+    auto &label = presented[name.index];
+    const auto previous = std::ranges::find(positions, label.id, &MapNamePosition::id);
+    auto motion =
+        previous == positions.end() ? view::MapNameMotion(destination - anchor) : previous->motion;
+    const auto position = anchor + motion.move_to(destination - anchor, map.label_elapsed_sec);
+    placed.push_back({label.id, motion});
+    const Vec2d origin{std::round(position.x), std::round(position.y)};
+    label.name = clip_label(origin, run.extent, grid, clip);
     append_text_sprites(
         sprites, font, run, origin + Vec2d{1, 1}, grid.extent, {0, 0, 0, 0.85f * name.alpha}
     );
     append_text_sprites(sprites, font, run, origin, grid.extent, {1, 1, 1, name.alpha});
   }
+  positions = std::move(placed);
 }
 
 using TrajectoryVertex = std::array<float, 2>;
@@ -398,6 +417,7 @@ struct MapPass::Drawing {
   SDL_GPUTexture *font_atlas{};
   std::unique_ptr<TrajectoryBuffers> trajectory;
   std::vector<std::byte> scratch;
+  std::vector<MapNamePosition> name_positions{};
 
   void draw(
       SDL_GPUCommandBuffer *commands,
@@ -553,7 +573,9 @@ std::vector<view::PresentedMapLabel> MapPass::record(
   if (grid) {
     std::vector<MapText> names;
     sprites = map_sprites(map, viewport, *grid, drawing_->icon_atlas, labels, names);
-    append_map_labels(map, viewport, *grid, drawing_->font_atlas, labels, names, sprites);
+    append_map_labels(
+        map, viewport, *grid, drawing_->font_atlas, labels, names, sprites, drawing_->name_positions
+    );
   }
   if (!has_trajectory && map.spheres_of_influence.empty() && sprites.empty()) return labels;
 
