@@ -45,7 +45,7 @@ TEST_CASE("Orthographic projection round trips at multiple zooms") {
   }
 }
 
-TEST_CASE("Map hover reveals more world at the same scale") {
+TEST_CASE("Map hover reveals more world on all four sides at the same scale") {
   using namespace flop;
   view::MapPresentation presentation;
   const view::Viewport drawable{1280, 720};
@@ -74,7 +74,15 @@ TEST_CASE("Map hover reveals more world at the same scale") {
   CHECK(hovered->source.height / hovered->projection_scale == 1056);
   const Vec2d center{640, 360};
   CHECK(resting->to_drawable(center) == Vec2d{1104, 126});
-  CHECK(hovered->to_drawable(center) == resting->to_drawable(center));
+  CHECK(hovered->to_drawable(center) == Vec2d{1072, 148});
+  CHECK(resting->source.x - hovered->source.x == 32);
+  CHECK(
+      hovered->source.x + hovered->source.width - resting->source.x - resting->source.width == 32
+  );
+  CHECK(resting->source.y - hovered->source.y == 22);
+  CHECK(
+      hovered->source.y + hovered->source.height - resting->source.y - resting->source.height == 22
+  );
   CHECK(hovered->with_drawable({1279, 719}).projection_scale == resting->projection_scale);
 
   view::MapPresentation unhovered;
@@ -160,7 +168,8 @@ TEST_CASE("Map presentation fits after a resize during hover") {
   const auto resting = view::MapPresentation{}.viewport(drawable);
   REQUIRE(resting);
   CHECK(map->projection_scale == resting->projection_scale);
-  CHECK(map->source.y == resting->source.y);
+  CHECK(map->source.x == (drawable.width - map->source.width) / 2);
+  CHECK(map->source.y == (drawable.height - map->source.height) / 2);
 }
 
 TEST_CASE(

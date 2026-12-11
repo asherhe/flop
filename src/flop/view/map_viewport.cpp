@@ -72,12 +72,7 @@ std::optional<MapViewport> MapPresentation::viewport(Viewport drawable) const {
   };
   const Viewport resting{extent(inset_width, 1.0), extent(inset_height, 1.0)};
   const double growth = std::lerp(1.0, hover_growth, smoothstep(hover_progress_));
-  const Viewport hovered{
-      std::min(extent(inset_width, growth), (drawable.width - resting.width) / 2 + resting.width),
-      std::min(
-          extent(inset_height, growth), drawable.height - (drawable.height - resting.height) / 2
-      )
-  };
+  const Viewport hovered{extent(inset_width, growth), extent(inset_height, growth)};
   const double progress = smoothstep(fullscreen_progress_);
 
   const int top = interpolate_pixel(margin, 0, progress);
@@ -97,12 +92,8 @@ std::optional<MapViewport> MapPresentation::viewport(Viewport drawable) const {
       std::min(double(framing.width) / resting.width, double(framing.height) / resting.height);
 
   const PixelRect source{
-      std::clamp(
-          (drawable.width - framing.width) / 2 + destination.x - framing.x,
-          0,
-          drawable.width - destination.width
-      ),
-      std::min((drawable.height - framing.height) / 2, drawable.height - destination.height),
+      (drawable.width - destination.width) / 2,
+      (drawable.height - destination.height) / 2,
       destination.width,
       destination.height
   };
