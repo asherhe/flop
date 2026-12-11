@@ -207,10 +207,27 @@ MapFrame build_map_frame(
     );
     if (!mesh.empty()) result.draw.body_orbit_strips.push_back(std::move(mesh));
   }
+  const auto active = std::ranges::find(
+      result.samples, Focus{universe.controls().active_craft_id()}, &MapSample::id
+  );
   for (const auto &path : trajectories) {
+    if (path.samples.empty()) continue;
     relative_path.clear();
     relative_path.reserve(path.samples.size());
-    for (const auto &sample : path.samples) {
+    auto samples = std::span{path.samples};
+    double start_ut = samples.front().ut_sec;
+    // An SOI crossing can interrupt even a bound orbit before the craft returns.
+    if (!path.closed && active != result.samples.end() && path.frame == active->frame &&
+        start_ut <= active->ut_sec) {
+      // Keep the verified samples cached and replace the elapsed portion with the live endpoint.
+      const auto next =
+          std::ranges::upper_bound(samples, active->ut_sec, {}, &TrajectorySample::ut_sec);
+      if (next == samples.end()) continue;
+      start_ut = active->ut_sec;
+      relative_path.push_back(camera_relative(path.frame, active->state.position, start_ut));
+      samples = samples.subspan(next - samples.begin());
+    }
+    for (const auto &sample : samples) {
       relative_path.push_back(camera_relative(path.frame, sample.position_meters, sample.ut_sec));
     }
     // a closed local orbit can have separate endpoints in a moving reference frame
@@ -222,6 +239,7 @@ MapFrame build_map_frame(
     const auto &primary = frames.frame(path.frame);
     for (const auto &marker : path.markers) {
       const auto &sample = marker.sample;
+      if (sample.ut_sec < start_ut) continue;
       const double radius = sample.position_meters.length();
       if (marker.kind == OrbitMarkerKind::periapsis &&
           radius < universe.body(primary.name).config().radius_meters) {

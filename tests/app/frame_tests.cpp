@@ -327,6 +327,13 @@ TEST_CASE("The map requests forecast coverage and replaces its trajectory after 
   REQUIRE_FALSE(coast.empty());
   CHECK(coast.front().samples.front().ut_sec == initial_path_start);
   CHECK(craft.forecast().forecast_revision == initial_revision);
+  REQUIRE(coast.front().closed);
+  const auto coasting_map = view::build_map_frame(world, camera, size, coast);
+  REQUIRE_FALSE(coasting_map.draw.trajectory_strips.empty());
+  const auto &loop = coasting_map.draw.trajectory_strips.front();
+  REQUIRE(loop.size() >= 4);
+  CHECK(loop[0] == loop[loop.size() - 2]);
+  CHECK(loop[1] == loop.back());
 
   const auto before_burn = craft.seed_revision();
   world.controls().submit(world::ControlManager::SetThrottle{1.0});
@@ -374,8 +381,33 @@ TEST_CASE("The map draws the verified prefix while its forecast request is incom
   CHECK_FALSE(map.draw.trajectory_strips.empty());
 
   const double initial_end = coverage.searched_through;
-  REQUIRE_FALSE(trajectory.update(world).empty());
+  const auto extended = trajectory.update(world);
+  REQUIRE_FALSE(extended.empty());
   CHECK(coverage.searched_through > initial_end);
+
+  // The Moon interrupts a finite-period orbit before the craft can return to its start.
+  REQUIRE(std::isfinite(period));
+  REQUIRE_FALSE(extended.front().closed);
+  REQUIRE(extended.front().samples.back().ut_sec < period);
+  REQUIRE(extended.size() >= 2);
+  REQUIRE(extended[1].frame == world.frame_id("Moon"));
+  const auto camera = view::make_map_camera(world, size);
+  const auto crossing_ut = extended.front().samples.back().ut_sec;
+  for (int step = 0; step < 2; ++step) {
+    REQUIRE_FALSE(world.tick(crossing_ut / 4).blocked);
+    const auto coast = trajectory.update(world);
+    REQUIRE_FALSE(coast.empty());
+    CHECK(coast.front().samples.front().ut_sec == 0);
+    const auto frame = view::build_map_frame(world, camera, size, coast);
+    REQUIRE(frame.draw.craft_symbols.size() == 1);
+    REQUIRE(frame.draw.trajectory_strips.size() >= 2);
+    const auto &strip = frame.draw.trajectory_strips.front();
+    REQUIRE(strip.size() >= 4);
+    CHECK(((strip[0] + strip[1]) * 0.5).approx(frame.draw.craft_symbols.front()));
+    const auto &next = frame.draw.trajectory_strips[1];
+    REQUIRE(next.size() >= 4);
+    CHECK(((strip[strip.size() - 2] + strip.back()) * 0.5).approx((next[0] + next[1]) * 0.5));
+  }
 }
 
 TEST_CASE("The map extends an open forecast beyond one hour through verified escape") {
@@ -431,6 +463,35 @@ TEST_CASE("The map extends an open forecast beyond one hour through verified esc
     paths = trajectory.update(world);
   }
   CHECK(craft.forecast().segments.searched_through >= arrival_end);
+
+  const auto revision = craft.forecast().forecast_revision;
+  REQUIRE_FALSE(paths.empty());
+  const auto periapsis = std::ranges::find(
+      paths.front().markers, view::OrbitMarkerKind::periapsis, &view::TrajectoryMarker::kind
+  );
+  REQUIRE(periapsis != paths.front().markers.end());
+  CHECK(periapsis->sample.ut_sec == 0);
+  const auto old_periapsis = periapsis->sample.position_meters;
+  const view::CameraState camera{std::string{"Planet"}};
+  for (const double step : {5.0, 5.0}) {
+    REQUIRE_FALSE(world.tick(step).blocked);
+    paths = trajectory.update(world);
+    REQUIRE_FALSE(paths.empty());
+    CHECK(craft.forecast().forecast_revision == revision);
+    CHECK(paths.front().samples.front().ut_sec == 0);
+
+    const auto live = world.sample_live_craft(id);
+    REQUIRE(live);
+    const auto map = view::build_map_frame(world, camera, {800, 600}, paths);
+    REQUIRE_FALSE(map.draw.trajectory_strips.empty());
+    const auto &strip = map.draw.trajectory_strips.front();
+    REQUIRE(strip.size() >= 4);
+    CHECK(((strip[0] + strip[1]) * 0.5).approx(map.projection.project(live->state.position)));
+    CHECK(std::ranges::none_of(map.draw.orbit_markers, [&](const auto &marker) {
+      return marker.kind == view::OrbitMarkerKind::periapsis &&
+             marker.anchor_pixels.approx(map.projection.project(old_periapsis));
+    }));
+  }
 }
 
 TEST_CASE("Flight picking follows pan, zoom, resize, and pixel scaling") {
