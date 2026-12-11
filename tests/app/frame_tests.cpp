@@ -48,6 +48,19 @@ TEST_CASE("A planet's fixed 4px grid follows fractional pan and crops to the vie
   CHECK_FALSE(view::PlanetGrid::visible({-100.0, 5.0}, 10.0, size));
 }
 
+TEST_CASE("A visible atmosphere keeps the same grid when the surface is offscreen") {
+  using namespace flop;
+  const Vec2d center{-11.5, 24.0};
+  const view::Viewport viewport{50, 50};
+  CHECK_FALSE(view::PlanetGrid::visible(center, 10.0, viewport));
+  const auto haze = view::PlanetGrid::visible(center, 10.0, viewport, 2.0);
+  REQUIRE(haze);
+  CHECK(haze->origin_pixels.x == Catch::Approx(-3.5));
+  CHECK(haze->normalized_origin.x == Catch::Approx(0.8));
+  CHECK(haze->normalized_step == Catch::Approx(0.4));
+  CHECK(haze->extent.width == 1);
+}
+
 TEST_CASE("The planet surface rotates at committed UT without rotating the camera grid") {
   using namespace flop;
   world::Universe world(

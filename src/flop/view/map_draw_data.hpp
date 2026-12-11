@@ -16,6 +16,7 @@ struct MapDiscDraw {
   Vec2d sun_direction;
   double surface_angle_rad;
   float sun_intensity{};
+  double radius_meters{};
 };
 
 struct MapOrbitMarkerDraw {

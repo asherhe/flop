@@ -304,7 +304,7 @@ void MapPass::record(
   resize(map.viewport);
   SDL_GPUColorTargetInfo target{};
   target.texture = scene_;
-  target.clear_color = {0.005f, 0.009f, 0.018f, 1.0f};
+  target.clear_color = {0.0005f, 0.0005f, 0.0005f, 1.0f};
   target.load_op = SDL_GPU_LOADOP_CLEAR;
   target.store_op = SDL_GPU_STOREOP_STORE;
   auto *body_pass = SDL_BeginGPURenderPass(commands, &target, 1, nullptr);

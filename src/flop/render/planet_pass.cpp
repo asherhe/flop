@@ -1,9 +1,12 @@
 #include "flop/render/planet_pass.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <yaml-cpp/yaml.h>
 
 #include "flop/config/body_visual_config.hpp"
 #include "flop/render/pipeline_cache.hpp"
@@ -34,12 +37,68 @@ struct Composite {
   shader::Float4 source_extent;
 };
 
+constexpr material::BlendState atmosphere_blend{
+    {material::BlendFactor::one, material::BlendFactor::one},
+    {material::BlendFactor::zero, material::BlendFactor::one}
+};
+
+struct Atmosphere {
+  shader::Float4 disc;    // center in pixels, inverse pixel radius, normalized atmosphere radius
+  shader::Float4 grid;    // surface target origin and extent in texels
+  shader::Float4 sun;     // xy direction, intensity, display pixels per texel
+  shader::Float4 density; // normalized inverse scale heights and Mie asymmetry
+  shader::Float4 rayleigh;
+  shader::Float4 mie;
+};
+
+struct Scattering {
+  double height;
+  float rayleigh_height, mie_height, mie_g;
+  shader::Float4 rayleigh, mie;
+};
+
+Scattering scattering(const config::AtmosphereVisualConfig &config) {
+  const auto number = [&](const char *name, float fallback) {
+    const auto field = config.material.properties.find(name);
+    if (field == config.material.properties.end()) return fallback;
+    const float value = YAML::Load(field->second.value).as<float>();
+    if (!std::isfinite(value)) throw std::runtime_error(std::string("invalid atmosphere ") + name);
+    return value;
+  };
+  const auto coefficient = [&](const char *name) {
+    shader::Float4 result{};
+    const auto field = config.material.properties.find(name);
+    if (field == config.material.properties.end()) return result;
+    const auto values = YAML::Load(field->second.value);
+    if (!values.IsSequence() || values.size() < 3)
+      throw std::runtime_error(std::string("expected three atmosphere coefficients for ") + name);
+    for (int i = 0; i < 3; ++i) {
+      const auto value = values[i].as<float>();
+      if (!std::isfinite(value) || value < 0.0f)
+        throw std::runtime_error(std::string("invalid atmosphere coefficient for ") + name);
+      result[i] = static_cast<float>(value * config.sea_level_pressure_atm);
+    }
+    return result;
+  };
+  return {
+      config.height_meters,
+      std::max(
+          1.0f, number("_RayleighScaleHeight", static_cast<float>(config.scale_height_meters))
+      ),
+      std::max(1.0f, number("_MieScaleHeight", static_cast<float>(config.scale_height_meters))),
+      std::clamp(number("_MiePhaseG", 0.0f), -0.99f, 0.99f),
+      coefficient("_RayleighScatteringCoeff"),
+      coefficient("_MieScatteringCoeff")
+  };
+}
+
 struct SurfaceMaterial {
   SDL_GPUTexture *albedo;
   SDL_GPUTexture *normal;
   SDL_GPUTexture *specular;
   SDL_GPUTexture *night_lights;
   float albedo_gain;
+  std::optional<Scattering> atmosphere;
 };
 
 std::runtime_error failure(const char *operation) {
@@ -65,6 +124,9 @@ struct PlanetPass::Drawing {
   std::unordered_map<std::string, SurfaceMaterial> materials{};
   std::vector<std::byte> scratch{};
   SDL_GPUTexture *target{};
+  SDL_GPUGraphicsPipeline *atmosphere_pipeline{};
+  shader::UniformBuffer<Atmosphere> atmosphere;
+  shader::TextureSlot atmosphere_layer;
   view::Viewport target_extent{};
   bool prepared{};
 
@@ -139,6 +201,20 @@ PlanetPass::PlanetPass(
       shader::find_texture_slot(surface, format, "night_lights"),
       shader::find_texture_slot(composite, format, "planet_layer")
   });
+  const auto &haze = shaders.find("shader:planet/atmosphere");
+  drawing_->atmosphere_pipeline = pipelines.get(haze, atmosphere_blend, scene_format);
+  drawing_->atmosphere = shader::prepare_uniform_buffer<Atmosphere>(
+      haze,
+      format,
+      "Atmosphere",
+      {{"disc", shader::uniform_source<Atmosphere, &Atmosphere::disc>()},
+       {"grid", shader::uniform_source<Atmosphere, &Atmosphere::grid>()},
+       {"sun", shader::uniform_source<Atmosphere, &Atmosphere::sun>()},
+       {"density", shader::uniform_source<Atmosphere, &Atmosphere::density>()},
+       {"rayleigh", shader::uniform_source<Atmosphere, &Atmosphere::rayleigh>()},
+       {"mie", shader::uniform_source<Atmosphere, &Atmosphere::mie>()}}
+  );
+  drawing_->atmosphere_layer = shader::find_texture_slot(haze, format, "ground");
 }
 
 PlanetPass::~PlanetPass() {
@@ -165,7 +241,8 @@ void PlanetPass::prepare(
             optional_texture("_NormalMap", ColorSpace::linear, {0.5f, 0.5f, 1.0f, 1.0f}),
             optional_texture("_SpecularTex", ColorSpace::linear, {}),
             optional_texture("_LightTex", ColorSpace::srgb, {}),
-            visual.albedo_gain
+            visual.albedo_gain,
+            visual.atmosphere ? std::optional{scattering(*visual.atmosphere)} : std::nullopt
         }
     );
   }
@@ -183,13 +260,17 @@ void PlanetPass::record(
   auto &drawing = *drawing_;
   for (const auto &body : map.bodies) {
     if (!can_draw(body)) continue;
+    const auto &material = drawing.materials.at(body.name);
+    const auto atmosphere =
+        material.atmosphere && body.radius_meters > 0.0 ? &*material.atmosphere : nullptr;
+    const double padding =
+        atmosphere ? atmosphere->height * body.radius_pixels / body.radius_meters : 0.0;
     const auto grid =
-        view::PlanetGrid::visible(body.center_pixels, body.radius_pixels, map.viewport);
+        view::PlanetGrid::visible(body.center_pixels, body.radius_pixels, map.viewport, padding);
     if (!grid) continue;
     drawing.resize(map.viewport);
     const float width = static_cast<float>(grid->extent.width);
     const float height = static_cast<float>(grid->extent.height);
-    const auto &material = drawing.materials.at(body.name);
 
     SDL_GPUColorTargetInfo surface_target{};
     surface_target.texture = drawing.target;
@@ -252,6 +333,38 @@ void PlanetPass::record(
     shader::push_uniforms(commands, drawing.composite, composite, drawing.scratch);
     shader::bind_texture(composite_pass, drawing.layer, drawing.target, drawing.sampler);
     SDL_DrawGPUPrimitives(composite_pass, 4, 1, 0, 0);
+    if (atmosphere) {
+      auto rayleigh = atmosphere->rayleigh;
+      auto mie = atmosphere->mie;
+      const auto radius = static_cast<float>(body.radius_meters);
+      for (int channel = 0; channel < 3; ++channel) {
+        rayleigh[channel] *= radius;
+        mie[channel] *= radius;
+      }
+      const Atmosphere haze{
+          {static_cast<float>(body.center_pixels.x),
+           static_cast<float>(body.center_pixels.y),
+           static_cast<float>(1.0 / body.radius_pixels),
+           static_cast<float>(1.0 + atmosphere->height / body.radius_meters)},
+          composite.bounds,
+          {surface.sun_direction[0],
+           surface.sun_direction[1],
+           surface.sun_direction[3],
+           static_cast<float>(view::PlanetGrid::pixels_per_texel)},
+          {radius / atmosphere->rayleigh_height,
+           radius / atmosphere->mie_height,
+           atmosphere->mie_g,
+           0},
+          rayleigh,
+          mie
+      };
+      SDL_BindGPUGraphicsPipeline(composite_pass, drawing.atmosphere_pipeline);
+      shader::push_uniforms(commands, drawing.atmosphere, haze, drawing.scratch);
+      shader::bind_texture(
+          composite_pass, drawing.atmosphere_layer, drawing.target, drawing.sampler
+      );
+      SDL_DrawGPUPrimitives(composite_pass, 4, 1, 0, 0);
+    }
   }
 }
 

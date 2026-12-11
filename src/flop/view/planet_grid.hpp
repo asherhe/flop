@@ -17,16 +17,17 @@ struct PlanetGrid {
   Viewport extent;
 
   [[nodiscard]] static std::optional<PlanetGrid> visible(
-      Vec2d center, double radius, Viewport viewport
+      Vec2d center, double radius, Viewport viewport, double padding = 0.0
   ) {
     if (!is_finite(center) || !std::isfinite(radius) || radius < pixels_per_texel ||
         viewport.width <= 0 || viewport.height <= 0)
       return std::nullopt;
 
-    const double left = std::max(-radius, -center.x);
-    const double right = std::min(radius, viewport.width - center.x);
-    const double top = std::max(-radius, -center.y);
-    const double bottom = std::min(radius, viewport.height - center.y);
+    const double extent_radius = radius + padding;
+    const double left = std::max(-extent_radius, -center.x);
+    const double right = std::min(extent_radius, viewport.width - center.x);
+    const double top = std::max(-extent_radius, -center.y);
+    const double bottom = std::min(extent_radius, viewport.height - center.y);
     if (left >= right || top >= bottom) return std::nullopt;
 
     // Keep the grid anchored to the projected center as the visible crop moves.

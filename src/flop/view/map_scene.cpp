@@ -164,7 +164,8 @@ MapFrame build_map_frame(
            sample.name,
            {sunlight.direction[0], sunlight.direction[1]},
            spin - camera.orientation_rad,
-           sunlight.color[0]}
+           sunlight.color[0],
+           sample.radius_meters}
       );
       if (sample.primary) {
         const double radius = frames.frame(sample.frame).sphere_of_influence_radius *
