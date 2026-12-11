@@ -154,8 +154,12 @@ float4 fragment(float4 position : SV_Position) : SV_Target0 {
     if (rays == 4) return float4(0.025, 0.38, 0.16, 1.0); // green
     return float4(0.40, 0.10, 0.008, 1.0); // orange
   }
-  [branch] if (output_transmittance > 0.0)
-    return float4(scene_transmittance(center, impact), 0.0);
+  [branch] if (output_transmittance > 0.0) {
+    const float3 transmission = scene_transmittance(center, impact);
+    // Use linear luminance for coverage so the halo fades UI without tinting it.
+    const float opacity = 1.0 - saturate(dot(transmission, float3(0.2126, 0.7152, 0.0722)));
+    return float4(transmission, opacity);
+  }
 
   const int rays = ray_budget(center, impact);
   const float3 light_direction = normalize(sun.xyz);

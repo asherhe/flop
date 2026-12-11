@@ -50,6 +50,11 @@ constexpr std::array encounter_colors_srgb{
     Color{0.21960786f, 0.9098039f, 0.2854317f},
 };
 
+struct MapComposite {
+  shader::Float4 source_rect;
+  shader::Float4 extents;
+};
+
 struct Shape {
   shader::Float4 bounds;
   std::array<float, 3> silhouette;
@@ -526,6 +531,12 @@ struct MapPass::Drawing {
   std::unique_ptr<TrajectoryBuffers> trajectory;
   std::vector<std::byte> scratch;
   std::vector<MapNamePosition> name_positions{};
+  SDL_GPUGraphicsPipeline *composite_pipeline;
+  shader::UniformBuffer<MapComposite> composite;
+  shader::TextureSlot world;
+  shader::TextureSlot orbits;
+  shader::TextureSlot coverage;
+  SDL_GPUSampler *sampler;
 
   void draw(
       SDL_GPUCommandBuffer *commands,
@@ -563,15 +574,15 @@ MapPass::MapPass(
     SDL_GPUTextureFormat output_format,
     SDL_GPUSampler *nearest_sampler
 ) :
-    device_(device), output_format_(output_format),
-    planets_(
-        std::make_unique<PlanetPass>(
-            device, shaders, format, pipelines, scene_format, nearest_sampler
-        )
-    ),
-    post_process_(device, shaders, pipelines, output_format, nearest_sampler) {
+    device_(device), planets_(
+                         std::make_unique<PlanetPass>(
+                             device, shaders, format, pipelines, scene_format, nearest_sampler
+                         )
+                     ),
+    post_process_(device, shaders, pipelines, scene_format, nearest_sampler) {
   const auto &shader = shaders.find("shader:map/shape");
   const auto &trajectory = shaders.find("shader:map/trajectory");
+  const auto &composite = shaders.find("shader:map/composite");
   const auto camera_binding = [format](const shader::Shader &program) {
     return shader::prepare_uniform_buffer<shader::CameraUniforms>(
         program,
@@ -606,14 +617,27 @@ MapPass::MapPass(
       nullptr,
       nullptr,
       std::make_unique<TrajectoryBuffers>(device),
-      {}
+      {},
+      {},
+      pipelines.get(composite, opaque, output_format),
+      shader::prepare_uniform_buffer<MapComposite>(
+          composite,
+          format,
+          "MapComposite",
+          {{"source_rect", shader::uniform_source<MapComposite, &MapComposite::source_rect>()},
+           {"extents", shader::uniform_source<MapComposite, &MapComposite::extents>()}}
+      ),
+      shader::find_texture_slot(composite, format, "world"),
+      shader::find_texture_slot(composite, format, "orbits"),
+      shader::find_texture_slot(composite, format, "coverage"),
+      nearest_sampler
   });
 }
 
 MapPass::~MapPass() {
   if (display_) SDL_ReleaseGPUTexture(device_, display_);
   if (scene_) SDL_ReleaseGPUTexture(device_, scene_);
-  if (world_ui_) SDL_ReleaseGPUTexture(device_, world_ui_);
+  if (orbits_) SDL_ReleaseGPUTexture(device_, orbits_);
 }
 
 void MapPass::prepare(
@@ -639,34 +663,26 @@ void MapPass::resize(view::Viewport viewport) {
   info.height = static_cast<Uint32>(viewport.height);
   info.layer_count_or_depth = info.num_levels = 1;
   info.sample_count = SDL_GPU_SAMPLECOUNT_1;
-  auto *replacement = SDL_CreateGPUTexture(device_, &info);
-  if (!replacement) throw failure("create map scene texture");
-  info.format = output_format_;
-  auto *display = SDL_CreateGPUTexture(device_, &info);
-  if (!display) {
-    const auto error = failure("create map display texture");
-    SDL_ReleaseGPUTexture(device_, replacement);
-    throw error;
-  }
-  SDL_GPUTexture *world_ui = nullptr;
-  if (const auto grid = view::UiGrid::make(viewport)) {
-    info.format = scene_format;
-    info.width = static_cast<Uint32>(grid->extent.width);
-    info.height = static_cast<Uint32>(grid->extent.height);
-    world_ui = SDL_CreateGPUTexture(device_, &info);
-    if (!world_ui) {
-      const auto error = failure("create map world UI texture");
-      SDL_ReleaseGPUTexture(device_, display);
-      SDL_ReleaseGPUTexture(device_, replacement);
-      throw error;
-    }
-  }
-  if (world_ui_) SDL_ReleaseGPUTexture(device_, world_ui_);
-  world_ui_ = world_ui;
-  if (scene_) SDL_ReleaseGPUTexture(device_, scene_);
-  scene_ = replacement;
-  if (display_) SDL_ReleaseGPUTexture(device_, display_);
-  display_ = display;
+  const auto release = [this](SDL_GPUTexture *texture) { SDL_ReleaseGPUTexture(device_, texture); };
+  const auto create = [&](const char *operation) {
+    std::unique_ptr<SDL_GPUTexture, decltype(release)> texture{
+        SDL_CreateGPUTexture(device_, &info), release
+    };
+    if (!texture) throw failure(operation);
+    return texture;
+  };
+  auto scene = create("create map scene texture");
+  auto display = create("create map display texture");
+  const auto grid = view::UiGrid::make(viewport);
+  info.width = grid ? static_cast<Uint32>(grid->extent.width) : 1;
+  info.height = grid ? static_cast<Uint32>(grid->extent.height) : 1;
+  auto orbits = create("create map orbit texture");
+  if (scene_) release(scene_);
+  if (display_) release(display_);
+  if (orbits_) release(orbits_);
+  scene_ = scene.release();
+  display_ = display.release();
+  orbits_ = orbits.release();
   extent_ = viewport;
 }
 
@@ -693,26 +709,23 @@ std::vector<view::PresentedMapLabel> MapPass::record(
   const bool has_trajectory = world_grid && drawing_->trajectory->upload(commands, layers);
 
   SDL_GPUColorTargetInfo target{};
-  target.texture = scene_;
-  target.clear_color = {0.0005f, 0.0005f, 0.0005f, 1.0f};
   target.load_op = SDL_GPU_LOADOP_CLEAR;
   target.store_op = SDL_GPU_STOREOP_STORE;
   if (world_grid) {
-    target.texture = world_ui_;
-    const auto covered = world_grid->drawable_extent();
-    const auto projection = camera_uniforms(covered);
-    auto *world_pass = SDL_BeginGPURenderPass(commands, &target, 1, nullptr);
-    if (!world_pass) throw failure("begin map world UI pass");
-    const std::unique_ptr<SDL_GPURenderPass, decltype(&SDL_EndGPURenderPass)> world{
-        world_pass, SDL_EndGPURenderPass
+    target.texture = orbits_;
+    const auto projection = camera_uniforms(world_grid->drawable_extent());
+    auto *orbit_pass = SDL_BeginGPURenderPass(commands, &target, 1, nullptr);
+    if (!orbit_pass) throw failure("begin map orbit pass");
+    const std::unique_ptr<SDL_GPURenderPass, decltype(&SDL_EndGPURenderPass)> orbits{
+        orbit_pass, SDL_EndGPURenderPass
     };
     if (has_trajectory) {
-      SDL_BindGPUGraphicsPipeline(world_pass, drawing_->trajectory_pipeline);
+      SDL_BindGPUGraphicsPipeline(orbit_pass, drawing_->trajectory_pipeline);
       shader::push_uniforms(
           commands, drawing_->trajectory_projection, projection, drawing_->scratch
       );
       const SDL_GPUBufferBinding binding{drawing_->trajectory->vertices, 0};
-      SDL_BindGPUVertexBuffers(world_pass, 0, &binding, 1);
+      SDL_BindGPUVertexBuffers(orbit_pass, 0, &binding, 1);
       Uint32 first = 0;
       shader::Float4 previous_color{};
       const float sweep_phase = map.sweep.active ? map.sweep.phase : -1.0f;
@@ -731,18 +744,18 @@ std::vector<view::PresentedMapLabel> MapPass::record(
             previous_color = color;
           }
           const auto count = static_cast<Uint32>(strip.vertices.size());
-          SDL_DrawGPUPrimitives(world_pass, count, 1, first, 0);
+          SDL_DrawGPUPrimitives(orbit_pass, count, 1, first, 0);
           first += count;
         }
       }
     }
     if (!map.spheres_of_influence.empty()) {
-      SDL_BindGPUGraphicsPipeline(world_pass, drawing_->soi_pipeline);
+      SDL_BindGPUGraphicsPipeline(orbit_pass, drawing_->soi_pipeline);
       shader::push_uniforms(commands, drawing_->camera, projection, drawing_->scratch);
       for (const auto &soi : map.spheres_of_influence) {
         drawing_->draw(
             commands,
-            world_pass,
+            orbit_pass,
             map.viewport,
             soi.center_pixels,
             soi.radius_pixels,
@@ -750,30 +763,10 @@ std::vector<view::PresentedMapLabel> MapPass::record(
         );
       }
     }
-    // End the render pass before sampling the world UI texture.
-  }
-  if (world_grid) {
-    const auto covered = world_grid->drawable_extent();
-    SDL_GPUBlitInfo blit{};
-    blit.source = {
-        world_ui_,
-        0,
-        0,
-        0,
-        0,
-        static_cast<Uint32>(world_grid->extent.width),
-        static_cast<Uint32>(world_grid->extent.height)
-    };
-    blit.destination = {
-        scene_, 0, 0, 0, 0, static_cast<Uint32>(covered.width), static_cast<Uint32>(covered.height)
-    };
-    blit.load_op = SDL_GPU_LOADOP_CLEAR;
-    blit.clear_color = target.clear_color;
-    blit.filter = SDL_GPU_FILTER_NEAREST;
-    SDL_BlitGPUTexture(commands, &blit);
-    target.load_op = SDL_GPU_LOADOP_LOAD;
   }
   target.texture = scene_;
+  // World alpha carries accumulated foreground coverage. The post-processor reads RGB.
+  target.clear_color = {0.0005f, 0.0005f, 0.0005f, 0.0f};
   auto *body_pass = SDL_BeginGPURenderPass(commands, &target, 1, nullptr);
   if (!body_pass) throw failure("begin map body pass");
   std::unique_ptr<SDL_GPURenderPass, decltype(&SDL_EndGPURenderPass)> bodies{
@@ -803,25 +796,40 @@ std::vector<view::PresentedMapLabel> MapPass::record(
       settings
   );
 
-  const auto blit_region = [](SDL_GPUTexture *texture, view::PixelRect rect) {
-    return SDL_GPUBlitRegion{
-        texture,
-        0,
-        0,
-        static_cast<Uint32>(rect.x),
-        static_cast<Uint32>(rect.y),
-        static_cast<Uint32>(rect.width),
-        static_cast<Uint32>(rect.height)
-    };
-  };
-  SDL_GPUBlitInfo blit{};
-  blit.source = blit_region(display_, viewport.source);
-  blit.destination = blit_region(output, viewport.destination);
-  blit.load_op = viewport.covers_drawable() ? SDL_GPU_LOADOP_DONT_CARE : SDL_GPU_LOADOP_LOAD;
-  blit.filter = SDL_GPU_FILTER_NEAREST;
-  SDL_BlitGPUTexture(commands, &blit);
-
   const auto &destination = viewport.destination;
+  const auto &source = viewport.source;
+  const auto covered = world_grid ? world_grid->drawable_extent() : view::Viewport{};
+  const MapComposite composite{
+      {float(source.x), float(source.y), float(source.width), float(source.height)},
+      {float(extent_.width), float(extent_.height), float(covered.width), float(covered.height)}
+  };
+  target.texture = output;
+  target.load_op = viewport.covers_drawable() ? SDL_GPU_LOADOP_DONT_CARE : SDL_GPU_LOADOP_LOAD;
+  {
+    auto *pass = SDL_BeginGPURenderPass(commands, &target, 1, nullptr);
+    if (!pass) throw failure("begin map composite pass");
+    const std::unique_ptr<SDL_GPURenderPass, decltype(&SDL_EndGPURenderPass)> composition{
+        pass, SDL_EndGPURenderPass
+    };
+    const SDL_GPUViewport region{
+        float(destination.x),
+        float(destination.y),
+        float(destination.width),
+        float(destination.height),
+        0,
+        1
+    };
+    SDL_SetGPUViewport(pass, &region);
+    SDL_BindGPUGraphicsPipeline(pass, drawing_->composite_pipeline);
+    shader::push_uniforms(commands, drawing_->composite, composite, drawing_->scratch);
+    shader::bind_texture(pass, drawing_->world, display_, drawing_->sampler);
+    shader::bind_texture(
+        pass, drawing_->orbits, world_grid ? orbits_ : display_, drawing_->sampler
+    );
+    shader::bind_texture(pass, drawing_->coverage, scene_, drawing_->sampler);
+    SDL_DrawGPUPrimitives(pass, 4, 1, 0, 0);
+  }
+
   const auto grid = view::UiGrid::make(
       {destination.width, destination.height}, {double(destination.x), double(destination.y)}
   );

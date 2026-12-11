@@ -47,9 +47,10 @@ struct Composite {
   shader::Float4 source_extent;
 };
 
-constexpr material::BlendState multiply{
+// Multiply world RGB by colored transmission while accumulating scalar opacity.
+constexpr material::BlendState attenuation{
     {material::BlendFactor::zero, material::BlendFactor::src_color},
-    {material::BlendFactor::zero, material::BlendFactor::one}
+    {material::BlendFactor::one, material::BlendFactor::one_minus_src_alpha}
 };
 
 struct Atmosphere {
@@ -334,7 +335,7 @@ PlanetPass::PlanetPass(
   });
   const auto &haze = shaders.find("shader:planet/atmosphere");
   drawing_->atmosphere_pipeline = pipelines.get(haze, opaque, scene_format);
-  drawing_->attenuation_pipeline = pipelines.get(composite, multiply, scene_format);
+  drawing_->attenuation_pipeline = pipelines.get(composite, attenuation, scene_format);
   drawing_->atmosphere = shader::prepare_uniform_buffer<Atmosphere>(
       haze,
       format,
@@ -557,7 +558,7 @@ void PlanetPass::record(
         draw_layer(drawing.atmosphere_pipeline, drawing.attenuation_pipeline, bind_atmosphere);
         haze.output_transmittance = 0.0f;
       }
-      // Scattering has zero alpha and adds its RGB to the attenuated scene.
+      // The scattering pass adds light; attenuation already contributed opacity.
       draw_layer(drawing.atmosphere_pipeline, drawing.composite_pipeline, bind_atmosphere);
     }
   }
