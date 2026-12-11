@@ -148,10 +148,15 @@ MapFrame build_map_frame(
   for (const auto &sample : result.samples) {
     const auto relative = camera_relative(sample.frame, sample.state.position, sample.ut_sec);
     const auto pixels = result.projection.project(relative);
-    if (!sample.name.empty()) result.draw.labels.push_back({sample.id, sample.name, pixels});
     if (sample.radius_meters > 0.0) {
+      const auto &orbit = universe.body(sample.name).config().orbit;
+      const double scale = result.projection.pixels_per_meter;
+      result.draw.labels.push_back({sample.id, sample.name, pixels, result.draw.bodies.size()});
       result.draw.bodies.push_back(
-          {pixels, sample.radius_meters * result.projection.pixels_per_meter, !sample.primary}
+          {pixels,
+           sample.radius_meters * scale,
+           !sample.primary,
+           orbit ? orbit->semimajor_axis_meters * scale : 0.0}
       );
       if (sample.primary) {
         const double radius = frames.frame(sample.frame).sphere_of_influence_radius *
@@ -161,6 +166,7 @@ MapFrame build_map_frame(
           result.draw.spheres_of_influence.push_back({pixels, radius, visibility});
       }
     } else {
+      if (!sample.name.empty()) result.draw.labels.push_back({sample.id, sample.name, pixels});
       result.draw.craft_symbols.push_back({pixels, sample.heading_rad - camera.orientation_rad});
     }
   }

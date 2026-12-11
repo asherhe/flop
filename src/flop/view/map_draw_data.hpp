@@ -1,5 +1,8 @@
 #pragma once
 
+#include <algorithm>
+#include <cstddef>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -13,6 +16,14 @@ struct MapDiscDraw {
   Vec2d center_pixels;
   double radius_pixels;
   bool root;
+  double semimajor_axis_pixels{};
+
+  // The sun has no parent orbit, but still fades as its disc grows.
+  [[nodiscard]] float label_alpha(double icon_width_pixels) const {
+    const double close = (icon_width_pixels / radius_pixels - 4) / 2;
+    const double parent = root ? 1.0 : (semimajor_axis_pixels / icon_width_pixels - 1) * 2;
+    return static_cast<float>(std::clamp(std::min(close, parent), 0.0, 1.0));
+  }
 };
 
 struct MapCraftSymbolDraw {
@@ -35,6 +46,7 @@ struct MapLabelDraw {
   Focus id;
   std::string name;
   Vec2d anchor_pixels;
+  std::optional<std::size_t> body_index{};
 };
 
 struct MapDrawData {

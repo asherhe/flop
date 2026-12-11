@@ -60,6 +60,18 @@ TEST_CASE("Bitmap text measures glyph advances and preserves space and fallback"
   CHECK(layout.glyphs[3].position == Vec2d{0, 14});
 }
 
+TEST_CASE("Map body labels fade near the surface and near their parent") {
+  using flop::view::MapDiscDraw;
+  CHECK(MapDiscDraw{{}, 1, true}.label_alpha(32) == 1);
+  CHECK(MapDiscDraw{{}, 6.4, true}.label_alpha(32) == 0.5f);
+  CHECK(MapDiscDraw{{}, 8, true}.label_alpha(32) == 0);
+  CHECK(MapDiscDraw{{}, 8, false, 80}.label_alpha(32) == 0);
+  CHECK(MapDiscDraw{{}, 6.4, false, 80}.label_alpha(32) == 0.5f);
+  CHECK(MapDiscDraw{{}, 1, false, 48}.label_alpha(32) == 1);
+  CHECK(MapDiscDraw{{}, 1, false, 40}.label_alpha(32) == 0.5f);
+  CHECK(MapDiscDraw{{}, 1, false, 32}.label_alpha(32) == 0);
+}
+
 TEST_CASE("Map samples the current world and projects nearby objects with an independent camera") {
   using namespace flop;
   world::Universe world(
@@ -105,6 +117,11 @@ TEST_CASE("Map samples the current world and projects nearby objects with an ind
   CHECK(frame.draw.craft_symbols[0].heading_rad == Catch::Approx(std::numbers::pi / 2));
   REQUIRE(frame.draw.labels.size() == 3);
   CHECK(frame.draw.labels[1].name == "Child");
+  CHECK(frame.draw.labels[1].body_index == 1);
+  CHECK(
+      frame.draw.bodies[1].semimajor_axis_pixels ==
+      Catch::Approx(1e11 * frame.projection.pixels_per_meter)
+  );
   CHECK(frame.draw.labels[1].anchor_pixels == frame.draw.bodies[1].center_pixels);
   CHECK(frame.draw.labels[2].id == view::Focus{id});
   CHECK(frame.draw.labels[2].name == "Test");

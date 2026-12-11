@@ -65,6 +65,11 @@ shader::CameraUniforms map_camera(const view::MapViewport &viewport) {
   }};
 }
 
+double icon_width_pixels(const view::MapViewport &viewport, const view::UiGrid &grid) {
+  // Express the displayed tile width in the same map pixels as the projected orbit.
+  return icon_tile_size * grid.scale * double(viewport.source.width) / viewport.destination.width;
+}
+
 std::vector<UiSprite> map_sprites(
     const view::MapDrawData &map,
     const view::MapViewport &viewport,
@@ -72,17 +77,27 @@ std::vector<UiSprite> map_sprites(
     SDL_GPUTexture *atlas
 ) {
   std::vector<UiSprite> sprites;
-  const auto add_icon = [&](float x, float y, float tile_x, shader::Float4 tint) {
-    // Unity's POI row is y=208 from the bottom of the 256-pixel atlas.
-    constexpr float row = (icon_atlas_size - 208.0f - icon_tile_size) / icon_atlas_size;
+  const auto add_icon = [&](float x, float y, float tile_x, float tile_y, shader::Float4 tint) {
     constexpr float span = icon_tile_size / icon_atlas_size;
     sprites.push_back(
         {atlas,
          {x, y, icon_tile_size, icon_tile_size},
-         {tile_x / icon_atlas_size, row, span, span},
+         {tile_x / icon_atlas_size, tile_y / icon_atlas_size, span, span},
          tint}
     );
   };
+  for (const auto &body : map.bodies) {
+    const auto display = viewport.to_drawable(body.center_pixels);
+    if (!display) continue;
+    const float alpha = body.label_alpha(icon_width_pixels(viewport, grid));
+    if (alpha == 0) continue;
+    const auto center = grid.to_ui(*display);
+    const float x = static_cast<float>(std::round(center.x)) - icon_tile_size * 0.5f;
+    const float y = static_cast<float>(std::round(center.y)) - icon_tile_size * 0.5f;
+    const float tile_x = body.root ? 0.0f : icon_tile_size;
+    add_icon(x + 1, y + 1, tile_x, 0, {0, 0, 0, 0.85f * alpha});
+    add_icon(x, y, tile_x, 0, {1, 1, 1, alpha});
+  }
   for (const auto &marker : map.orbit_markers) {
     const auto display = viewport.to_drawable(marker.anchor_pixels);
     if (!display) continue;
@@ -94,15 +109,15 @@ std::vector<UiSprite> map_sprites(
     case view::OrbitMarkerKind::apoapsis: {
       const float top = y - icon_tile_size;
       const float tile_x = marker.kind == view::OrbitMarkerKind::periapsis ? 16.0f : 32.0f;
-      add_icon(left, top, 0.0f, craft_trajectory_color);
-      add_icon(left, top, tile_x, {1.0f, 1.0f, 1.0f, 1.0f});
+      add_icon(left, top, 0.0f, 32, craft_trajectory_color);
+      add_icon(left, top, tile_x, 32, {1.0f, 1.0f, 1.0f, 1.0f});
       break;
     }
     case view::OrbitMarkerKind::soi_capture:
-      add_icon(left, y - icon_tile_size * 0.5f, 48.0f, craft_trajectory_color);
+      add_icon(left, y - icon_tile_size * 0.5f, 48.0f, 32, craft_trajectory_color);
       break;
     case view::OrbitMarkerKind::soi_escape:
-      add_icon(left, y - icon_tile_size * 0.5f, 64.0f, craft_trajectory_color);
+      add_icon(left, y - icon_tile_size * 0.5f, 64.0f, 32, craft_trajectory_color);
       break;
     }
   }
@@ -125,13 +140,7 @@ std::vector<UiSprite> map_sprites(
          {1, 1, 1, 1},
          {c, s, -s, c}}
     );
-    constexpr float ship_span = icon_tile_size / icon_atlas_size;
-    sprites.push_back(
-        {atlas,
-         {x - 8, y - 8, icon_tile_size, icon_tile_size},
-         {0, ship_span, ship_span, ship_span},
-         {1, 1, 1, 1}}
-    );
+    add_icon(x - 8, y - 8, 0, 16, {1, 1, 1, 1});
   }
   return sprites;
 }
@@ -175,6 +184,11 @@ std::vector<view::PresentedMapLabel> append_map_labels(
   for (const auto &label : map.labels) {
     const auto display = viewport.to_drawable(label.anchor_pixels);
     if (!display) continue;
+    const float alpha =
+        label.body_index
+            ? map.bodies[*label.body_index].label_alpha(icon_width_pixels(viewport, grid))
+            : 1.0f;
+    if (alpha == 0) continue;
     const auto anchor = grid.to_ui(*display);
     const Vec2d center{std::round(anchor.x), std::round(anchor.y)};
     const auto run = layout(label.name);
@@ -195,8 +209,10 @@ std::vector<view::PresentedMapLabel> append_map_labels(
     const Vec2d origin{use_left ? left : right, y};
     auto name = run.glyphs.empty() ? view::PixelRect{} : clip_label(origin, run.extent, grid, clip);
     if (name.width > 0) {
-      append_text_sprites(sprites, font, run, origin + Vec2d{1, 1}, grid.extent, {0, 0, 0, 0.85f});
-      append_text_sprites(sprites, font, run, origin, grid.extent);
+      append_text_sprites(
+          sprites, font, run, origin + Vec2d{1, 1}, grid.extent, {0, 0, 0, 0.85f * alpha}
+      );
+      append_text_sprites(sprites, font, run, origin, grid.extent, {1, 1, 1, alpha});
     }
     const auto symbol = clip_label(
         center - Vec2d{half_icon, half_icon}, {icon_tile_size, icon_tile_size}, grid, clip
