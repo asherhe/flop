@@ -839,6 +839,55 @@ TEST_CASE("Planet shine follows illuminated body geometry") {
   CHECK(compute_planet_shine({9.2e10f, 0}, {4e6f, 0}, 3e6f, 0).intensity == 0);
 }
 
+TEST_CASE("Flight HUD follows the active craft and omits apoapsis for an open orbit") {
+  using namespace flop;
+  world::Universe world({{"Root", 1000, 100, 86400, {}}});
+  const auto add = [&](const char *name, double speed) {
+    return world.add_craft(
+        {name,
+         craft::CraftOrbitState{"Root", {{9000, 0}, {0, speed}}, 0},
+         {},
+         {{"Pod", "a", "A", {}, 0, {}, {}}},
+         true},
+        {{"Pod", "Pod", 1, true, {}}}
+    );
+  };
+  const auto bound = add("Orbiter", 105.0);
+  const auto escape = add("Escape", 200.0);
+  auto crafts = world.crafts();
+  (*crafts.begin()).control().set_steering(-0.5);
+  world.controls().submit(world::ControlManager::SelectCraft{bound});
+  world.controls().submit(world::ControlManager::SetThrottle{0.4});
+  (void)world.controls().apply_commands();
+  const std::vector<config::BodyVisualConfig> visuals{{"Root", "white", {}, {}, {}}};
+  const view::CameraState camera{bound};
+  const auto flight = camera.build_frame({world, visuals});
+  REQUIRE(flight.text.size() == 6);
+  using view::HudAnchor;
+  CHECK(flight.text[0].text.starts_with("Ap "));
+  CHECK(flight.text[0].anchor == HudAnchor::top_left);
+  CHECK(flight.text[1].text.starts_with("Pe "));
+  CHECK(flight.text[1].anchor == HudAnchor::top_left);
+  CHECK(flight.text[2].text == "STEER:[------+===---]");
+  CHECK(flight.text[2].anchor == HudAnchor::bottom_center);
+  CHECK(flight.text[3].text == "THROTTLE:[====      ]");
+  CHECK(flight.text[3].anchor == HudAnchor::bottom_center);
+  CHECK(flight.text[4].text == "ALT 8.00km");
+  CHECK(flight.text[4].anchor == HudAnchor::bottom_right);
+  CHECK(flight.text[5].text == "ORB 105.0 m/s");
+  CHECK(flight.text[5].anchor == HudAnchor::bottom_right);
+
+  world.controls().submit(world::ControlManager::SelectCraft{escape});
+  (void)world.controls().apply_commands();
+  const auto open_orbit = camera.build_frame({world, visuals});
+  REQUIRE(open_orbit.text.size() == 5);
+  CHECK(open_orbit.text.front().text.starts_with("Pe "));
+  CHECK(open_orbit.text.back().text == "ORB 200.0 m/s");
+  CHECK(std::ranges::none_of(open_orbit.text, [](const auto &draw) {
+    return draw.text.starts_with("Ap ");
+  }));
+}
+
 TEST_CASE("Frame extraction tracks camera and enabled visual plugins without advancing the world") {
   auto scene = flop::app::load_game_scene(
       flop::config::AssetResolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT))

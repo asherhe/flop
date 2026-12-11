@@ -98,9 +98,12 @@ struct PlanetDraw {
   float radius_pixels{};
   config::BodyVisualConfig visual;
 };
+enum class HudAnchor { top_left, bottom_center, bottom_right };
+
 struct TextDraw {
   std::string text;
-  PointF position_pixels;
+  HudAnchor anchor;
+  Vec2d offset_texels;
 };
 struct ParticleDraw {
   PointF center_pixels;

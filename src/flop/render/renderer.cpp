@@ -672,14 +672,22 @@ void Renderer::record_flight_text(
 ) {
   std::vector<UiSprite> sprites;
   for (const auto &draw : frame.text) {
-    // The readout anchor starts in the projected scene and follows its resize transform.
-    const Vec2d position = grid.to_ui(
-        {static_cast<double>(draw.position_pixels.x) * drawable.width / frame.viewport.width,
-         static_cast<double>(draw.position_pixels.y) * drawable.height / frame.viewport.height}
-    );
-    if (!is_finite(position)) continue;
+    const auto run = view::font7x9::layout(draw.text);
+    Vec2d position = draw.offset_texels;
+    switch (draw.anchor) {
+    case view::HudAnchor::top_left: break;
+    case view::HudAnchor::bottom_center:
+      position.x += (grid.extent.width - run.extent.x) * 0.5;
+      position.y += grid.extent.height - run.extent.y;
+      break;
+    case view::HudAnchor::bottom_right:
+      position.x += grid.extent.width - run.extent.x;
+      position.y += grid.extent.height - run.extent.y;
+      break;
+    }
     const Vec2d anchor{std::round(position.x), std::round(position.y)};
-    append_text_sprites(sprites, font, view::font7x9::layout(draw.text), anchor, grid.extent);
+    append_text_sprites(sprites, font, run, anchor + Vec2d{1, 1}, grid.extent, {0, 0, 0, 0.85f});
+    append_text_sprites(sprites, font, run, anchor, grid.extent);
   }
   if (sprites.empty()) return;
 

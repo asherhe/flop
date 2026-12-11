@@ -2,11 +2,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <format>
 #include <stdexcept>
 #include <type_traits>
 
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/view/particle_scene.hpp"
+#include "flop/view/text_format.hpp"
 
 namespace flop::view {
 namespace {
@@ -43,6 +45,54 @@ FramePosition focus_position(const world::Universe &world, const Focus &focus) {
       },
       focus
   );
+}
+void append_flight_hud(FrameDrawData &frame, const world::Universe &world) {
+  // FlightScene anchors.
+  constexpr double inset = 8;
+  const auto add = [&](std::string text, HudAnchor anchor, Vec2d offset) {
+    frame.text.push_back({std::move(text), anchor, offset});
+  };
+  const auto id = world.controls().active_craft_id();
+  const auto *craft = world.find_craft(id);
+  const auto sample = world.sample_live_craft(id);
+  if (!craft || !sample) return;
+
+  const auto &primary = world.reference_frames().frame(sample->output_frame_id);
+  const double radius = world.body(primary.name).config().radius_meters;
+  const auto conic =
+      orbit::geometry(primary.gravitational_parameter, {sample->ut_sec, sample->state, primary.id});
+  double apsis_y = inset;
+  if (std::isfinite(conic.apoapsis)) {
+    add("Ap " + format_distance(conic.apoapsis - radius), HudAnchor::top_left, {inset, apsis_y});
+    apsis_y += 11;
+  }
+  if (std::isfinite(conic.periapsis) && conic.periapsis > 0)
+    add("Pe " + format_distance(conic.periapsis - radius), HudAnchor::top_left, {inset, apsis_y});
+
+  const auto &control = craft->control();
+  const auto throttle = std::lround(control.throttle() * 10);
+  const auto steer = std::lround(control.steering() * 6);
+  const auto left = std::max(0L, steer);
+  const auto right = std::max(0L, -steer);
+  add(std::format(
+          "STEER:[{}{}+{}{}]",
+          std::string(6 - left, '-'),
+          std::string(left, '='),
+          std::string(right, '='),
+          std::string(6 - right, '-')
+      ),
+      HudAnchor::bottom_center,
+      {0, -inset - 12});
+  add(std::format("THROTTLE:[{}{}]", std::string(throttle, '='), std::string(10 - throttle, ' ')),
+      HudAnchor::bottom_center,
+      {0, -inset});
+
+  add("ALT " + format_distance(sample->state.position.length() - radius),
+      HudAnchor::bottom_right,
+      {-inset, -inset - 11});
+  add(std::format("ORB {:.1f} m/s", sample->state.velocity.length()),
+      HudAnchor::bottom_right,
+      {-inset, -inset});
 }
 } // namespace
 
@@ -248,7 +298,7 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
   if (context.particles)
     context.particles->append_draw_data(result, projection, camera.position_meters);
 
-  result.text.push_back({"UT: " + std::to_string(result.ut_sec), {10.0f, 10.0f}});
+  append_flight_hud(result, universe);
   return result;
 }
 } // namespace flop::view

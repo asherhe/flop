@@ -21,6 +21,7 @@
 #include "flop/view/font7x9.hpp"
 #include "flop/view/map_draw_data.hpp"
 #include "flop/view/map_viewport.hpp"
+#include "flop/view/text_format.hpp"
 
 namespace flop::render {
 namespace {
@@ -108,24 +109,6 @@ struct MapText {
   std::string text;
   unsigned encounter_number{};
 };
-
-std::string format_distance(double distance) {
-  const double magnitude = std::abs(distance);
-  const char *prefix = "";
-  if (magnitude >= 1e9) {
-    distance /= 1e9;
-    prefix = "G";
-  } else if (magnitude >= 1e6) {
-    distance /= 1e6;
-    prefix = "M";
-  } else if (magnitude >= 1e3) {
-    distance /= 1e3;
-    prefix = "k";
-  }
-  // Unity's fixed-point display rounds midpoints away from zero.
-  const double rounded = std::round(distance * 100) / 100;
-  return std::format("{:.2f}{}m", rounded == 0 ? 0.0 : rounded, prefix);
-}
 
 std::string format_ut(double ut) {
   const double magnitude = std::abs(ut);
@@ -228,10 +211,10 @@ std::vector<UiSprite> map_sprites(
     const bool apsis = marker.kind == view::OrbitMarkerKind::periapsis ||
                        marker.kind == view::OrbitMarkerKind::apoapsis;
     std::string text;
-    if (apsis) text = format_distance(marker.distance_meters);
+    if (apsis) text = view::format_distance(marker.distance_meters);
     else if (marker.kind == view::OrbitMarkerKind::encounter)
       text = std::format(
-          "{}\nUT {}", format_distance(marker.distance_meters), format_ut(marker.ut_sec)
+          "{}\nUT {}", view::format_distance(marker.distance_meters), format_ut(marker.ut_sec)
       );
     else
       text = std::format(
