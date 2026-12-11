@@ -8,8 +8,6 @@
 #include <stdexcept>
 #include <utility>
 
-#include "flop/view/trajectory_mesh.hpp"
-
 namespace flop::view {
 namespace {
 
@@ -206,16 +204,19 @@ MapFrame build_map_frame(
     }
   }
   result.draw.trajectory_strips.reserve(trajectories.size());
-  std::vector<Vec2d> relative_path;
   result.draw.body_orbit_strips.reserve(body_orbits.size());
   for (const auto &orbit : body_orbits) {
     // Body orbits follow the parent's current position, including when it orbits another body.
     const auto origin = camera_relative(orbit.path.frame, {}, ut);
-    build_body_orbit_centerline(orbit, frames, origin, result.projection, relative_path);
-    auto mesh = build_trajectory_mesh(
-        relative_path, result.projection, celestial_line_width_pixels, orbit.path.closed
+    (void)draw_trajectory_path(
+        orbit.path,
+        frames,
+        orbit.path.frame,
+        origin,
+        result.projection,
+        celestial_line_width_pixels,
+        result.draw.body_orbit_strips
     );
-    if (!mesh.empty()) result.draw.body_orbit_strips.push_back(std::move(mesh));
   }
   const auto active = std::ranges::find(
       result.samples, Focus{universe.controls().active_craft_id()}, &MapSample::id
@@ -223,39 +224,32 @@ MapFrame build_map_frame(
   for (std::size_t i = 0; i < trajectories.size(); ++i) {
     const auto &path = trajectories[i];
     if (path.samples.empty()) continue;
-    relative_path.reserve(path.samples.size());
-    auto samples = std::span{path.samples};
-    double start_ut = samples.front().ut_sec;
-    std::optional<Vec2d> live_start;
+    double start_ut = path.samples.front().ut_sec;
+    std::optional<TrajectorySample> live_start;
     // An SOI crossing can interrupt even a bound orbit before the craft returns.
     if (!path.closed && active != result.samples.end() && path.frame == active->frame &&
         start_ut <= active->ut_sec) {
       // Keep the verified samples cached and replace the elapsed portion with the live endpoint.
-      const auto next =
-          std::ranges::upper_bound(samples, active->ut_sec, {}, &TrajectorySample::ut_sec);
-      if (next == samples.end()) continue;
+      if (active->ut_sec >= path.samples.back().ut_sec) continue;
       start_ut = active->ut_sec;
-      live_start = camera_relative(path.frame, active->state.position, start_ut);
-      samples = samples.subspan(next - samples.begin());
+      live_start = TrajectorySample{start_ut, active->state.position};
     }
 
     // The attachment body stays at its current position. Only motion within
     // that body's frame is evaluated at the forecast time.
     const auto draw_path = [&](orbit::FrameId attachment, Vec2d origin) {
-      const bool attached = attachment == path.frame;
-      relative_path.clear();
-      if (live_start) relative_path.push_back(*live_start);
-      for (const auto &sample : samples) {
-        auto center = origin;
-        if (!attached) center += frames.offset(path.frame, attachment, sample.ut_sec).position;
-        relative_path.push_back(center + sample.position_meters);
-      }
-      auto mesh = build_trajectory_mesh(
-          relative_path, result.projection, trajectory_width_pixels, attached && path.closed
+      auto intervals = draw_trajectory_path(
+          path,
+          frames,
+          attachment,
+          origin,
+          result.projection,
+          trajectory_width_pixels,
+          result.draw.trajectory_strips,
+          live_start
       );
-      if (mesh.empty()) return false;
-      result.draw.trajectory_strips.push_back(std::move(mesh));
-      return true;
+      if (!intervals.empty())
+        result.visible_trajectories.push_back({i, attachment, std::move(intervals)});
     };
     const auto &primary = frames.frame(path.frame);
     for (auto parent = primary.parent; parent; parent = frames.frame(*parent).parent) {
@@ -265,14 +259,14 @@ MapFrame build_map_frame(
         draw_path(*parent, camera_relative(*parent, {}, ut));
     }
     const auto origin = camera_relative(path.frame, {}, ut);
-    if (!draw_path(path.frame, origin)) continue;
+    draw_path(path.frame, origin);
 
     // A crossing has one event time but an endpoint on each attached conic.
     if (i > 0) {
       const auto &previous = trajectories[i - 1];
       if (const auto crossing = crossing_at_end(previous, start_ut))
         result.draw.orbit_markers.push_back(
-            {*crossing, result.projection.project(relative_path.front())}
+            {*crossing, result.projection.project(origin + path.samples.front().position_meters)}
         );
     }
     for (const auto &marker : path.markers) {

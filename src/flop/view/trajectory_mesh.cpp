@@ -16,21 +16,48 @@ void append_pair(std::vector<Vec2d> &strip, Vec2d point, Vec2d offset) {
 
 } // namespace
 
+double trajectory_padding(double width_pixels) {
+  return miter_limit * width_pixels * 0.5;
+}
+
+std::optional<ChordRange> clip_chord(Vec2d start, Vec2d end, Viewport viewport, double padding) {
+  if (!is_finite(start) || !is_finite(end) || viewport.width <= 0 || viewport.height <= 0)
+    return std::nullopt;
+  ChordRange range{0, 1};
+  const auto clip_axis = [&](double a, double b, double extent) {
+    if (a == b) return a >= -padding && a <= extent + padding;
+    double first = (-padding - a) / (b - a);
+    double last = (extent + padding - a) / (b - a);
+    if (first > last) std::swap(first, last);
+    range.first = std::max(range.first, first);
+    range.last = std::min(range.last, last);
+    return range.first < range.last;
+  };
+  if (!clip_axis(start.x, end.x, viewport.width) || !clip_axis(start.y, end.y, viewport.height))
+    return std::nullopt;
+  return range;
+}
+
 std::vector<Vec2d> build_trajectory_mesh(
     std::span<const Vec2d> camera_relative_path,
     const OrthographicProjection &projection,
     double width_pixels,
     bool closed
 ) {
-  if (!std::isfinite(width_pixels) || width_pixels <= 0.0) return {};
-
   std::vector<Vec2d> points;
   points.reserve(camera_relative_path.size());
   for (const auto position : camera_relative_path) {
-    const auto point = projection.project(position);
-    if (!is_finite(point)) return {};
-    if (points.empty() || point != points.back()) points.push_back(point);
+    points.push_back(projection.project(position));
   }
+  return build_trajectory_mesh(std::move(points), width_pixels, closed);
+}
+
+std::vector<Vec2d> build_trajectory_mesh(
+    std::vector<Vec2d> points, double width_pixels, bool closed
+) {
+  if (!std::isfinite(width_pixels) || width_pixels <= 0.0) return {};
+  if (!std::ranges::all_of(points, is_finite)) return {};
+  points.erase(std::unique(points.begin(), points.end()), points.end());
   if (closed && points.size() > 1 && points.front() == points.back()) points.pop_back();
   if (points.size() < (closed ? 3u : 2u)) return {};
 

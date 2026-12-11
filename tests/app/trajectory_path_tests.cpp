@@ -25,6 +25,104 @@ constexpr OrbitState circular_orbit{0, {{orbit_radius, 0}, {0, orbit_speed}}};
 
 } // namespace
 
+TEST_CASE("Viewport clipping separates reentries and excludes the stroke margin from visible UT") {
+  const RefFrameManager frames({{"planet", planet_mu, {}, {}, 0}});
+  const auto planet = frames.frame_id("planet");
+  const flop::view::OrthographicProjection projection{{200, 100}, 1};
+  const flop::view::TrajectoryPath path{
+      planet, {{0, {-200, 0}}, {4, {200, 0}}, {5, {200, 20}}, {9, {-200, 20}}}, false
+  };
+  std::vector<std::vector<Vec2d>> strips;
+  const auto visible =
+      flop::view::draw_trajectory_path(path, frames, planet, {}, projection, 2, strips);
+  REQUIRE(visible.size() == 2);
+  CHECK(visible[0].begin_ut == 1);
+  CHECK(visible[0].end_ut == 3);
+  CHECK(visible[1].begin_ut == 6);
+  CHECK(visible[1].end_ut == 8);
+  REQUIRE(strips.size() == 2);
+  for (const auto &strip : strips) {
+    REQUIRE(strip.size() == 4);
+    for (const auto point : strip) {
+      CHECK(point.x >= -4);
+      CHECK(point.x <= 204);
+    }
+  }
+  strips.clear();
+  const auto edge =
+      flop::view::draw_trajectory_path(path, frames, planet, {0, 50.5}, projection, 2, strips);
+  CHECK(edge.empty());
+  CHECK(strips.size() == 1);
+  strips.clear();
+  CHECK(
+      flop::view::draw_trajectory_path(path, frames, planet, {0, 100}, projection, 2, strips)
+          .empty()
+  );
+  CHECK(strips.empty());
+
+  const flop::view::TrajectoryPath tangent{planet, {{0, {-150, 0}}, {1, {-50, 100}}}, false};
+  CHECK(
+      flop::view::draw_trajectory_path(tangent, frames, planet, {}, projection, 2, strips).empty()
+  );
+  CHECK(strips.size() == 1);
+}
+
+TEST_CASE("A moving primary can bring a displaced arc into view between offscreen endpoints") {
+  const RefFrameManager frames({
+      {"planet", planet_mu, {}, {}, 0},
+      {"moon", 5e4, "planet", circular_orbit, 150},
+  });
+  const auto planet = frames.frame_id("planet");
+  const auto moon = frames.frame_id("moon");
+  const double half_period = std::numbers::pi * orbit_radius / orbit_speed;
+  const flop::view::TrajectoryPath path{moon, {{0, {100, 0}}, {half_period, {100, 0}}}, false};
+  const flop::view::OrthographicProjection projection{{200, 100}, 1};
+  const Vec2d origin{-100, -orbit_radius};
+  std::vector<std::vector<Vec2d>> strips;
+  const auto visible =
+      flop::view::draw_trajectory_path(path, frames, planet, origin, projection, 2, strips);
+  REQUIRE(visible.size() == 1);
+  CHECK(visible.front().begin_ut < half_period * 0.5);
+  CHECK(visible.front().end_ut > half_period * 0.5);
+  REQUIRE(strips.size() == 1);
+  REQUIRE(strips.front().size() >= 6);
+  strips.clear();
+  const auto local = origin + frames.offset(moon, planet, 0).position;
+  CHECK(flop::view::draw_trajectory_path(path, frames, moon, local, projection, 2, strips).empty());
+  CHECK(strips.empty());
+}
+
+TEST_CASE("A close rotated view refines a visible arc even when its coarse chord misses the view") {
+  const RefFrameManager frames({{"planet", planet_mu, {}, {}, 0}});
+  auto seed = circular_orbit;
+  seed.frame_id = frames.frame_id("planet");
+  const double period = geometry(planet_mu, seed).period;
+  const OrbitPatchSegments coverage{{{seed, 0, period}}, period};
+  const auto paths = sample_trajectory_paths(coverage, frames, 0).paths;
+  REQUIRE(paths.size() == 1);
+  const auto &path = paths.front();
+  const double middle = path.samples[1].ut_sec * 0.5;
+  const double angle = middle * orbit_speed / orbit_radius;
+  const auto center = seed.state.position.rotate(angle);
+  const flop::view::OrthographicProjection projection{{100, 1600}, 200, angle};
+  REQUIRE(projection.project(path.samples[0].position_meters - center).x < 0);
+  REQUIRE(projection.project(path.samples[1].position_meters - center).x < 0);
+  std::vector<std::vector<Vec2d>> strips;
+  const auto visible =
+      flop::view::draw_trajectory_path(path, frames, seed.frame_id, -center, projection, 2, strips);
+  REQUIRE(visible.size() == 1);
+  CHECK(visible.front().begin_ut < middle);
+  CHECK(visible.front().end_ut > middle);
+  REQUIRE(strips.size() == 1);
+  const auto &strip = strips.front();
+  REQUIRE(strip.size() >= 6);
+  for (std::size_t i = 2; i < strip.size(); i += 2) {
+    const auto midpoint = (strip[i - 2] + strip[i - 1] + strip[i] + strip[i + 1]) * 0.25;
+    const auto radius = (projection.unproject(midpoint) + center).length();
+    CHECK(std::abs(radius - orbit_radius) * projection.pixels_per_meter <= 0.25);
+  }
+}
+
 TEST_CASE("Trajectory samples stop at the verified end of an open patch") {
   const RefFrameManager frames({{"planet", planet_mu, {}, {}, 0}});
   auto seed = circular_orbit;

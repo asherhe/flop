@@ -23,12 +23,19 @@ struct MapSample {
   double radius_meters;
 };
 
+struct VisibleTrajectory {
+  std::size_t path_index;
+  orbit::FrameId attachment;
+  std::vector<TrajectoryInterval> intervals;
+};
+
 struct MapFrame {
   double ut_sec;
   OrthographicProjection projection;
   Vec2d camera_position_meters;
   std::vector<MapSample> samples;
   MapDrawData draw;
+  std::vector<VisibleTrajectory> visible_trajectories{};
 };
 
 class MapTrajectory {

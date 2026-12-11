@@ -144,6 +144,19 @@ TEST_CASE("Map trajectory patches meet at their timed crossing through camera ch
         camera.position_meters - world.body_state(focus, world.ut_sec()).position;
     check_crossing(other, {800, 600});
   }
+
+  // Pan between the forecast position and the current body without changing the paths.
+  camera.lens_span_meters = 1e4;
+  camera.position_meters = crossing;
+  const auto at_crossing = view::build_map_frame(world, camera, {800, 600}, paths);
+  REQUIRE(at_crossing.visible_trajectories.size() == 2);
+  CHECK(at_crossing.visible_trajectories[1].path_index == 1);
+  CHECK(at_crossing.visible_trajectories[1].attachment == root);
+  camera.position_meters = world.body_state("Child", world.ut_sec()).position + child_position;
+  const auto at_child = view::build_map_frame(world, camera, {800, 600}, paths);
+  REQUIRE(at_child.visible_trajectories.size() == 1);
+  CHECK(at_child.visible_trajectories.front().path_index == 1);
+  CHECK(at_child.visible_trajectories.front().attachment == child);
 }
 
 TEST_CASE("Map trajectories preserve separate endpoints for a loop in a moving frame") {
@@ -166,6 +179,7 @@ TEST_CASE("Map trajectories preserve separate endpoints for a loop in a moving f
   const view::Viewport size{800, 600};
   view::CameraState inertial{std::string{"Root"}};
   inertial.lens_span_meters = 1e9;
+  inertial.position_meters = world.body_state("Planet", world.ut_sec()).position;
   const auto moving = view::build_map_frame(world, inertial, size, paths);
   // Root, planet (two placements), child (three placements).
   REQUIRE(moving.draw.trajectory_strips.size() == 6);
@@ -173,14 +187,15 @@ TEST_CASE("Map trajectories preserve separate endpoints for a loop in a moving f
   REQUIRE(planet_strip.size() == 8);
   const auto planet_end = world.body_state("Planet", world.ut_sec()).position +
                           world.reference_frames().offset(child, planet, 800).position;
-  CHECK(((planet_strip[6] + planet_strip[7]) * 0.5)
-            .approx(moving.projection.project(planet_end + Vec2d{20, 0})));
+  CHECK(
+      ((planet_strip[6] + planet_strip[7]) * 0.5)
+          .approx(moving.projection.project(planet_end - inertial.position_meters + Vec2d{20, 0}))
+  );
   const auto &open_strip = moving.draw.trajectory_strips[4];
   REQUIRE(open_strip.size() == 8);
   const auto end = world.reference_frames().offset(child, root, 800).position;
-  CHECK(
-      ((open_strip[6] + open_strip[7]) * 0.5).approx(moving.projection.project(end + Vec2d{20, 0}))
-  );
+  CHECK(((open_strip[6] + open_strip[7]) * 0.5)
+            .approx(moving.projection.project(end - inertial.position_meters + Vec2d{20, 0})));
   CHECK_FALSE(
       ((open_strip[0] + open_strip[1]) * 0.5).approx((open_strip[6] + open_strip[7]) * 0.5)
   );
@@ -515,8 +530,10 @@ TEST_CASE("The map extends an open forecast beyond one hour through verified esc
   REQUIRE(periapsis != paths.front().markers.end());
   CHECK(periapsis->sample.ut_sec == 0);
   const auto old_periapsis = periapsis->sample.position_meters;
-  const view::CameraState camera{std::string{"Planet"}};
-  const auto following = view::make_map_camera(world, {800, 600});
+  view::CameraState camera{std::string{"Planet"}};
+  camera.lens_span_meters = 2e4;
+  auto following = view::make_map_camera(world, {800, 600});
+  following.lens_span_meters = 2e10;
   const auto local = view::build_map_frame(world, following, {800, 600}, paths);
   REQUIRE(local.draw.trajectory_strips.size() == 3);
   const auto &escape = local.draw.trajectory_strips[1];
@@ -526,8 +543,9 @@ TEST_CASE("The map extends an open forecast beyond one hour through verified esc
   );
   REQUIRE(marker != local.draw.orbit_markers.end());
   CHECK(marker->anchor_pixels.approx((escape[escape.size() - 2] + escape.back()) * 0.5));
-  const auto overview =
-      view::build_map_frame(world, view::CameraState{std::string{"Sun"}}, {800, 600}, paths);
+  view::CameraState solar{std::string{"Sun"}};
+  solar.lens_span_meters = following.lens_span_meters;
+  const auto overview = view::build_map_frame(world, solar, {800, 600}, paths);
   CHECK(overview.draw.trajectory_strips.size() == local.draw.trajectory_strips.size());
   const auto &arrival_strip = local.draw.trajectory_strips[2];
   REQUIRE(arrival_strip.size() >= 4);

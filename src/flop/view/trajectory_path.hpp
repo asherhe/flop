@@ -1,10 +1,11 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #include "flop/math/vec2.hpp"
-#include "flop/orbit/frame_id.hpp"
+#include "flop/orbit/state.hpp"
 #include "flop/view/orthographic_projection.hpp"
 
 namespace flop::orbit {
@@ -26,11 +27,19 @@ struct TrajectoryMarker {
   TrajectorySample sample;
 };
 
+struct TrajectoryDisplacement {
+  orbit::FrameId attachment;
+  std::vector<Vec2d> offsets;
+};
+
 struct TrajectoryPath {
   orbit::FrameId frame;
   std::vector<TrajectorySample> samples;
   bool closed;
   std::vector<TrajectoryMarker> markers{};
+  // Retain the source conic and coarse frame offsets across camera changes.
+  std::optional<orbit::OrbitState> seed{};
+  std::vector<TrajectoryDisplacement> displacements{};
 };
 
 struct SampledTrajectories {
@@ -47,18 +56,27 @@ struct SampledTrajectories {
 struct BodyOrbitPath {
   orbit::FrameId body;
   TrajectoryPath path;
-  double chord_tolerance_meters;
 };
 
 // Sample one revolution of every authored body orbit in its parent's frame.
 [[nodiscard]] std::vector<BodyOrbitPath> sample_body_orbits(const orbit::RefFrameManager &frames);
 
-void build_body_orbit_centerline(
-    const BodyOrbitPath &body,
+struct TrajectoryInterval {
+  double begin_ut;
+  double end_ut;
+};
+
+// Append the visible strips in travel order. The stroke extends past the viewport
+// edge, but the returned times describe the unpadded centerline.
+[[nodiscard]] std::vector<TrajectoryInterval> draw_trajectory_path(
+    const TrajectoryPath &path,
     const orbit::RefFrameManager &frames,
-    Vec2d camera_relative_parent,
+    orbit::FrameId attachment,
+    Vec2d camera_relative_origin,
     const OrthographicProjection &projection,
-    std::vector<Vec2d> &centerline
+    double width_pixels,
+    std::vector<std::vector<Vec2d>> &strips,
+    std::optional<TrajectorySample> live_start = {}
 );
 
 } // namespace flop::view

@@ -28,7 +28,7 @@ struct MapDrawData {
   Viewport viewport{};
   std::vector<MapDiscDraw> bodies;
   std::vector<Vec2d> craft_symbols;
-  // one triangle strip per path segment, in map target pixels
+  // one triangle strip per continuous visible arc, in map target pixels
   std::vector<std::vector<Vec2d>> trajectory_strips;
   std::vector<MapOrbitMarkerDraw> orbit_markers{};
   std::vector<std::vector<Vec2d>> body_orbit_strips{};

@@ -11,6 +11,7 @@
 #include "flop/orbit/prediction/patched_conics.hpp"
 #include "flop/orbit/propagators/universal.hpp"
 #include "flop/orbit/ref_frame.hpp"
+#include "flop/view/trajectory_mesh.hpp"
 
 namespace flop::view {
 namespace {
@@ -214,6 +215,7 @@ TrajectoryPath sample_path(
   if (closed) end = loop_end;
 
   TrajectoryPath path{seed.frame_id, {start}, closed};
+  path.seed = seed;
   const double tolerance = geometry.semilatus_rectum * chord_error_fraction;
   const auto sample_at = [&](double ut) {
     return TrajectorySample{
@@ -402,6 +404,17 @@ SampledTrajectories sample_trajectory_paths(
     paths.push_back(std::move(path));
     if (result.reached_solar_limit) break;
   }
+  // These offsets depend on the forecast UTs, never on the camera or current UT.
+  for (auto &path : paths) {
+    for (auto parent = frames.frame(path.frame).parent; parent;
+         parent = frames.frame(*parent).parent) {
+      if (std::ranges::find(paths, *parent, &TrajectoryPath::frame) == paths.end()) continue;
+      auto &placement = path.displacements.emplace_back(*parent, std::vector<Vec2d>{});
+      placement.offsets.reserve(path.samples.size());
+      for (const auto &sample : path.samples)
+        placement.offsets.push_back(frames.offset(path.frame, *parent, sample.ut_sec).position);
+    }
+  }
   return result;
 }
 
@@ -423,62 +436,186 @@ std::vector<BodyOrbitPath> sample_body_orbits(const orbit::RefFrameManager &fram
              mu,
              {seed.epoch, seed.state.position},
              end
-         ),
-         shape.semilatus_rectum * chord_error_fraction}
+         )}
     );
   }
   return paths;
 }
 
-void build_body_orbit_centerline(
-    const BodyOrbitPath &body,
-    const orbit::RefFrameManager &frames,
-    Vec2d camera_relative_parent,
-    const OrthographicProjection &projection,
-    std::vector<Vec2d> &centerline
+namespace {
+
+struct ProjectedSample {
+  TrajectorySample native;
+  Vec2d pixel;
+};
+
+Vec2d interpolate(Vec2d a, Vec2d b, double fraction) {
+  return {std::lerp(a.x, b.x, fraction), std::lerp(a.y, b.y, fraction)};
+}
+
+// A bound on the acceleration of the moving frame, including all intermediate
+// bodies when the attachment is more than one level above the native frame.
+double frame_acceleration(
+    const orbit::RefFrameManager &frames, orbit::FrameId frame, orbit::FrameId attachment
 ) {
-  const auto &samples = body.path.samples;
-  centerline.clear();
-  if (samples.empty()) return;
-  centerline.reserve(samples.size());
-  const double padding = body.chord_tolerance_meters * projection.pixels_per_meter;
-  constexpr double target_error_pixels = 0.25;
-  const auto &propagator = frames.propagator_about_parent(body.body);
-  const auto sample_at = [&](double ut) {
-    return std::optional{TrajectorySample{ut, propagator.position_at(ut)}};
-  };
-  std::vector<TrajectorySample> refined;
-  centerline.push_back(camera_relative_parent + samples.front().position_meters);
-  auto previous_pixel = projection.project(centerline.front());
-  for (std::size_t i = 1; i < samples.size(); ++i) {
-    const auto relative = camera_relative_parent + samples[i].position_meters;
-    const auto pixel = projection.project(relative);
-    const bool near_view =
-        std::min(previous_pixel.x, pixel.x) <= projection.viewport.width + padding &&
-        std::max(previous_pixel.x, pixel.x) >= -padding &&
-        std::min(previous_pixel.y, pixel.y) <= projection.viewport.height + padding &&
-        std::max(previous_pixel.y, pixel.y) >= -padding;
-    if (padding > target_error_pixels && near_view) {
-      refined.clear();
-      if (!append_arc(
-              sample_at,
-              samples[i - 1].ut_sec,
-              samples[i].ut_sec,
-              samples[i - 1],
-              samples[i],
-              target_error_pixels / projection.pixels_per_meter,
-              subdivision_depth,
-              refined
-          ))
-        refined = {samples[i]};
-      for (const auto &sample : refined) {
-        centerline.push_back(camera_relative_parent + sample.position_meters);
-      }
-    } else {
-      centerline.push_back(relative);
-    }
-    previous_pixel = pixel;
+  double acceleration = 0;
+  while (frame != attachment) {
+    const auto &body = frames.frame(frame);
+    frame = body.parent.value();
+    const double mu = frames.frame(frame).gravitational_parameter;
+    const double radius = orbit::geometry(mu, *body.orbit_about_parent).periapsis;
+    acceleration += mu / (radius * radius);
   }
+  return acceleration;
+}
+
+struct VisibleArcs {
+  Viewport viewport;
+  double padding;
+  std::vector<std::vector<Vec2d>> lines{};
+  std::vector<TrajectoryInterval> intervals{};
+
+  void append(const ProjectedSample &a, const ProjectedSample &b, const ConicSampler *conic) {
+    const auto stroke = clip_chord(a.pixel, b.pixel, viewport, padding);
+    if (!stroke) return;
+    const auto start = interpolate(a.pixel, b.pixel, stroke->first);
+    const auto end = interpolate(a.pixel, b.pixel, stroke->last);
+    if (start == end) return;
+    if (lines.empty() || lines.back().back() != start) lines.push_back({start});
+    lines.back().push_back(end);
+
+    const auto visible = clip_chord(a.pixel, b.pixel, viewport);
+    if (!visible) return;
+    const auto time_at = [&](double fraction) {
+      const double ut = std::lerp(a.native.ut_sec, b.native.ut_sec, fraction);
+      if (!conic || fraction == 0 || fraction == 1) return ut;
+      // The clipped point's direction gives its anomaly on the native conic.
+      const auto position =
+          interpolate(a.native.position_meters, b.native.position_meters, fraction);
+      const auto sample = conic->sample_at(conic->angle_at({ut, position}));
+      return sample ? std::clamp(sample->ut_sec, a.native.ut_sec, b.native.ut_sec) : ut;
+    };
+    const auto first = time_at(visible->first);
+    const auto last = time_at(visible->last);
+    if (last <= first) return;
+    if (!intervals.empty() && intervals.back().end_ut == first) intervals.back().end_ut = last;
+    else intervals.push_back({first, last});
+  }
+
+  void emit(bool closed, double width, std::vector<std::vector<Vec2d>> &strips) {
+    // A visible loop seam needs a join, even when the opposite side was clipped.
+    const bool seam = closed && !lines.empty() && lines.front().front() == lines.back().back();
+    const bool whole = seam && lines.size() == 1;
+    if (seam && !whole) {
+      auto &last = lines.back();
+      last.insert(last.end(), lines.front().begin() + 1, lines.front().end());
+      lines.front() = std::move(last);
+      lines.pop_back();
+    }
+    for (auto &line : lines) {
+      auto strip = build_trajectory_mesh(std::move(line), width, whole);
+      if (!strip.empty()) strips.push_back(std::move(strip));
+    }
+  }
+};
+
+} // namespace
+
+std::vector<TrajectoryInterval> draw_trajectory_path(
+    const TrajectoryPath &path,
+    const orbit::RefFrameManager &frames,
+    orbit::FrameId attachment,
+    Vec2d camera_relative_origin,
+    const OrthographicProjection &projection,
+    double width_pixels,
+    std::vector<std::vector<Vec2d>> &strips,
+    std::optional<TrajectorySample> live_start
+) {
+  if (path.samples.size() < 2) return {};
+  const bool attached = path.frame == attachment;
+  const auto &samples = path.samples;
+  const auto cached =
+      std::ranges::find(path.displacements, attachment, &TrajectoryDisplacement::attachment);
+  const double mu = frames.frame(path.frame).gravitational_parameter;
+  const auto shape = path.seed ? orbit::geometry(mu, *path.seed) : orbit::OrbitGeometry{};
+  const auto conic =
+      path.seed ? make_conic_sampler(*path.seed, shape, mu, samples.front()) : std::nullopt;
+  std::optional<orbit::UniversalPropagator> fallback;
+  const double motion = frame_acceleration(frames, path.frame, attachment);
+  VisibleArcs arcs{projection.viewport, trajectory_padding(width_pixels)};
+  const auto project = [&](TrajectorySample sample, std::size_t index) {
+    auto center = camera_relative_origin;
+    if (!attached) {
+      center += cached != path.displacements.end() && index < cached->offsets.size()
+                    ? cached->offsets[index]
+                    : frames.offset(path.frame, attachment, sample.ut_sec).position;
+    }
+    return ProjectedSample{sample, projection.project(center + sample.position_meters)};
+  };
+
+  constexpr double target_error_pixels = 0.25;
+  constexpr int max_depth = 20;
+  int remaining_subdivisions = 32768;
+  const double max_acceleration = !path.seed ? motion
+                                  : shape.periapsis == 0
+                                      ? std::numeric_limits<double>::infinity()
+                                      : motion + mu / (shape.periapsis * shape.periapsis);
+  const auto refine =
+      [&](auto &self, const ProjectedSample &a, const ProjectedSample &b, int depth) -> void {
+    const double dt = b.native.ut_sec - a.native.ut_sec;
+    // Linear interpolation in UT deviates by at most max|acceleration| * dt² / 8.
+    // This encloses the placed curve even if its chord misses the viewport.
+    const double scale = dt * dt * projection.pixels_per_meter / 8;
+    const double error = max_acceleration * scale;
+    if (error > target_error_pixels && depth > 0 && remaining_subdivisions > 0) {
+      if (!clip_chord(a.pixel, b.pixel, projection.viewport, arcs.padding + error)) return;
+      // Only recover angles for spans that may need subdivision. Away from
+      // periapsis the endpoint radii give a much tighter acceleration bound.
+      const double begin_angle = conic ? conic->angle_at(a.native) : 0;
+      const double end_angle = conic ? conic->angle_at(b.native) : 0;
+      if (path.seed &&
+          (shape.periapsis == 0 || (conic && std::ceil(begin_angle / turn) * turn > end_angle))) {
+        const double radius =
+            std::min(a.native.position_meters.length(), b.native.position_meters.length());
+        const double local_error = (motion + mu / (radius * radius)) * scale;
+        if (!clip_chord(a.pixel, b.pixel, projection.viewport, arcs.padding + local_error)) return;
+        if (local_error <= target_error_pixels)
+          return arcs.append(a, b, attached && conic ? &*conic : nullptr);
+      }
+      const auto first = a.native.ut_sec;
+      const auto last = b.native.ut_sec;
+      auto mid = conic ? conic->sample_at(std::midpoint(begin_angle, end_angle)) : std::nullopt;
+      if (!mid || mid->ut_sec <= first || mid->ut_sec >= last) {
+        const double ut = std::midpoint(first, last);
+        if (path.seed && !fallback) fallback.emplace(mu, *path.seed);
+        const auto position =
+            fallback ? fallback->position_at(ut)
+                     : interpolate(a.native.position_meters, b.native.position_meters, 0.5);
+        mid = TrajectorySample{ut, position};
+      }
+      if (mid->ut_sec > first && mid->ut_sec < last) {
+        --remaining_subdivisions;
+        const auto middle = project(*mid, samples.size());
+        self(self, a, middle, depth - 1);
+        self(self, middle, b, depth - 1);
+        return;
+      }
+    }
+    arcs.append(a, b, attached && conic ? &*conic : nullptr);
+  };
+
+  auto first = samples.begin();
+  if (live_start)
+    first = std::ranges::upper_bound(samples, live_start->ut_sec, {}, &TrajectorySample::ut_sec);
+  if (first == samples.end()) return {};
+  auto previous = live_start ? project(*live_start, samples.size()) : project(*first++, 0);
+  for (auto it = first; it != samples.end(); ++it) {
+    const auto next = project(*it, it - samples.begin());
+    refine(refine, previous, next, max_depth);
+    previous = next;
+  }
+  arcs.emit(attached && path.closed, width_pixels, strips);
+  return std::move(arcs.intervals);
 }
 
 } // namespace flop::view
