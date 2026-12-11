@@ -81,7 +81,8 @@ TEST_CASE("Map trajectory patches meet at their timed crossing through camera ch
   using namespace flop;
   world::Universe world(
       {{"Root", 3e6, 9.8, 86400, {}},
-       {"Child", 1e5, 1, 86400, world::BodyOrbitConfig{"Root", 1e11, 0, 0, 0, 0}}}
+       {"Child", 1e5, 1, 86400, world::BodyOrbitConfig{"Root", 1e11, 0, 0, 0, 0}},
+       {"Sibling", 1e5, 1, 86400, world::BodyOrbitConfig{"Root", 2e11, 0, 0, 0, 0}}}
   );
   const auto root = world.frame_id("Root");
   const auto child = world.frame_id("Child");
@@ -96,57 +97,99 @@ TEST_CASE("Map trajectory patches meet at their timed crossing through camera ch
           false,
           {{view::OrbitMarkerKind::soi_capture, {crossing_ut, crossing}}}
       },
-      view::TrajectoryPath{child, {{crossing_ut, child_position}, {5200, {2e4, 8e4}}}, false},
+      view::TrajectoryPath{
+          child,
+          {{crossing_ut, child_position}, {5200, {2e4, 18e4}}},
+          false,
+          {{view::OrbitMarkerKind::periapsis, {5200, {2e4, 18e4}}}}
+      },
   };
   view::CameraState camera{std::string{"Root"}};
   camera.position_meters = origin;
   camera.lens_span_meters = 3e6;
 
-  const auto check_crossing = [&](view::Viewport size) {
-    const auto frame = view::build_map_frame(world, camera, size, paths);
+  const auto check_crossing = [&](const view::CameraState &view_camera, view::Viewport size) {
+    const auto frame = view::build_map_frame(world, view_camera, size, paths);
     const auto &strips = frame.draw.trajectory_strips;
-    REQUIRE(strips.size() == 2);
+    REQUIRE(strips.size() == 3);
     REQUIRE(strips[0].size() == 4);
     REQUIRE(strips[1].size() == 4);
+    REQUIRE(strips[2].size() == 4);
     const auto first_end = (strips[0][2] + strips[0][3]) * 0.5;
     const auto next_start = (strips[1][0] + strips[1][1]) * 0.5;
     CHECK(first_end.approx(next_start));
-    CHECK(next_start.approx(frame.projection.project(crossing - camera.position_meters)));
-    REQUIRE(frame.draw.orbit_markers.size() == 1);
+    const auto root_center = frame.draw.bodies[0].center_pixels;
+    const auto child_center = frame.draw.bodies[1].center_pixels;
+    const auto scale = frame.projection.pixels_per_meter;
+    CHECK(next_start.approx(root_center + Vec2d{crossing.x, -crossing.y} * scale));
+    const auto entry = (strips[2][0] + strips[2][1]) * 0.5;
+    CHECK(entry.approx(child_center + Vec2d{child_position.x, -child_position.y} * scale));
+    CHECK_FALSE(entry.approx(next_start));
+    REQUIRE(frame.draw.orbit_markers.size() == 3);
     CHECK(frame.draw.orbit_markers.front().kind == view::OrbitMarkerKind::soi_capture);
     CHECK(frame.draw.orbit_markers.front().anchor_pixels.approx(next_start));
+    CHECK(frame.draw.orbit_markers[1].kind == view::OrbitMarkerKind::soi_capture);
+    CHECK(frame.draw.orbit_markers[1].anchor_pixels.approx(entry));
+    CHECK(frame.draw.orbit_markers[2].kind == view::OrbitMarkerKind::periapsis);
+    CHECK(frame.draw.orbit_markers[2].anchor_pixels.approx((strips[2][2] + strips[2][3]) * 0.5));
     CHECK((strips[1][0] - strips[1][1]).length() == Catch::Approx(2.0));
   };
-  check_crossing({800, 600});
+  check_crossing(camera, {800, 600});
   camera.update({25, -30, 2}, 660, 484, 990, 968);
-  check_crossing({990, 968});
+  check_crossing(camera, {990, 968});
+  for (const std::string focus : {"Child", "Sibling"}) {
+    view::CameraState other{focus};
+    other.lens_span_meters = camera.lens_span_meters;
+    other.position_meters =
+        camera.position_meters - world.body_state(focus, world.ut_sec()).position;
+    check_crossing(other, {800, 600});
+  }
 }
 
 TEST_CASE("Map trajectories preserve separate endpoints for a loop in a moving frame") {
   using namespace flop;
   world::Universe world(
       {{"Root", 3e6, 9.8, 86400, {}},
-       {"Child", 1e5, 1, 86400, world::BodyOrbitConfig{"Root", 1e11, 0, 0, 0, 0}}}
+       {"Planet", 1e6, 2, 86400, world::BodyOrbitConfig{"Root", 1e11, 0, 0, 0, 0}},
+       {"Child", 1e5, 1, 86400, world::BodyOrbitConfig{"Planet", 1e8, 0, 0, 0, 0}}}
   );
+  const auto root = world.frame_id("Root");
+  const auto planet = world.frame_id("Planet");
   const auto child = world.frame_id("Child");
-  const std::array paths{view::TrajectoryPath{
-      child, {{0, {20, 0}}, {200, {0, 20}}, {400, {-20, 0}}, {800, {20, 0}}}, true
-  }};
+  const std::array paths{
+      view::TrajectoryPath{root, {{-2, {1e11, 0}}, {-1, {1e11, 1e6}}}, false},
+      view::TrajectoryPath{planet, {{-1, {1e8, 1e6}}, {0, {1e8, 0}}}, false},
+      view::TrajectoryPath{
+          child, {{0, {20, 0}}, {200, {0, 20}}, {400, {-20, 0}}, {800, {20, 0}}}, true
+      }
+  };
   const view::Viewport size{800, 600};
   view::CameraState inertial{std::string{"Root"}};
   inertial.lens_span_meters = 1e9;
   const auto moving = view::build_map_frame(world, inertial, size, paths);
-  REQUIRE(moving.draw.trajectory_strips.size() == 1);
-  const auto &open_strip = moving.draw.trajectory_strips.front();
+  // Root, planet (two placements), child (three placements).
+  REQUIRE(moving.draw.trajectory_strips.size() == 6);
+  const auto &planet_strip = moving.draw.trajectory_strips[3];
+  REQUIRE(planet_strip.size() == 8);
+  const auto planet_end = world.body_state("Planet", world.ut_sec()).position +
+                          world.reference_frames().offset(child, planet, 800).position;
+  CHECK(((planet_strip[6] + planet_strip[7]) * 0.5)
+            .approx(moving.projection.project(planet_end + Vec2d{20, 0})));
+  const auto &open_strip = moving.draw.trajectory_strips[4];
   REQUIRE(open_strip.size() == 8);
+  const auto end = world.reference_frames().offset(child, root, 800).position;
+  CHECK(
+      ((open_strip[6] + open_strip[7]) * 0.5).approx(moving.projection.project(end + Vec2d{20, 0}))
+  );
   CHECK_FALSE(
       ((open_strip[0] + open_strip[1]) * 0.5).approx((open_strip[6] + open_strip[7]) * 0.5)
   );
 
-  const view::CameraState local{std::string{"Child"}};
-  const auto stationary = view::build_map_frame(world, local, size, paths);
+  const auto child_only = std::span{paths}.last(1);
+  const auto stationary = view::build_map_frame(world, inertial, size, child_only);
   REQUIRE(stationary.draw.trajectory_strips.size() == 1);
   const auto &closed_strip = stationary.draw.trajectory_strips.front();
+  CHECK(closed_strip == moving.draw.trajectory_strips.back());
   REQUIRE(closed_strip.size() == 8);
   CHECK(closed_strip[6] == closed_strip[0]);
   CHECK(closed_strip[7] == closed_strip[1]);
@@ -473,6 +516,32 @@ TEST_CASE("The map extends an open forecast beyond one hour through verified esc
   CHECK(periapsis->sample.ut_sec == 0);
   const auto old_periapsis = periapsis->sample.position_meters;
   const view::CameraState camera{std::string{"Planet"}};
+  const auto following = view::make_map_camera(world, {800, 600});
+  const auto local = view::build_map_frame(world, following, {800, 600}, paths);
+  REQUIRE(local.draw.trajectory_strips.size() == 3);
+  const auto &escape = local.draw.trajectory_strips[1];
+  REQUIRE(escape.size() >= 4);
+  const auto marker = std::ranges::find(
+      local.draw.orbit_markers, view::OrbitMarkerKind::soi_escape, &view::MapOrbitMarkerDraw::kind
+  );
+  REQUIRE(marker != local.draw.orbit_markers.end());
+  CHECK(marker->anchor_pixels.approx((escape[escape.size() - 2] + escape.back()) * 0.5));
+  const auto overview =
+      view::build_map_frame(world, view::CameraState{std::string{"Sun"}}, {800, 600}, paths);
+  CHECK(overview.draw.trajectory_strips.size() == local.draw.trajectory_strips.size());
+  const auto &arrival_strip = local.draw.trajectory_strips[2];
+  REQUIRE(arrival_strip.size() >= 4);
+  const auto arrival_start = (arrival_strip[0] + arrival_strip[1]) * 0.5;
+  const auto &displaced = local.draw.trajectory_strips[0];
+  REQUIRE(displaced.size() >= 4);
+  CHECK(arrival_start.approx((displaced[displaced.size() - 2] + displaced.back()) * 0.5));
+  CHECK(std::ranges::count_if(local.draw.orbit_markers, [](const auto &event) {
+          return event.kind == view::OrbitMarkerKind::soi_escape;
+        }) == 2);
+  CHECK(std::ranges::any_of(local.draw.orbit_markers, [&](const auto &event) {
+    return event.kind == view::OrbitMarkerKind::soi_escape &&
+           event.anchor_pixels.approx(arrival_start);
+  }));
   for (const double step : {5.0, 5.0}) {
     REQUIRE_FALSE(world.tick(step).blocked);
     paths = trajectory.update(world);

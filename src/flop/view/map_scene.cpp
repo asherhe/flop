@@ -22,6 +22,16 @@ double open_orbit_window(double mu, const orbit::StateVectors &state) {
   return radius / speed;
 }
 
+std::optional<OrbitMarkerKind> crossing_at_end(const TrajectoryPath &path, double ut) {
+  if (path.samples.empty() || path.samples.back().ut_sec != ut) return std::nullopt;
+  for (const auto &marker : path.markers) {
+    if (marker.sample.ut_sec == ut &&
+        (marker.kind == OrbitMarkerKind::soi_capture || marker.kind == OrbitMarkerKind::soi_escape))
+      return marker.kind;
+  }
+  return std::nullopt;
+}
+
 double soi_visibility(Vec2d center, double radius, Viewport viewport) {
   const double w = viewport.width;
   const double h = viewport.height;
@@ -210,12 +220,13 @@ MapFrame build_map_frame(
   const auto active = std::ranges::find(
       result.samples, Focus{universe.controls().active_craft_id()}, &MapSample::id
   );
-  for (const auto &path : trajectories) {
+  for (std::size_t i = 0; i < trajectories.size(); ++i) {
+    const auto &path = trajectories[i];
     if (path.samples.empty()) continue;
-    relative_path.clear();
     relative_path.reserve(path.samples.size());
     auto samples = std::span{path.samples};
     double start_ut = samples.front().ut_sec;
+    std::optional<Vec2d> live_start;
     // An SOI crossing can interrupt even a bound orbit before the craft returns.
     if (!path.closed && active != result.samples.end() && path.frame == active->frame &&
         start_ut <= active->ut_sec) {
@@ -224,19 +235,46 @@ MapFrame build_map_frame(
           std::ranges::upper_bound(samples, active->ut_sec, {}, &TrajectorySample::ut_sec);
       if (next == samples.end()) continue;
       start_ut = active->ut_sec;
-      relative_path.push_back(camera_relative(path.frame, active->state.position, start_ut));
+      live_start = camera_relative(path.frame, active->state.position, start_ut);
       samples = samples.subspan(next - samples.begin());
     }
-    for (const auto &sample : samples) {
-      relative_path.push_back(camera_relative(path.frame, sample.position_meters, sample.ut_sec));
-    }
-    // a closed local orbit can have separate endpoints in a moving reference frame
-    const bool closed = path.closed && path.frame == anchor->frame;
-    auto mesh =
-        build_trajectory_mesh(relative_path, result.projection, trajectory_width_pixels, closed);
-    if (mesh.empty()) continue;
-    result.draw.trajectory_strips.push_back(std::move(mesh));
+
+    // The attachment body stays at its current position. Only motion within
+    // that body's frame is evaluated at the forecast time.
+    const auto draw_path = [&](orbit::FrameId attachment, Vec2d origin) {
+      const bool attached = attachment == path.frame;
+      relative_path.clear();
+      if (live_start) relative_path.push_back(*live_start);
+      for (const auto &sample : samples) {
+        auto center = origin;
+        if (!attached) center += frames.offset(path.frame, attachment, sample.ut_sec).position;
+        relative_path.push_back(center + sample.position_meters);
+      }
+      auto mesh = build_trajectory_mesh(
+          relative_path, result.projection, trajectory_width_pixels, attached && path.closed
+      );
+      if (mesh.empty()) return false;
+      result.draw.trajectory_strips.push_back(std::move(mesh));
+      return true;
+    };
     const auto &primary = frames.frame(path.frame);
+    for (auto parent = primary.parent; parent; parent = frames.frame(*parent).parent) {
+      if (std::ranges::any_of(trajectories, [&](const auto &other) {
+            return other.frame == *parent && !other.samples.empty();
+          }))
+        draw_path(*parent, camera_relative(*parent, {}, ut));
+    }
+    const auto origin = camera_relative(path.frame, {}, ut);
+    if (!draw_path(path.frame, origin)) continue;
+
+    // A crossing has one event time but an endpoint on each attached conic.
+    if (i > 0) {
+      const auto &previous = trajectories[i - 1];
+      if (const auto crossing = crossing_at_end(previous, start_ut))
+        result.draw.orbit_markers.push_back(
+            {*crossing, result.projection.project(relative_path.front())}
+        );
+    }
     for (const auto &marker : path.markers) {
       const auto &sample = marker.sample;
       if (sample.ut_sec < start_ut) continue;
@@ -249,7 +287,7 @@ MapFrame build_map_frame(
           radius > primary.sphere_of_influence_radius) {
         continue;
       }
-      const auto relative = camera_relative(path.frame, sample.position_meters, sample.ut_sec);
+      const auto relative = origin + sample.position_meters;
       result.draw.orbit_markers.push_back({marker.kind, result.projection.project(relative)});
     }
   }
