@@ -6,7 +6,11 @@ cbuffer Atmosphere : register(b0, space3) {
   float4 density;
   float4 rayleigh;
   float4 mie;
+  float show_sample_count;
 };
+
+[[vk::combinedImageSampler]] Texture2D transmittance_lut : register(t0, space2);
+[[vk::combinedImageSampler]] SamplerState transmittance_sampler : register(s0, space2);
 
 float4 vertex(uint id : SV_VertexID) : SV_Position {
   return project_quad_vertex(id, float2(0, 0), float4(1, 0, 0, 1), float4(2, -2, -1, 1));
@@ -65,8 +69,49 @@ float3 scatter(float2 ray, float3 light_direction, float2 phase) {
   return atmospheric_light;
 }
 
+float3 lookup_transmittance(float impact, bool ground) {
+  const float coordinate = ground ? sqrt(saturate(1.0 - impact * impact))
+                                  : saturate((impact - 1.0) / (disc.w - 1.0));
+  const float u = (0.5 + coordinate * (density.w - 1.0)) / density.w;
+  // Sample each row at its center to preserve the discontinuity at the limb.
+  const float v = ground ? 0.25 : 0.75;
+  return transmittance_lut.SampleLevel(transmittance_sampler, float2(u, v), 0).rgb;
+}
+
+int ray_budget(float2 center, float impact) {
+  if (abs(impact - 1.0) > 2.0 * disc.z) return 1;
+
+  const float2 distance = abs(center);
+  const float half_width = 0.5 * disc.z;
+  const float inner = length(max(0.0, distance - half_width));
+  const float outer = length(distance + half_width);
+  const float3 inner_t = lookup_transmittance(inner, inner < 1.0 || outer <= 1.0);
+  const float3 outer_t = lookup_transmittance(outer, outer <= 1.0);
+  float3 low = min(inner_t, outer_t);
+  if (inner < 1.0 && outer > 1.0) {
+    // Transmission decreases toward the limb on either side. The full tangent
+    // path is darker than the ground-ending limit, so it supplies the minimum.
+    low = min(low, lookup_transmittance(1.0, false));
+  }
+  const float3 variation = max(inner_t, outer_t) - low;
+  const float range = max(variation.r, max(variation.g, variation.b));
+  if (range <= 1.0 / 64.0) return 1;
+  return range <= 1.0 / 16.0 ? 4 : 8;
+}
+
 float4 fragment(float4 position : SV_Position) : SV_Target0 {
   const float2 center = disc.xy + position.xy * disc.z;
+  if (disc.w <= 1.0) return 0.0;
+  const float impact = length(center);
+  const int rays = ray_budget(center, impact);
+  [branch] if (show_sample_count > 0.0) {
+    const float inner = length(max(0.0, abs(center) - 0.5 * disc.z));
+    if (inner >= disc.w) return 0.0;
+    // Keep the diagnostic colors below the map bloom's soft knee.
+    if (rays == 1) return float4(0.015, 0.08, 0.32, 1.0); // blue
+    if (rays == 4) return float4(0.025, 0.38, 0.16, 1.0); // green
+    return float4(0.40, 0.10, 0.008, 1.0); // orange
+  }
   const float3 light_direction = normalize(sun.xyz);
   const float cos_theta = light_direction.z; // The camera is on the +z side.
   const float g = density.z;
@@ -76,16 +121,22 @@ float4 fragment(float4 position : SV_Position) : SV_Target0 {
       (1.0 - g * g) / (4.0 * pi * pow(1.0 + g * g - 2.0 * g * cos_theta, 1.5)));
   // Surface diffuse lighting uses irradiance divided by pi as its sunlight unit.
   const float irradiance = pi * sun.w;
-  // Only the narrow band around the horizon needs multiple rays.
-  if (abs(length(center) - 1.0) > 2.0 * disc.z)
+  [branch] if (rays == 1)
     return float4(scatter(center, light_direction, phase) * irradiance, 0.0);
 
-  // A rotated pattern samples four distinct rows and columns even at the poles.
-  // Each ray stops at its own ground intersection. Surface coverage stays binary.
-  const float2 a = float2(3, 1) * (disc.z / 8.0);
-  const float2 b = float2(-a.y, a.x);
-  const float3 light = scatter(center + a, light_direction, phase) +
-      scatter(center - a, light_direction, phase) + scatter(center + b, light_direction, phase) +
-      scatter(center - b, light_direction, phase);
-  return float4(light * (0.25 * irradiance), 0.0);
+  const float2 radial = center / impact;
+  const float wide = max(abs(radial.x), abs(radial.y));
+  const float narrow = min(abs(radial.x), abs(radial.y));
+  float3 light = 0.0;
+  [loop] for (int i = 0; i < rays / 2; ++i) {
+    const float area = (i + 0.5) / rays;
+    // Invert the projected square's area to get offsets for equal-area rays.
+    const float offset = area * wide < 0.5 * narrow
+        ? 0.5 * (wide + narrow) - sqrt(2.0 * wide * narrow * area)
+        : wide * (0.5 - area);
+    const float2 step = radial * (offset * disc.z);
+    light += scatter(center + step, light_direction, phase);
+    light += scatter(center - step, light_direction, phase);
+  }
+  return float4(light * (irradiance / rays), 0.0);
 }

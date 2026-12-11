@@ -83,7 +83,7 @@ public:
 #endif
 
 private:
-  void prepare_map(std::span<const config::BodyVisualConfig> visuals);
+  void prepare_map(const view::MapDrawData &map, std::span<const config::BodyVisualConfig> visuals);
   struct LightingPasses;
   struct FlightTargets;
   struct PreparedMaterial;

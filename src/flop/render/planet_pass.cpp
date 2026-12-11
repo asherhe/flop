@@ -1,7 +1,9 @@
 #include "flop/render/planet_pass.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstdint>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -21,6 +23,7 @@ namespace {
 
 // Unity points camera depth toward the far side. Our surface normals point toward +z.
 constexpr float sun_depth = -0.2f;
+constexpr int transmittance_samples = 1024;
 
 constexpr material::BlendState opaque{.enabled = false};
 // Alpha masks the opaque surface. Scattered light also contributes outside that mask.
@@ -49,9 +52,10 @@ constexpr material::BlendState atmosphere_blend{
 struct Atmosphere {
   shader::Float4 disc;    // normalized grid origin, texel size and atmosphere radius
   shader::Float4 sun;     // xyz direction, w intensity
-  shader::Float4 density; // normalized inverse scale heights and Mie asymmetry
+  shader::Float4 density; // inverse scale heights, Mie asymmetry and LUT width
   shader::Float4 rayleigh;
   shader::Float4 mie;
+  float show_sample_count;
 };
 
 struct Scattering {
@@ -95,6 +99,51 @@ Scattering scattering(const config::AtmosphereVisualConfig &config) {
   };
 }
 
+SDL_GPUTexture *prepare_transmittance(
+    TextureCache &textures, const std::string &name, const Scattering &atmosphere, double radius
+) {
+  constexpr int channels = 4;
+  std::array<std::uint16_t, transmittance_samples * 2 * channels> pixels{};
+  const double shell = 1.0 + atmosphere.height / radius;
+
+  // Row zero uses the cosine at the ground so the near-tangent column is well resolved.
+  // Row one uses normalized altitude of the closest point and includes both halves.
+  for (int row = 0; row < 2; ++row) {
+    const bool ground = row == 0;
+    for (int i = 0; i < transmittance_samples; ++i) {
+      const double coordinate = static_cast<double>(i) / (transmittance_samples - 1);
+      const double back = ground ? coordinate : 0.0;
+      const double impact_squared =
+          ground ? 1.0 - back * back : std::pow(std::lerp(1.0, shell, coordinate), 2);
+      const double front = std::sqrt(std::max(0.0, shell * shell - impact_squared));
+      const double span = front - back;
+      double rayleigh_column = 0.0, mie_column = 0.0;
+
+      // Same cubic depth mapping as the shader, with more nodes for this one-time bake.
+      constexpr int intervals = 32;
+      const double offset = 0.5 / std::sqrt(3.0);
+      for (int j = 0; j < 2 * intervals; ++j) {
+        const double u = (j / 2 + 0.5 + (j % 2 ? offset : -offset)) / intervals;
+        const double depth = back + span * u * u * u;
+        const double height = std::max(0.0, std::sqrt(impact_squared + depth * depth) - 1.0);
+        const double distance =
+            3.0 * span * u * u * radius * (ground ? 1.0 : 2.0) / (2 * intervals);
+        rayleigh_column += std::exp(-height * radius / atmosphere.rayleigh_height) * distance;
+        mie_column += std::exp(-height * radius / atmosphere.mie_height) * distance;
+      }
+
+      const auto texel = (row * transmittance_samples + i) * channels;
+      for (int channel = 0; channel < 3; ++channel) {
+        const double tau =
+            atmosphere.rayleigh[channel] * rayleigh_column + atmosphere.mie[channel] * mie_column;
+        pixels[texel + channel] = static_cast<std::uint16_t>(std::lround(65535.0 * std::exp(-tau)));
+      }
+      pixels[texel + 3] = 65535;
+    }
+  }
+  return textures.get_rgba16("planet transmittance " + name, transmittance_samples, 2, pixels);
+}
+
 struct SurfaceMaterial {
   SDL_GPUTexture *albedo;
   SDL_GPUTexture *normal;
@@ -102,6 +151,7 @@ struct SurfaceMaterial {
   SDL_GPUTexture *night_lights;
   float albedo_gain;
   std::optional<Scattering> atmosphere;
+  SDL_GPUTexture *transmittance{};
 };
 
 std::runtime_error failure(const char *operation) {
@@ -128,7 +178,10 @@ struct PlanetPass::Drawing {
   std::vector<std::byte> scratch{};
   SDL_GPUTexture *target{};
   SDL_GPUGraphicsPipeline *atmosphere_pipeline{};
+  SDL_GPUGraphicsPipeline *sample_count_pipeline{};
   shader::UniformBuffer<Atmosphere> atmosphere;
+  shader::TextureSlot transmittance;
+  SDL_GPUSampler *transmittance_sampler{};
   view::Viewport target_extent{};
   bool prepared{};
 
@@ -205,6 +258,7 @@ PlanetPass::PlanetPass(
   });
   const auto &haze = shaders.find("shader:planet/atmosphere");
   drawing_->atmosphere_pipeline = pipelines.get(haze, atmosphere_blend, scene_format);
+  drawing_->sample_count_pipeline = pipelines.get(haze, opaque, scene_format);
   drawing_->atmosphere = shader::prepare_uniform_buffer<Atmosphere>(
       haze,
       format,
@@ -213,40 +267,62 @@ PlanetPass::PlanetPass(
        {"sun", shader::uniform_source<Atmosphere, &Atmosphere::sun>()},
        {"density", shader::uniform_source<Atmosphere, &Atmosphere::density>()},
        {"rayleigh", shader::uniform_source<Atmosphere, &Atmosphere::rayleigh>()},
-       {"mie", shader::uniform_source<Atmosphere, &Atmosphere::mie>()}}
+       {"mie", shader::uniform_source<Atmosphere, &Atmosphere::mie>()},
+       {"show_sample_count", shader::uniform_source<Atmosphere, &Atmosphere::show_sample_count>()}}
   );
+  drawing_->transmittance = shader::find_texture_slot(haze, format, "transmittance_lut");
+  SDL_GPUSamplerCreateInfo sampler{};
+  sampler.min_filter = SDL_GPU_FILTER_LINEAR;
+  sampler.mag_filter = SDL_GPU_FILTER_LINEAR;
+  sampler.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
+  sampler.address_mode_u = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
+  sampler.address_mode_v = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
+  sampler.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
+  drawing_->transmittance_sampler = SDL_CreateGPUSampler(device, &sampler);
+  if (!drawing_->transmittance_sampler) throw failure("create planet transmittance sampler");
 }
 
 PlanetPass::~PlanetPass() {
+  SDL_ReleaseGPUSampler(drawing_->device, drawing_->transmittance_sampler);
   if (drawing_->target) SDL_ReleaseGPUTexture(drawing_->device, drawing_->target);
 }
 
 void PlanetPass::prepare(
-    TextureCache &textures, std::span<const config::BodyVisualConfig> visuals
+    TextureCache &textures,
+    const view::MapDrawData &map,
+    std::span<const config::BodyVisualConfig> visuals
 ) {
-  if (drawing_->prepared) return;
-  for (const auto &visual : visuals) {
-    const auto &properties = visual.surface_material.properties;
-    const auto albedo = properties.find("_MainTex");
-    if (albedo == properties.end()) continue;
-    const auto optional_texture = [&](const char *name, ColorSpace space, Color fallback) {
-      const auto found = properties.find(name);
-      if (found != properties.end()) return textures.get(found->second.value, space);
-      return textures.get_solid(fallback, space);
-    };
-    drawing_->materials.emplace(
-        visual.name,
-        SurfaceMaterial{
-            textures.get(albedo->second.value, ColorSpace::srgb),
-            optional_texture("_NormalMap", ColorSpace::linear, {0.5f, 0.5f, 1.0f, 1.0f}),
-            optional_texture("_SpecularTex", ColorSpace::linear, {}),
-            optional_texture("_LightTex", ColorSpace::srgb, {}),
-            visual.albedo_gain,
-            visual.atmosphere ? std::optional{scattering(*visual.atmosphere)} : std::nullopt
-        }
-    );
+  if (!drawing_->prepared) {
+    for (const auto &visual : visuals) {
+      const auto &properties = visual.surface_material.properties;
+      const auto albedo = properties.find("_MainTex");
+      if (albedo == properties.end()) continue;
+      const auto optional_texture = [&](const char *name, ColorSpace space, Color fallback) {
+        const auto found = properties.find(name);
+        if (found != properties.end()) return textures.get(found->second.value, space);
+        return textures.get_solid(fallback, space);
+      };
+      drawing_->materials.emplace(
+          visual.name,
+          SurfaceMaterial{
+              textures.get(albedo->second.value, ColorSpace::srgb),
+              optional_texture("_NormalMap", ColorSpace::linear, {0.5f, 0.5f, 1.0f, 1.0f}),
+              optional_texture("_SpecularTex", ColorSpace::linear, {}),
+              optional_texture("_LightTex", ColorSpace::srgb, {}),
+              visual.albedo_gain,
+              visual.atmosphere ? std::optional{scattering(*visual.atmosphere)} : std::nullopt
+          }
+      );
+    }
+    drawing_->prepared = true;
   }
-  drawing_->prepared = true;
+  for (const auto &body : map.bodies) {
+    if (!can_draw(body) || body.radius_meters <= 0.0) continue;
+    auto &material = drawing_->materials.at(body.name);
+    if (material.atmosphere && material.atmosphere->height > 0.0 && !material.transmittance)
+      material.transmittance =
+          prepare_transmittance(textures, body.name, *material.atmosphere, body.radius_meters);
+  }
 }
 
 bool PlanetPass::can_draw(const view::MapDiscDraw &body) const {
@@ -262,7 +338,7 @@ void PlanetPass::record(
     if (!can_draw(body)) continue;
     const auto &material = drawing.materials.at(body.name);
     const auto atmosphere =
-        material.atmosphere && body.radius_meters > 0.0 ? &*material.atmosphere : nullptr;
+        material.transmittance && body.radius_meters > 0.0 ? &*material.atmosphere : nullptr;
     const double padding =
         atmosphere ? atmosphere->height * body.radius_pixels / body.radius_meters : 0.0;
     const auto grid =
@@ -283,7 +359,6 @@ void PlanetPass::record(
     };
     const SDL_GPUViewport crop{0, 0, width, height, 0, 1};
     SDL_SetGPUViewport(surface_pass, &crop);
-    SDL_BindGPUGraphicsPipeline(surface_pass, drawing.surface_pipeline);
     const Surface surface{
         {static_cast<float>(grid->normalized_origin.x),
          static_cast<float>(grid->normalized_origin.y),
@@ -299,14 +374,18 @@ void PlanetPass::record(
          0,
          0}
     };
-    shader::push_uniforms(commands, drawing.surface, surface, drawing.scratch);
-    shader::bind_texture(surface_pass, drawing.albedo, material.albedo, drawing.sampler);
-    shader::bind_texture(surface_pass, drawing.normal, material.normal, drawing.sampler);
-    shader::bind_texture(surface_pass, drawing.specular, material.specular, drawing.sampler);
-    shader::bind_texture(
-        surface_pass, drawing.night_lights, material.night_lights, drawing.sampler
-    );
-    SDL_DrawGPUPrimitives(surface_pass, 4, 1, 0, 0);
+    const bool show_sample_count = atmosphere && map.show_atmosphere_sample_count;
+    if (!show_sample_count) {
+      SDL_BindGPUGraphicsPipeline(surface_pass, drawing.surface_pipeline);
+      shader::push_uniforms(commands, drawing.surface, surface, drawing.scratch);
+      shader::bind_texture(surface_pass, drawing.albedo, material.albedo, drawing.sampler);
+      shader::bind_texture(surface_pass, drawing.normal, material.normal, drawing.sampler);
+      shader::bind_texture(surface_pass, drawing.specular, material.specular, drawing.sampler);
+      shader::bind_texture(
+          surface_pass, drawing.night_lights, material.night_lights, drawing.sampler
+      );
+      SDL_DrawGPUPrimitives(surface_pass, 4, 1, 0, 0);
+    }
     if (atmosphere) {
       auto rayleigh = atmosphere->rayleigh;
       auto mie = atmosphere->mie;
@@ -324,12 +403,19 @@ void PlanetPass::record(
           {radius / atmosphere->rayleigh_height,
            radius / atmosphere->mie_height,
            atmosphere->mie_g,
-           0},
+           static_cast<float>(transmittance_samples)},
           rayleigh,
-          mie
+          mie,
+          show_sample_count ? 1.0f : 0.0f
       };
-      SDL_BindGPUGraphicsPipeline(surface_pass, drawing.atmosphere_pipeline);
+      SDL_BindGPUGraphicsPipeline(
+          surface_pass,
+          show_sample_count ? drawing.sample_count_pipeline : drawing.atmosphere_pipeline
+      );
       shader::push_uniforms(commands, drawing.atmosphere, haze, drawing.scratch);
+      shader::bind_texture(
+          surface_pass, drawing.transmittance, material.transmittance, drawing.transmittance_sampler
+      );
       SDL_DrawGPUPrimitives(surface_pass, 4, 1, 0, 0);
     }
     surface_scope.reset();

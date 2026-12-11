@@ -270,9 +270,13 @@ MapPass::~MapPass() {
   if (scene_) SDL_ReleaseGPUTexture(device_, scene_);
 }
 
-void MapPass::prepare(TextureCache &textures, std::span<const config::BodyVisualConfig> visuals) {
+void MapPass::prepare(
+    TextureCache &textures,
+    const view::MapDrawData &map,
+    std::span<const config::BodyVisualConfig> visuals
+) {
   post_process_.prepare(textures);
-  planets_->prepare(textures, visuals);
+  planets_->prepare(textures, map, visuals);
   if (!drawing_->icon_atlas)
     drawing_->icon_atlas = textures.get("assets/shared/ui/icons.png", ColorSpace::srgb);
 }

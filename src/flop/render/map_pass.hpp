@@ -34,7 +34,11 @@ public:
   MapPass &operator=(const MapPass &) = delete;
   ~MapPass();
 
-  void prepare(TextureCache &textures, std::span<const config::BodyVisualConfig> visuals);
+  void prepare(
+      TextureCache &textures,
+      const view::MapDrawData &map,
+      std::span<const config::BodyVisualConfig> visuals
+  );
   void record(
       SDL_GPUCommandBuffer *commands,
       SDL_GPUTexture *output,

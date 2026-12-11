@@ -31,7 +31,7 @@ namespace {
 
 using namespace flop;
 constexpr view::Viewport capture_extent{1280, 720};
-enum class Capture { flight, atmosphere, scattering, zoom, benchmark };
+enum class Capture { flight, atmosphere, scattering, zoom, benchmark, sample_count };
 constexpr std::array destinations{"Pyrov", "Hamswell", "Gus", "Discus"};
 
 void write_capture(const std::filesystem::path &path, const std::vector<std::uint8_t> &pixels) {
@@ -64,6 +64,12 @@ void capture_atmosphere(
   camera.orientation_rad = std::atan2(to_sun.y, to_sun.x) - std::numbers::pi;
   auto &settings = map_view.post_process;
   settings.solar_exposure_stops = map_view.solar_exposure.update(to_sun, universe.ut_sec());
+  if (mode == Capture::sample_count) {
+    settings.tonemapping = false;
+    settings.vignette_intensity = 0.0f;
+    settings.solar_exposure_stops = 0.0f;
+    std::cout << "Atmosphere rays per texel: blue = 1, green = 4, orange = 8\n";
+  }
   const double radius = universe.body(name).config().radius_meters;
   const auto scene = [&](double pixels) {
     const bool close = pixels > capture_extent.height;
@@ -77,6 +83,7 @@ void capture_atmosphere(
     view::MapDrawData isolated{};
     isolated.viewport = capture_extent;
     isolated.bodies.push_back(*body);
+    isolated.show_atmosphere_sample_count = mode == Capture::sample_count;
     return isolated;
   };
 
@@ -122,8 +129,11 @@ void capture_atmosphere(
     auto with_smaa = settings;
     with_smaa.antialiasing = true;
     for (const auto &comparison : {settings, with_smaa}) {
-      const auto path =
-          output / ("Hamswell-" + shot + (comparison.antialiasing ? "-smaa.png" : ".png"));
+      if (mode == Capture::sample_count && comparison.antialiasing) continue;
+      const std::string suffix = mode == Capture::sample_count ? "-samples.png"
+                                 : comparison.antialiasing     ? "-smaa.png"
+                                                               : ".png";
+      const auto path = output / ("Hamswell-" + shot + suffix);
       write_capture(path, renderer.readback_map(isolated, comparison, visuals));
       std::cout << path << " radius " << body.radius_pixels << " px, solar exposure "
                 << settings.solar_exposure_stops << " EV, sunlight " << body.sun_intensity << '\n';
@@ -220,10 +230,13 @@ int main(int argc, char **argv) {
     mode = Capture::scattering;
   else if (argc == 4 && std::string_view(argv[3]) == "--atmosphere-benchmark")
     mode = Capture::benchmark;
+  else if (argc == 4 && std::string_view(argv[3]) == "--atmosphere-sample-count")
+    mode = Capture::sample_count;
   else if (argc == 4 && std::string_view(argv[3]) == "--atmosphere-zoom") mode = Capture::zoom;
   else if (argc != 3) {
     std::cerr << "usage: flop_orbit_lighting_capture <assets-directory> <output-directory> "
-                 "[--atmosphere|--scattering-only|--atmosphere-zoom|--atmosphere-benchmark]\n";
+                 "[--atmosphere|--scattering-only|--atmosphere-zoom|--atmosphere-benchmark|--"
+                 "atmosphere-sample-count]\n";
     return 2;
   }
   try {

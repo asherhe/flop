@@ -39,6 +39,7 @@ struct MapDrawData {
   std::vector<MapOrbitMarkerDraw> orbit_markers{};
   std::vector<std::vector<Vec2d>> body_orbit_strips{};
   std::vector<MapSoiDraw> spheres_of_influence{};
+  bool show_atmosphere_sample_count{};
 };
 
 } // namespace flop::view

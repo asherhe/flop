@@ -2,14 +2,14 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <unordered_map>
 
+#include <SDL3/SDL_gpu.h>
+
 #include "flop/config/asset_path.hpp"
 #include "flop/utils/color.hpp"
-
-struct SDL_GPUDevice;
-struct SDL_GPUTexture;
 
 namespace flop::render {
 
@@ -27,7 +27,19 @@ public:
       const std::string &name, const unsigned char *bytes, std::size_t size
   );
 
+  SDL_GPUTexture *get_rgba16(
+      const std::string &name, int width, int height, std::span<const std::uint16_t> rgba
+  );
+
 private:
+  SDL_GPUTexture *upload(
+      const std::string &key,
+      const std::string &address,
+      SDL_GPUTextureFormat format,
+      int width,
+      int height,
+      std::span<const std::byte> pixels
+  );
   SDL_GPUTexture *load_png(
       const std::string &key,
       const std::string &address,

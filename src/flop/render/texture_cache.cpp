@@ -50,67 +50,9 @@ SDL_GPUTexture *TextureCache::get_solid(Color color, ColorSpace color_space) {
   }
   if (const auto found = textures_.find(key); found != textures_.end()) return found->second;
 
-  SDL_GPUTextureCreateInfo info{};
-  info.type = SDL_GPU_TEXTURETYPE_2D;
-  info.format = color_space == ColorSpace::srgb ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB
-                                                : SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
-  info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
-  info.width = info.height = info.layer_count_or_depth = info.num_levels = 1;
-  info.sample_count = SDL_GPU_SAMPLECOUNT_1;
-  auto *texture = SDL_CreateGPUTexture(device_, &info);
-  if (!texture) throw failure(key, SDL_GetError());
-
-  SDL_GPUTransferBufferCreateInfo transfer{};
-  transfer.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
-  transfer.size = 4;
-  auto *upload = SDL_CreateGPUTransferBuffer(device_, &transfer);
-  if (!upload) {
-    const auto error = failure(key, SDL_GetError());
-    SDL_ReleaseGPUTexture(device_, texture);
-    throw error;
-  }
-  void *mapped = SDL_MapGPUTransferBuffer(device_, upload, false);
-  if (!mapped) {
-    const auto error = failure(key, SDL_GetError());
-    SDL_ReleaseGPUTransferBuffer(device_, upload);
-    SDL_ReleaseGPUTexture(device_, texture);
-    throw error;
-  }
-  SDL_memcpy(mapped, pixel.data(), pixel.size());
-  SDL_UnmapGPUTransferBuffer(device_, upload);
-
-  auto *commands = SDL_AcquireGPUCommandBuffer(device_);
-  auto *pass = commands ? SDL_BeginGPUCopyPass(commands) : nullptr;
-  if (!pass) {
-    const auto error = failure(key, SDL_GetError());
-    if (commands) SDL_CancelGPUCommandBuffer(commands);
-    SDL_ReleaseGPUTransferBuffer(device_, upload);
-    SDL_ReleaseGPUTexture(device_, texture);
-    throw error;
-  }
-
-  SDL_GPUTextureTransferInfo source{};
-  source.transfer_buffer = upload;
-  SDL_GPUTextureRegion destination{};
-  destination.texture = texture;
-  destination.w = destination.h = destination.d = 1;
-  SDL_UploadToGPUTexture(pass, &source, &destination, false);
-  SDL_EndGPUCopyPass(pass);
-  const bool submitted = SDL_SubmitGPUCommandBuffer(commands);
-  const std::string error = submitted ? "" : SDL_GetError();
-  SDL_ReleaseGPUTransferBuffer(device_, upload);
-  if (!submitted) {
-    SDL_ReleaseGPUTexture(device_, texture);
-    throw failure(key, error);
-  }
-
-  try {
-    textures_.emplace(key, texture);
-  } catch (...) {
-    SDL_ReleaseGPUTexture(device_, texture);
-    throw;
-  }
-  return texture;
+  const auto format = color_space == ColorSpace::srgb ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB
+                                                      : SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+  return upload(key, key, format, 1, 1, std::as_bytes(std::span(pixel)));
 }
 
 SDL_GPUTexture *TextureCache::get(const std::string &address, ColorSpace color_space) {
@@ -168,10 +110,42 @@ SDL_GPUTexture *TextureCache::load_png(
   if (!pixels)
     throw failure(address, stbi_failure_reason() ? stbi_failure_reason() : "invalid PNG");
 
+  const auto format =
+      srgb ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB : SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+  return upload(
+      key,
+      address,
+      format,
+      width,
+      height,
+      std::as_bytes(std::span(pixels.get(), static_cast<std::size_t>(width) * height * 4))
+  );
+}
+
+SDL_GPUTexture *TextureCache::get_rgba16(
+    const std::string &name, int width, int height, std::span<const std::uint16_t> rgba
+) {
+  const std::string key = "rgba16:" + name;
+  if (const auto found = textures_.find(key); found != textures_.end()) return found->second;
+  if (width <= 0 || height <= 0 || width > 8192 || height > 8192 ||
+      rgba.size() != static_cast<std::size_t>(width) * height * 4)
+    throw failure(name, "invalid RGBA16 texture extent");
+  return upload(
+      key, name, SDL_GPU_TEXTUREFORMAT_R16G16B16A16_UNORM, width, height, std::as_bytes(rgba)
+  );
+}
+
+SDL_GPUTexture *TextureCache::upload(
+    const std::string &key,
+    const std::string &address,
+    SDL_GPUTextureFormat format,
+    int width,
+    int height,
+    std::span<const std::byte> pixels
+) {
   SDL_GPUTextureCreateInfo info{};
   info.type = SDL_GPU_TEXTURETYPE_2D;
-  info.format =
-      srgb ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB : SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+  info.format = format;
   info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
   info.width = static_cast<Uint32>(width);
   info.height = static_cast<Uint32>(height);
@@ -183,7 +157,7 @@ SDL_GPUTexture *TextureCache::load_png(
 
   SDL_GPUTransferBufferCreateInfo upload_info{};
   upload_info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
-  upload_info.size = static_cast<Uint32>(width * height * 4);
+  upload_info.size = static_cast<Uint32>(pixels.size_bytes());
   SDL_GPUTransferBuffer *upload = SDL_CreateGPUTransferBuffer(device_, &upload_info);
   if (!upload) {
     const auto error = failure(address, SDL_GetError());
@@ -197,7 +171,7 @@ SDL_GPUTexture *TextureCache::load_png(
     SDL_ReleaseGPUTexture(device_, texture);
     throw error;
   }
-  SDL_memcpy(mapped, pixels.get(), upload_info.size);
+  SDL_memcpy(mapped, pixels.data(), upload_info.size);
   SDL_UnmapGPUTransferBuffer(device_, upload);
 
   SDL_GPUCommandBuffer *commands = SDL_AcquireGPUCommandBuffer(device_);

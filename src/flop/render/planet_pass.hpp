@@ -38,7 +38,11 @@ public:
   PlanetPass &operator=(const PlanetPass &) = delete;
   ~PlanetPass();
 
-  void prepare(TextureCache &textures, std::span<const config::BodyVisualConfig> visuals);
+  void prepare(
+      TextureCache &textures,
+      const view::MapDrawData &map,
+      std::span<const config::BodyVisualConfig> visuals
+  );
   [[nodiscard]] bool can_draw(const view::MapDiscDraw &body) const;
   void record(SDL_GPUCommandBuffer *commands, SDL_GPUTexture *scene, const view::MapDrawData &map);
 

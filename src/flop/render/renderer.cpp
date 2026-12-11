@@ -676,7 +676,9 @@ void Renderer::present(const view::FrameDrawData &frame) {
   window_frame.submit();
 }
 
-void Renderer::prepare_map(std::span<const config::BodyVisualConfig> visuals) {
+void Renderer::prepare_map(
+    const view::MapDrawData &map, std::span<const config::BodyVisualConfig> visuals
+) {
   if (!map_pass_) {
     map_pass_ = std::make_unique<MapPass>(
         device_,
@@ -687,7 +689,7 @@ void Renderer::prepare_map(std::span<const config::BodyVisualConfig> visuals) {
         sprite_sampler_
     );
   }
-  map_pass_->prepare(*textures_, visuals);
+  map_pass_->prepare(*textures_, map, visuals);
 }
 
 std::optional<view::MapViewport> Renderer::present_map(
@@ -696,7 +698,7 @@ std::optional<view::MapViewport> Renderer::present_map(
     std::span<const config::BodyVisualConfig> visuals
 ) {
   if (map.viewport.width <= 0 || map.viewport.height <= 0) return std::nullopt;
-  prepare_map(visuals);
+  prepare_map(map, visuals);
   WindowFrame frame(device_, window_);
   if (!frame.output || frame.width == 0 || frame.height == 0) return std::nullopt;
   const auto viewport = view::MapViewport::full(
@@ -714,7 +716,7 @@ std::vector<std::uint8_t> Renderer::readback_map(
 ) {
   if (map.viewport.width <= 0 || map.viewport.height <= 0)
     throw std::invalid_argument("empty map capture");
-  prepare_map(visuals);
+  prepare_map(map, visuals);
   const Uint32 width = map.viewport.width, height = map.viewport.height;
   const auto format = SDL_GetGPUSwapchainTextureFormat(device_, window_);
   CaptureResources capture{device_};
