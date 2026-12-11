@@ -69,13 +69,15 @@ inline PlanetShineConfig decode_planet_shine(const ConfigView &shine) {
 
 template <> struct ConfigDecoder<BodyVisualConfig> {
   [[nodiscard]] static BodyVisualConfig decode(const ConfigView &document) {
-    BodyVisualConfig result{
-        document.required("name").nonempty_string(),
-        document.required("color").nonempty_string(),
-        detail::decode_visual_material(document.required("surface_material")),
-        std::nullopt,
-        std::nullopt,
-    };
+    BodyVisualConfig result;
+    result.name = document.required("name").nonempty_string();
+    result.color = document.required("color").nonempty_string();
+    const auto surface = document.required("surface_material");
+    result.surface_material = detail::decode_visual_material(surface);
+    if (const auto gain = surface.optional("albedo_gain")) {
+      result.albedo_gain = gain->as<float>();
+      if (result.albedo_gain < 0.0f) gain->fail(gain->mark(), "Expected a nonnegative value");
+    }
     // atmosphere is a map for a body with air, or `false` for one without
     const auto atmosphere = document.required("atmosphere");
     if (atmosphere.type() == YAML::NodeType::Map) {

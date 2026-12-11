@@ -25,6 +25,7 @@ constexpr material::BlendState alpha{
 struct Surface {
   shader::Float4 disc;
   shader::Float4 sun_direction;
+  float albedo_gain;
   shader::Float4 surface_axes;
 };
 
@@ -33,11 +34,12 @@ struct Composite {
   shader::Float4 source_extent;
 };
 
-struct SurfaceTextures {
+struct SurfaceMaterial {
   SDL_GPUTexture *albedo;
   SDL_GPUTexture *normal;
   SDL_GPUTexture *specular;
   SDL_GPUTexture *night_lights;
+  float albedo_gain;
 };
 
 std::runtime_error failure(const char *operation) {
@@ -60,7 +62,7 @@ struct PlanetPass::Drawing {
   shader::TextureSlot specular;
   shader::TextureSlot night_lights;
   shader::TextureSlot layer;
-  std::unordered_map<std::string, SurfaceTextures> materials{};
+  std::unordered_map<std::string, SurfaceMaterial> materials{};
   std::vector<std::byte> scratch{};
   SDL_GPUTexture *target{};
   view::Viewport target_extent{};
@@ -112,6 +114,7 @@ PlanetPass::PlanetPass(
           "PlanetSurface",
           {{"disc", shader::uniform_source<Surface, &Surface::disc>()},
            {"sun_direction", shader::uniform_source<Surface, &Surface::sun_direction>()},
+           {"albedo_gain", shader::uniform_source<Surface, &Surface::albedo_gain>()},
            {"surface_axes", shader::uniform_source<Surface, &Surface::surface_axes>()}}
       ),
       shader::prepare_uniform_buffer<shader::CameraUniforms>(
@@ -157,11 +160,12 @@ void PlanetPass::prepare(
     };
     drawing_->materials.emplace(
         visual.name,
-        SurfaceTextures{
+        SurfaceMaterial{
             textures.get(albedo->second.value, ColorSpace::srgb),
             optional_texture("_NormalMap", ColorSpace::linear, {0.5f, 0.5f, 1.0f, 1.0f}),
             optional_texture("_SpecularTex", ColorSpace::linear, {}),
-            optional_texture("_LightTex", ColorSpace::srgb, {})
+            optional_texture("_LightTex", ColorSpace::srgb, {}),
+            visual.albedo_gain
         }
     );
   }
@@ -185,7 +189,7 @@ void PlanetPass::record(
     drawing.resize(map.viewport);
     const float width = static_cast<float>(grid->extent.width);
     const float height = static_cast<float>(grid->extent.height);
-    const auto &textures = drawing.materials.at(body.name);
+    const auto &material = drawing.materials.at(body.name);
 
     SDL_GPUColorTargetInfo surface_target{};
     surface_target.texture = drawing.target;
@@ -205,17 +209,18 @@ void PlanetPass::record(
          static_cast<float>(grid->normalized_step),
          0.0f},
         {static_cast<float>(body.sun_direction.x), static_cast<float>(body.sun_direction.y), 0, 0},
+        material.albedo_gain,
         {static_cast<float>(std::cos(body.surface_angle_rad)),
          static_cast<float>(std::sin(body.surface_angle_rad)),
          0,
          0}
     };
     shader::push_uniforms(commands, drawing.surface, surface, drawing.scratch);
-    shader::bind_texture(surface_pass, drawing.albedo, textures.albedo, drawing.sampler);
-    shader::bind_texture(surface_pass, drawing.normal, textures.normal, drawing.sampler);
-    shader::bind_texture(surface_pass, drawing.specular, textures.specular, drawing.sampler);
+    shader::bind_texture(surface_pass, drawing.albedo, material.albedo, drawing.sampler);
+    shader::bind_texture(surface_pass, drawing.normal, material.normal, drawing.sampler);
+    shader::bind_texture(surface_pass, drawing.specular, material.specular, drawing.sampler);
     shader::bind_texture(
-        surface_pass, drawing.night_lights, textures.night_lights, drawing.sampler
+        surface_pass, drawing.night_lights, material.night_lights, drawing.sampler
     );
     SDL_DrawGPUPrimitives(surface_pass, 4, 1, 0, 0);
     surface_scope.reset();

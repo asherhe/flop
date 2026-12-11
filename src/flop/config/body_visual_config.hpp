@@ -38,6 +38,7 @@ struct BodyVisualConfig {
   craft::plugin::MaterialConfig surface_material;
   std::optional<AtmosphereVisualConfig> atmosphere;
   std::optional<PlanetShineConfig> planet_shine;
+  float albedo_gain{1.0f}; // linear surface color multiplier
 };
 
 } // namespace flop::config

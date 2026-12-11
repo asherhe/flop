@@ -66,6 +66,22 @@ TEST_CASE("Hamswell decodes its surface textures, atmosphere, and planet shine")
   CHECK(visual.planet_shine->intensity == Approx(1.0));
 }
 
+TEST_CASE("Surface albedo gain defaults to unity and accepts nonnegative linear values") {
+  const auto surface = [](const std::string &fields) {
+    return decode(
+        "name: Planet\ncolor: '#ffffff'\natmosphere: false\n"
+        "surface_material:\n  path: assets/shared/materials/surface.mat\n" +
+        fields
+    );
+  };
+  CHECK(surface("").albedo_gain == 1.0f);
+  CHECK(surface("  albedo_gain: 0").albedo_gain == 0.0f);
+  CHECK(surface("  albedo_gain: 0.5").albedo_gain == 0.5f);
+  CHECK(surface("  albedo_gain: 1.5").albedo_gain == 1.5f);
+  CHECK_THROWS_WITH(surface("  albedo_gain: -1"), ContainsSubstring("albedo_gain"));
+  CHECK_THROWS_WITH(surface("  albedo_gain: .nan"), ContainsSubstring("albedo_gain"));
+}
+
 TEST_CASE("Hex colors decode to srgb and convert to linear explicitly") {
   const auto color =
       ConfigDecoder<flop::Color>::decode(ConfigView(YAML::Load("'#808000'"), "fixture.yaml"));

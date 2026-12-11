@@ -10,6 +10,7 @@ day_length: 24.0 # hours
 
 surface_material:
   path: assets/shared/materials/surface.mat
+  albedo_gain: 1.0
   properties:
     _MainTex:
       type: Texture2D
