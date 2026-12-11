@@ -123,9 +123,10 @@ float2 radial_sample_offset(float2 radial, int ray_pair, int rays) {
   return radial * (offset * disc.z);
 }
 
-float3 scene_transmittance(float2 center, float impact, int rays) {
+float3 scene_transmittance(float2 center, float impact) {
   // The opaque surface was drawn using coverage and depth at the texel center.
-  if (dot(center, center) <= 1.0) return lookup_transmittance(impact, true);
+  [branch] if (dot(center, center) <= 1.0) return lookup_transmittance(impact, true);
+  const int rays = ray_budget(center, impact);
   if (rays == 1) return lookup_transmittance(impact, false);
 
   const float2 radial = center / impact;
@@ -144,18 +145,19 @@ float4 fragment(float4 position : SV_Position) : SV_Target0 {
   const float2 center = disc.xy + position.xy * disc.z;
   if (disc.w <= 1.0) return float4(output_transmittance.xxx, 0.0);
   const float impact = length(center);
-  const int rays = ray_budget(center, impact);
   [branch] if (show_sample_count > 0.0) {
     const float inner = length(max(0.0, abs(center) - 0.5 * disc.z));
     if (inner >= disc.w) return 0.0;
+    const int rays = ray_budget(center, impact);
     // Keep the diagnostic colors below the map bloom's soft knee.
     if (rays == 1) return float4(0.015, 0.08, 0.32, 1.0); // blue
     if (rays == 4) return float4(0.025, 0.38, 0.16, 1.0); // green
     return float4(0.40, 0.10, 0.008, 1.0); // orange
   }
   [branch] if (output_transmittance > 0.0)
-    return float4(scene_transmittance(center, impact, rays), 0.0);
+    return float4(scene_transmittance(center, impact), 0.0);
 
+  const int rays = ray_budget(center, impact);
   const float3 light_direction = normalize(sun.xyz);
   const float cos_theta = light_direction.z; // The camera is on the +z side.
   const float g = density.z;

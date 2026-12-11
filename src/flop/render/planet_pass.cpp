@@ -207,6 +207,14 @@ SDL_GPUTexture *prepare_sun_transmittance(
   return textures.get_rgba16("planet sun transmittance " + name, width, height, pixels);
 }
 
+std::optional<view::PlanetGrid> visible_planet_grid(
+    const view::MapDiscDraw &body, view::Viewport viewport, const Scattering *atmosphere
+) {
+  const double padding =
+      atmosphere ? atmosphere->height * body.radius_pixels / body.radius_meters : 0.0;
+  return view::PlanetGrid::visible(body.center_pixels, body.radius_pixels, viewport, padding);
+}
+
 struct SurfaceMaterial {
   SDL_GPUTexture *albedo;
   SDL_GPUTexture *normal;
@@ -393,6 +401,8 @@ void PlanetPass::prepare(
     if (!can_draw(body) || body.radius_meters <= 0.0) continue;
     auto &material = drawing_->materials.at(body.name);
     if (!material.atmosphere || material.atmosphere->height <= 0.0) continue;
+    if (material.transmittance && material.sun_transmittance) continue;
+    if (!visible_planet_grid(body, map.viewport, &*material.atmosphere)) continue;
     if (!material.transmittance)
       material.transmittance =
           prepare_transmittance(textures, body.name, *material.atmosphere, body.radius_meters);
@@ -417,10 +427,7 @@ void PlanetPass::record(
     const auto atmosphere =
         material.transmittance && material.sun_transmittance && body.radius_meters > 0.0
             ? &*material.atmosphere : nullptr;
-    const double padding =
-        atmosphere ? atmosphere->height * body.radius_pixels / body.radius_meters : 0.0;
-    const auto grid =
-        view::PlanetGrid::visible(body.center_pixels, body.radius_pixels, map.viewport, padding);
+    const auto grid = visible_planet_grid(body, map.viewport, atmosphere);
     if (!grid) continue;
     drawing.resize(map.viewport);
     const float width = static_cast<float>(grid->extent.width);
