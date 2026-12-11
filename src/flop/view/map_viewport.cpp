@@ -70,23 +70,43 @@ std::optional<MapViewport> MapPresentation::viewport(Viewport drawable) const {
   const auto extent = [scale](int size, double growth) {
     return std::max(1, static_cast<int>(std::lround(size * scale * growth)));
   };
+  const Viewport resting{extent(inset_width, 1.0), extent(inset_height, 1.0)};
   const double growth = std::lerp(1.0, hover_growth, smoothstep(hover_progress_));
-  const Viewport inset{extent(inset_width, growth), extent(inset_height, growth)};
+  const Viewport hovered{
+      std::min(extent(inset_width, growth), (drawable.width - resting.width) / 2 + resting.width),
+      std::min(
+          extent(inset_height, growth), drawable.height - (drawable.height - resting.height) / 2
+      )
+  };
   const double progress = smoothstep(fullscreen_progress_);
 
-  const int left = interpolate_pixel(drawable.width - margin - inset.width, 0, progress);
   const int top = interpolate_pixel(margin, 0, progress);
   const int right = interpolate_pixel(drawable.width - margin, drawable.width, progress);
-  const int bottom = interpolate_pixel(margin + inset.height, drawable.height, progress);
-  const PixelRect destination{left, top, right - left, bottom - top};
+  const auto rectangle = [&](Viewport inset) {
+    const int left = interpolate_pixel(drawable.width - margin - inset.width, 0, progress);
+    const int bottom = interpolate_pixel(margin + inset.height, drawable.height, progress);
+    return PixelRect{left, top, right - left, bottom - top};
+  };
+  const PixelRect framing = rectangle(resting);
+  const PixelRect destination = rectangle(hovered);
+  const double resting_scale =
+      std::min(double(resting.width) / drawable.width, double(resting.height) / drawable.height);
+  // Fit the resting world bounds through the full-screen transition. Hover only grows the crop.
+  const double projection_scale =
+      resting_scale *
+      std::min(double(framing.width) / resting.width, double(framing.height) / resting.height);
 
   const PixelRect source{
-      (drawable.width - destination.width) / 2,
-      (drawable.height - destination.height) / 2,
+      std::clamp(
+          (drawable.width - framing.width) / 2 + destination.x - framing.x,
+          0,
+          drawable.width - destination.width
+      ),
+      std::min((drawable.height - framing.height) / 2, drawable.height - destination.height),
       destination.width,
       destination.height
   };
-  return MapViewport{drawable, drawable, destination, source};
+  return MapViewport{drawable, drawable, destination, source, projection_scale};
 }
 
 MapViewport MapViewport::full(Viewport drawable, Viewport target) {
@@ -100,15 +120,10 @@ bool MapViewport::covers_drawable() const {
          destination.height == drawable.height;
 }
 
-double MapViewport::fit_scale() const {
-  // Preserve the full map's world bounds along the limiting axis.
-  return std::min(double(source.width) / target.width, double(source.height) / target.height);
-}
-
 MapViewport MapViewport::with_drawable(Viewport next) const {
   if (next.width == drawable.width && next.height == drawable.height) return *this;
   if (!fits(destination, drawable) || next.width <= 0 || next.height <= 0)
-    return {next, target, {}, source};
+    return {next, target, {}, source, projection_scale};
 
   // Reconcile a resize between building the map and acquiring the swapchain image.
   const auto scale_edge = [](int pixel, int before, int after) {
@@ -119,7 +134,13 @@ MapViewport MapViewport::with_drawable(Viewport next) const {
       std::min(scale_edge(destination.y, drawable.height, next.height), next.height - 1);
   const int right = scale_edge(destination.x + destination.width, drawable.width, next.width);
   const int bottom = scale_edge(destination.y + destination.height, drawable.height, next.height);
-  return {next, target, {left, top, std::max(1, right - left), std::max(1, bottom - top)}, source};
+  return {
+      next,
+      target,
+      {left, top, std::max(1, right - left), std::max(1, bottom - top)},
+      source,
+      projection_scale
+  };
 }
 
 std::optional<Vec2d> MapViewport::to_target(Vec2d pixels, Viewport logical) const {

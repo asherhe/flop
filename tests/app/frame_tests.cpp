@@ -45,7 +45,7 @@ TEST_CASE("Orthographic projection round trips at multiple zooms") {
   }
 }
 
-TEST_CASE("Map hover grows the viewport at the same world range") {
+TEST_CASE("Map hover reveals more world at the same scale") {
   using namespace flop;
   view::MapPresentation presentation;
   const view::Viewport drawable{1280, 720};
@@ -56,9 +56,9 @@ TEST_CASE("Map hover grows the viewport at the same world range") {
   CHECK(resting->destination.width == 320);
   CHECK(resting->destination.height == 220);
 
-  CHECK(resting->fit_scale() == 0.25);
-  CHECK(resting->source.width / resting->fit_scale() == drawable.width);
-  CHECK(resting->source.height / resting->fit_scale() == 880);
+  CHECK(resting->projection_scale == 0.25);
+  CHECK(resting->source.width / resting->projection_scale == drawable.width);
+  CHECK(resting->source.height / resting->projection_scale == 880);
 
   presentation.advance(1.0, false, true);
   const auto hovered = presentation.viewport(drawable);
@@ -69,12 +69,32 @@ TEST_CASE("Map hover grows the viewport at the same world range") {
   CHECK(hovered->destination.height == 264);
   CHECK(hovered->source.width == hovered->destination.width);
   CHECK(hovered->source.height == hovered->destination.height);
-  CHECK(hovered->fit_scale() > resting->fit_scale());
-  CHECK(hovered->source.width / hovered->fit_scale() == Catch::Approx(drawable.width));
-  CHECK(hovered->source.height / hovered->fit_scale() == Catch::Approx(880));
+  CHECK(hovered->projection_scale == resting->projection_scale);
+  CHECK(hovered->source.width / hovered->projection_scale == 1536);
+  CHECK(hovered->source.height / hovered->projection_scale == 1056);
   const Vec2d center{640, 360};
   CHECK(resting->to_drawable(center) == Vec2d{1104, 126});
-  CHECK(hovered->to_drawable(center) == Vec2d{1072, 148});
+  CHECK(hovered->to_drawable(center) == resting->to_drawable(center));
+  CHECK(hovered->with_drawable({1279, 719}).projection_scale == resting->projection_scale);
+
+  view::MapPresentation unhovered;
+  presentation.advance(0.1, true);
+  unhovered.advance(0.1, true);
+  const auto opening = presentation.viewport(drawable);
+  const auto unhovered_opening = unhovered.viewport(drawable);
+  REQUIRE(opening);
+  REQUIRE(unhovered_opening);
+  CHECK(opening->projection_scale == unhovered_opening->projection_scale);
+  CHECK(opening->destination.width > unhovered_opening->destination.width);
+  CHECK(opening->source.width / opening->projection_scale >= 1280);
+  CHECK(opening->source.height / opening->projection_scale >= 880);
+
+  presentation.advance(0.1, true);
+  const auto full = presentation.viewport(drawable);
+  REQUIRE(full);
+  CHECK(full->covers_drawable());
+  CHECK(full->source.width / full->projection_scale > 1280);
+  CHECK(full->source.height / full->projection_scale == Catch::Approx(880));
 }
 
 TEST_CASE("Map expansion reverses in place and fills an odd drawable") {
@@ -118,7 +138,7 @@ TEST_CASE("Map expansion reverses in place and fills an odd drawable") {
   CHECK(full->destination.y == 0);
   CHECK(full->destination.width == drawable.width);
   CHECK(full->destination.height == drawable.height);
-  CHECK(full->fit_scale() == 1);
+  CHECK(full->projection_scale > resting->projection_scale);
   CHECK(full->to_target({1280.5, 720.5}, drawable) == Vec2d{1280.5, 720.5});
 }
 
@@ -135,17 +155,12 @@ TEST_CASE("Map presentation fits after a resize during hover") {
   CHECK(map->destination.x + map->destination.width <= drawable.width);
   CHECK(map->destination.y + map->destination.height <= drawable.height);
 
-  CHECK(map->source.width / map->fit_scale() >= drawable.width);
-  CHECK(map->source.height / map->fit_scale() >= drawable.height);
-  CHECK(map->source.y == (drawable.height - map->source.height) / 2);
-}
-
-TEST_CASE("Map fitting can use height when the crop is proportionally wider") {
-  using namespace flop::view;
-  const MapViewport layout{{800, 800}, {800, 800}, {0, 0, 400, 200}, {200, 300, 400, 200}};
-  CHECK(layout.fit_scale() == 0.25);
-  CHECK(layout.source.width / layout.fit_scale() == 1600);
-  CHECK(layout.source.height / layout.fit_scale() == 800);
+  CHECK(map->source.width / map->projection_scale >= drawable.width);
+  CHECK(map->source.height / map->projection_scale >= drawable.height);
+  const auto resting = view::MapPresentation{}.viewport(drawable);
+  REQUIRE(resting);
+  CHECK(map->projection_scale == resting->projection_scale);
+  CHECK(map->source.y == resting->source.y);
 }
 
 TEST_CASE(
@@ -314,11 +329,11 @@ TEST_CASE("Map samples the current world and projects nearby objects with an ind
   const auto fitted = view::build_map_frame(world, map, viewport, {}, {}, {}, {}, &*inset);
   CHECK(
       fitted.projection.pixels_per_meter ==
-      Catch::Approx(frame.projection.pixels_per_meter * inset->fit_scale())
+      Catch::Approx(frame.projection.pixels_per_meter * inset->projection_scale)
   );
   REQUIRE(fitted.draw.craft_symbols.size() == 1);
   CHECK(fitted.draw.craft_symbols[0].center_pixels.approx(
-      Vec2d{400, 300} + Vec2d{-50, -50} * inset->fit_scale()
+      Vec2d{400, 300} + Vec2d{-50, -50} * inset->projection_scale
   ));
   view::CameraState rotated{id};
   rotated.orientation_rad = std::numbers::pi / 4;

@@ -429,7 +429,7 @@ MapFrame build_map_frame(
   const double ut = universe.ut_sec();
   auto projection = camera.projection(viewport);
   const auto crop = layout ? layout->source : PixelRect{0, 0, viewport.width, viewport.height};
-  if (layout) projection.pixels_per_meter *= layout->fit_scale();
+  if (layout) projection.pixels_per_meter *= layout->projection_scale;
   const Vec2d crop_origin{double(crop.x), double(crop.y)};
   const Viewport crop_extent{crop.width, crop.height};
   MapFrame result{ut, projection, camera.position_meters, {}, {viewport, {}, {}, {}}};

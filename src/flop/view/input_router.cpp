@@ -100,7 +100,7 @@ RoutedInput InputRouter::route(
       if (!pixels) return;
       const auto target = map->viewport.target;
       // CameraState pans in full-map pixels, so undo the viewport's fit scale.
-      const auto reference_delta = *pixels / map->viewport.fit_scale();
+      const auto reference_delta = *pixels / map->viewport.projection_scale;
       result.camera.push_back(
           {ViewMode::map, {reference_delta.x, reference_delta.y, zoom}, target, target}
       );

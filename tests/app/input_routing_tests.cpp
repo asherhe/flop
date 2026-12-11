@@ -171,7 +171,7 @@ TEST_CASE("Dragging a fitted map moves by the displayed number of pixels") {
   CameraState camera;
   const auto reference = camera.projection(size);
   auto projection = reference;
-  projection.pixels_per_meter *= viewport.fit_scale();
+  projection.pixels_per_meter *= viewport.projection_scale;
   const PresentedMap shown{viewport, size, projection, {}};
   REQUIRE(shown.pick(pivot));
   CHECK(shown.pick(pivot)->approx({}));
