@@ -63,7 +63,7 @@ TEST_CASE("Input routing distinguishes a click from a drag across frame boundari
   CHECK(drag.picks.empty());
 }
 
-TEST_CASE("Switching views cancels capture while keeping piloting available") {
+TEST_CASE("Toggling the map keeps a flight drag and piloting available") {
   InputRouter router;
   const auto switched = route(
       router,
@@ -76,9 +76,11 @@ TEST_CASE("Switching views cancels capture while keeping piloting available") {
        PointerEdge{PointerButton::left, {35, 32}, false}}
   );
   CHECK(switched.active == ViewMode::map);
-  CHECK(switched.invalidate_map);
+  CHECK_FALSE(switched.invalidate_map);
   CHECK(switched.picks.empty());
-  CHECK(switched.camera.empty());
+  REQUIRE(switched.camera.size() == 1);
+  CHECK(switched.camera[0].view == ViewMode::flight);
+  CHECK(switched.camera[0].input.pan_x == 20);
   CHECK(switched.pilot.throttle_rate == 1);
 
   const auto controls = route(
@@ -118,6 +120,108 @@ TEST_CASE("Map picks and drags use the displayed crop and preserve gesture order
   CHECK(actions.camera[1].input.pan_y == 0);
   CHECK(actions.camera[1].logical.width == presented.viewport.target.width);
   CHECK(actions.camera[1].drawable.height == presented.viewport.target.height);
+}
+
+TEST_CASE("Pointer gestures follow the displayed map rectangle during a transition") {
+  InputRouter router;
+  auto context = flight;
+  context.presented_map = &presented;
+  const auto initial = route(
+      router,
+      context,
+      {PointerWheel{{5, 20}, 1},
+       PointerWheel{{25, 20}, 2},
+       PointerEdge{PointerButton::left, {25, 20}, true},
+       KeyInput{InputKey::m, true},
+       PointerMotion{{5, 20}, {-20, 0}}}
+  );
+  CHECK(initial.active == ViewMode::map);
+  CHECK_FALSE(initial.invalidate_map);
+  REQUIRE(initial.camera.size() == 3);
+  CHECK(initial.camera[0].view == ViewMode::flight);
+  CHECK(initial.camera[1].view == ViewMode::map);
+  CHECK(initial.camera[2].view == ViewMode::map);
+  CHECK(initial.camera[2].input.pan_x == -30);
+
+  auto expanded = presented;
+  expanded.viewport.destination = {0, 0, 200, 180};
+  context.active = initial.active;
+  context.presented_map = &expanded;
+  const auto reversed = route(
+      router,
+      context,
+      {KeyInput{InputKey::m, true},
+       PointerMotion{{0, 20}, {-5, 0}},
+       PointerEdge{PointerButton::left, {0, 20}, false},
+       PointerWheel{{10, 20}, 3}}
+  );
+  CHECK(reversed.active == ViewMode::flight);
+  CHECK(reversed.picks.empty());
+  REQUIRE(reversed.camera.size() == 2);
+  CHECK(reversed.camera[0].view == ViewMode::map);
+  CHECK(reversed.camera[0].input.pan_x == -6);
+  CHECK(reversed.camera[1].view == ViewMode::map);
+}
+
+TEST_CASE("Inset hover enters through the resting rectangle and holds through a map drag") {
+  InputRouter router;
+  const Viewport size{1280, 720};
+  MapPresentation presentation;
+  PresentedMap shown{presentation.viewport(size).value(), size, {size, 1.0}, {}};
+  const InputRouteContext context{ViewMode::flight, size, size, &shown};
+  const Vec2d resting{1000, 180};
+  const Vec2d revealed{900, 180};
+  const Vec2d outside{700, 180};
+
+  CHECK_FALSE(route(router, context, {PointerMotion{revealed, {}}}).inset_hovered);
+  CHECK(route(router, context, {PointerMotion{resting, {}}}).inset_hovered);
+  presentation.advance(1.0, false, true);
+  shown.viewport = presentation.viewport(size).value();
+  CHECK(route(router, context, {PointerMotion{revealed, {}}}).inset_hovered);
+  const auto drag = route(
+      router,
+      context,
+      {PointerEdge{PointerButton::left, revealed, true}, PointerMotion{outside, outside - revealed}}
+  );
+  CHECK(drag.inset_hovered);
+  REQUIRE(drag.camera.size() == 1);
+  CHECK(drag.camera[0].view == ViewMode::map);
+  CHECK_FALSE(
+      route(router, context, {PointerEdge{PointerButton::left, outside, false}}).inset_hovered
+  );
+  CHECK_FALSE(route(router, context, {PointerMotion{revealed, {}}}).inset_hovered);
+  CHECK(route(router, context, {PointerMotion{resting, {}}}).inset_hovered);
+  CHECK_FALSE(route(router, context, {WindowInput::resized}).inset_hovered);
+}
+
+TEST_CASE("Inset label and marker actions use their clipped displayed hit records") {
+  InputRouter router;
+  auto shown = presented;
+  const Focus body{std::string("Child")};
+  shown.labels.push_back({body, {20, 60, 20, 32}, {}});
+  auto context = flight;
+  context.presented_map = &shown;
+
+  const auto click = route(
+      router,
+      context,
+      {PointerEdge{PointerButton::left, {10, 20}, true},
+       PointerEdge{PointerButton::left, {10, 20}, false},
+       KeyInput{InputKey::f, true},
+       KeyInput{InputKey::t, true}}
+  );
+  CHECK(click.selection.hovered == MapLabelId{body});
+  CHECK(click.selection.pinned == std::vector<MapLabelId>{body});
+  CHECK(click.selection.target == body);
+  REQUIRE(click.camera.size() == 1);
+  CHECK(click.camera[0].view == ViewMode::map);
+  CHECK(click.camera[0].focus == body);
+
+  context.selection = click.selection;
+  const auto outside =
+      route(router, context, {PointerMotion{{9, 20}, {}}, KeyInput{InputKey::t, true}});
+  CHECK_FALSE(outside.selection.hovered);
+  CHECK(outside.selection.target == body);
 }
 
 TEST_CASE("Resize and missing presentation suppress map gestures until a usable frame") {

@@ -240,7 +240,9 @@ bool present_frame(
 
   try {
     const bool view_changed = std::exchange(state.views.active, input.active) != input.active;
-    state.views.map.presentation.advance(real_elapsed, input.active == view::ViewMode::map);
+    state.views.map.presentation.advance(
+        real_elapsed, input.active == view::ViewMode::map, input.inset_hovered
+    );
 
     const view::Focus *announced_focus = nullptr;
     for (const auto &gesture : input.camera) {
