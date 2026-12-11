@@ -1,7 +1,9 @@
 #pragma once
 
+#include <string>
 #include <vector>
 
+#include "flop/view/focus.hpp"
 #include "flop/view/orthographic_projection.hpp"
 #include "flop/view/trajectory_path.hpp"
 
@@ -29,6 +31,12 @@ struct MapSoiDraw {
   double visibility;
 };
 
+struct MapLabelDraw {
+  Focus id;
+  std::string name;
+  Vec2d anchor_pixels;
+};
+
 struct MapDrawData {
   Viewport viewport{};
   std::vector<MapDiscDraw> bodies;
@@ -38,6 +46,7 @@ struct MapDrawData {
   std::vector<MapOrbitMarkerDraw> orbit_markers{};
   std::vector<std::vector<Vec2d>> body_orbit_strips{};
   std::vector<MapSoiDraw> spheres_of_influence{};
+  std::vector<MapLabelDraw> labels{};
 };
 
 } // namespace flop::view

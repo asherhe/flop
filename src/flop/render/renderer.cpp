@@ -23,7 +23,7 @@
 #include "flop/utils/color.hpp"
 #include "flop/view/font7x9.hpp"
 #include "flop/view/frame.hpp"
-#include "flop/view/map_draw_data.hpp"
+#include "flop/view/map_scene.hpp"
 
 namespace flop::render {
 namespace {
@@ -670,7 +670,6 @@ void Renderer::record_flight_text(
     const view::UiGrid &grid,
     SDL_GPUTexture *font
 ) {
-  using namespace view::font7x9;
   std::vector<UiSprite> sprites;
   for (const auto &draw : frame.text) {
     // The readout anchor starts in the projected scene and follows its resize transform.
@@ -680,21 +679,7 @@ void Renderer::record_flight_text(
     );
     if (!is_finite(position)) continue;
     const Vec2d anchor{std::round(position.x), std::round(position.y)};
-    for (const auto &glyph : layout(draw.text).glyphs) {
-      const auto corner = anchor + glyph.position;
-      if (corner.x + glyph_width <= 0 || corner.x >= grid.extent.width ||
-          corner.y + glyph_height <= 0 || corner.y >= grid.extent.height)
-        continue;
-      sprites.push_back(
-          {font,
-           {static_cast<float>(corner.x), static_cast<float>(corner.y), glyph_width, glyph_height},
-           {static_cast<float>(glyph.atlas_x) / atlas_width,
-            static_cast<float>(glyph.atlas_y) / atlas_height,
-            static_cast<float>(glyph_width) / atlas_width,
-            static_cast<float>(glyph_height) / atlas_height},
-           {1, 1, 1, 1}}
-      );
-    }
+    append_text_sprites(sprites, font, view::font7x9::layout(draw.text), anchor, grid.extent);
   }
   if (sprites.empty()) return;
 
@@ -712,9 +697,12 @@ void Renderer::record_flight_text(
   ui.composite(commands, pass, grid, drawable);
 }
 
-std::optional<view::MapViewport> Renderer::present_map(
-    const view::MapDrawData &map, const view::PostProcessSettings &settings
+std::optional<view::PresentedMap> Renderer::present_map(
+    const view::MapFrame &frame_data,
+    view::Viewport logical,
+    const view::PostProcessSettings &settings
 ) {
+  const auto &map = frame_data.draw;
   if (map.viewport.width <= 0 || map.viewport.height <= 0) return std::nullopt;
   if (!map_pass_) {
     map_pass_ = std::make_unique<MapPass>(
@@ -732,9 +720,11 @@ std::optional<view::MapViewport> Renderer::present_map(
   const auto viewport = view::MapViewport::full(
       {static_cast<int>(frame.width), static_cast<int>(frame.height)}, map.viewport
   );
-  map_pass_->record(frame.commands, frame.output, map, viewport, settings, ui_pass());
+  auto labels = map_pass_->record(frame.commands, frame.output, map, viewport, settings, ui_pass());
   frame.submit();
-  return viewport;
+  return view::PresentedMap{
+      viewport, logical, frame_data.projection, frame_data.camera_position_meters, std::move(labels)
+  };
 }
 #ifdef FLOP_RENDER_TESTING
 std::array<std::uint8_t, 4> Renderer::readback_pixel(

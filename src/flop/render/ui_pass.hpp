@@ -8,6 +8,10 @@
 #include "flop/render/shader/binding.hpp"
 #include "flop/view/ui_grid.hpp"
 
+namespace flop::view::font7x9 {
+struct Layout;
+}
+
 namespace flop::render {
 
 class PipelineCache;
@@ -19,6 +23,15 @@ struct UiSprite {
   shader::Float4 tint;
   shader::Float4 rotation_axes{1, 0, 0, 1};
 };
+
+void append_text_sprites(
+    std::vector<UiSprite> &sprites,
+    SDL_GPUTexture *font,
+    const view::font7x9::Layout &layout,
+    Vec2d origin,
+    view::Viewport extent,
+    shader::Float4 tint = {1, 1, 1, 1}
+);
 
 class UiPass {
 public:

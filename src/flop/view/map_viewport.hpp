@@ -1,7 +1,9 @@
 #pragma once
 
 #include <optional>
+#include <vector>
 
+#include "flop/view/focus.hpp"
 #include "flop/view/orthographic_projection.hpp"
 
 namespace flop::view {
@@ -22,11 +24,19 @@ struct MapViewport {
   [[nodiscard]] std::optional<Vec2d> to_drawable(Vec2d pixels) const;
 };
 
+struct PresentedMapLabel {
+  Focus id;
+  // Clipped drawable-pixel rectangles. Empty rectangles have zero width and height.
+  PixelRect symbol;
+  PixelRect name;
+};
+
 struct PresentedMap {
   MapViewport viewport;
   Viewport logical;
   OrthographicProjection projection;
   Vec2d camera_position_meters;
+  std::vector<PresentedMapLabel> labels{};
 
   // return anchor-relative metres for a logical pixel in the displayed map
   [[nodiscard]] std::optional<Vec2d> pick(Vec2d logical_pixels) const;

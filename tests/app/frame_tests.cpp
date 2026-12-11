@@ -103,6 +103,12 @@ TEST_CASE("Map samples the current world and projects nearby objects with an ind
   REQUIRE(frame.draw.craft_symbols.size() == 1);
   CHECK(frame.draw.craft_symbols[0].center_pixels.approx({350, 250}));
   CHECK(frame.draw.craft_symbols[0].heading_rad == Catch::Approx(std::numbers::pi / 2));
+  REQUIRE(frame.draw.labels.size() == 3);
+  CHECK(frame.draw.labels[1].name == "Child");
+  CHECK(frame.draw.labels[1].anchor_pixels == frame.draw.bodies[1].center_pixels);
+  CHECK(frame.draw.labels[2].id == view::Focus{id});
+  CHECK(frame.draw.labels[2].name == "Test");
+  CHECK(frame.draw.labels[2].anchor_pixels == frame.draw.craft_symbols[0].center_pixels);
   view::CameraState rotated{id};
   rotated.orientation_rad = std::numbers::pi / 4;
   const auto turned = view::build_map_frame(world, rotated, viewport);

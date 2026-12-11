@@ -15,6 +15,7 @@
 #include "flop/render/shader/registry.hpp"
 #include "flop/render/texture_cache.hpp"
 #include "flop/render/ui_pass.hpp"
+#include "flop/view/font7x9.hpp"
 #include "flop/view/map_draw_data.hpp"
 #include "flop/view/map_viewport.hpp"
 
@@ -135,6 +136,76 @@ std::vector<UiSprite> map_sprites(
   return sprites;
 }
 
+view::PixelRect clip_label(
+    Vec2d origin, Vec2d size, const view::UiGrid &grid, view::PixelRect destination
+) {
+  const auto extent = grid.drawable_extent();
+  const auto top_left = grid.to_drawable(origin);
+  const auto bottom_right = grid.to_drawable(origin + size);
+  const double left = std::max<double>(destination.x, top_left.x);
+  const double top = std::max<double>(destination.y, top_left.y);
+  const double right =
+      std::min(bottom_right.x, double(std::min(extent.width, destination.x + destination.width)));
+  const double bottom =
+      std::min(bottom_right.y, double(std::min(extent.height, destination.y + destination.height)));
+  if (left >= right || top >= bottom) return {};
+  return {
+      static_cast<int>(left),
+      static_cast<int>(top),
+      static_cast<int>(right - left),
+      static_cast<int>(bottom - top)
+  };
+}
+
+std::vector<view::PresentedMapLabel> append_map_labels(
+    const view::MapDrawData &map,
+    const view::MapViewport &viewport,
+    const view::UiGrid &grid,
+    SDL_GPUTexture *font,
+    std::vector<UiSprite> &sprites
+) {
+  using namespace view::font7x9;
+  const auto &clip = viewport.destination;
+  const double left_edge = static_cast<double>(clip.x) / grid.scale;
+  const double right_edge =
+      static_cast<double>(std::min(grid.drawable_extent().width, clip.x + clip.width)) / grid.scale;
+  const double half_icon = icon_tile_size * 0.5;
+  const auto icon_count = sprites.size();
+  std::vector<view::PresentedMapLabel> presented;
+  for (const auto &label : map.labels) {
+    const auto display = viewport.to_drawable(label.anchor_pixels);
+    if (!display) continue;
+    const auto anchor = grid.to_ui(*display);
+    const Vec2d center{std::round(anchor.x), std::round(anchor.y)};
+    const auto run = layout(label.name);
+    // Keep three texels clear of the symbol, including the craft's heading pointer.
+    const double offset = (std::holds_alternative<world::CraftId>(label.id) ? 16 : half_icon) + 3;
+    const double left = center.x - offset - run.extent.x;
+    const double right = center.x + offset;
+    const double y = center.y - glyph_height / 2;
+    const auto overlaps_icon = [&](double x) {
+      return std::ranges::any_of(std::span{sprites}.first(icon_count), [&](const UiSprite &icon) {
+        const auto &[ix, iy, w, h] = icon.bounds;
+        return x < ix + w && x + run.extent.x > ix && y < iy + h && y + run.extent.y > iy;
+      });
+    };
+    const bool use_left = right + run.extent.x > right_edge
+                              ? center.x - left_edge > right_edge - center.x
+                              : left >= left_edge && overlaps_icon(right) && !overlaps_icon(left);
+    const Vec2d origin{use_left ? left : right, y};
+    auto name = run.glyphs.empty() ? view::PixelRect{} : clip_label(origin, run.extent, grid, clip);
+    if (name.width > 0) {
+      append_text_sprites(sprites, font, run, origin + Vec2d{1, 1}, grid.extent, {0, 0, 0, 0.85f});
+      append_text_sprites(sprites, font, run, origin, grid.extent);
+    }
+    const auto symbol = clip_label(
+        center - Vec2d{half_icon, half_icon}, {icon_tile_size, icon_tile_size}, grid, clip
+    );
+    if (symbol.width > 0 || name.width > 0) presented.push_back({label.id, symbol, name});
+  }
+  return presented;
+}
+
 using TrajectoryVertex = std::array<float, 2>;
 
 struct LineLayer {
@@ -224,6 +295,7 @@ struct MapPass::Drawing {
   shader::UniformBuffer<TrajectoryStyle> trajectory_style;
   shader::UniformBuffer<Shape> shape;
   SDL_GPUTexture *icon_atlas;
+  SDL_GPUTexture *font_atlas{};
   std::unique_ptr<TrajectoryBuffers> trajectory;
   std::vector<std::byte> scratch;
 
@@ -295,6 +367,7 @@ MapPass::MapPass(
            {"shape_color", shader::uniform_source<Shape, &Shape::color>()}}
       ),
       nullptr,
+      nullptr,
       std::make_unique<TrajectoryBuffers>(device),
       {}
   });
@@ -308,6 +381,8 @@ void MapPass::prepare(TextureCache &textures) {
   post_process_.prepare(textures);
   if (!drawing_->icon_atlas)
     drawing_->icon_atlas = textures.get("assets/shared/ui/icons.png", ColorSpace::srgb);
+  if (!drawing_->font_atlas)
+    drawing_->font_atlas = textures.get("assets/shared/ui/font7x9.png", ColorSpace::srgb);
 }
 
 void MapPass::resize(view::Viewport viewport) {
@@ -327,7 +402,7 @@ void MapPass::resize(view::Viewport viewport) {
   extent_ = viewport;
 }
 
-void MapPass::record(
+std::vector<view::PresentedMapLabel> MapPass::record(
     SDL_GPUCommandBuffer *commands,
     SDL_GPUTexture *output,
     const view::MapDrawData &map,
@@ -373,9 +448,13 @@ void MapPass::record(
   };
   const bool has_trajectory = drawing_->trajectory->upload(commands, layers);
   const auto grid = view::UiGrid::make(viewport.drawable);
-  const auto sprites =
-      grid ? map_sprites(map, viewport, *grid, drawing_->icon_atlas) : std::vector<UiSprite>{};
-  if (!has_trajectory && map.spheres_of_influence.empty() && sprites.empty()) return;
+  std::vector<UiSprite> sprites;
+  std::vector<view::PresentedMapLabel> labels;
+  if (grid) {
+    sprites = map_sprites(map, viewport, *grid, drawing_->icon_atlas);
+    labels = append_map_labels(map, viewport, *grid, drawing_->font_atlas, sprites);
+  }
+  if (!has_trajectory && map.spheres_of_influence.empty() && sprites.empty()) return labels;
 
   if (grid && !sprites.empty()) ui.rasterize(commands, *grid, sprites);
 
@@ -424,6 +503,7 @@ void MapPass::record(
     }
   }
   if (grid && !sprites.empty()) ui.composite(commands, overlay_pass, *grid, viewport.drawable);
+  return labels;
 }
 
 } // namespace flop::render

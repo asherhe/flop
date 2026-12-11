@@ -222,10 +222,13 @@ bool present_frame(
 
   try {
     for (const auto &gesture : input.camera) {
-      auto &camera = gesture.view == view::ViewMode::map ? state.views.map.camera
-                                                        : state.views.flight.camera;
+      auto &camera =
+          gesture.view == view::ViewMode::map ? state.views.map.camera : state.views.flight.camera;
       camera.update(
-          gesture.input, gesture.logical.width, gesture.logical.height, gesture.drawable.width,
+          gesture.input,
+          gesture.logical.width,
+          gesture.logical.height,
+          gesture.drawable.width,
           gesture.drawable.height
       );
     }
@@ -234,15 +237,7 @@ bool present_frame(
       const auto paths = map.trajectory.update(universe);
       const auto snapshot =
           view::build_map_frame(universe, map.camera, drawable, paths, map.body_orbits);
-      const auto viewport = state.renderer->present_map(snapshot.draw, map.post_process);
-      if (viewport) {
-        map.presented = view::PresentedMap{
-            *viewport,
-            logical,
-            snapshot.projection,
-            snapshot.camera_position_meters
-        };
-      }
+      map.presented = state.renderer->present_map(snapshot, logical, map.post_process);
       return true;
     }
     auto &flight = state.views.flight;

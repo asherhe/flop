@@ -144,9 +144,11 @@ MapFrame build_map_frame(
     const auto offset = frames.offset(frame, anchor->frame, sample_ut).position;
     return (offset - anchor->state.position) + position - camera.position_meters;
   };
+  result.draw.labels.reserve(result.samples.size());
   for (const auto &sample : result.samples) {
     const auto relative = camera_relative(sample.frame, sample.state.position, sample.ut_sec);
     const auto pixels = result.projection.project(relative);
+    if (!sample.name.empty()) result.draw.labels.push_back({sample.id, sample.name, pixels});
     if (sample.radius_meters > 0.0) {
       result.draw.bodies.push_back(
           {pixels, sample.radius_meters * result.projection.pixels_per_meter, !sample.primary}

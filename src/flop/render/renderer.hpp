@@ -21,7 +21,7 @@ struct SDL_Window;
 
 namespace flop::view {
 struct FrameDrawData;
-struct MapDrawData;
+struct MapFrame;
 struct PostProcessSettings;
 struct UiGrid;
 } // namespace flop::view
@@ -63,8 +63,8 @@ public:
 
   void prepare_scene(const world::Universe &universe);
   void present(const view::FrameDrawData &frame);
-  [[nodiscard]] std::optional<view::MapViewport> present_map(
-      const view::MapDrawData &map, const view::PostProcessSettings &settings
+  [[nodiscard]] std::optional<view::PresentedMap> present_map(
+      const view::MapFrame &frame, view::Viewport logical, const view::PostProcessSettings &settings
   );
 #ifdef FLOP_RENDER_TESTING
   std::array<std::uint8_t, 4> readback_pixel(

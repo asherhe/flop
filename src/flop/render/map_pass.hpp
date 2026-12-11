@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <vector>
 
 #include "flop/render/post_processor.hpp"
 #include "flop/render/shader/shader.hpp"
@@ -9,6 +10,7 @@
 namespace flop::view {
 struct MapDrawData;
 struct MapViewport;
+struct PresentedMapLabel;
 } // namespace flop::view
 
 namespace flop::render {
@@ -30,7 +32,7 @@ public:
   ~MapPass();
 
   void prepare(TextureCache &textures);
-  void record(
+  std::vector<view::PresentedMapLabel> record(
       SDL_GPUCommandBuffer *commands,
       SDL_GPUTexture *output,
       const view::MapDrawData &map,

@@ -5,6 +5,7 @@
 #include <string>
 
 #include "flop/render/pipeline_cache.hpp"
+#include "flop/view/font7x9.hpp"
 
 namespace flop::render {
 namespace {
@@ -29,6 +30,32 @@ std::runtime_error failure(const char *operation) {
 }
 
 } // namespace
+
+void append_text_sprites(
+    std::vector<UiSprite> &sprites,
+    SDL_GPUTexture *font,
+    const view::font7x9::Layout &layout,
+    Vec2d origin,
+    view::Viewport extent,
+    shader::Float4 tint
+) {
+  using namespace view::font7x9;
+  for (const auto &glyph : layout.glyphs) {
+    const auto corner = origin + glyph.position;
+    if (corner.x + glyph_width <= 0 || corner.x >= extent.width || corner.y + glyph_height <= 0 ||
+        corner.y >= extent.height)
+      continue;
+    sprites.push_back(
+        {font,
+         {static_cast<float>(corner.x), static_cast<float>(corner.y), glyph_width, glyph_height},
+         {static_cast<float>(glyph.atlas_x) / atlas_width,
+          static_cast<float>(glyph.atlas_y) / atlas_height,
+          static_cast<float>(glyph_width) / atlas_width,
+          static_cast<float>(glyph_height) / atlas_height},
+         tint}
+    );
+  }
+}
 
 UiPass::UiPass(
     SDL_GPUDevice *device,
