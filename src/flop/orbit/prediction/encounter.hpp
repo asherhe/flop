@@ -79,4 +79,14 @@ inline constexpr std::size_t DEFAULT_ENCOUNTER_STEP_LIMIT = 250000;
     std::size_t step_limit = DEFAULT_ENCOUNTER_STEP_LIMIT
 );
 
+// detect the same outbound crossing at an arbitrary radius about the conic's primary.
+[[nodiscard]] SOISearchResult first_radius_exit(
+    double mu,
+    const OrbitState &subject,
+    double radius_meters,
+    double begin_ut,
+    double end_ut,
+    std::size_t step_limit = DEFAULT_ENCOUNTER_STEP_LIMIT
+);
+
 } // namespace flop::orbit

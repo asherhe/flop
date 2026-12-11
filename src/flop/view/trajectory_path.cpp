@@ -272,6 +272,8 @@ TrajectoryPath sample_path(
   return path;
 }
 
+} // namespace
+
 double solar_display_radius(const orbit::RefFrameManager &frames, const orbit::RefFrame &root) {
   double outermost_apoapsis = 0.0;
   for (const auto &planet : frames.frames()) {
@@ -282,6 +284,8 @@ double solar_display_radius(const orbit::RefFrameManager &frames, const orbit::R
   }
   return 2 * outermost_apoapsis;
 }
+
+namespace {
 
 struct PathBounds {
   double begin;

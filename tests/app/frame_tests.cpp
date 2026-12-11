@@ -6,6 +6,7 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "flop/app/game_scene.hpp"
 #include "flop/orbit/prediction/encounter.hpp"
@@ -1217,6 +1218,76 @@ TEST_CASE("The map requests forecast coverage and replaces its trajectory after 
   );
 }
 
+TEST_CASE("An active burn updates the open map trajectory through its draw boundary") {
+  using namespace flop;
+  const bool solar = GENERATE(false, true);
+  CAPTURE(solar);
+  world::Universe world(
+      {{"Sun", 3e6, 9.8, 86400, {}},
+       {"Planet", 1000, 5, 86400, world::BodyOrbitConfig{"Sun", 2e9, 0, 0, 0, 0}}},
+      {{"NTO", "N2O4", 1.0, craft::ResourceFlow::stage}}
+  );
+  const std::string primary = solar ? "Sun" : "Planet";
+  const auto frame = world.frame_id(primary);
+  const auto &frames = world.reference_frames();
+  const double radius = solar ? 4e9 : frames.frame(frame).sphere_of_influence_radius;
+  const auto id = world.add_craft(
+      {"Test",
+       craft::CraftOrbitState{
+           primary,
+           solar ? orbit::StateVectors{{1e8, 0}, {0, 3000}}
+                 : orbit::StateVectors{{5000, 0}, {0, 55}},
+           0
+       },
+       {},
+       {{"Pod",
+         "a",
+         "A",
+         {},
+         0,
+         {},
+         {{"EnginePlugin",
+           true,
+           craft::plugin::EngineConfig{
+               .isp_sec = 100,
+               .thrust_newtons = 1,
+               .thrust_direction = {0, 1},
+               .propellant_ratio = {{"NTO", 1}}
+           }},
+          {"ResourceContainerPlugin",
+           true,
+           craft::plugin::ResourceConfig{{{"NTO", 1}}, {{"NTO", 1}}, {}}}}}},
+       true},
+      {{"Pod", "Pod", 1, true, {}}}
+  );
+  world.controls().submit(world::ControlManager::SelectCraft{id});
+  world.controls().submit(world::ControlManager::SetThrottle{1});
+  const auto &craft = world.craft(id);
+  view::MapTrajectory trajectory;
+  for (int tick = 0; tick < 3; ++tick) {
+    const auto previous_revision = craft.seed_revision();
+    REQUIRE_FALSE(world.tick(0.1).blocked);
+    REQUIRE(craft.seed_revision() != previous_revision);
+    const auto live = world.sample_live_craft(id);
+    REQUIRE(live);
+    const auto paths = trajectory.update(world);
+    REQUIRE_FALSE(paths.empty());
+    const auto &path = paths.front();
+    REQUIRE(path.frame == frame);
+    CHECK_FALSE(path.closed);
+    CHECK(path.samples.front().ut_sec == world.ut_sec());
+    CHECK(path.samples.front().position_meters.approx(live->state.position));
+    CHECK(path.samples.back().position_meters.length() == Catch::Approx(radius));
+    if (!solar) {
+      const auto escape = std::ranges::find(
+          path.markers, view::OrbitMarkerKind::soi_escape, &view::TrajectoryMarker::kind
+      );
+      REQUIRE(escape != path.markers.end());
+      CHECK(escape->sample.ut_sec == path.samples.back().ut_sec);
+    }
+  }
+}
+
 TEST_CASE("The map draws the verified prefix while its forecast request is incomplete") {
   using namespace flop;
   world::Universe world(
@@ -1276,7 +1347,7 @@ TEST_CASE("The map draws the verified prefix while its forecast request is incom
   }
 }
 
-TEST_CASE("The map extends an open forecast beyond one hour through verified escape") {
+TEST_CASE("The map requests an open forecast through verified escape on its first update") {
   using namespace flop;
   world::Universe world(
       {{"Sun", 3e6, 9.8, 86400, {}},
@@ -1302,12 +1373,10 @@ TEST_CASE("The map extends an open forecast beyond one hour through verified esc
 
   view::MapTrajectory trajectory;
   auto paths = trajectory.update(world);
-  REQUIRE(paths.size() == 1);
-  const double initial_end = paths.front().samples.back().ut_sec;
-  CHECK(initial_end < *expected_escape.crossing_ut);
-  for (int frame = 0; frame < 24 && paths.size() < 2; ++frame) {
-    paths = trajectory.update(world);
-  }
+  REQUIRE_FALSE(paths.empty());
+  CHECK(paths.front().samples.back().ut_sec == Catch::Approx(*expected_escape.crossing_ut));
+  // The escape can fall exactly at the request end. The parent arc grows on the next update.
+  paths = trajectory.update(world);
   REQUIRE(paths.size() >= 2);
   CHECK(paths.front().frame == planet);
   CHECK(paths[1].frame == sun);

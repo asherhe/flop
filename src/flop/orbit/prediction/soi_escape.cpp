@@ -162,23 +162,40 @@ SOISearchResult first_soi_escape(
     double end_ut,
     std::size_t step_limit
 ) {
-  detail::validate_interval(begin_ut, end_ut);
   const auto &center = frames.frame(subject.frame_id);
-  const double mu = center.gravitational_parameter;
-  const UniversalPropagator propagator(mu, subject);
   if (!center.parent) {
+    detail::validate_interval(begin_ut, end_ut);
     return {std::nullopt, end_ut};
   }
-  const double radius = center.sphere_of_influence_radius;
+  return first_radius_exit(
+      center.gravitational_parameter,
+      subject,
+      center.sphere_of_influence_radius,
+      begin_ut,
+      end_ut,
+      step_limit
+  );
+}
+
+SOISearchResult first_radius_exit(
+    double mu,
+    const OrbitState &subject,
+    double radius_meters,
+    double begin_ut,
+    double end_ut,
+    std::size_t step_limit
+) {
+  detail::validate_interval(begin_ut, end_ut);
+  const UniversalPropagator propagator(mu, subject);
   const detail::Search search(mu, propagator, nullptr);
   const detail::Sample start = search.at(begin_ut);
   if (begin_ut == end_ut) {
-    return detail::search_sphere_crossing(search, start, radius, 1, end_ut, 0);
+    return detail::search_sphere_crossing(search, start, radius_meters, 1, end_ut, 0);
   }
-  if (const auto result = analytic_escape(mu, propagator, start, radius, end_ut)) {
+  if (const auto result = analytic_escape(mu, propagator, start, radius_meters, end_ut)) {
     return *result;
   }
-  return detail::search_sphere_crossing(search, start, radius, 1, end_ut, step_limit);
+  return detail::search_sphere_crossing(search, start, radius_meters, 1, end_ut, step_limit);
 }
 
 } // namespace flop::orbit

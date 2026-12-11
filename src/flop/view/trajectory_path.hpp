@@ -12,6 +12,7 @@
 
 namespace flop::orbit {
 struct OrbitPatchSegments;
+struct RefFrame;
 class RefFrameManager;
 } // namespace flop::orbit
 
@@ -51,6 +52,11 @@ struct SampledTrajectories {
   std::vector<TrajectoryPath> paths;
   bool reached_solar_limit{};
 };
+
+// twice the largest planetary apoapsis, or zero when the root has no bound planets.
+[[nodiscard]] double solar_display_radius(
+    const orbit::RefFrameManager &frames, const orbit::RefFrame &root
+);
 
 // sample the verified portions at or after begin_ut, keeping each arc in its native frame.
 // a closed path represents one covered revolution, including the timed return to its start.
