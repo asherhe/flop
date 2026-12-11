@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -35,6 +36,14 @@ struct MapCraftSymbolDraw {
 struct MapOrbitMarkerDraw {
   OrbitMarkerKind kind;
   Vec2d anchor_pixels;
+  double apsis_fade_size_pixels{std::numeric_limits<double>::infinity()};
+
+  [[nodiscard]] float label_alpha(double icon_width_pixels) const {
+    if (kind != OrbitMarkerKind::periapsis && kind != OrbitMarkerKind::apoapsis) return 1.0f;
+    return static_cast<float>(
+        std::clamp(2 * apsis_fade_size_pixels / icon_width_pixels - 1, 0.0, 1.0)
+    );
+  }
 };
 
 struct MapSoiDraw {

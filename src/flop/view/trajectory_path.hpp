@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 #include "flop/math/vec2.hpp"
@@ -31,6 +32,7 @@ struct TrajectoryPath {
   std::vector<TrajectorySample> samples;
   bool closed;
   std::vector<TrajectoryMarker> markers{};
+  double apsis_fade_size_meters{std::numeric_limits<double>::infinity()};
 };
 
 // sample the verified portions at or after begin_ut, keeping each arc in its native frame.

@@ -89,6 +89,8 @@ std::vector<UiSprite> map_sprites(
   };
   // Paint selectable symbols above orbit markers, in the same order as the hit rectangles.
   for (const auto &marker : map.orbit_markers) {
+    const float alpha = marker.label_alpha(icon_width_pixels(viewport, grid));
+    if (alpha == 0) continue;
     const auto display = viewport.to_drawable(marker.anchor_pixels);
     if (!display) continue;
     const Vec2d anchor = grid.to_ui(*display);
@@ -99,8 +101,10 @@ std::vector<UiSprite> map_sprites(
     case view::OrbitMarkerKind::apoapsis: {
       const float top = y - icon_tile_size;
       const float tile_x = marker.kind == view::OrbitMarkerKind::periapsis ? 16.0f : 32.0f;
-      add_icon(left, top, 0.0f, 32, craft_trajectory_color);
-      add_icon(left, top, tile_x, 32, {1.0f, 1.0f, 1.0f, 1.0f});
+      auto color = craft_trajectory_color;
+      color[3] = alpha;
+      add_icon(left, top, 0.0f, 32, color);
+      add_icon(left, top, tile_x, 32, {1, 1, 1, alpha});
       break;
     }
     case view::OrbitMarkerKind::soi_capture:

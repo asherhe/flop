@@ -213,7 +213,11 @@ MapFrame build_map_frame(
         continue;
       }
       const auto relative = camera_relative(path.frame, sample.position_meters, sample.ut_sec);
-      result.draw.orbit_markers.push_back({marker.kind, result.projection.project(relative)});
+      result.draw.orbit_markers.push_back(
+          {marker.kind,
+           result.projection.project(relative),
+           path.apsis_fade_size_meters * result.projection.pixels_per_meter}
+      );
     }
   }
   return result;

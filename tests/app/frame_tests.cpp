@@ -60,6 +60,14 @@ TEST_CASE("Bitmap text measures glyph advances and preserves space and fallback"
   CHECK(layout.glyphs[3].position == Vec2d{0, 14});
 }
 
+TEST_CASE("Apsis markers fade between half and one icon width") {
+  using namespace flop::view;
+  CHECK(MapOrbitMarkerDraw{OrbitMarkerKind::periapsis, {}, 16}.label_alpha(32) == 0);
+  CHECK(MapOrbitMarkerDraw{OrbitMarkerKind::apoapsis, {}, 24}.label_alpha(32) == 0.5f);
+  CHECK(MapOrbitMarkerDraw{OrbitMarkerKind::apoapsis, {}, 32}.label_alpha(32) == 1);
+  CHECK(MapOrbitMarkerDraw{OrbitMarkerKind::soi_capture, {}, 0}.label_alpha(32) == 1);
+}
+
 TEST_CASE("Map body labels fade near the surface and near their parent") {
   using flop::view::MapDiscDraw;
   CHECK(MapDiscDraw{{}, 1, true}.label_alpha(32) == 1);

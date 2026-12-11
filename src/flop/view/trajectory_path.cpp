@@ -119,6 +119,9 @@ std::vector<TrajectoryPath> sample_trajectory_paths(
     auto path = sample_path(propagator, patch.orbit.frame_id, geometry, begin, end, apsides);
     if (path.samples.size() < (path.closed ? 4u : 2u)) continue;
 
+    path.apsis_fade_size_meters = std::isfinite(geometry.apoapsis)
+                                      ? std::midpoint(geometry.periapsis, geometry.apoapsis)
+                                      : frames.frame(path.frame).sphere_of_influence_radius;
     const auto &first = path.samples.front();
     const auto &last = path.samples.back();
     if (i > 0 && first.ut_sec == patch.begin_ut && coverage.patches[i - 1].end_ut == first.ut_sec &&
