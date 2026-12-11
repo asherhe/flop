@@ -83,7 +83,7 @@ RoutedInput InputRouter::route(
            (result.active == ViewMode::flight ||
             (map && map->viewport.to_target(pixels, map->logical)));
   };
-  const auto hovered = [&]() -> std::optional<Focus> {
+  const auto hovered = [&]() -> std::optional<MapLabelId> {
     if (result.active != ViewMode::map || !map || !window_focused_ || !pointer_inside_ ||
         !pointer_ || (capture_ && capture_->dragging))
       return {};
@@ -129,12 +129,23 @@ RoutedInput InputRouter::route(
       } else {
         if (map && result.active == ViewMode::map && key->pressed && !key->repeat &&
             (key->key == InputKey::f || key->key == InputKey::t)) {
-          auto object = hovered();
-          if (!object && !result.selection.pinned.empty()) object = result.selection.pinned.back();
+          const auto label = hovered();
+          const Focus *object = label ? std::get_if<Focus>(&*label) : nullptr;
+          if (!label) {
+            for (auto it = result.selection.pinned.rbegin(); it != result.selection.pinned.rend();
+                 ++it) {
+              object = std::get_if<Focus>(&*it);
+              if (object) break;
+            }
+          }
           if (!object) continue;
           if (key->key == InputKey::f)
-            result.camera.push_back({ViewMode::map, {}, context.logical, context.drawable, object});
-          else result.selection.target = result.selection.target == object ? std::nullopt : object;
+            result.camera.push_back(
+                {ViewMode::map, {}, context.logical, context.drawable, *object}
+            );
+          else
+            result.selection.target =
+                result.selection.target == *object ? std::nullopt : std::optional{*object};
           continue;
         }
         const auto before = result.active;

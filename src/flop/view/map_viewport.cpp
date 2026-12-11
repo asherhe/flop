@@ -88,7 +88,7 @@ PixelRect place_map_name(
   return {};
 }
 
-std::optional<Focus> PresentedMap::label_at(Vec2d logical_pixels) const {
+std::optional<MapLabelId> PresentedMap::label_at(Vec2d logical_pixels) const {
   if (logical.width <= 0 || logical.height <= 0) return {};
   const auto point = remap(
       logical_pixels,

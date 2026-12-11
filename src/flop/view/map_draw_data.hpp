@@ -37,6 +37,10 @@ struct MapOrbitMarkerDraw {
   OrbitMarkerKind kind;
   Vec2d anchor_pixels;
   double apsis_fade_size_pixels{std::numeric_limits<double>::infinity()};
+  double altitude_meters{};
+  double ut_sec{};
+  OrbitMarkerId id{};
+  MapNameState state{MapNameState::hidden};
 
   [[nodiscard]] float label_alpha(double icon_width_pixels) const {
     if (kind != OrbitMarkerKind::periapsis && kind != OrbitMarkerKind::apoapsis) return 1.0f;
@@ -52,9 +56,6 @@ struct MapSoiDraw {
   double visibility;
 };
 
-// Higher priority names get first choice of space beside their symbol.
-enum class MapNameState : std::uint8_t { hidden, hovered, pinned, target };
-
 struct MapLabelDraw {
   Focus id;
   std::string name;
@@ -62,10 +63,7 @@ struct MapLabelDraw {
   std::optional<std::size_t> body_index{};
   MapNameState state{MapNameState::hidden};
 
-  [[nodiscard]] float name_alpha() const {
-    if (state == MapNameState::hidden) return 0;
-    return state == MapNameState::hovered ? 0.5f : 1.0f;
-  }
+  [[nodiscard]] float name_alpha() const { return name_opacity(state); }
 };
 
 struct MapDrawData {

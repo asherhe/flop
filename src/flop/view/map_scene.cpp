@@ -212,11 +212,19 @@ MapFrame build_map_frame(
           radius > primary.sphere_of_influence_radius) {
         continue;
       }
+      const bool apsis =
+          marker.kind == OrbitMarkerKind::periapsis || marker.kind == OrbitMarkerKind::apoapsis;
       const auto relative = camera_relative(path.frame, sample.position_meters, sample.ut_sec);
       result.draw.orbit_markers.push_back(
           {marker.kind,
            result.projection.project(relative),
-           path.apsis_fade_size_meters * result.projection.pixels_per_meter}
+           path.apsis_fade_size_meters * result.projection.pixels_per_meter,
+           radius - universe.body(primary.name).config().radius_meters,
+           sample.ut_sec,
+           {universe.controls().active_craft_id(),
+            path.frame,
+            marker.kind,
+            apsis ? path.orbit_epoch : sample.ut_sec}}
       );
     }
   }

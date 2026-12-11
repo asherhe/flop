@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <format>
 #include <functional>
 #include <limits>
 #include <numbers>
@@ -71,11 +72,72 @@ double icon_width_pixels(const view::MapViewport &viewport, const view::UiGrid &
   return icon_tile_size * grid.scale * double(viewport.source.width) / viewport.destination.width;
 }
 
+view::PixelRect clip_label(
+    Vec2d origin, Vec2d size, const view::UiGrid &grid, view::PixelRect destination
+) {
+  const auto extent = grid.drawable_extent();
+  const auto top_left = grid.to_drawable(origin);
+  const auto bottom_right = grid.to_drawable(origin + size);
+  const double left = std::max<double>(destination.x, top_left.x);
+  const double top = std::max<double>(destination.y, top_left.y);
+  const double right =
+      std::min(bottom_right.x, double(std::min(extent.width, destination.x + destination.width)));
+  const double bottom =
+      std::min(bottom_right.y, double(std::min(extent.height, destination.y + destination.height)));
+  if (left >= right || top >= bottom) return {};
+  return {
+      static_cast<int>(left),
+      static_cast<int>(top),
+      static_cast<int>(right - left),
+      static_cast<int>(bottom - top)
+  };
+}
+
+struct MapText {
+  std::size_t index;
+  view::PixelRect footprint;
+  view::MapNameState state;
+  float alpha;
+  std::string text;
+};
+
+std::string format_distance(double distance) {
+  const double magnitude = std::abs(distance);
+  const char *prefix = "";
+  if (magnitude >= 1e9) {
+    distance /= 1e9;
+    prefix = "G";
+  } else if (magnitude >= 1e6) {
+    distance /= 1e6;
+    prefix = "M";
+  } else if (magnitude >= 1e3) {
+    distance /= 1e3;
+    prefix = "k";
+  }
+  // Unity's fixed-point display rounds midpoints away from zero.
+  const double rounded = std::round(distance * 100) / 100;
+  return std::format("{:.2f}{}m", rounded == 0 ? 0.0 : rounded, prefix);
+}
+
+std::string format_ut(double ut) {
+  const double magnitude = std::abs(ut);
+  const auto days = std::floor(magnitude / 86400);
+  const auto hours = static_cast<int>(std::fmod(magnitude, 86400) / 3600);
+  const auto minutes = static_cast<int>(std::fmod(magnitude, 3600) / 60);
+  const auto seconds = static_cast<int>(std::fmod(magnitude, 60));
+  const auto day_prefix = days > 0 ? std::format("{:.0f}d ", days) : std::string{};
+  return std::format(
+      "{}{}{:02}:{:02}:{:02}s", ut < 0 ? "-" : "", day_prefix, hours, minutes, seconds
+  );
+}
+
 std::vector<UiSprite> map_sprites(
     const view::MapDrawData &map,
     const view::MapViewport &viewport,
     const view::UiGrid &grid,
-    SDL_GPUTexture *atlas
+    SDL_GPUTexture *atlas,
+    std::vector<view::PresentedMapLabel> &presented,
+    std::vector<MapText> &names
 ) {
   std::vector<UiSprite> sprites;
   const auto add_icon = [&](float x, float y, float tile_x, float tile_y, shader::Float4 tint) {
@@ -114,6 +176,26 @@ std::vector<UiSprite> map_sprites(
       add_icon(left, y - icon_tile_size * 0.5f, 64.0f, 32, craft_trajectory_color);
       break;
     }
+    const auto &[x, top, w, h] = sprites.back().bounds;
+    const auto symbol = clip_label({x, top}, {w, h}, grid, viewport.destination);
+    if (!symbol.width) continue;
+    presented.push_back({marker.id, symbol, {}});
+    if (marker.state == view::MapNameState::hidden) continue;
+    const bool apsis = marker.kind == view::OrbitMarkerKind::periapsis ||
+                       marker.kind == view::OrbitMarkerKind::apoapsis;
+    names.push_back(
+        {presented.size() - 1,
+         {int(x), int(top), int(w), int(h)},
+         marker.state,
+         alpha * view::name_opacity(marker.state),
+         apsis
+             ? format_distance(marker.altitude_meters)
+             : std::format(
+                   "{}\nUT {}",
+                   marker.kind == view::OrbitMarkerKind::soi_capture ? "SOI capture" : "SOI escape",
+                   format_ut(marker.ut_sec)
+               )}
+    );
   }
   for (const auto &body : map.bodies) {
     const auto display = viewport.to_drawable(body.center_pixels);
@@ -151,44 +233,17 @@ std::vector<UiSprite> map_sprites(
   return sprites;
 }
 
-view::PixelRect clip_label(
-    Vec2d origin, Vec2d size, const view::UiGrid &grid, view::PixelRect destination
-) {
-  const auto extent = grid.drawable_extent();
-  const auto top_left = grid.to_drawable(origin);
-  const auto bottom_right = grid.to_drawable(origin + size);
-  const double left = std::max<double>(destination.x, top_left.x);
-  const double top = std::max<double>(destination.y, top_left.y);
-  const double right =
-      std::min(bottom_right.x, double(std::min(extent.width, destination.x + destination.width)));
-  const double bottom =
-      std::min(bottom_right.y, double(std::min(extent.height, destination.y + destination.height)));
-  if (left >= right || top >= bottom) return {};
-  return {
-      static_cast<int>(left),
-      static_cast<int>(top),
-      static_cast<int>(right - left),
-      static_cast<int>(bottom - top)
-  };
-}
-
-std::vector<view::PresentedMapLabel> append_map_labels(
+void append_map_labels(
     const view::MapDrawData &map,
     const view::MapViewport &viewport,
     const view::UiGrid &grid,
     SDL_GPUTexture *font,
+    std::vector<view::PresentedMapLabel> &presented,
+    std::vector<MapText> &names,
     std::vector<UiSprite> &sprites
 ) {
   using namespace view::font7x9;
   const auto &clip = viewport.destination;
-  struct Name {
-    const view::MapLabelDraw *label;
-    std::size_t index;
-    view::PixelRect footprint;
-    float alpha;
-  };
-  std::vector<Name> names;
-  std::vector<view::PresentedMapLabel> presented;
   for (const auto &label : map.labels) {
     const auto display = viewport.to_drawable(label.anchor_pixels);
     if (!display) continue;
@@ -209,18 +264,17 @@ std::vector<view::PresentedMapLabel> append_map_labels(
     // Keep the craft's heading pointer clear without expanding its click area.
     const int half = std::holds_alternative<world::CraftId>(label.id) ? 16 : 8;
     names.push_back(
-        {&label,
-         presented.size() - 1,
+        {presented.size() - 1,
          {int(center.x) - half, int(center.y) - half, 2 * half, 2 * half},
-         alpha * label.name_alpha()}
+         label.state,
+         alpha * label.name_alpha(),
+         label.name}
     );
   }
-  if (names.empty()) return presented;
+  if (names.empty()) return;
 
   // Resolve ties in symbol order and preserve that order for picking.
-  std::ranges::stable_sort(names, std::greater{}, [](const Name &name) {
-    return name.label->state;
-  });
+  std::ranges::stable_sort(names, std::greater{}, &MapText::state);
   std::vector<view::PixelRect> occupied;
   occupied.reserve(sprites.size() + names.size());
   for (const auto &sprite : sprites) {
@@ -236,7 +290,7 @@ std::vector<view::PresentedMapLabel> append_map_labels(
       (clip.y + clip.height) / grid.scale - top
   };
   for (const auto &name : names) {
-    const auto run = layout(name.label->name);
+    const auto run = layout(name.text);
     if (run.glyphs.empty()) continue;
     const auto rect = view::place_map_name(
         name.footprint, {int(run.extent.x), int(run.extent.y)}, bounds, occupied
@@ -250,7 +304,6 @@ std::vector<view::PresentedMapLabel> append_map_labels(
     );
     append_text_sprites(sprites, font, run, origin, grid.extent, {1, 1, 1, name.alpha});
   }
-  return presented;
 }
 
 using TrajectoryVertex = std::array<float, 2>;
@@ -498,8 +551,9 @@ std::vector<view::PresentedMapLabel> MapPass::record(
   std::vector<UiSprite> sprites;
   std::vector<view::PresentedMapLabel> labels;
   if (grid) {
-    sprites = map_sprites(map, viewport, *grid, drawing_->icon_atlas);
-    labels = append_map_labels(map, viewport, *grid, drawing_->font_atlas, sprites);
+    std::vector<MapText> names;
+    sprites = map_sprites(map, viewport, *grid, drawing_->icon_atlas, labels, names);
+    append_map_labels(map, viewport, *grid, drawing_->font_atlas, labels, names, sprites);
   }
   if (!has_trajectory && map.spheres_of_influence.empty() && sprites.empty()) return labels;
 

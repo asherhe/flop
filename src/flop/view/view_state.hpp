@@ -21,18 +21,23 @@ struct FlightViewState {
 };
 
 struct MapSelection {
-  std::optional<Focus> hovered, target;
-  std::vector<Focus> pinned;
+  std::optional<MapLabelId> hovered;
+  std::optional<Focus> target;
+  std::vector<MapLabelId> pinned;
+
+  [[nodiscard]] MapNameState name_state(const MapLabelId &id) const {
+    if (std::ranges::find(pinned, id) != pinned.end()) return MapNameState::pinned;
+    return id == hovered ? MapNameState::hovered : MapNameState::hidden;
+  }
 
   void update_names(MapDrawData &draw) const {
+    for (auto &marker : draw.orbit_markers)
+      marker.state = name_state(marker.id);
     for (auto &label : draw.labels) {
       if (label.id == target) {
         label.state = MapNameState::target;
         label.name = ">" + label.name + "<";
-      } else if (std::ranges::find(pinned, label.id) != pinned.end())
-        label.state = MapNameState::pinned;
-      else if (label.id == hovered) label.state = MapNameState::hovered;
-      else label.state = MapNameState::hidden;
+      } else label.state = name_state(label.id);
     }
   }
 };

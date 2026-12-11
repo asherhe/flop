@@ -222,13 +222,13 @@ TEST_CASE("Map labels use displayed pixels and keep focus and targeting separate
   CHECK(click.commands.empty());
   REQUIRE(click.camera.size() == 1);
   CHECK(click.camera.front().focus == body);
-  CHECK(click.selection.hovered == body);
-  CHECK(click.selection.pinned == std::vector<Focus>{body});
+  CHECK(click.selection.hovered == MapLabelId{body});
+  CHECK(click.selection.pinned == std::vector<MapLabelId>{body});
   CHECK(click.selection.target == body);
   MapDrawData draw;
   draw.labels.push_back({body, "Child", {56, 76}});
   MapSelection peek;
-  peek.hovered = body;
+  peek.hovered = MapLabelId{body};
   peek.update_names(draw);
   CHECK(draw.labels.front().name_alpha() == 0.5f);
   peek.pinned = {body};
@@ -238,7 +238,7 @@ TEST_CASE("Map labels use displayed pixels and keep focus and targeting separate
   CHECK(draw.labels.front().state == MapNameState::target);
   CHECK(draw.labels.front().name == ">Child<");
   context.selection = click.selection;
-  const Focus second{world::CraftId{2}};
+  const MapLabelId second{OrbitMarkerId{world::CraftId{2}, {}, OrbitMarkerKind::periapsis, 10}};
   shown.labels.push_back({second, {100, 60, 32, 32}, {}});
   const auto toggle_second = [&] {
     return route(
@@ -249,20 +249,25 @@ TEST_CASE("Map labels use displayed pixels and keep focus and targeting separate
     );
   };
   const auto both = toggle_second();
-  CHECK(both.selection.pinned == std::vector<Focus>{body, second});
+  CHECK(both.selection.pinned == std::vector<MapLabelId>{body, second});
+  MapOrbitMarkerDraw marker{};
+  marker.id = std::get<OrbitMarkerId>(second);
+  draw.orbit_markers.push_back(marker);
+  both.selection.update_names(draw);
+  CHECK(draw.orbit_markers.front().state == MapNameState::pinned);
   context.selection = both.selection;
   const auto unpinned = toggle_second();
-  CHECK(unpinned.selection.pinned == std::vector<Focus>{body});
+  CHECK(unpinned.selection.pinned == std::vector<MapLabelId>{body});
   context.selection = unpinned.selection;
   shown.labels.front().name = {78, 64, 80, 28};
-  CHECK(shown.label_at({37, 24}) == body);
-  CHECK(shown.label_at({39, 24}) == body);
+  CHECK(shown.label_at({37, 24}) == MapLabelId{body});
+  CHECK(shown.label_at({39, 24}) == MapLabelId{body});
   CHECK_FALSE(shown.label_at({79, 24}));
   const auto away =
       route(router, context, {PointerMotion{{85, 40}, {}}, KeyInput{InputKey::t, true}});
   CHECK_FALSE(away.selection.hovered);
   CHECK_FALSE(away.selection.target);
-  CHECK(away.selection.pinned == std::vector<Focus>{body});
+  CHECK(away.selection.pinned == std::vector<MapLabelId>{body});
   const auto drag = route(
       router,
       context,
@@ -270,7 +275,7 @@ TEST_CASE("Map labels use displayed pixels and keep focus and targeting separate
        PointerMotion{{35, 25}, {10, 0}},
        PointerEdge{PointerButton::left, {35, 25}, false}}
   );
-  CHECK(drag.selection.pinned == std::vector<Focus>{body});
+  CHECK(drag.selection.pinned == std::vector<MapLabelId>{body});
   REQUIRE(drag.camera.size() == 1);
   CHECK_FALSE(drag.camera.front().focus);
   CHECK_FALSE(
@@ -296,7 +301,7 @@ TEST_CASE("Map names switch sides around occupied space and leave crowded symbol
 
   auto shown = presented;
   const Focus craft{world::CraftId{1}};
-  shown.labels = {{std::string("Body"), symbol, right}, {craft, symbol, {}}};
-  CHECK(shown.label_at({50, 13}) == craft);
-  CHECK(shown.label_at({60, 13}) == Focus{std::string("Body")});
+  shown.labels = {{Focus{std::string("Body")}, symbol, right}, {craft, symbol, {}}};
+  CHECK(shown.label_at({50, 13}) == MapLabelId{craft});
+  CHECK(shown.label_at({60, 13}) == MapLabelId{Focus{std::string("Body")}});
 }

@@ -4,7 +4,7 @@
 #include <span>
 #include <vector>
 
-#include "flop/view/focus.hpp"
+#include "flop/view/map_label.hpp"
 #include "flop/view/orthographic_projection.hpp"
 
 namespace flop::view {
@@ -31,7 +31,7 @@ struct MapViewport {
 );
 
 struct PresentedMapLabel {
-  Focus id;
+  MapLabelId id;
   // Clipped drawable-pixel rectangles. Empty rectangles have zero width and height.
   PixelRect symbol;
   PixelRect name;
@@ -44,7 +44,7 @@ struct PresentedMap {
   Vec2d camera_position_meters;
   std::vector<PresentedMapLabel> labels{};
 
-  [[nodiscard]] std::optional<Focus> label_at(Vec2d logical_pixels) const;
+  [[nodiscard]] std::optional<MapLabelId> label_at(Vec2d logical_pixels) const;
 
   // return anchor-relative metres for a logical pixel in the displayed map
   [[nodiscard]] std::optional<Vec2d> pick(Vec2d logical_pixels) const;

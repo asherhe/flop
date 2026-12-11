@@ -6,6 +6,7 @@
 
 #include "flop/math/vec2.hpp"
 #include "flop/orbit/frame_id.hpp"
+#include "flop/view/map_label.hpp"
 #include "flop/view/orthographic_projection.hpp"
 
 namespace flop::orbit {
@@ -20,8 +21,6 @@ struct TrajectorySample {
   Vec2d position_meters;
 };
 
-enum class OrbitMarkerKind : std::uint8_t { periapsis, apoapsis, soi_capture, soi_escape };
-
 struct TrajectoryMarker {
   OrbitMarkerKind kind;
   TrajectorySample sample;
@@ -33,6 +32,7 @@ struct TrajectoryPath {
   bool closed;
   std::vector<TrajectoryMarker> markers{};
   double apsis_fade_size_meters{std::numeric_limits<double>::infinity()};
+  double orbit_epoch{};
 };
 
 // sample the verified portions at or after begin_ut, keeping each arc in its native frame.
