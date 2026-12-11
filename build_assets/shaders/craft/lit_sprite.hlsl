@@ -53,8 +53,9 @@ float4 fragment(VertexOutput input) : SV_Target0 {
   local_light.GetDimensions(light_width, light_height);
   shaded += main.rgb * local_light.Sample(local_light_sampler, input.position.xy / float2(light_width, light_height)).rgb;
   float4 emission = emission_map.Sample(emission_map_sampler, uv);
-  // overlay rgba of emission onto shaded
   float alpha = emission.a + main.a * (1.0 - emission.a);
   if (alpha <= 0.0) return 0.0;
-  return float4((emission.rgb * emission.a + shaded * main.a * (1.0 - emission.a)) / alpha, alpha);
+  // Combine reflected light and emission in premultiplied linear RGB.
+  float3 radiance = shaded * main.a + emission.rgb * emission.a;
+  return float4(radiance / alpha, alpha);
 }

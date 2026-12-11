@@ -183,6 +183,7 @@ int main() {
       frame.viewport = {1, 1};
       frame.particles.push_back(draw_particle({0.5f, 0.5f}, 1.0f, {0.1f, 0.2f, 0.3f, 1}));
       frame.post_process.tonemapping = true;
+      frame.post_process.match_middle_gray = false;
       for (const float exposure : {0.0f, 1.0f}) {
         frame.post_process.exposure_stops = exposure;
         const auto mapped = renderer.readback_pixel(frame);
@@ -504,6 +505,18 @@ int main() {
       for (int i = 0; i < 3; ++i)
         if (std::abs(int(pixel[i]) - emission[i]) > 2)
           throw std::runtime_error("lit emission overlay mismatch");
+
+      // Compare positive half-float channels before tonemapping can hide the added glow.
+      frame.sprites[0].sun.color = {3, 3, 3, 0};
+      const auto full_glow = renderer.readback_scene(frame);
+      set_texture("emission_map", "assets/half.png");
+      const auto partial_glow = renderer.readback_scene(frame);
+      sprite_textures().erase("emission_map");
+      const auto bright_surface = renderer.readback_scene(frame);
+      for (int i = 0; i < 3; ++i) {
+        if (full_glow[i] <= partial_glow[i] || partial_glow[i] <= bright_surface[i])
+          throw std::runtime_error("emission must add light according to its alpha");
+      }
 
       sprite_textures().erase("emission_map");
       frame.sprites[0].sun.color = {1, 1, 1, 0};
