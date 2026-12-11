@@ -12,9 +12,12 @@ float4 vertex(uint id : SV_VertexID) : SV_Position {
   return project_quad_vertex(id, float2(0, 0), float4(1, 0, 0, 1), float4(2, -2, -1, 1));
 }
 
-float4 fragment(float4 position : SV_Position) : SV_Target0 {
-  // Use the same texel center and sphere intersection as the surface pass.
-  const float2 ray = disc.xy + position.xy * disc.z;
+float daylight(float radius_squared, float sun_projection, float shadow_width) {
+  const float clearance = sqrt(max(0.0, radius_squared - sun_projection * sun_projection)) - 1.0;
+  return sun_projection >= 0.0 ? 1.0 : smoothstep(0.0, shadow_width, clearance);
+}
+
+float3 scatter(float2 ray, float3 light_direction, float2 phase) {
   const float ray_squared = dot(ray, ray);
   const float shell_squared = disc.w * disc.w;
   if (ray_squared >= shell_squared) return 0.0;
@@ -24,12 +27,7 @@ float4 fragment(float4 position : SV_Position) : SV_Target0 {
   const float closest = covered ? sqrt(max(0.0, 1.0 - ray_squared)) : 0.0;
   const float span = front - closest;
 
-  const float pi = 3.14159265;
-  const float rayleigh_phase = 3.0 / (16.0 * pi);
-  // The map is viewed perpendicular to the orbital plane, so the scattering angle is 90 degrees.
-  const float g_squared = density.z * density.z;
-  const float mie_phase = (1.0 - g_squared) / (4.0 * pi * pow(1.0 + g_squared, 1.5));
-  const float sun_side = dot(float2(ray.x, -ray.y), sun.xy);
+  const float sun_side = dot(float2(ray.x, -ray.y), light_direction.xy);
   const float shadow_width = 1.0 / density.x;
   // Concentrate samples near the ground or tangent point. Integrate z = span * u^3
   // with two Gauss points per interval, weighting each by dz/du.
@@ -47,20 +45,47 @@ float4 fragment(float4 position : SV_Position) : SV_Target0 {
     const float2 optical_depth = exp(-altitude * density.xy) * step_size;
     const float3 rayleigh_depth = rayleigh.rgb * optical_depth.x;
     const float3 mie_depth = mie.rgb * optical_depth.y;
-    const float sun_ray_clearance = sqrt(max(0.0, radius_squared - sun_side * sun_side)) - 1.0;
-    const float daylight = sun_side >= 0.0 ? 1.0 : smoothstep(0.0, shadow_width, sun_ray_clearance);
     const float3 extinction = rayleigh_depth + mie_depth;
     const float3 step_transmittance = exp(-extinction);
     // Integrate attenuation across each sample, including optically thick paths on Gus.
     const float3 weight = (1.0 - step_transmittance) / max(extinction, 1e-4);
-    const float3 scattered = daylight * lerp(1.0, weight, step(1e-4, extinction)) *
-        (rayleigh_phase * rayleigh_depth + mie_phase * mie_depth);
-    atmospheric_light += transmittance * scattered;
-    // With the Sun in the map plane, the far half has identical samples in reverse order.
-    far_light = scattered + step_transmittance * far_light;
+    const float3 scattered = lerp(1.0, weight, step(1e-4, extinction)) *
+        (phase.x * rayleigh_depth + phase.y * mie_depth);
+    const float sun_depth = depth * light_direction.z;
+    atmospheric_light += transmittance * scattered *
+        daylight(radius_squared, sun_side + sun_depth, shadow_width);
+    // The two halves share density and extinction. The Sun illuminates them differently.
+    if (!covered) {
+      far_light = scattered * daylight(radius_squared, sun_side - sun_depth, shadow_width) +
+          step_transmittance * far_light;
+    }
     transmittance *= step_transmittance;
   }
   if (!covered) atmospheric_light += transmittance * far_light;
+  return atmospheric_light;
+}
+
+float4 fragment(float4 position : SV_Position) : SV_Target0 {
+  const float2 center = disc.xy + position.xy * disc.z;
+  const float3 light_direction = normalize(sun.xyz);
+  const float cos_theta = light_direction.z; // The camera is on the +z side.
+  const float g = density.z;
+  const float pi = 3.14159265;
+  const float2 phase = float2(
+      3.0 * (1.0 + cos_theta * cos_theta) / (16.0 * pi),
+      (1.0 - g * g) / (4.0 * pi * pow(1.0 + g * g - 2.0 * g * cos_theta, 1.5)));
   // Surface diffuse lighting uses irradiance divided by pi as its sunlight unit.
-  return float4(atmospheric_light * (pi * sun.w), 0.0);
+  const float irradiance = pi * sun.w;
+  // Only the narrow band around the horizon needs multiple rays.
+  if (abs(length(center) - 1.0) > 2.0 * disc.z)
+    return float4(scatter(center, light_direction, phase) * irradiance, 0.0);
+
+  // A rotated pattern samples four distinct rows and columns even at the poles.
+  // Each ray stops at its own ground intersection. Surface coverage stays binary.
+  const float2 a = float2(3, 1) * (disc.z / 8.0);
+  const float2 b = float2(-a.y, a.x);
+  const float3 light = scatter(center + a, light_direction, phase) +
+      scatter(center - a, light_direction, phase) + scatter(center + b, light_direction, phase) +
+      scatter(center - b, light_direction, phase);
+  return float4(light * (0.25 * irradiance), 0.0);
 }

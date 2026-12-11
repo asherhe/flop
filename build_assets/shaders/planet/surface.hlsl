@@ -39,7 +39,7 @@ float4 fragment(float4 position : SV_Position) : SV_Target0 {
   const float3 bump = normal_map.Sample(normal_sampler, uv).xyz * 2.0 - 1.0;
   const float3 perturbed = normalize(tangent * bump.x + bitangent * bump.y + body_normal * bump.z);
   const float3 normal = float3(rotate(perturbed.xy, surface_axes.x, surface_axes.y), perturbed.z);
-  const float3 light = sun_direction.xyz;
+  const float3 light = normalize(sun_direction.xyz);
   const float daylight = saturate(dot(normal, light));
   const float3 half_vector = normalize(light + float3(0, 0, 1));
   const float shine = pow(saturate(dot(normal, half_vector)), 20.0) * daylight;

@@ -19,6 +19,9 @@
 namespace flop::render {
 namespace {
 
+// Unity points camera depth toward the far side. Our surface normals point toward +z.
+constexpr float sun_depth = -0.2f;
+
 constexpr material::BlendState opaque{.enabled = false};
 // Alpha masks the opaque surface. Scattered light also contributes outside that mask.
 constexpr material::BlendState planet_blend{
@@ -288,7 +291,7 @@ void PlanetPass::record(
          0.0f},
         {static_cast<float>(body.sun_direction.x),
          static_cast<float>(body.sun_direction.y),
-         0,
+         sun_depth,
          body.sun_intensity},
         material.albedo_gain,
         {static_cast<float>(std::cos(body.surface_angle_rad)),

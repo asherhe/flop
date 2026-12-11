@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <iostream>
@@ -30,6 +31,7 @@ namespace {
 
 using namespace flop;
 constexpr view::Viewport capture_extent{1280, 720};
+enum class Capture { flight, atmosphere, scattering, zoom, benchmark };
 constexpr std::array destinations{"Pyrov", "Hamswell", "Gus", "Discus"};
 
 void write_capture(const std::filesystem::path &path, const std::vector<std::uint8_t> &pixels) {
@@ -51,7 +53,8 @@ void capture_atmosphere(
     render::Renderer &renderer,
     const world::Universe &universe,
     const std::vector<config::BodyVisualConfig> &visuals,
-    const std::filesystem::path &output
+    const std::filesystem::path &output,
+    Capture mode
 ) {
   const std::string name = "Hamswell";
   view::MapViewState map_view;
@@ -62,7 +65,7 @@ void capture_atmosphere(
   auto &settings = map_view.post_process;
   settings.solar_exposure_stops = map_view.solar_exposure.update(to_sun, universe.ut_sec());
   const double radius = universe.body(name).config().radius_meters;
-  for (const double pixels : {48000.0, 312.0, 96.0}) {
+  const auto scene = [&](double pixels) {
     const bool close = pixels > capture_extent.height;
     camera.lens_span_meters = capture_extent.height * radius / pixels;
     // Center the close-up on a diagonal stretch of the sunlit horizon.
@@ -74,21 +77,62 @@ void capture_atmosphere(
     view::MapDrawData isolated{};
     isolated.viewport = capture_extent;
     isolated.bodies.push_back(*body);
-    const std::string shot = close ? "edge" : pixels == 96.0 ? "disc" : "medium";
+    return isolated;
+  };
+
+  if (mode == Capture::zoom) {
+    // Move the horizon by one eighth of a display pixel per frame at fixed UT.
+    for (const int start : {88, 304}) {
+      for (int frame = 0; frame < 120; ++frame) {
+        const auto map = scene(start + frame / 8.0);
+        const auto path =
+            output / (name + "-" + std::to_string(start) + "-" + std::to_string(frame) + ".png");
+        write_capture(path, renderer.readback_map(map, settings, visuals));
+      }
+    }
+    return;
+  }
+
+  if (mode == Capture::benchmark) {
+    using Clock = std::chrono::steady_clock;
+    // Measure rendering through GPU readback at each fixed pose, excluding PNG encoding.
+    for (const double pixels : {96.0, 312.0, 48000.0}) {
+      const auto map = scene(pixels);
+      for (int i = 0; i < 8; ++i)
+        static_cast<void>(renderer.readback_map(map, settings, visuals));
+      std::array<double, 60> milliseconds{};
+      for (auto &elapsed : milliseconds) {
+        const auto begin = Clock::now();
+        static_cast<void>(renderer.readback_map(map, settings, visuals));
+        elapsed = std::chrono::duration<double, std::milli>(Clock::now() - begin).count();
+      }
+      std::ranges::sort(milliseconds);
+      std::cout << "BENCH " << pixels << " " << (milliseconds[29] + milliseconds[30]) * 0.5 << " "
+                << milliseconds[53] << '\n';
+    }
+    return;
+  }
+
+  for (const double pixels : {48000.0, 312.0, 96.0}) {
+    const auto isolated = scene(pixels);
+    const auto &body = isolated.bodies.front();
+    const std::string shot = pixels > capture_extent.height ? "edge"
+                             : pixels == 96.0               ? "disc"
+                                                            : "medium";
     auto with_smaa = settings;
     with_smaa.antialiasing = true;
     for (const auto &comparison : {settings, with_smaa}) {
       const auto path =
           output / ("Hamswell-" + shot + (comparison.antialiasing ? "-smaa.png" : ".png"));
       write_capture(path, renderer.readback_map(isolated, comparison, visuals));
-      std::cout << path << " radius " << body->radius_pixels << " px, solar exposure "
-                << settings.solar_exposure_stops << " EV, sunlight " << body->sun_intensity << '\n';
+      std::cout << path << " radius " << body.radius_pixels << " px, solar exposure "
+                << settings.solar_exposure_stops << " EV, sunlight " << body.sun_intensity << '\n';
     }
   }
 }
 
 void capture_orbits(
-    const config::AssetResolver &resolver, const std::filesystem::path &output, bool atmosphere
+    const config::AssetResolver &resolver, const std::filesystem::path &output, Capture mode
 ) {
   const auto definitions = config::load_body_catalog(resolver);
   std::vector<world::BodyConfig> bodies;
@@ -111,8 +155,16 @@ void capture_orbits(
       window.get(), resolver, render::shader::ShaderRegistry(render::shader::embedded_manifest())
   );
 
-  if (atmosphere) {
-    capture_atmosphere(renderer, world::Universe(bodies, resources), visuals, output);
+  if (mode == Capture::scattering) {
+    // Black out surface radiance while keeping the opaque disc and its atmospheric shadow.
+    for (auto &visual : visuals) {
+      visual.albedo_gain = 0.0f;
+      visual.surface_material.properties.erase("_SpecularTex");
+      visual.surface_material.properties.erase("_LightTex");
+    }
+  }
+  if (mode != Capture::flight) {
+    capture_atmosphere(renderer, world::Universe(bodies, resources), visuals, output, mode);
     return;
   }
 
@@ -162,17 +214,23 @@ void capture_orbits(
 } // namespace
 
 int main(int argc, char **argv) {
-  const bool atmosphere = argc == 4 && std::string_view(argv[3]) == "--atmosphere";
-  if (argc != 3 && !atmosphere) {
+  Capture mode = Capture::flight;
+  if (argc == 4 && std::string_view(argv[3]) == "--atmosphere") mode = Capture::atmosphere;
+  else if (argc == 4 && std::string_view(argv[3]) == "--scattering-only")
+    mode = Capture::scattering;
+  else if (argc == 4 && std::string_view(argv[3]) == "--atmosphere-benchmark")
+    mode = Capture::benchmark;
+  else if (argc == 4 && std::string_view(argv[3]) == "--atmosphere-zoom") mode = Capture::zoom;
+  else if (argc != 3) {
     std::cerr << "usage: flop_orbit_lighting_capture <assets-directory> <output-directory> "
-                 "[--atmosphere]\n";
+                 "[--atmosphere|--scattering-only|--atmosphere-zoom|--atmosphere-benchmark]\n";
     return 2;
   }
   try {
     if (!SDL_Init(SDL_INIT_VIDEO)) throw std::runtime_error(SDL_GetError());
     const std::filesystem::path output(argv[2]);
     std::filesystem::create_directories(output);
-    capture_orbits(config::AssetResolver(argv[1]), output, atmosphere);
+    capture_orbits(config::AssetResolver(argv[1]), output, mode);
     SDL_Quit();
     return 0;
   } catch (const std::exception &error) {
