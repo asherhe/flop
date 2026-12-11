@@ -27,8 +27,7 @@ ResourcePlugin::ResourcePlugin(
     const ResourceConfig &config, const ResourceRegistry &registry, bool enabled
 ) : PartPlugin(enabled) {
   slots_.reserve(config.max_amount_units.size());
-  // std::map iterates in sorted key order, giving a deterministic slot layout
-  for (const auto &[resource_id, max_amount] : config.max_amount_units) {
+  const auto add_slot = [&](const std::string &resource_id, double max_amount) {
     // throws if the resource id is not registered; the value is unused here
     static_cast<void>(registry.at(resource_id));
     if (!std::isfinite(max_amount) || max_amount < 0) {
@@ -41,6 +40,16 @@ ResourcePlugin::ResourcePlugin(
     const double clamped = std::clamp(amount, 0.0, max_amount);
     const int priority = lookup_or_zero(config.priority, resource_id);
     slots_.push_back({resource_id, clamped, max_amount, priority});
+  };
+  // The flight resource table follows the capacity mapping's authored order.
+  for (const auto &resource_id : config.resource_order) {
+    if (const auto found = config.max_amount_units.find(resource_id);
+        found != config.max_amount_units.end())
+      add_slot(found->first, found->second);
+  }
+  for (const auto &[resource_id, max_amount] : config.max_amount_units) {
+    if (std::ranges::find(config.resource_order, resource_id) == config.resource_order.end())
+      add_slot(resource_id, max_amount);
   }
 }
 

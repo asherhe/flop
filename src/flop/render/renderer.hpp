@@ -28,6 +28,7 @@ struct HudDrawData;
 struct MapDrawData;
 struct MapFrame;
 struct PostProcessSettings;
+struct ResourceTableDraw;
 struct UiGrid;
 } // namespace flop::view
 namespace flop::config {
@@ -115,7 +116,8 @@ private:
       view::Viewport drawable,
       const view::HudDrawData &hud,
       view::AnnouncementDraw announcement,
-      bool layout_current = true
+      bool layout_current = true,
+      const view::ResourceTableDraw *resource_table = nullptr
   );
   struct LightingPasses;
   struct FlightTargets;

@@ -4,6 +4,7 @@
 #include <map>
 #include <string>
 #include <variant>
+#include <vector>
 
 #include "flop/config/material_config.hpp"
 #include "flop/math/vec2.hpp"
@@ -35,6 +36,7 @@ struct ResourceConfig {
   std::map<std::string, double> max_amount_units;
   std::map<std::string, double> amount_units;
   std::map<std::string, int> priority;
+  std::vector<std::string> resource_order{};
 };
 
 struct MaterialPropertyConfig {
