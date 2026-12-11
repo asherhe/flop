@@ -10,6 +10,7 @@
 
 #include "flop/orbit/prediction/encounter.hpp"
 #include "flop/view/map_sweep.hpp"
+#include "flop/view/map_viewport.hpp"
 #include "flop/view/trajectory_mesh.hpp"
 
 namespace flop::view {
@@ -98,11 +99,8 @@ double body_orbit_extent_pixels(
 // beyond its boundary is visible for the parent frame to matter. Measured to the
 // farthest viewport point, so a centered view reveals at 0.8 to 1.5 SOI radii of
 // half-diagonal and panning toward the boundary reveals sooner.
-double soi_containment(
-    Vec2d center, double radius_meters, const OrthographicProjection &projection
-) {
-  const auto [width, height] = projection.viewport;
-  const double radius = radius_meters * projection.pixels_per_meter;
+double soi_containment(Vec2d center, double radius, Viewport viewport) {
+  const auto [width, height] = viewport;
   if (width <= 0 || height <= 0 || !is_finite(center) || !std::isfinite(radius) || radius <= 0)
     return 0;
   const double far_x = std::max(center.x, width - center.x);
@@ -425,12 +423,16 @@ MapFrame build_map_frame(
     std::span<const TrajectoryPath> trajectories,
     std::span<const BodyOrbitPath> body_orbits,
     std::span<const config::BodyVisualConfig> visuals,
-    std::span<const MapEncounter> encounters
+    std::span<const MapEncounter> encounters,
+    const MapViewport *layout
 ) {
   const double ut = universe.ut_sec();
-  MapFrame result{
-      ut, camera.projection(viewport), camera.position_meters, {}, {viewport, {}, {}, {}}
-  };
+  auto projection = camera.projection(viewport);
+  const auto crop = layout ? layout->source : PixelRect{0, 0, viewport.width, viewport.height};
+  if (layout) projection.pixels_per_meter *= layout->projection_scale;
+  const Vec2d crop_origin{double(crop.x), double(crop.y)};
+  const Viewport crop_extent{crop.width, crop.height};
+  MapFrame result{ut, projection, camera.position_meters, {}, {viewport, {}, {}, {}}};
   const auto &frames = universe.reference_frames();
   result.samples.reserve(universe.bodies().size() + universe.craft_count());
 
@@ -487,9 +489,9 @@ MapFrame build_map_frame(
   for (const auto &frame : frames.frames()) {
     if (!frame.parent) continue;
     const double containment = soi_containment(
-        result.projection.project(camera_relative(frame.id, {}, ut)),
-        frame.sphere_of_influence_radius,
-        result.projection
+        result.projection.project(camera_relative(frame.id, {}, ut)) - crop_origin,
+        frame.sphere_of_influence_radius * result.projection.pixels_per_meter,
+        crop_extent
     );
     if (containment > 0) containments.push_back({frame.id, containment, on_route(frame.id)});
   }
@@ -530,7 +532,7 @@ MapFrame build_map_frame(
       if (sample.primary) {
         const double radius = frames.frame(sample.frame).sphere_of_influence_radius *
                               result.projection.pixels_per_meter;
-        const double visibility = soi_visibility(pixels, radius, viewport);
+        const double visibility = soi_visibility(pixels - crop_origin, radius, crop_extent);
         if (visibility > 0.0)
           result.draw.spheres_of_influence.push_back({pixels, radius, visibility});
       }

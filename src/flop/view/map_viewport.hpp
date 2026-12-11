@@ -18,11 +18,25 @@ struct MapViewport {
   Viewport target{};
   PixelRect destination;
   PixelRect source;
+  double projection_scale{1.0};
 
   [[nodiscard]] static MapViewport full(Viewport drawable, Viewport target);
+  [[nodiscard]] bool covers_drawable() const;
+  [[nodiscard]] MapViewport with_drawable(Viewport next) const;
   [[nodiscard]] std::optional<Vec2d> to_target(Vec2d pixels, Viewport logical) const;
   [[nodiscard]] std::optional<Vec2d> delta_to_target(Vec2d delta, Viewport logical) const;
-  [[nodiscard]] std::optional<Vec2d> to_drawable(Vec2d pixels) const;
+  // Padding keeps an anchor available while part of its sprite is still in the crop.
+  [[nodiscard]] std::optional<Vec2d> to_drawable(Vec2d pixels, int padding = 0) const;
+};
+
+class MapPresentation {
+public:
+  void advance(double real_elapsed, bool fullscreen, bool inset_hovered = false);
+  [[nodiscard]] std::optional<MapViewport> viewport(Viewport drawable) const;
+
+private:
+  double fullscreen_progress_{};
+  double hover_progress_{};
 };
 
 // All rectangles here use UI texels. An empty result leaves just the symbol visible.

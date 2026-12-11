@@ -59,7 +59,10 @@ public:
   ~UiPass();
 
   void rasterize(
-      SDL_GPUCommandBuffer *commands, const view::UiGrid &grid, std::span<const UiSprite> sprites
+      SDL_GPUCommandBuffer *commands,
+      const view::UiGrid &grid,
+      view::Viewport drawable,
+      std::span<const UiSprite> sprites
   );
   // Blend the rasterized grid into the loaded output using the caller's scissor.
   void composite(

@@ -45,6 +45,156 @@ TEST_CASE("Orthographic projection round trips at multiple zooms") {
   }
 }
 
+TEST_CASE("Map hover reveals more world on all four sides at the same scale") {
+  using namespace flop;
+  view::MapPresentation presentation;
+  const view::Viewport drawable{1280, 720};
+  const auto resting = presentation.viewport(drawable);
+  REQUIRE(resting);
+  CHECK(resting->destination.x == 944);
+  CHECK(resting->destination.y == 16);
+  CHECK(resting->destination.width == 320);
+  CHECK(resting->destination.height == 220);
+
+  CHECK(resting->projection_scale == 0.25);
+  CHECK(resting->source.width / resting->projection_scale == drawable.width);
+  CHECK(resting->source.height / resting->projection_scale == 880);
+
+  presentation.advance(1.0, false, true);
+  const auto hovered = presentation.viewport(drawable);
+  REQUIRE(hovered);
+  CHECK(hovered->destination.x == 880);
+  CHECK(hovered->destination.y == 16);
+  CHECK(hovered->destination.width == 384);
+  CHECK(hovered->destination.height == 264);
+  CHECK(hovered->source.width == hovered->destination.width);
+  CHECK(hovered->source.height == hovered->destination.height);
+  CHECK(hovered->projection_scale == resting->projection_scale);
+  CHECK(hovered->source.width / hovered->projection_scale == 1536);
+  CHECK(hovered->source.height / hovered->projection_scale == 1056);
+  const Vec2d center{640, 360};
+  CHECK(resting->to_drawable(center) == Vec2d{1104, 126});
+  CHECK(hovered->to_drawable(center) == Vec2d{1072, 148});
+  CHECK(resting->source.x - hovered->source.x == 32);
+  CHECK(
+      hovered->source.x + hovered->source.width - resting->source.x - resting->source.width == 32
+  );
+  CHECK(resting->source.y - hovered->source.y == 22);
+  CHECK(
+      hovered->source.y + hovered->source.height - resting->source.y - resting->source.height == 22
+  );
+  CHECK(hovered->with_drawable({1279, 719}).projection_scale == resting->projection_scale);
+
+  view::MapPresentation unhovered;
+  presentation.advance(0.1, true);
+  unhovered.advance(0.1, true);
+  const auto opening = presentation.viewport(drawable);
+  const auto unhovered_opening = unhovered.viewport(drawable);
+  REQUIRE(opening);
+  REQUIRE(unhovered_opening);
+  CHECK(opening->projection_scale == unhovered_opening->projection_scale);
+  CHECK(opening->destination.width > unhovered_opening->destination.width);
+  CHECK(opening->source.width / opening->projection_scale >= 1280);
+  CHECK(opening->source.height / opening->projection_scale >= 880);
+
+  presentation.advance(0.1, true);
+  const auto full = presentation.viewport(drawable);
+  REQUIRE(full);
+  CHECK(full->covers_drawable());
+  CHECK(full->source.width / full->projection_scale > 1280);
+  CHECK(full->source.height / full->projection_scale == Catch::Approx(880));
+}
+
+TEST_CASE("Map expansion reverses in place and fills an odd drawable") {
+  using namespace flop;
+  view::MapPresentation presentation;
+  const view::Viewport drawable{1281, 721};
+  const auto resting = presentation.viewport(drawable);
+  REQUIRE(resting);
+  CHECK(resting->destination.x % 2 == 1);
+
+  presentation.advance(0.08, true);
+  const auto expanding = presentation.viewport(drawable);
+  REQUIRE(expanding);
+  CHECK(expanding->destination.width > resting->destination.width);
+  CHECK(expanding->source.width == expanding->destination.width);
+  CHECK(expanding->source.height == expanding->destination.height);
+  const Vec2d middle{drawable.width * 0.5, drawable.height * 0.5};
+  const Vec2d crop_center{
+      expanding->source.x + expanding->source.width * 0.5,
+      expanding->source.y + expanding->source.height * 0.5
+  };
+  CHECK(std::abs(middle.x - crop_center.x) <= 0.5);
+  CHECK(std::abs(middle.y - crop_center.y) <= 0.5);
+
+  presentation.advance(0.0, false);
+  const auto turning = presentation.viewport(drawable);
+  REQUIRE(turning);
+  CHECK(turning->destination.x == expanding->destination.x);
+  CHECK(turning->destination.width == expanding->destination.width);
+
+  presentation.advance(0.08, false);
+  const auto closed = presentation.viewport(drawable);
+  REQUIRE(closed);
+  CHECK(closed->destination.x == resting->destination.x);
+  CHECK(closed->destination.width == resting->destination.width);
+
+  presentation.advance(1.0, true);
+  const auto full = presentation.viewport(drawable);
+  REQUIRE(full);
+  CHECK(full->destination.x == 0);
+  CHECK(full->destination.y == 0);
+  CHECK(full->destination.width == drawable.width);
+  CHECK(full->destination.height == drawable.height);
+  CHECK(full->projection_scale > resting->projection_scale);
+  CHECK(full->to_target({1280.5, 720.5}, drawable) == Vec2d{1280.5, 720.5});
+}
+
+TEST_CASE("Map presentation fits after a resize during hover") {
+  using namespace flop;
+  view::MapPresentation presentation;
+  presentation.advance(0.07, false, true);
+  CHECK_FALSE(presentation.viewport({0, 0}));
+  const view::Viewport drawable{40, 110};
+  const auto map = presentation.viewport(drawable);
+  REQUIRE(map);
+  CHECK(map->destination.x >= 0);
+  CHECK(map->destination.y >= 0);
+  CHECK(map->destination.x + map->destination.width <= drawable.width);
+  CHECK(map->destination.y + map->destination.height <= drawable.height);
+
+  CHECK(map->source.width / map->projection_scale >= drawable.width);
+  CHECK(map->source.height / map->projection_scale >= drawable.height);
+  const auto resting = view::MapPresentation{}.viewport(drawable);
+  REQUIRE(resting);
+  CHECK(map->projection_scale == resting->projection_scale);
+  CHECK(map->source.x == (drawable.width - map->source.width) / 2);
+  CHECK(map->source.y == (drawable.height - map->source.height) / 2);
+}
+
+TEST_CASE(
+    "A resized swapchain keeps the existing map crop and maps input through its destination"
+) {
+  using namespace flop;
+  const view::Viewport drawable{1280, 720};
+  const auto viewport = view::MapPresentation{}.viewport(drawable);
+  REQUIRE(viewport);
+  const view::Viewport next{641, 361};
+  const auto resized = viewport->with_drawable(next);
+  CHECK(resized.destination.x == 473);
+  CHECK(resized.destination.y == 8);
+  CHECK(resized.source.width == viewport->source.width);
+  CHECK(resized.source.height == viewport->source.height);
+  const Vec2d top_left{double(resized.destination.x), double(resized.destination.y)};
+  CHECK(resized.to_target(top_left, next) == Vec2d{480, 250});
+  CHECK_FALSE(resized.to_target(top_left - Vec2d{1, 0}, next));
+
+  const auto full = view::MapViewport::full(drawable, drawable).with_drawable(next);
+  CHECK(full.covers_drawable());
+  CHECK(full.destination.width == next.width);
+  CHECK(full.destination.height == next.height);
+}
+
 TEST_CASE("UI grid maps integer texels and excludes odd drawable remainders") {
   using namespace flop;
   const view::Viewport drawable{1001, 601};
@@ -65,6 +215,33 @@ TEST_CASE("UI grid maps integer texels and excludes odd drawable remainders") {
   CHECK(compact->pick({1000.5, 600.5}) == Vec2d{1000.5, 600.5});
   CHECK_FALSE(view::UiGrid::make({1, 601}));
   CHECK_FALSE(view::UiGrid::make(drawable, 0));
+}
+
+TEST_CASE("Inset UI texels move with the map at odd drawable positions") {
+  using namespace flop;
+  const auto grid = view::UiGrid::make({7, 5}, {101, 17});
+  REQUIRE(grid);
+  CHECK(grid->to_drawable({1, 1}) == Vec2d{103, 19});
+  CHECK(grid->pick({106, 20}) == Vec2d{2.5, 1.5});
+  CHECK_FALSE(grid->pick({100, 17}));
+  CHECK_FALSE(grid->pick({107, 17}));
+  CHECK_FALSE(grid->pick({101, 21}));
+  const auto shifted = view::UiGrid::make({7, 5}, {102, 18});
+  REQUIRE(shifted);
+  CHECK(shifted->to_drawable({1, 1}) - grid->to_drawable({1, 1}) == Vec2d{1, 1});
+
+  const auto unscaled = view::UiGrid::make({7, 5}, {101, 17}, 1);
+  REQUIRE(unscaled);
+  CHECK(unscaled->to_drawable({1, 1}) == Vec2d{102, 18});
+  CHECK(unscaled->pick({107, 21}) == Vec2d{6, 4});
+}
+
+TEST_CASE("A map icon anchor can project just beyond the crop for clipping") {
+  using namespace flop;
+  const view::MapViewport viewport{{200, 100}, {200, 100}, {101, 17, 71, 51}, {60, 20, 71, 51}};
+  CHECK_FALSE(viewport.to_drawable({59, 31}));
+  CHECK(viewport.to_drawable({59, 31}, 16) == Vec2d{100, 28});
+  CHECK_FALSE(viewport.to_drawable({43, 31}, 16));
 }
 
 TEST_CASE("Bitmap text measures glyph advances and preserves space and fallback") {
@@ -156,6 +333,17 @@ TEST_CASE("Map samples the current world and projects nearby objects with an ind
   CHECK(frame.draw.labels[2].id == view::Focus{id});
   CHECK(frame.draw.labels[2].name == "Test");
   CHECK(frame.draw.labels[2].anchor_pixels == frame.draw.craft_symbols[0].center_pixels);
+  const auto inset = view::MapPresentation{}.viewport(viewport);
+  REQUIRE(inset);
+  const auto fitted = view::build_map_frame(world, map, viewport, {}, {}, {}, {}, &*inset);
+  CHECK(
+      fitted.projection.pixels_per_meter ==
+      Catch::Approx(frame.projection.pixels_per_meter * inset->projection_scale)
+  );
+  REQUIRE(fitted.draw.craft_symbols.size() == 1);
+  CHECK(fitted.draw.craft_symbols[0].center_pixels.approx(
+      Vec2d{400, 300} + Vec2d{-50, -50} * inset->projection_scale
+  ));
   view::CameraState rotated{id};
   rotated.orientation_rad = std::numbers::pi / 4;
   const auto turned = view::build_map_frame(world, rotated, viewport);

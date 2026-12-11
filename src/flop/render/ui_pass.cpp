@@ -132,9 +132,13 @@ void UiPass::resize(view::Viewport extent) {
 }
 
 void UiPass::rasterize(
-    SDL_GPUCommandBuffer *commands, const view::UiGrid &grid, std::span<const UiSprite> sprites
+    SDL_GPUCommandBuffer *commands,
+    const view::UiGrid &grid,
+    view::Viewport drawable,
+    std::span<const UiSprite> sprites
 ) {
-  resize(grid.extent);
+  // Keep the texture stable while the map rectangle animates.
+  resize({drawable.width / grid.scale, drawable.height / grid.scale});
   SDL_GPUColorTargetInfo target{};
   target.texture = target_;
   target.load_op = SDL_GPU_LOADOP_CLEAR;
@@ -146,8 +150,10 @@ void UiPass::rasterize(
       pass, SDL_EndGPURenderPass
   };
 
+  const SDL_Rect clip{0, 0, grid.extent.width, grid.extent.height};
+  SDL_SetGPUScissor(pass, &clip);
   SDL_BindGPUGraphicsPipeline(pass, sprites_);
-  shader::push_uniforms(commands, camera_, pixel_camera(grid.extent), scratch_);
+  shader::push_uniforms(commands, camera_, pixel_camera(extent_), scratch_);
   SDL_GPUTexture *bound = nullptr;
   for (const auto &sprite : sprites) {
     if (bound != sprite.texture) {
@@ -168,8 +174,11 @@ void UiPass::composite(
   const auto size = grid.drawable_extent();
   const UiSprite sprite{
       target_,
-      {0, 0, static_cast<float>(size.width), static_cast<float>(size.height)},
-      {0, 0, 1, 1},
+      {static_cast<float>(grid.origin.x),
+       static_cast<float>(grid.origin.y),
+       static_cast<float>(size.width),
+       static_cast<float>(size.height)},
+      {0, 0, float(grid.extent.width) / extent_.width, float(grid.extent.height) / extent_.height},
       {1, 1, 1, 1}
   };
   SDL_BindGPUGraphicsPipeline(pass, composite_);

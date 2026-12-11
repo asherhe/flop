@@ -61,36 +61,37 @@ RoutedInput InputRouter::route(
     map = nullptr;
     result.invalidate_map = true;
   }
-  if (previous_view_ && *previous_view_ != result.active) {
-    capture_.reset();
-    map = nullptr;
-    result.invalidate_map = true;
-  }
   if (field_focused_ != context.field_focused) {
     held_ = {};
     capture_.reset();
     field_focused_ = context.field_focused;
   }
-  if (!usable_window || (result.active == ViewMode::map && !map)) capture_.reset();
+  if (!usable_window || result.invalidate_map ||
+      (!map && capture_ && capture_->view == ViewMode::map))
+    capture_.reset();
 
   const auto invalidate_map = [&] {
     map = nullptr;
     capture_.reset();
     result.invalidate_map = true;
   };
-  const auto over_view = [&](Vec2d pixels) {
-    return usable_window && in_window(pixels, context.logical) &&
-           (result.active == ViewMode::flight ||
-            (map && map->viewport.to_target(pixels, map->logical)));
+  const auto view_at = [&](Vec2d pixels) -> std::optional<ViewMode> {
+    if (!usable_window || result.invalidate_map || !pointer_inside_ ||
+        !in_window(pixels, context.logical))
+      return {};
+    if (map && map->viewport.to_target(pixels, map->logical)) return ViewMode::map;
+    if (map || result.active == ViewMode::flight) return ViewMode::flight;
+    return {};
+  };
+  const auto pointer_over_map = [&] {
+    return window_focused_ && pointer_ && view_at(*pointer_) == ViewMode::map;
   };
   const auto hovered = [&]() -> std::optional<MapLabelId> {
-    if (result.active != ViewMode::map || !map || !window_focused_ || !pointer_inside_ ||
-        !pointer_ || (capture_ && capture_->dragging))
-      return {};
+    if (!pointer_over_map() || (capture_ && capture_->dragging)) return {};
     return map->label_at(*pointer_);
   };
-  const auto camera = [&](Vec2d delta, double zoom) {
-    if (result.active == ViewMode::flight) {
+  const auto camera = [&](ViewMode view, Vec2d delta, double zoom) {
+    if (view == ViewMode::flight) {
       result.camera.push_back(
           {ViewMode::flight, {delta.x, delta.y, zoom}, context.logical, context.drawable}
       );
@@ -98,7 +99,11 @@ RoutedInput InputRouter::route(
       const auto pixels = map->viewport.delta_to_target(delta, map->logical);
       if (!pixels) return;
       const auto target = map->viewport.target;
-      result.camera.push_back({ViewMode::map, {pixels->x, pixels->y, zoom}, target, target});
+      // CameraState pans in full-map pixels, so undo the viewport's fit scale.
+      const auto reference_delta = *pixels / map->viewport.projection_scale;
+      result.camera.push_back(
+          {ViewMode::map, {reference_delta.x, reference_delta.y, zoom}, target, target}
+      );
     }
   };
 
@@ -127,8 +132,8 @@ RoutedInput InputRouter::route(
       if (field_focused_) {
         result.field.emplace_back(*key);
       } else {
-        if (map && result.active == ViewMode::map && key->pressed && !key->repeat &&
-            (key->key == InputKey::f || key->key == InputKey::t)) {
+        if (key->pressed && !key->repeat && (key->key == InputKey::f || key->key == InputKey::t) &&
+            map && (map->viewport.covers_drawable() || pointer_over_map())) {
           const auto label = hovered();
           const Focus *object = label ? std::get_if<Focus>(&*label) : nullptr;
           if (!label) {
@@ -148,27 +153,26 @@ RoutedInput InputRouter::route(
                 result.selection.target == *object ? std::nullopt : std::optional{*object};
           continue;
         }
-        const auto before = result.active;
         game_key(*key, result);
-        if (result.active != before) invalidate_map();
       }
     } else if (const auto *text = std::get_if<TextInput>(&event)) {
       if (field_focused_) result.field.emplace_back(*text);
     } else if (const auto *wheel = std::get_if<PointerWheel>(&event)) {
       pointer_ = wheel->pixels;
-      if (pointer_inside_ && over_view(wheel->pixels) && std::isfinite(wheel->steps))
-        camera({}, wheel->steps);
+      const auto view = view_at(wheel->pixels);
+      if (view && std::isfinite(wheel->steps)) camera(*view, {}, wheel->steps);
     } else if (const auto *edge = std::get_if<PointerEdge>(&event)) {
       pointer_ = edge->pixels;
       if (edge->button != PointerButton::left) continue;
       if (edge->pressed) {
-        if (pointer_inside_ && over_view(edge->pixels))
-          capture_ = Capture{edge->pixels, edge->pixels};
+        if (const auto view = view_at(edge->pixels))
+          capture_ = Capture{*view, edge->pixels, edge->pixels};
       } else if (capture_) {
+        const auto view = capture_->view;
         if (!capture_->dragging &&
-            (edge->pixels - capture_->start).length() < drag_threshold_pixels && pointer_inside_ &&
-            over_view(edge->pixels)) {
-          if (result.active == ViewMode::map) {
+            (edge->pixels - capture_->start).length() < drag_threshold_pixels &&
+            view_at(edge->pixels) == view) {
+          if (view == ViewMode::map) {
             const auto object = hovered();
             if (object) {
               auto &pinned = result.selection.pinned;
@@ -180,9 +184,8 @@ RoutedInput InputRouter::route(
               continue;
             }
           }
-          const auto position =
-              result.active == ViewMode::map ? map->pick(edge->pixels) : std::nullopt;
-          result.picks.push_back({result.active, edge->pixels, position});
+          const auto position = view == ViewMode::map ? map->pick(edge->pixels) : std::nullopt;
+          result.picks.push_back({view, edge->pixels, position});
         }
         capture_.reset();
       }
@@ -194,17 +197,28 @@ RoutedInput InputRouter::route(
         if ((motion->pixels - capture_->start).length() < drag_threshold_pixels) continue;
         capture_->dragging = true;
       }
-      camera(motion->pixels - capture_->last, 0);
+      camera(capture_->view, motion->pixels - capture_->last, 0);
       capture_->last = motion->pixels;
     }
   }
 
   result.selection.hovered = hovered();
+  if (result.active == ViewMode::map || !map) {
+    inset_hovered_ = false;
+  } else if (capture_ && capture_->view == ViewMode::map) {
+    inset_hovered_ = true;
+  } else if (!pointer_over_map()) {
+    inset_hovered_ = false;
+  } else if (!inset_hovered_) {
+    // Enter through the resting inset, then keep the revealed area interactive.
+    const auto resting = MapPresentation{}.viewport(context.drawable);
+    inset_hovered_ = resting && resting->to_target(*pointer_, context.logical).has_value();
+  }
+  result.inset_hovered = inset_hovered_;
   result.pilot = {
       static_cast<double>(held_.throttle_up) - held_.throttle_down,
       static_cast<double>(held_.steer_ccw) - held_.steer_cw,
   };
-  previous_view_ = result.active;
   return result;
 }
 

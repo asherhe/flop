@@ -74,18 +74,23 @@ double icon_width_pixels(const view::MapViewport &viewport, const view::UiGrid &
   return icon_tile_size * grid.scale * double(viewport.source.width) / viewport.destination.width;
 }
 
-view::PixelRect clip_label(
-    Vec2d origin, Vec2d size, const view::UiGrid &grid, view::PixelRect destination
+std::optional<Vec2d> map_ui_anchor(
+    const view::MapViewport &viewport, const view::UiGrid &grid, Vec2d point
 ) {
+  // Include the footprint of a rotated heading pointer at the crop edge.
+  const auto display = viewport.to_drawable(point, 2 * int(icon_tile_size) * grid.scale);
+  if (display) return grid.to_ui(*display);
+  return std::nullopt;
+}
+
+view::PixelRect clip_label(Vec2d origin, Vec2d size, const view::UiGrid &grid) {
   const auto extent = grid.drawable_extent();
   const auto top_left = grid.to_drawable(origin);
   const auto bottom_right = grid.to_drawable(origin + size);
-  const double left = std::max<double>(destination.x, top_left.x);
-  const double top = std::max<double>(destination.y, top_left.y);
-  const double right =
-      std::min(bottom_right.x, double(std::min(extent.width, destination.x + destination.width)));
-  const double bottom =
-      std::min(bottom_right.y, double(std::min(extent.height, destination.y + destination.height)));
+  const double left = std::max(grid.origin.x, top_left.x);
+  const double top = std::max(grid.origin.y, top_left.y);
+  const double right = std::min(bottom_right.x, grid.origin.x + extent.width);
+  const double bottom = std::min(bottom_right.y, grid.origin.y + extent.height);
   if (left >= right || top >= bottom) return {};
   return {
       static_cast<int>(left),
@@ -152,10 +157,9 @@ std::vector<UiSprite> map_sprites(
     const float alpha =
         marker.trajectory_opacity * marker.label_alpha(icon_width_pixels(viewport, grid));
     if (alpha == 0) continue;
-    const auto display = viewport.to_drawable(marker.anchor_pixels);
-    if (!display) continue;
-    const auto anchor = grid.to_ui(*display);
-    const Vec2d texel{std::round(anchor.x), std::round(anchor.y)};
+    const auto anchor = map_ui_anchor(viewport, grid, marker.anchor_pixels);
+    if (!anchor) continue;
+    const Vec2d texel{std::round(anchor->x), std::round(anchor->y)};
     const auto duplicate = std::ranges::find_if(markers, [&](const MarkerIcon &icon) {
       return view::coincident_soi_markers(marker.id, texel, icon.marker->id, icon.texel);
     });
@@ -221,7 +225,7 @@ std::vector<UiSprite> map_sprites(
     }
     }
     const auto [x, top, w, h] = sprites.back().bounds;
-    const auto symbol = clip_label({x, top}, {w, h}, grid, viewport.destination);
+    const auto symbol = clip_label({x, top}, {w, h}, grid);
     if (!symbol.width) continue;
     presented.push_back({marker.id, symbol, {}});
     if (marker.kind == view::OrbitMarkerKind::encounter) {
@@ -254,23 +258,21 @@ std::vector<UiSprite> map_sprites(
     );
   }
   for (const auto &body : map.bodies) {
-    const auto display = viewport.to_drawable(body.center_pixels);
-    if (!display) continue;
+    const auto center = map_ui_anchor(viewport, grid, body.center_pixels);
+    if (!center) continue;
     const float alpha = body.label_alpha(icon_width_pixels(viewport, grid));
     if (alpha == 0) continue;
-    const auto center = grid.to_ui(*display);
-    const float x = static_cast<float>(std::round(center.x)) - icon_tile_size * 0.5f;
-    const float y = static_cast<float>(std::round(center.y)) - icon_tile_size * 0.5f;
+    const float x = static_cast<float>(std::round(center->x)) - icon_tile_size * 0.5f;
+    const float y = static_cast<float>(std::round(center->y)) - icon_tile_size * 0.5f;
     const float tile_x = body.root ? 0.0f : icon_tile_size;
     add_icon(x + 1, y + 1, tile_x, 0, {0, 0, 0, 0.85f * alpha});
     add_icon(x, y, tile_x, 0, {body.color.r, body.color.g, body.color.b, alpha});
   }
   for (const auto &symbol : map.craft_symbols) {
-    const auto display = viewport.to_drawable(symbol.center_pixels);
-    if (!display) continue;
-    const auto center = grid.to_ui(*display);
-    const float x = static_cast<float>(std::round(center.x));
-    const float y = static_cast<float>(std::round(center.y));
+    const auto center = map_ui_anchor(viewport, grid, symbol.center_pixels);
+    if (!center) continue;
+    const float x = static_cast<float>(std::round(center->x));
+    const float y = static_cast<float>(std::round(center->y));
 
     // The atlas pointer starts at 45 degrees clockwise from the craft's forward axis.
     const double rotation = -(symbol.heading_rad + std::numbers::pi / 4.0);
@@ -305,21 +307,18 @@ void append_map_labels(
     std::vector<MapNamePosition> &positions
 ) {
   using namespace view::font7x9;
-  const auto &clip = viewport.destination;
   for (const auto &label : map.labels) {
-    const auto display = viewport.to_drawable(label.anchor_pixels);
-    if (!display) continue;
+    const auto anchor = map_ui_anchor(viewport, grid, label.anchor_pixels);
+    if (!anchor) continue;
     const float alpha =
         label.body_index
             ? map.bodies[*label.body_index].label_alpha(icon_width_pixels(viewport, grid))
             : 1.0f;
     if (alpha == 0) continue;
-    const auto anchor = grid.to_ui(*display);
-    const Vec2d center{std::round(anchor.x), std::round(anchor.y)};
+    const Vec2d center{std::round(anchor->x), std::round(anchor->y)};
     constexpr double half_icon = icon_tile_size * 0.5;
-    const auto symbol = clip_label(
-        center - Vec2d{half_icon, half_icon}, {icon_tile_size, icon_tile_size}, grid, clip
-    );
+    const auto symbol =
+        clip_label(center - Vec2d{half_icon, half_icon}, {icon_tile_size, icon_tile_size}, grid);
     if (!symbol.width) continue;
     presented.push_back({label.id, symbol, {}});
     if (label.text_alpha == 0) continue;
@@ -352,14 +351,7 @@ void append_map_labels(
     const auto &[x, y, w, h] = sprite.bounds;
     occupied.push_back({int(x), int(y), int(w), int(h)});
   }
-  const int left = (clip.x + grid.scale - 1) / grid.scale;
-  const int top = (clip.y + grid.scale - 1) / grid.scale;
-  const view::PixelRect bounds{
-      left,
-      top,
-      (clip.x + clip.width) / grid.scale - left,
-      (clip.y + clip.height) / grid.scale - top
-  };
+  const view::PixelRect bounds{0, 0, grid.extent.width, grid.extent.height};
   for (const auto &name : names) {
     auto &label = presented[name.index];
     auto run = layout(name.text);
@@ -385,7 +377,7 @@ void append_map_labels(
     const auto position = anchor + motion.move_to(destination - anchor, map.label_elapsed_sec);
     placed.push_back({label.id, motion});
     const Vec2d origin{std::round(position.x), std::round(position.y)};
-    label.name = clip_label(origin, run.extent, grid, clip);
+    label.name = clip_label(origin, run.extent, grid);
     append_text_sprites(
         sprites, font, run, origin + Vec2d{1, 1}, grid.extent, {0, 0, 0, 0.85f * name.tint[3]}
     );
@@ -570,7 +562,9 @@ MapPass::MapPass(
     PipelineCache &pipelines,
     SDL_GPUTextureFormat output_format,
     SDL_GPUSampler *nearest_sampler
-) : device_(device), post_process_(device, shaders, pipelines, output_format, nearest_sampler) {
+) :
+    device_(device), output_format_(output_format),
+    post_process_(device, shaders, pipelines, output_format, nearest_sampler) {
   const auto &shader = shaders.find("shader:map/shape");
   const auto &trajectory = shaders.find("shader:map/trajectory");
   const auto camera_binding = [format](const shader::Shader &program) {
@@ -612,6 +606,7 @@ MapPass::MapPass(
 }
 
 MapPass::~MapPass() {
+  if (display_) SDL_ReleaseGPUTexture(device_, display_);
   if (scene_) SDL_ReleaseGPUTexture(device_, scene_);
   if (world_ui_) SDL_ReleaseGPUTexture(device_, world_ui_);
 }
@@ -636,13 +631,22 @@ void MapPass::resize(view::Viewport viewport) {
   info.sample_count = SDL_GPU_SAMPLECOUNT_1;
   auto *replacement = SDL_CreateGPUTexture(device_, &info);
   if (!replacement) throw failure("create map scene texture");
+  info.format = output_format_;
+  auto *display = SDL_CreateGPUTexture(device_, &info);
+  if (!display) {
+    const auto error = failure("create map display texture");
+    SDL_ReleaseGPUTexture(device_, replacement);
+    throw error;
+  }
   SDL_GPUTexture *world_ui = nullptr;
   if (const auto grid = view::UiGrid::make(viewport)) {
+    info.format = scene_format;
     info.width = static_cast<Uint32>(grid->extent.width);
     info.height = static_cast<Uint32>(grid->extent.height);
     world_ui = SDL_CreateGPUTexture(device_, &info);
     if (!world_ui) {
       const auto error = failure("create map world UI texture");
+      SDL_ReleaseGPUTexture(device_, display);
       SDL_ReleaseGPUTexture(device_, replacement);
       throw error;
     }
@@ -651,6 +655,8 @@ void MapPass::resize(view::Viewport viewport) {
   world_ui_ = world_ui;
   if (scene_) SDL_ReleaseGPUTexture(device_, scene_);
   scene_ = replacement;
+  if (display_) SDL_ReleaseGPUTexture(device_, display_);
+  display_ = display;
   extent_ = viewport;
 }
 
@@ -780,27 +786,46 @@ std::vector<view::PresentedMapLabel> MapPass::record(
   post_process_.record(
       commands,
       scene_,
-      output,
+      display_,
       static_cast<Uint32>(extent_.width),
       static_cast<Uint32>(extent_.height),
       settings
   );
-  const auto grid = view::UiGrid::make(viewport.drawable);
-  std::vector<UiSprite> sprites;
+
+  const auto blit_region = [](SDL_GPUTexture *texture, view::PixelRect rect) {
+    return SDL_GPUBlitRegion{
+        texture,
+        0,
+        0,
+        static_cast<Uint32>(rect.x),
+        static_cast<Uint32>(rect.y),
+        static_cast<Uint32>(rect.width),
+        static_cast<Uint32>(rect.height)
+    };
+  };
+  SDL_GPUBlitInfo blit{};
+  blit.source = blit_region(display_, viewport.source);
+  blit.destination = blit_region(output, viewport.destination);
+  blit.load_op = viewport.covers_drawable() ? SDL_GPU_LOADOP_DONT_CARE : SDL_GPU_LOADOP_LOAD;
+  blit.filter = SDL_GPU_FILTER_NEAREST;
+  SDL_BlitGPUTexture(commands, &blit);
+
+  const auto &destination = viewport.destination;
+  const auto grid = view::UiGrid::make(
+      {destination.width, destination.height}, {double(destination.x), double(destination.y)}
+  );
+  if (!grid) return {};
   std::vector<view::PresentedMapLabel> labels;
-  if (grid) {
-    std::vector<MapText> names;
-    sprites = map_sprites(
-        map, viewport, *grid, drawing_->icon_atlas, drawing_->font_atlas, labels, names
-    );
-    append_map_labels(
-        map, viewport, *grid, drawing_->font_atlas, labels, names, sprites, drawing_->name_positions
-    );
-    append_announcement_sprites(sprites, drawing_->font_atlas, grid->extent, announcement);
-  }
+  std::vector<MapText> names;
+  auto sprites =
+      map_sprites(map, viewport, *grid, drawing_->icon_atlas, drawing_->font_atlas, labels, names);
+  append_map_labels(
+      map, viewport, *grid, drawing_->font_atlas, labels, names, sprites, drawing_->name_positions
+  );
+  append_announcement_sprites(sprites, drawing_->font_atlas, grid->extent, announcement);
   if (sprites.empty()) return labels;
 
-  if (grid && !sprites.empty()) ui.rasterize(commands, *grid, sprites);
+  ui.rasterize(commands, *grid, viewport.drawable, sprites);
 
   target.texture = output;
   target.load_op = SDL_GPU_LOADOP_LOAD;
@@ -809,10 +834,9 @@ std::vector<view::PresentedMapLabel> MapPass::record(
   const std::unique_ptr<SDL_GPURenderPass, decltype(&SDL_EndGPURenderPass)> overlay{
       overlay_pass, SDL_EndGPURenderPass
   };
-  const auto &destination = viewport.destination;
   const SDL_Rect clip{destination.x, destination.y, destination.width, destination.height};
   SDL_SetGPUScissor(overlay_pass, &clip);
-  if (grid && !sprites.empty()) ui.composite(commands, overlay_pass, *grid, viewport.drawable);
+  ui.composite(commands, overlay_pass, *grid, viewport.drawable);
   return labels;
 }
 

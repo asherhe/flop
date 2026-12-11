@@ -48,6 +48,7 @@ struct RoutedInput {
   std::vector<FieldInput> field;
   bool invalidate_map{};
   MapSelection selection{};
+  bool inset_hovered{};
 };
 
 class InputRouter {
@@ -61,6 +62,7 @@ private:
     bool throttle_up{}, throttle_down{}, steer_ccw{}, steer_cw{};
   };
   struct Capture {
+    ViewMode view;
     Vec2d start;
     Vec2d last;
     bool dragging{};
@@ -71,7 +73,7 @@ private:
   std::optional<Vec2d> pointer_;
   PilotKeys held_;
   std::optional<Capture> capture_;
-  std::optional<ViewMode> previous_view_;
+  bool inset_hovered_{};
   bool field_focused_{};
   bool window_focused_{true};
   bool pointer_inside_{true};

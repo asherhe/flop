@@ -240,7 +240,9 @@ bool present_frame(
 
   try {
     const bool view_changed = std::exchange(state.views.active, input.active) != input.active;
-    if (view_changed && input.active == view::ViewMode::flight) state.views.map.name_fades = {};
+    state.views.map.presentation.advance(
+        real_elapsed, input.active == view::ViewMode::map, input.inset_hovered
+    );
 
     const view::Focus *announced_focus = nullptr;
     for (const auto &gesture : input.camera) {
@@ -270,53 +272,63 @@ bool present_frame(
     }
     const auto announcement = state.announcement.draw();
 
-    if (state.views.active == view::ViewMode::map) {
-      auto &map = state.views.map;
-      const auto paths = map.trajectory.update(universe);
-      const auto encounters = map.trajectory.encounters(universe, map.selection.target);
-      auto snapshot = view::build_map_frame(
-          universe,
-          map.camera,
-          drawable,
-          paths,
-          map.body_orbits,
-          state.scene.body_visuals,
-          encounters
+    const auto build_flight = [&] {
+      auto &flight = state.views.flight;
+      auto draw_data = flight.camera.build_frame(
+          {universe, state.scene.body_visuals, &flight.particles, drawable}
       );
-      const auto retired = map.marker_tracker.update(
-          snapshot.draw.orbit_markers,
-          snapshot.ut_sec,
-          universe.controls().active_craft_id(),
-          map.selection.target,
-          map.trajectory.coverage()
-      );
-      std::erase_if(map.selection.pinned, [&](const view::MapLabelId &id) {
-        if (const auto *marker = std::get_if<view::OrbitMarkerId>(&id))
-          return std::ranges::find(retired, marker->event_serial) != retired.end();
-        const auto &object = std::get<view::Focus>(id);
-        if (const auto *body = std::get_if<std::string>(&object))
-          return !universe.find_body_id(*body);
-        return !universe.find_craft(std::get<world::CraftId>(object));
-      });
-      map.selection.update_names(snapshot.draw);
-      map.name_fades.update(snapshot.draw, real_elapsed);
-      snapshot.draw.label_elapsed_sec = real_elapsed;
-      // The sweep runs on real time, so pause and time warp leave its speed alone.
-      map.sweep_elapsed_sec =
-          std::fmod(map.sweep_elapsed_sec + real_elapsed, view::map_sweep_period_sec);
-      snapshot.draw.sweep.phase =
-          static_cast<float>(map.sweep_elapsed_sec / view::map_sweep_period_sec);
-      snapshot.draw.reset_label_positions = !map.presented;
-      map.presented =
-          state.renderer->present_map(snapshot, logical, map.post_process, announcement);
+      draw_data.post_process = flight.post_process;
+      return draw_data;
+    };
+    auto &map = state.views.map;
+    const auto viewport = map.presentation.viewport(drawable);
+    if (!viewport) {
+      map.presented.reset();
+      state.renderer->present(build_flight(), announcement);
       return true;
     }
-    auto &flight = state.views.flight;
-    auto draw_data = flight.camera.build_frame(
-        {universe, state.scene.body_visuals, &flight.particles, drawable}
+
+    std::optional<view::FrameDrawData> flight;
+    if (!viewport->covers_drawable()) flight = build_flight();
+    const auto paths = map.trajectory.update(universe);
+    const auto encounters = map.trajectory.encounters(universe, map.selection.target);
+    auto snapshot = view::build_map_frame(
+        universe,
+        map.camera,
+        drawable,
+        paths,
+        map.body_orbits,
+        state.scene.body_visuals,
+        encounters,
+        &*viewport
     );
-    draw_data.post_process = flight.post_process;
-    state.renderer->present(draw_data, announcement);
+    const auto retired = map.marker_tracker.update(
+        snapshot.draw.orbit_markers,
+        snapshot.ut_sec,
+        universe.controls().active_craft_id(),
+        map.selection.target,
+        map.trajectory.coverage()
+    );
+    std::erase_if(map.selection.pinned, [&](const view::MapLabelId &id) {
+      if (const auto *marker = std::get_if<view::OrbitMarkerId>(&id))
+        return std::ranges::find(retired, marker->event_serial) != retired.end();
+      const auto &object = std::get<view::Focus>(id);
+      if (const auto *body = std::get_if<std::string>(&object))
+        return !universe.find_body_id(*body);
+      return !universe.find_craft(std::get<world::CraftId>(object));
+    });
+    map.selection.update_names(snapshot.draw);
+    map.name_fades.update(snapshot.draw, real_elapsed);
+    snapshot.draw.label_elapsed_sec = real_elapsed;
+    // The sweep runs on real time, so pause and time warp leave its speed alone.
+    map.sweep_elapsed_sec =
+        std::fmod(map.sweep_elapsed_sec + real_elapsed, view::map_sweep_period_sec);
+    snapshot.draw.sweep.phase =
+        static_cast<float>(map.sweep_elapsed_sec / view::map_sweep_period_sec);
+    snapshot.draw.reset_label_positions = !map.presented;
+    map.presented = state.renderer->present_map(
+        snapshot, *viewport, logical, map.post_process, flight ? &*flight : nullptr, announcement
+    );
   } catch (const std::exception &error) {
     std::fprintf(stderr, "flop: rendering failed: %s\n", error.what());
     state.exit_code = 1;

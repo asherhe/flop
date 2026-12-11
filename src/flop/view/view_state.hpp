@@ -92,6 +92,7 @@ private:
 
 struct MapViewState {
   CameraState camera;
+  MapPresentation presentation;
   PostProcessSettings post_process;
   MapTrajectory trajectory;
   MapMarkerTracker marker_tracker;

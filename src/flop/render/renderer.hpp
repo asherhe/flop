@@ -66,8 +66,10 @@ public:
   void present(const view::FrameDrawData &frame, view::AnnouncementDraw announcement = {});
   [[nodiscard]] std::optional<view::PresentedMap> present_map(
       const view::MapFrame &frame,
+      const view::MapViewport &viewport,
       view::Viewport logical,
       const view::PostProcessSettings &settings,
+      const view::FrameDrawData *flight,
       view::AnnouncementDraw announcement = {}
   );
 #ifdef FLOP_RENDER_TESTING
@@ -81,6 +83,13 @@ public:
 
 private:
   UiPass &ui_pass();
+  void record_flight(
+      SDL_GPUCommandBuffer *commands,
+      SDL_GPUTexture *output,
+      view::Viewport drawable,
+      const view::FrameDrawData &frame,
+      view::AnnouncementDraw announcement
+  );
   void record_flight_text(
       SDL_GPUCommandBuffer *commands,
       SDL_GPUTexture *output,
