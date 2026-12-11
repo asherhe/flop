@@ -22,6 +22,7 @@ struct MapDiscDraw {
   double radius_pixels;
   bool root;
   double semimajor_axis_pixels{};
+  Color color{0.14f, 0.32f, 0.52f, 1.0f};
 
   // The sun has no parent orbit, but still fades as its disc grows.
   [[nodiscard]] float label_alpha(double icon_width_pixels) const {
@@ -96,6 +97,12 @@ struct MapSweep {
   float phase{};
 };
 
+struct MapApproachConnector {
+  Vec2d craft_pixels;
+  Vec2d target_pixels;
+  unsigned number;
+};
+
 struct MapDrawData {
   Viewport viewport{};
   std::vector<MapDiscDraw> bodies;
@@ -103,6 +110,7 @@ struct MapDrawData {
   // one triangle strip per continuous visible arc, in map target pixels
   std::vector<MapOrbitStripDraw> trajectory_strips;
   std::vector<MapOrbitMarkerDraw> orbit_markers{};
+  std::vector<MapApproachConnector> approach_connectors{};
   std::vector<MapOrbitStripDraw> body_orbit_strips{};
   std::vector<MapSoiDraw> spheres_of_influence{};
   std::vector<MapLabelDraw> labels{};

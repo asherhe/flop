@@ -23,6 +23,7 @@
 #include "flop/view/map_draw_data.hpp"
 #include "flop/view/map_viewport.hpp"
 #include "flop/view/text_format.hpp"
+#include "flop/view/trajectory_mesh.hpp"
 
 namespace flop::render {
 namespace {
@@ -66,19 +67,6 @@ shader::CameraUniforms camera_uniforms(view::Viewport pixels) {
        -1.0f,
        1.0f}
   };
-}
-
-shader::CameraUniforms map_camera(const view::MapViewport &viewport) {
-  const auto &source = viewport.source;
-  const auto &destination = viewport.destination;
-  const double sx = 2.0 * destination.width / source.width / viewport.drawable.width;
-  const double sy = -2.0 * destination.height / source.height / viewport.drawable.height;
-  return {{
-      static_cast<float>(sx),
-      static_cast<float>(sy),
-      static_cast<float>(2.0 * destination.x / viewport.drawable.width - 1.0 - sx * source.x),
-      static_cast<float>(1.0 - 2.0 * destination.y / viewport.drawable.height - sy * source.y),
-  }};
 }
 
 double icon_width_pixels(const view::MapViewport &viewport, const view::UiGrid &grid) {
@@ -126,6 +114,11 @@ std::string format_ut(double ut) {
   return std::format(
       "{}{}{:02}:{:02}:{:02}s", ut < 0 ? "-" : "", day_prefix, hours, minutes, seconds
   );
+}
+
+Color encounter_color(unsigned number) {
+  const auto index = (std::max(number, 1u) - 1) % encounter_colors_srgb.size();
+  return encounter_colors_srgb[index].srgb_to_linear();
 }
 
 std::vector<UiSprite> map_sprites(
@@ -221,8 +214,7 @@ std::vector<UiSprite> map_sprites(
       );
       break;
     case view::OrbitMarkerKind::encounter: {
-      const auto index = (std::max(marker.encounter_number, 1u) - 1) % encounter_colors_srgb.size();
-      const auto color = encounter_colors_srgb[index].srgb_to_linear();
+      const auto color = encounter_color(marker.encounter_number);
       text_tint = {color.r, color.g, color.b, alpha};
       add_icon(left, y - icon_tile_size, 0, 32, text_tint);
       break;
@@ -271,7 +263,7 @@ std::vector<UiSprite> map_sprites(
     const float y = static_cast<float>(std::round(center.y)) - icon_tile_size * 0.5f;
     const float tile_x = body.root ? 0.0f : icon_tile_size;
     add_icon(x + 1, y + 1, tile_x, 0, {0, 0, 0, 0.85f * alpha});
-    add_icon(x, y, tile_x, 0, {1, 1, 1, alpha});
+    add_icon(x, y, tile_x, 0, {body.color.r, body.color.g, body.color.b, alpha});
   }
   for (const auto &symbol : map.craft_symbols) {
     const auto display = viewport.to_drawable(symbol.center_pixels);
@@ -400,6 +392,46 @@ void append_map_labels(
     append_text_sprites(sprites, font, run, origin, grid.extent, name.tint);
   }
   positions = std::move(placed);
+}
+
+// Lengths are in UI texels. Degenerate triangles join the dash strips.
+std::vector<Vec2d> dashed_line(
+    Vec2d from, Vec2d to, const view::UiGrid &grid, double dash, double gap, double width
+) {
+  from = grid.to_ui(from);
+  to = grid.to_ui(to);
+  const auto delta = to - from;
+  const auto length = delta.length();
+  if (!std::isfinite(length) || length <= 0) return {};
+  const auto range = view::clip_chord(from, to, grid.extent, width);
+  if (!range) return {};
+  const auto start = from + delta * range->first;
+  const auto direction = delta / length;
+  const Vec2d normal{-direction.y * width * 0.5, direction.x * width * 0.5};
+  const double pitch = dash + gap;
+  const double visible = std::min(
+      (range->last - range->first) * length,
+      std::hypot(grid.extent.width + 2 * width, grid.extent.height + 2 * width)
+  );
+  std::vector<Vec2d> strip;
+  for (double d = -std::fmod(range->first * length, pitch); d < visible; d += pitch) {
+    if (d + dash <= 0) continue;
+    const auto head = start + direction * std::max(d, 0.0);
+    const auto tail = start + direction * std::min(d + dash, visible);
+    const auto first = grid.to_drawable(head + normal);
+    if (!strip.empty()) {
+      strip.push_back(strip.back());
+      strip.push_back(first);
+    }
+    strip.insert(
+        strip.end(),
+        {first,
+         grid.to_drawable(head - normal),
+         grid.to_drawable(tail + normal),
+         grid.to_drawable(tail - normal)}
+    );
+  }
+  return strip;
 }
 
 // Pixel position, sweep position, and opacity multiplier.
@@ -552,8 +584,8 @@ MapPass::MapPass(
   };
   drawing_ = std::make_unique<Drawing>(Drawing{
       pipelines.get(shader, opaque, scene_format),
-      pipelines.get(shader, alpha, output_format),
-      pipelines.get(trajectory, alpha, output_format, PipelineCache::VertexLayout::trajectory),
+      pipelines.get(shader, alpha, scene_format),
+      pipelines.get(trajectory, alpha, scene_format, PipelineCache::VertexLayout::trajectory),
       camera_binding(shader),
       camera_binding(trajectory),
       shader::prepare_uniform_buffer<TrajectoryStyle>(
@@ -581,6 +613,7 @@ MapPass::MapPass(
 
 MapPass::~MapPass() {
   if (scene_) SDL_ReleaseGPUTexture(device_, scene_);
+  if (world_ui_) SDL_ReleaseGPUTexture(device_, world_ui_);
 }
 
 void MapPass::prepare(TextureCache &textures) {
@@ -603,6 +636,19 @@ void MapPass::resize(view::Viewport viewport) {
   info.sample_count = SDL_GPU_SAMPLECOUNT_1;
   auto *replacement = SDL_CreateGPUTexture(device_, &info);
   if (!replacement) throw failure("create map scene texture");
+  SDL_GPUTexture *world_ui = nullptr;
+  if (const auto grid = view::UiGrid::make(viewport)) {
+    info.width = static_cast<Uint32>(grid->extent.width);
+    info.height = static_cast<Uint32>(grid->extent.height);
+    world_ui = SDL_CreateGPUTexture(device_, &info);
+    if (!world_ui) {
+      const auto error = failure("create map world UI texture");
+      SDL_ReleaseGPUTexture(device_, replacement);
+      throw error;
+    }
+  }
+  if (world_ui_) SDL_ReleaseGPUTexture(device_, world_ui_);
+  world_ui_ = world_ui;
   if (scene_) SDL_ReleaseGPUTexture(device_, scene_);
   scene_ = replacement;
   extent_ = viewport;
@@ -618,11 +664,101 @@ std::vector<view::PresentedMapLabel> MapPass::record(
     view::AnnouncementDraw announcement
 ) {
   resize(map.viewport);
+  std::vector<view::MapOrbitStripDraw> connectors;
+  const auto world_grid = view::UiGrid::make(map.viewport);
+  if (world_grid) {
+    for (const auto &connector : map.approach_connectors) {
+      connectors.push_back(
+          {dashed_line(connector.craft_pixels, connector.target_pixels, *world_grid, 5, 3, 1.25),
+           encounter_color(connector.number)}
+      );
+    }
+  }
+  const std::array<OrbitStrips, 3> layers{map.body_orbit_strips, map.trajectory_strips, connectors};
+  const bool has_trajectory = world_grid && drawing_->trajectory->upload(commands, layers);
+
   SDL_GPUColorTargetInfo target{};
   target.texture = scene_;
   target.clear_color = {0.005f, 0.009f, 0.018f, 1.0f};
   target.load_op = SDL_GPU_LOADOP_CLEAR;
   target.store_op = SDL_GPU_STOREOP_STORE;
+  if (world_grid) {
+    target.texture = world_ui_;
+    const auto covered = world_grid->drawable_extent();
+    const auto projection = camera_uniforms(covered);
+    auto *world_pass = SDL_BeginGPURenderPass(commands, &target, 1, nullptr);
+    if (!world_pass) throw failure("begin map world UI pass");
+    const std::unique_ptr<SDL_GPURenderPass, decltype(&SDL_EndGPURenderPass)> world{
+        world_pass, SDL_EndGPURenderPass
+    };
+    if (has_trajectory) {
+      SDL_BindGPUGraphicsPipeline(world_pass, drawing_->trajectory_pipeline);
+      shader::push_uniforms(
+          commands, drawing_->trajectory_projection, projection, drawing_->scratch
+      );
+      const SDL_GPUBufferBinding binding{drawing_->trajectory->vertices, 0};
+      SDL_BindGPUVertexBuffers(world_pass, 0, &binding, 1);
+      Uint32 first = 0;
+      shader::Float4 previous_color{};
+      const float sweep_phase = map.sweep.active ? map.sweep.phase : -1.0f;
+      for (const auto &layer : layers) {
+        for (const auto &strip : layer) {
+          if (strip.vertices.size() < 3) continue;
+          const auto tint = strip.color;
+          const shader::Float4 color{tint.r, tint.g, tint.b, tint.a};
+          if (first == 0 || color != previous_color) {
+            shader::push_uniforms(
+                commands,
+                drawing_->trajectory_style,
+                TrajectoryStyle{color, sweep_phase},
+                drawing_->scratch
+            );
+            previous_color = color;
+          }
+          const auto count = static_cast<Uint32>(strip.vertices.size());
+          SDL_DrawGPUPrimitives(world_pass, count, 1, first, 0);
+          first += count;
+        }
+      }
+    }
+    if (!map.spheres_of_influence.empty()) {
+      SDL_BindGPUGraphicsPipeline(world_pass, drawing_->soi_pipeline);
+      shader::push_uniforms(commands, drawing_->camera, projection, drawing_->scratch);
+      for (const auto &soi : map.spheres_of_influence) {
+        drawing_->draw(
+            commands,
+            world_pass,
+            map.viewport,
+            soi.center_pixels,
+            soi.radius_pixels,
+            {1.0f, 1.0f, 1.0f, soi_opacity * static_cast<float>(soi.visibility)}
+        );
+      }
+    }
+    // End the render pass before sampling the world UI texture.
+  }
+  if (world_grid) {
+    const auto covered = world_grid->drawable_extent();
+    SDL_GPUBlitInfo blit{};
+    blit.source = {
+        world_ui_,
+        0,
+        0,
+        0,
+        0,
+        static_cast<Uint32>(world_grid->extent.width),
+        static_cast<Uint32>(world_grid->extent.height)
+    };
+    blit.destination = {
+        scene_, 0, 0, 0, 0, static_cast<Uint32>(covered.width), static_cast<Uint32>(covered.height)
+    };
+    blit.load_op = SDL_GPU_LOADOP_CLEAR;
+    blit.clear_color = target.clear_color;
+    blit.filter = SDL_GPU_FILTER_NEAREST;
+    SDL_BlitGPUTexture(commands, &blit);
+    target.load_op = SDL_GPU_LOADOP_LOAD;
+  }
+  target.texture = scene_;
   auto *body_pass = SDL_BeginGPURenderPass(commands, &target, 1, nullptr);
   if (!body_pass) throw failure("begin map body pass");
   std::unique_ptr<SDL_GPURenderPass, decltype(&SDL_EndGPURenderPass)> bodies{
@@ -633,8 +769,8 @@ std::vector<view::PresentedMapLabel> MapPass::record(
       commands, drawing_->camera, camera_uniforms(map.viewport), drawing_->scratch
   );
   for (const auto &body : map.bodies) {
-    const shader::Float4 color = body.root ? shader::Float4{2.0f, 1.35f, 0.53f, 1.0f}
-                                           : shader::Float4{0.14f, 0.32f, 0.52f, 1.0f};
+    const auto tint = body.color.scale_rgb(body.root ? 2.0 : 1.0);
+    const shader::Float4 color{tint.r, tint.g, tint.b, 1.0f};
     drawing_->draw(
         commands, body_pass, map.viewport, body.center_pixels, body.radius_pixels, color
     );
@@ -649,8 +785,6 @@ std::vector<view::PresentedMapLabel> MapPass::record(
       static_cast<Uint32>(extent_.height),
       settings
   );
-  const std::array<OrbitStrips, 2> layers{map.body_orbit_strips, map.trajectory_strips};
-  const bool has_trajectory = drawing_->trajectory->upload(commands, layers);
   const auto grid = view::UiGrid::make(viewport.drawable);
   std::vector<UiSprite> sprites;
   std::vector<view::PresentedMapLabel> labels;
@@ -664,7 +798,7 @@ std::vector<view::PresentedMapLabel> MapPass::record(
     );
     append_announcement_sprites(sprites, drawing_->font_atlas, grid->extent, announcement);
   }
-  if (!has_trajectory && map.spheres_of_influence.empty() && sprites.empty()) return labels;
+  if (sprites.empty()) return labels;
 
   if (grid && !sprites.empty()) ui.rasterize(commands, *grid, sprites);
 
@@ -678,49 +812,6 @@ std::vector<view::PresentedMapLabel> MapPass::record(
   const auto &destination = viewport.destination;
   const SDL_Rect clip{destination.x, destination.y, destination.width, destination.height};
   SDL_SetGPUScissor(overlay_pass, &clip);
-  const auto projection = map_camera(viewport);
-  if (!map.spheres_of_influence.empty()) {
-    SDL_BindGPUGraphicsPipeline(overlay_pass, drawing_->soi_pipeline);
-    shader::push_uniforms(commands, drawing_->camera, projection, drawing_->scratch);
-    for (const auto &soi : map.spheres_of_influence) {
-      drawing_->draw(
-          commands,
-          overlay_pass,
-          map.viewport,
-          soi.center_pixels,
-          soi.radius_pixels,
-          {1.0f, 1.0f, 1.0f, soi_opacity * static_cast<float>(soi.visibility)}
-      );
-    }
-  }
-  if (has_trajectory) {
-    SDL_BindGPUGraphicsPipeline(overlay_pass, drawing_->trajectory_pipeline);
-    shader::push_uniforms(commands, drawing_->trajectory_projection, projection, drawing_->scratch);
-    const SDL_GPUBufferBinding binding{drawing_->trajectory->vertices, 0};
-    SDL_BindGPUVertexBuffers(overlay_pass, 0, &binding, 1);
-    Uint32 first = 0;
-    shader::Float4 previous_color{};
-    const float sweep_phase = map.sweep.active ? map.sweep.phase : -1.0f;
-    for (const auto &layer : layers) {
-      for (const auto &strip : layer) {
-        if (strip.vertices.size() < 3) continue;
-        const auto tint = strip.color;
-        const shader::Float4 color{tint.r, tint.g, tint.b, tint.a};
-        if (first == 0 || color != previous_color) {
-          shader::push_uniforms(
-              commands,
-              drawing_->trajectory_style,
-              TrajectoryStyle{color, sweep_phase},
-              drawing_->scratch
-          );
-          previous_color = color;
-        }
-        const auto count = static_cast<Uint32>(strip.vertices.size());
-        SDL_DrawGPUPrimitives(overlay_pass, count, 1, first, 0);
-        first += count;
-      }
-    }
-  }
   if (grid && !sprites.empty()) ui.composite(commands, overlay_pass, *grid, viewport.drawable);
   return labels;
 }

@@ -51,6 +51,7 @@ private:
   std::unique_ptr<Drawing> drawing_;
   PostProcessor post_process_;
   SDL_GPUTexture *scene_{};
+  SDL_GPUTexture *world_ui_{};
   view::Viewport extent_{};
 };
 

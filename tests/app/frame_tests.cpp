@@ -481,7 +481,7 @@ TEST_CASE("A moon's orbit follows its moving parent and its SOI follows the moon
   REQUIRE(close.draw.body_orbit_strips.size() == 1);
   const auto &orbit = close.draw.body_orbit_strips.back().vertices;
   REQUIRE(orbit.size() >= 4);
-  CHECK((orbit[0] - orbit[1]).length() == Catch::Approx(1.5));
+  CHECK((orbit[0] - orbit[1]).length() == Catch::Approx(2.0));
   const auto moon = close.draw.bodies.back().center_pixels;
   bool on_orbit = false;
   for (std::size_t i = 2; i < orbit.size(); i += 2) {

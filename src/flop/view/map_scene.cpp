@@ -17,7 +17,7 @@ namespace {
 
 constexpr double trajectory_width_pixels = 3.0;
 constexpr double lookback_length_pixels = 48.0;
-constexpr double celestial_line_width_pixels = 1.5;
+constexpr double celestial_line_width_pixels = 2.0;
 constexpr double zoom_out_fade_start_pixels = 24.0;
 constexpr double zoom_out_fade_end_pixels = 8.0;
 constexpr double parent_frame_reveal_start = 0.8;
@@ -517,11 +517,15 @@ MapFrame build_map_frame(
       const auto &orbit = universe.body(sample.name).config().orbit;
       const double scale = result.projection.pixels_per_meter;
       result.draw.labels.push_back({sample.id, sample.name, pixels, result.draw.bodies.size()});
+      const auto visual = std::ranges::find(visuals, sample.name, &config::BodyVisualConfig::name);
+      const auto tint = visual == visuals.end() ? std::nullopt : parse_hex_color(visual->color);
+      const Color fallback = sample.primary ? Color{0.14f, 0.32f, 0.52f} : Color{1, 0.675f, 0.265f};
       result.draw.bodies.push_back(
           {pixels,
            sample.radius_meters * scale,
            !sample.primary,
-           orbit ? orbit->semimajor_axis_meters * scale : 0.0}
+           orbit ? orbit->semimajor_axis_meters * scale : 0.0,
+           tint ? tint->srgb_to_linear() : fallback}
       );
       if (sample.primary) {
         const double radius = frames.frame(sample.frame).sphere_of_influence_radius *
@@ -727,12 +731,15 @@ MapFrame build_map_frame(
     if (event.ut_sec < ut) continue;
     const auto origin = camera_relative(event.id.frame, {}, ut);
     ++number;
+    const auto craft = result.projection.project(origin + event.position_meters);
+    const auto target = result.projection.project(origin + event.target_position_meters);
+    result.draw.approach_connectors.push_back({craft, target, number});
     const auto marker = [&](Vec2d position, bool target_endpoint) {
       auto id = event.id;
       id.target_endpoint = target_endpoint;
       result.draw.orbit_markers.push_back(
           {OrbitMarkerKind::encounter,
-           result.projection.project(origin + position),
+           position,
            std::numeric_limits<double>::infinity(),
            event.separation_meters,
            event.ut_sec,
@@ -743,8 +750,8 @@ MapFrame build_map_frame(
            event.forecast_interval}
       );
     };
-    marker(event.position_meters, false);
-    marker(event.target_position_meters, true);
+    marker(craft, false);
+    marker(target, true);
   }
   return result;
 }
