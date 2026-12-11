@@ -8,6 +8,7 @@
 #include "flop/view/orthographic_projection.hpp"
 
 namespace flop::view {
+struct AnnouncementDraw;
 struct MapDrawData;
 struct MapViewport;
 struct PresentedMapLabel;
@@ -38,7 +39,8 @@ public:
       const view::MapDrawData &map,
       const view::MapViewport &viewport,
       const view::PostProcessSettings &settings,
-      UiPass &ui
+      UiPass &ui,
+      view::AnnouncementDraw announcement
   );
 
 private:

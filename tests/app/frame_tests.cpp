@@ -9,6 +9,7 @@
 
 #include "flop/app/game_scene.hpp"
 #include "flop/orbit/prediction/encounter.hpp"
+#include "flop/view/announcement.hpp"
 #include "flop/view/font7x9.hpp"
 #include "flop/view/frame.hpp"
 #include "flop/view/map_scene.hpp"
@@ -16,6 +17,25 @@
 #include "flop/view/map_viewport.hpp"
 #include "flop/view/orthographic_projection.hpp"
 #include "flop/view/ui_grid.hpp"
+
+TEST_CASE("Announcements hold, fade, and restart when replaced") {
+  flop::view::Announcement announcement;
+  CHECK(announcement.draw().text.empty());
+
+  announcement.show("Focus: Hamswell");
+  announcement.advance(2.0);
+  CHECK(announcement.draw().opacity == 1.0f);
+  announcement.advance(0.5);
+  CHECK(announcement.draw().opacity == 0.25f);
+
+  announcement.show("Target: Mozza");
+  CHECK(announcement.draw().text == "Target: Mozza");
+  CHECK(announcement.draw().opacity == 1.0f);
+  announcement.advance(2.5);
+  CHECK(announcement.draw().opacity == 0.25f);
+  announcement.advance(0.5);
+  CHECK(announcement.draw().text.empty());
+}
 
 TEST_CASE("Orthographic projection round trips at multiple zooms") {
   const flop::Vec2d position{3.123456789, -7.987654321};
@@ -1504,6 +1524,55 @@ TEST_CASE("Planet shine follows illuminated body geometry") {
   CHECK(compute_planet_shine({9.2e10f, 0}, {4e6f, 0}, 3e6f, 0).intensity == 0);
 }
 
+TEST_CASE("Flight HUD follows the active craft and omits apoapsis for an open orbit") {
+  using namespace flop;
+  world::Universe world({{"Root", 1000, 100, 86400, {}}});
+  const auto add = [&](const char *name, double speed) {
+    return world.add_craft(
+        {name,
+         craft::CraftOrbitState{"Root", {{9000, 0}, {0, speed}}, 0},
+         {},
+         {{"Pod", "a", "A", {}, 0, {}, {}}},
+         true},
+        {{"Pod", "Pod", 1, true, {}}}
+    );
+  };
+  const auto bound = add("Orbiter", 105.0);
+  const auto escape = add("Escape", 200.0);
+  auto crafts = world.crafts();
+  (*crafts.begin()).control().set_steering(-0.5);
+  world.controls().submit(world::ControlManager::SelectCraft{bound});
+  world.controls().submit(world::ControlManager::SetThrottle{0.4});
+  (void)world.controls().apply_commands();
+  const std::vector<config::BodyVisualConfig> visuals{{"Root", "white", {}, {}, {}}};
+  const view::CameraState camera{bound};
+  const auto flight = camera.build_frame({world, visuals});
+  REQUIRE(flight.text.size() == 6);
+  using view::HudAnchor;
+  CHECK(flight.text[0].text.starts_with("Ap "));
+  CHECK(flight.text[0].anchor == HudAnchor::top_left);
+  CHECK(flight.text[1].text.starts_with("Pe "));
+  CHECK(flight.text[1].anchor == HudAnchor::top_left);
+  CHECK(flight.text[2].text == "STEER:[------+===---]");
+  CHECK(flight.text[2].anchor == HudAnchor::bottom_center);
+  CHECK(flight.text[3].text == "THROTTLE:[====      ]");
+  CHECK(flight.text[3].anchor == HudAnchor::bottom_center);
+  CHECK(flight.text[4].text == "ALT 8.00km");
+  CHECK(flight.text[4].anchor == HudAnchor::bottom_right);
+  CHECK(flight.text[5].text == "ORB 105.0 m/s");
+  CHECK(flight.text[5].anchor == HudAnchor::bottom_right);
+
+  world.controls().submit(world::ControlManager::SelectCraft{escape});
+  (void)world.controls().apply_commands();
+  const auto open_orbit = camera.build_frame({world, visuals});
+  REQUIRE(open_orbit.text.size() == 5);
+  CHECK(open_orbit.text.front().text.starts_with("Pe "));
+  CHECK(open_orbit.text.back().text == "ORB 200.0 m/s");
+  CHECK(std::ranges::none_of(open_orbit.text, [](const auto &draw) {
+    return draw.text.starts_with("Ap ");
+  }));
+}
+
 TEST_CASE("Frame extraction tracks camera and enabled visual plugins without advancing the world") {
   auto scene = flop::app::load_game_scene(
       flop::config::AssetResolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT))
@@ -1713,4 +1782,88 @@ TEST_CASE("Sprite sunlight is local to each part and independent of the camera")
   CHECK(moved.sprites[0].sun.direction == a.direction);
   CHECK(moved.sprites[0].sun.color == a.color);
   CHECK(moved.sprites[0].planet_shine.color == frame.sprites[0].planet_shine.color);
+}
+
+TEST_CASE("Map closest approaches project a verified minimum for the selected moon") {
+  using namespace flop;
+  world::Universe world(
+      {{"Root", 1000, 100, 86400, {}},
+       {"Moon", 50, 1, 86400, world::BodyOrbitConfig{"Root", 10000, 0, 0, 0, 0}}},
+      {{"NTO", "N2O4", 1.0, craft::ResourceFlow::stage}}
+  );
+  constexpr double radius = 9000;
+  constexpr double phase = -0.2;
+  const double speed = std::sqrt(world.body("Root").gravitational_parameter() / radius);
+  using craft::plugin::EngineConfig;
+  using craft::plugin::ResourceConfig;
+  const auto craft = world.add_craft(
+      {"Probe",
+       craft::CraftOrbitState{
+           "Root", {Vec2d{radius, 0}.rotate(phase), Vec2d{0, speed}.rotate(phase)}, 0
+       },
+       {},
+       {{"Pod",
+         "a",
+         "A",
+         {},
+         0,
+         {},
+         {{"EnginePlugin", true, EngineConfig{100.0, 30.0, {0, 1}, {{"NTO", 1.0}}}},
+          {"ResourceContainerPlugin", true, ResourceConfig{{{"NTO", 1.0}}, {{"NTO", 1.0}}, {}}}}}},
+       true},
+      {{"Pod", "Pod", 1, true, {}}}
+  );
+  world.controls().submit(world::ControlManager::SelectCraft{craft});
+  (void)world.controls().apply_commands();
+  const view::Viewport viewport{800, 600};
+  const auto camera = view::make_map_camera(world, viewport);
+  view::MapTrajectory prediction;
+  (void)prediction.update(world, 4096);
+  const auto paths = prediction.update(world, 4096);
+  REQUIRE_FALSE(paths.empty());
+  const auto events = prediction.encounters(world, view::Focus{std::string("Moon")});
+  REQUIRE(events.size() == 1);
+  CHECK(events.front().separation_meters == Catch::Approx(1000));
+  CHECK(events.front().ut_sec > world.ut_sec());
+  CHECK(events.front().ut_sec < paths.front().samples.back().ut_sec);
+  auto frame = view::build_map_frame(world, camera, viewport, paths, {}, {}, events);
+  view::MapMarkerTracker tracker;
+  const view::Focus target{std::string("Moon")};
+  CHECK(tracker
+            .update(frame.draw.orbit_markers, world.ut_sec(), craft, target, prediction.coverage())
+            .empty());
+  const auto marker = std::ranges::find(
+      frame.draw.orbit_markers, view::OrbitMarkerKind::encounter, &view::MapOrbitMarkerDraw::kind
+  );
+  REQUIRE(marker != frame.draw.orbit_markers.end());
+  CHECK(marker->encounter_number == 1);
+  CHECK(marker->distance_meters == Catch::Approx(1000));
+  const auto endpoint = marker + 1;
+  REQUIRE(endpoint != frame.draw.orbit_markers.end());
+  CHECK(endpoint->id.target_endpoint);
+  CHECK(endpoint->encounter_number == marker->encounter_number);
+  CHECK(endpoint->ut_sec == marker->ut_sec);
+  CHECK(endpoint->anchor_pixels != marker->anchor_pixels);
+  CHECK(view::pin_id(endpoint->id) == view::pin_id(marker->id));
+
+  const auto previous = events.front();
+  const auto previous_pin = view::pin_id(marker->id);
+  const auto seed_revision = world.craft(craft).seed_revision();
+  world.controls().submit(world::ControlManager::SetThrottle{1});
+  REQUIRE_FALSE(world.tick(0.1).blocked);
+  REQUIRE(world.craft(craft).seed_revision() != seed_revision);
+  const auto updated_paths = prediction.update(world, 4096);
+  const auto after_burn = prediction.encounters(world, view::Focus{std::string("Moon")});
+  REQUIRE_FALSE(after_burn.empty());
+  auto updated = view::build_map_frame(world, camera, viewport, updated_paths, {}, {}, after_burn);
+  (void)tracker.update(
+      updated.draw.orbit_markers, world.ut_sec(), craft, target, prediction.coverage()
+  );
+  const auto updated_marker = std::ranges::find(
+      updated.draw.orbit_markers, view::OrbitMarkerKind::encounter, &view::MapOrbitMarkerDraw::kind
+  );
+  REQUIRE(updated_marker != updated.draw.orbit_markers.end());
+  CHECK(view::pin_id(updated_marker->id) == previous_pin);
+  CHECK(after_burn.front().ut_sec != previous.ut_sec);
+  CHECK(prediction.encounters(world, view::Focus{craft}).empty());
 }

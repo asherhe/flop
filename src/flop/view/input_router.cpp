@@ -172,8 +172,9 @@ RoutedInput InputRouter::route(
             const auto object = hovered();
             if (object) {
               auto &pinned = result.selection.pinned;
-              const auto existing = std::ranges::find(pinned, *object);
-              if (existing == pinned.end()) pinned.push_back(*object);
+              const auto key = pin_id(*object);
+              const auto existing = std::ranges::find(pinned, key);
+              if (existing == pinned.end()) pinned.push_back(key);
               else pinned.erase(existing);
               capture_.reset();
               continue;

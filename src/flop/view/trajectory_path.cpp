@@ -412,13 +412,17 @@ SampledTrajectories sample_trajectory_paths(
     if (i > 0 && first.ut_sec == patch.begin_ut && coverage.patches[i - 1].end_ut == first.ut_sec &&
         (paths.empty() || paths.back().samples.back().ut_sec != first.ut_sec)) {
       path.markers.push_back(
-          {crossing_kind(coverage.patches[i - 1].orbit.frame_id, patch.orbit.frame_id), first}
+          {crossing_kind(coverage.patches[i - 1].orbit.frame_id, patch.orbit.frame_id),
+           first,
+           SoiCrossing{coverage.patches[i - 1].orbit.frame_id, patch.orbit.frame_id}}
       );
     }
     // A same-UT chain uses the first crossing's icon at the verified patch endpoint.
     if (verified_crossing && i + 1 < coverage.patches.size()) {
       path.markers.push_back(
-          {crossing_kind(patch.orbit.frame_id, coverage.patches[i + 1].orbit.frame_id), last}
+          {crossing_kind(patch.orbit.frame_id, coverage.patches[i + 1].orbit.frame_id),
+           last,
+           SoiCrossing{patch.orbit.frame_id, coverage.patches[i + 1].orbit.frame_id}}
       );
     }
     paths.push_back(std::move(path));
@@ -641,7 +645,7 @@ std::vector<TrajectoryInterval> draw_trajectory_path(
   const auto refine =
       [&](auto &self, const ProjectedSample &a, const ProjectedSample &b, int depth) -> void {
     const double dt = b.native.ut_sec - a.native.ut_sec;
-    // Linear interpolation in UT deviates by at most max|acceleration| * dt² / 8.
+    // Linear interpolation in UT deviates by at most max|acceleration| * dt虏 / 8.
     // This encloses the placed curve even if its chord misses the viewport.
     const double scale = dt * dt * projection.pixels_per_meter / 8;
     const double error = max_acceleration * scale;

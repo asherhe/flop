@@ -274,6 +274,44 @@ TEST_CASE("Changing the active craft neutralizes the previous craft held input")
   CHECK(controls.active_craft_id() == second);
 }
 
+TEST_CASE("The high-warp pilot lock clears inputs and rejects craft commands") {
+  Universe universe({root_body()}, resource_types());
+  ControlManager &controls = universe.controls();
+  const auto id = universe.add_craft(pod_craft("Pilot"), pod_types());
+  const auto &craft = universe.craft(id);
+  const PluginTarget wheel{id, PartId("pod"), PluginId("ReactionWheelPlugin")};
+
+  controls.submit(ControlManager::SelectCraft{id});
+  (void)controls.apply_commands();
+  controls.set_pilot_sample({0.0, 0.5});
+  controls.apply_pilot_sample();
+  REQUIRE(craft.control().steering() == 0.5);
+
+  controls.set_pilot_locked(true);
+  CHECK(craft.control().steering() == 0.0);
+  controls.submit(ControlManager::SetThrottle{1.0});
+  controls.submit(ControlManager::SetPluginEnabled{wheel, false});
+  const auto rejected = controls.apply_commands();
+  REQUIRE(rejected.size() == 2);
+  CHECK(rejected[0].status == Status::unsupported);
+  CHECK(rejected[1].status == Status::unsupported);
+  CHECK(craft.part("pod").find_plugin(wheel.plugin)->enabled());
+
+  controls.set_pilot_sample({0.6, -0.5});
+  controls.apply_pilot_sample();
+  CHECK(craft.control().throttle() == 0.0);
+  CHECK(craft.control().steering() == 0.0);
+
+  controls.set_pilot_locked(false);
+  controls.apply_pilot_sample();
+  CHECK(craft.control().throttle() == 0.0);
+  CHECK(craft.control().steering() == 0.0);
+  controls.set_pilot_sample({0.6, -0.5});
+  controls.apply_pilot_sample();
+  CHECK(craft.control().throttle() == 0.6);
+  CHECK(craft.control().steering() == -0.5);
+}
+
 TEST_CASE("apply_commands leaves the queue empty and preserves submit order") {
   Universe universe({root_body()}, resource_types());
   ControlManager &controls = universe.controls();

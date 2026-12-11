@@ -111,27 +111,28 @@ TEST_CASE("Each fixed step advances simulation by 20 ms times the warp factor") 
   CHECK(schedule.warp * STEP == Approx(0.4));
 }
 
-TEST_CASE("The warp ceiling clamps the selected warp down") {
+TEST_CASE("Warp increases stop at the powered ceiling") {
   TickScheduler scheduler;
+  FrameActions multiple_up;
+  multiple_up.warp_steps = 6;
+  const auto schedule = scheduler.advance(0.0, multiple_up, 20.0);
+  CHECK(schedule.warp == 20.0);
+  CHECK(schedule.warp_limited);
+
   FrameActions up;
   up.warp_steps = 1;
-  for (int i = 0; i < 6; ++i) {
-    (void)scheduler.advance(0.0, up, NO_CEILING); // climb well past 20x.
-  }
-  REQUIRE(scheduler.warp() > 20.0);
 
-  // a powered ceiling of 20x clamps the next frame down to 20x
-  const auto schedule = scheduler.advance(0.0, {}, 20.0);
-  CHECK(schedule.warp == 20.0);
-
-  // attempts to climb above the ceiling are held at it while it stands
-  CHECK(scheduler.advance(0.0, up, 20.0).warp == 20.0);
+  // Report a rejected increase even when the effective warp doesn't change.
+  const auto rejected = scheduler.advance(0.0, up, 20.0);
+  CHECK(rejected.warp == 20.0);
+  CHECK(rejected.warp_limited);
+  CHECK_FALSE(scheduler.advance(0.0, {}, 20.0).warp_limited);
 
   // once the ceiling lifts, warp can climb again
   CHECK(scheduler.advance(0.0, up, NO_CEILING).warp == 50.0);
 }
 
-TEST_CASE("A powered warp ceiling can be applied after scheduling fixed steps") {
+TEST_CASE("A powered ceiling does not lower an existing warp selection") {
   TickScheduler scheduler;
   FrameActions up;
   up.warp_steps = 5;
@@ -139,11 +140,7 @@ TEST_CASE("A powered warp ceiling can be applied after scheduling fixed steps") 
   REQUIRE(schedule.fixed_step_count == 2);
   REQUIRE(schedule.warp == 50.0);
 
-  // held throttle can turn on after scheduling, before the first due step
-  CHECK(STEP * scheduler.clamp_warp(20.0) == Approx(0.4));
-  CHECK(scheduler.warp() == 20.0);
-
-  // releasing the ceiling leaves the selection clamped without replaying time
-  CHECK(scheduler.clamp_warp(NO_CEILING) == 20.0);
-  CHECK(scheduler.advance(0.0, {}, NO_CEILING).fixed_step_count == 0);
+  const auto unchanged = scheduler.advance(0.0, {}, 20.0);
+  CHECK(unchanged.warp == 50.0);
+  CHECK_FALSE(unchanged.warp_limited);
 }

@@ -40,11 +40,14 @@ struct MapOrbitMarkerDraw {
   OrbitMarkerKind kind;
   Vec2d anchor_pixels;
   double apsis_fade_size_pixels{std::numeric_limits<double>::infinity()};
-  double altitude_meters{};
+  double distance_meters{};
   double ut_sec{};
   OrbitMarkerId id{};
   MapNameState state{MapNameState::hidden};
   float text_alpha{};
+  unsigned encounter_number{};
+  TrajectoryInterval forecast_interval{};
+  bool recurring{};
 
   // Steady visibility of the attached arc for the UI marker fade.
   float trajectory_opacity{1.0f};

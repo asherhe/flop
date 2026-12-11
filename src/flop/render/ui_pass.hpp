@@ -8,6 +8,10 @@
 #include "flop/render/shader/binding.hpp"
 #include "flop/view/ui_grid.hpp"
 
+namespace flop::view {
+struct AnnouncementDraw;
+}
+
 namespace flop::view::font7x9 {
 struct Layout;
 }
@@ -31,6 +35,13 @@ void append_text_sprites(
     Vec2d origin,
     view::Viewport extent,
     shader::Float4 tint = {1, 1, 1, 1}
+);
+
+void append_announcement_sprites(
+    std::vector<UiSprite> &sprites,
+    SDL_GPUTexture *font,
+    view::Viewport extent,
+    view::AnnouncementDraw announcement
 );
 
 class UiPass {

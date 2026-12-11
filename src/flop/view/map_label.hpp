@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <variant>
 
 #include "flop/math/vec2.hpp"
@@ -10,7 +11,18 @@
 
 namespace flop::view {
 
-enum class OrbitMarkerKind : std::uint8_t { periapsis, apoapsis, soi_capture, soi_escape };
+enum class OrbitMarkerKind : std::uint8_t {
+  periapsis,
+  apoapsis,
+  soi_capture,
+  soi_escape,
+  encounter
+};
+
+struct SoiCrossing {
+  orbit::FrameId from, to;
+  friend bool operator==(const SoiCrossing &, const SoiCrossing &) = default;
+};
 
 struct OrbitMarkerId {
   world::CraftId craft;
@@ -18,11 +30,39 @@ struct OrbitMarkerId {
   OrbitMarkerKind kind;
   // Use the orbit epoch for apsides and the event time for SOI transitions.
   double epoch;
+  std::optional<Focus> target{};
+  std::uint64_t event_serial{};
+  bool target_endpoint{};
+  std::optional<SoiCrossing> crossing{};
 
   friend bool operator==(const OrbitMarkerId &, const OrbitMarkerId &) = default;
 };
 
+// Each attached endpoint has its own label ID. Match the event independently of attachment.
+[[nodiscard]] inline bool coincident_soi_markers(
+    const OrbitMarkerId &first, Vec2d first_texel, const OrbitMarkerId &second, Vec2d second_texel
+) {
+  return (first.kind == OrbitMarkerKind::soi_capture ||
+          first.kind == OrbitMarkerKind::soi_escape) &&
+         first.kind == second.kind && first.craft == second.craft &&
+         (first.event_serial || second.event_serial
+              ? first.event_serial == second.event_serial
+              : first.epoch == second.epoch && first.crossing == second.crossing) &&
+         first_texel == second_texel;
+}
+
 using MapLabelId = std::variant<Focus, OrbitMarkerId>;
+
+[[nodiscard]] inline MapLabelId pin_id(MapLabelId id) {
+  if (auto *marker = std::get_if<OrbitMarkerId>(&id)) {
+    marker->target_endpoint = false;
+    if (marker->event_serial) {
+      marker->frame = {};
+      marker->epoch = 0;
+    }
+  }
+  return id;
+}
 
 // Higher priority names get first choice of space beside their symbol.
 enum class MapNameState : std::uint8_t { hidden, hovered, pinned, target };

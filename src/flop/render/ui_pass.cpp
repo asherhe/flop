@@ -1,10 +1,12 @@
 #include "flop/render/ui_pass.hpp"
 
+#include <cmath>
 #include <memory>
 #include <stdexcept>
 #include <string>
 
 #include "flop/render/pipeline_cache.hpp"
+#include "flop/view/announcement.hpp"
 #include "flop/view/font7x9.hpp"
 
 namespace flop::render {
@@ -55,6 +57,22 @@ void append_text_sprites(
          tint}
     );
   }
+}
+
+void append_announcement_sprites(
+    std::vector<UiSprite> &sprites,
+    SDL_GPUTexture *font,
+    view::Viewport extent,
+    view::AnnouncementDraw announcement
+) {
+  if (announcement.text.empty() || announcement.opacity <= 0.0f) return;
+  const auto run = view::font7x9::layout(announcement.text);
+  // The Unity announcement is centered in a 10-texel box 50 texels below the top edge.
+  const Vec2d origin{std::round((extent.width - run.extent.x) * 0.5), 45};
+  append_text_sprites(
+      sprites, font, run, origin + Vec2d{1, 1}, extent, {0, 0, 0, 0.85f * announcement.opacity}
+  );
+  append_text_sprites(sprites, font, run, origin, extent, {1, 1, 1, announcement.opacity});
 }
 
 UiPass::UiPass(

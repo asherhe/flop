@@ -10,6 +10,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 
 #include "flop/render/pipeline_cache.hpp"
@@ -17,9 +18,11 @@
 #include "flop/render/shader/registry.hpp"
 #include "flop/render/texture_cache.hpp"
 #include "flop/render/ui_pass.hpp"
+#include "flop/view/announcement.hpp"
 #include "flop/view/font7x9.hpp"
 #include "flop/view/map_draw_data.hpp"
 #include "flop/view/map_viewport.hpp"
+#include "flop/view/text_format.hpp"
 
 namespace flop::render {
 namespace {
@@ -39,6 +42,12 @@ constexpr shader::Float4 craft_marker_color{
 };
 constexpr float icon_tile_size = 16.0f;
 constexpr float icon_atlas_size = 256.0f;
+// RGB from Unity's Encounter Group prefab. Visibility supplies the alpha.
+constexpr std::array encounter_colors_srgb{
+    Color{0.21792093f, 0.62489283f, 0.90943396f},
+    Color{0.61625f, 0.21960786f, 0.9098039f},
+    Color{0.21960786f, 0.9098039f, 0.2854317f},
+};
 
 struct Shape {
   shader::Float4 bounds;
@@ -102,27 +111,10 @@ struct MapText {
   std::size_t index;
   view::PixelRect footprint;
   view::MapNameState state;
-  float alpha;
+  shader::Float4 tint;
   std::string text;
+  unsigned encounter_number{};
 };
-
-std::string format_distance(double distance) {
-  const double magnitude = std::abs(distance);
-  const char *prefix = "";
-  if (magnitude >= 1e9) {
-    distance /= 1e9;
-    prefix = "G";
-  } else if (magnitude >= 1e6) {
-    distance /= 1e6;
-    prefix = "M";
-  } else if (magnitude >= 1e3) {
-    distance /= 1e3;
-    prefix = "k";
-  }
-  // Unity's fixed-point display rounds midpoints away from zero.
-  const double rounded = std::round(distance * 100) / 100;
-  return std::format("{:.2f}{}m", rounded == 0 ? 0.0 : rounded, prefix);
-}
 
 std::string format_ut(double ut) {
   const double magnitude = std::abs(ut);
@@ -141,6 +133,7 @@ std::vector<UiSprite> map_sprites(
     const view::MapViewport &viewport,
     const view::UiGrid &grid,
     SDL_GPUTexture *atlas,
+    SDL_GPUTexture *font,
     std::vector<view::PresentedMapLabel> &presented,
     std::vector<MapText> &names
 ) {
@@ -154,16 +147,39 @@ std::vector<UiSprite> map_sprites(
          tint}
     );
   };
-  // Paint selectable symbols above orbit markers, in the same order as the hit rectangles.
+  struct MarkerIcon {
+    const view::MapOrbitMarkerDraw *marker;
+    Vec2d texel;
+    float alpha;
+  };
+  std::vector<MarkerIcon> markers;
+  markers.reserve(map.orbit_markers.size());
   for (const auto &marker : map.orbit_markers) {
+    if (marker.encounter_number > 9) continue;
     const float alpha =
         marker.trajectory_opacity * marker.label_alpha(icon_width_pixels(viewport, grid));
     if (alpha == 0) continue;
     const auto display = viewport.to_drawable(marker.anchor_pixels);
     if (!display) continue;
-    const Vec2d anchor = grid.to_ui(*display);
-    const float left = static_cast<float>(std::round(anchor.x)) - icon_tile_size * 0.5f;
-    const float y = static_cast<float>(std::round(anchor.y));
+    const auto anchor = grid.to_ui(*display);
+    const Vec2d texel{std::round(anchor.x), std::round(anchor.y)};
+    const auto duplicate = std::ranges::find_if(markers, [&](const MarkerIcon &icon) {
+      return view::coincident_soi_markers(marker.id, texel, icon.marker->id, icon.texel);
+    });
+    if (duplicate == markers.end()) markers.push_back({&marker, texel, alpha});
+    else if (
+        marker.state > duplicate->marker->state ||
+        (marker.state == duplicate->marker->state && alpha >= duplicate->alpha)
+    )
+      *duplicate = {&marker, texel, alpha};
+  }
+
+  // Paint selectable symbols above orbit markers, in the same order as the hit rectangles.
+  for (const auto &[source, texel, alpha] : markers) {
+    const auto &marker = *source;
+    const float left = static_cast<float>(texel.x) - icon_tile_size * 0.5f;
+    const float y = static_cast<float>(texel.y);
+    shader::Float4 text_tint{1, 1, 1, alpha};
     switch (marker.kind) {
     case view::OrbitMarkerKind::periapsis:
     case view::OrbitMarkerKind::apoapsis: {
@@ -204,26 +220,45 @@ std::vector<UiSprite> map_sprites(
            alpha}
       );
       break;
+    case view::OrbitMarkerKind::encounter: {
+      const auto index = (std::max(marker.encounter_number, 1u) - 1) % encounter_colors_srgb.size();
+      const auto color = encounter_colors_srgb[index].srgb_to_linear();
+      text_tint = {color.r, color.g, color.b, alpha};
+      add_icon(left, y - icon_tile_size, 0, 32, text_tint);
+      break;
     }
-    const auto &[x, top, w, h] = sprites.back().bounds;
+    }
+    const auto [x, top, w, h] = sprites.back().bounds;
     const auto symbol = clip_label({x, top}, {w, h}, grid, viewport.destination);
     if (!symbol.width) continue;
     presented.push_back({marker.id, symbol, {}});
+    if (marker.kind == view::OrbitMarkerKind::encounter) {
+      const auto run = view::font7x9::layout(std::to_string(marker.encounter_number));
+      append_text_sprites(sprites, font, run, {x + 4, top + 2}, grid.extent, {1, 1, 1, alpha});
+    }
     if (marker.text_alpha == 0) continue;
+    text_tint[3] *= marker.text_alpha;
     const bool apsis = marker.kind == view::OrbitMarkerKind::periapsis ||
                        marker.kind == view::OrbitMarkerKind::apoapsis;
+    std::string text;
+    if (apsis) text = view::format_distance(marker.distance_meters);
+    else if (marker.kind == view::OrbitMarkerKind::encounter)
+      text = std::format(
+          "{}\nUT {}", view::format_distance(marker.distance_meters), format_ut(marker.ut_sec)
+      );
+    else
+      text = std::format(
+          "{}\nUT {}",
+          marker.kind == view::OrbitMarkerKind::soi_capture ? "SOI capture" : "SOI escape",
+          format_ut(marker.ut_sec)
+      );
     names.push_back(
         {presented.size() - 1,
          {int(x), int(top), int(w), int(h)},
          marker.state,
-         alpha * marker.text_alpha,
-         apsis
-             ? format_distance(marker.altitude_meters)
-             : std::format(
-                   "{}\nUT {}",
-                   marker.kind == view::OrbitMarkerKind::soi_capture ? "SOI capture" : "SOI escape",
-                   format_ut(marker.ut_sec)
-               )}
+         text_tint,
+         std::move(text),
+         marker.encounter_number}
     );
   }
   for (const auto &body : map.bodies) {
@@ -302,7 +337,7 @@ void append_map_labels(
         {presented.size() - 1,
          {int(center.x) - half, int(center.y) - half, 2 * half, 2 * half},
          label.state,
-         alpha * label.text_alpha,
+         {1, 1, 1, alpha * label.text_alpha},
          label.name}
     );
   }
@@ -311,8 +346,14 @@ void append_map_labels(
   std::vector<MapNamePosition> placed;
   placed.reserve(names.size());
 
-  // Resolve ties in symbol order and preserve that order for picking.
-  std::ranges::stable_sort(names, std::greater{}, &MapText::state);
+  const auto is_target_endpoint = [&](const MapText &name) {
+    const auto *id = std::get_if<view::OrbitMarkerId>(&presented[name.index].id);
+    return id && id->target_endpoint;
+  };
+  // Give the craft-side readout first choice. Preserve symbol order for picking.
+  std::ranges::stable_sort(names, std::greater{}, [&](const MapText &name) {
+    return std::tuple{name.state, !is_target_endpoint(name)};
+  });
   std::vector<view::PixelRect> occupied;
   occupied.reserve(sprites.size() + names.size());
   for (const auto &sprite : sprites) {
@@ -328,7 +369,15 @@ void append_map_labels(
       (clip.y + clip.height) / grid.scale - top
   };
   for (const auto &name : names) {
-    const auto run = layout(name.text);
+    auto &label = presented[name.index];
+    auto run = layout(name.text);
+    if (is_target_endpoint(name)) {
+      const auto paired =
+          std::ranges::find(presented, view::pin_id(label.id), &view::PresentedMapLabel::id);
+      // If the craft endpoint could not show the data, use the target endpoint.
+      if (paired != presented.end() && paired->name.width > 0)
+        run = layout(std::format("Approach {}: Target", name.encounter_number));
+    }
     if (run.glyphs.empty()) continue;
     const auto rect = view::place_map_name(
         name.footprint, {int(run.extent.x), int(run.extent.y)}, bounds, occupied
@@ -338,7 +387,6 @@ void append_map_labels(
     // Tween only the offset so the text still follows its projected anchor immediately.
     const Vec2d anchor{double(name.footprint.x), double(name.footprint.y)};
     const Vec2d destination{double(rect.x), double(rect.y)};
-    auto &label = presented[name.index];
     const auto previous = std::ranges::find(positions, label.id, &MapNamePosition::id);
     auto motion =
         previous == positions.end() ? view::MapNameMotion(destination - anchor) : previous->motion;
@@ -347,9 +395,9 @@ void append_map_labels(
     const Vec2d origin{std::round(position.x), std::round(position.y)};
     label.name = clip_label(origin, run.extent, grid, clip);
     append_text_sprites(
-        sprites, font, run, origin + Vec2d{1, 1}, grid.extent, {0, 0, 0, 0.85f * name.alpha}
+        sprites, font, run, origin + Vec2d{1, 1}, grid.extent, {0, 0, 0, 0.85f * name.tint[3]}
     );
-    append_text_sprites(sprites, font, run, origin, grid.extent, {1, 1, 1, name.alpha});
+    append_text_sprites(sprites, font, run, origin, grid.extent, name.tint);
   }
   positions = std::move(placed);
 }
@@ -566,7 +614,8 @@ std::vector<view::PresentedMapLabel> MapPass::record(
     const view::MapDrawData &map,
     const view::MapViewport &viewport,
     const view::PostProcessSettings &settings,
-    UiPass &ui
+    UiPass &ui,
+    view::AnnouncementDraw announcement
 ) {
   resize(map.viewport);
   SDL_GPUColorTargetInfo target{};
@@ -607,10 +656,13 @@ std::vector<view::PresentedMapLabel> MapPass::record(
   std::vector<view::PresentedMapLabel> labels;
   if (grid) {
     std::vector<MapText> names;
-    sprites = map_sprites(map, viewport, *grid, drawing_->icon_atlas, labels, names);
+    sprites = map_sprites(
+        map, viewport, *grid, drawing_->icon_atlas, drawing_->font_atlas, labels, names
+    );
     append_map_labels(
         map, viewport, *grid, drawing_->font_atlas, labels, names, sprites, drawing_->name_positions
     );
+    append_announcement_sprites(sprites, drawing_->font_atlas, grid->extent, announcement);
   }
   if (!has_trajectory && map.spheres_of_influence.empty() && sprites.empty()) return labels;
 

@@ -32,6 +32,8 @@ std::vector<ControlManager::Result> ControlManager::apply_commands() {
               active_craft_ = value.craft;
             }
             return ControlManager::Status::applied;
+          } else if (pilot_locked_) {
+            return ControlManager::Status::unsupported;
           } else if constexpr (std::is_same_v<T, ControlManager::SetThrottle>) {
             craft::Craft *active = access_->mutable_craft(active_craft_);
             if (active == nullptr) {
@@ -70,7 +72,16 @@ void ControlManager::clear_active_pilot_input() {
   }
 }
 
+void ControlManager::set_pilot_locked(bool locked) {
+  if (locked && !pilot_locked_) {
+    pilot_sample_ = {};
+    apply_pilot_sample();
+  }
+  pilot_locked_ = locked;
+}
+
 void ControlManager::apply_pilot_sample() {
+  if (pilot_locked_) return;
   if (auto *active = access_->mutable_craft(active_craft_)) {
     active->control().set_throttle(pilot_sample_.throttle);
     active->control().set_steering(pilot_sample_.steering);
