@@ -166,7 +166,14 @@ void Craft::install_orbit_seed(const orbit::OrbitState &seed) {
 }
 
 Vec2d Craft::step(double endpoint_ut, double dt_sec) {
-  return step({endpoint_ut, dt_sec, frame_id(), state_at(endpoint_ut)});
+  return step({
+      endpoint_ut,
+      dt_sec,
+      frame_id(),
+      state_at(endpoint_ut),
+      false,
+      orbit::orbital_orientation(orbit_state_.state),
+  });
 }
 
 Vec2d Craft::step(const plugin::StepState &step) {

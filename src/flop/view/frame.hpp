@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "flop/config/body_visual_config.hpp"
+#include "flop/craft/autosteer.hpp"
 #include "flop/math/vec2.hpp"
 #include "flop/platform/frame_input.hpp"
 #include "flop/view/focus.hpp"
@@ -105,6 +106,15 @@ struct TextDraw {
   HudAnchor anchor;
   Vec2d offset_texels;
 };
+struct AutoSteerDraw {
+  PointF center_pixels;
+  bool enabled;
+  craft::AutoSteerMode mode;
+  // Unit directions in drawable axes (+X right, +Y down).
+  Vec2d target;
+  Vec2d prograde;
+  Vec2d radial_out;
+};
 struct ParticleDraw {
   PointF center_pixels;
   float size_pixels{};
@@ -129,6 +139,7 @@ struct FrameDrawData {
   std::vector<LightDraw> lights;
   std::vector<ParticleDraw> particles;
   std::vector<TextDraw> text;
+  std::optional<AutoSteerDraw> auto_steer;
 };
 
 } // namespace flop::view

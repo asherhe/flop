@@ -21,6 +21,20 @@ double available_steering_torque(const CraftContext &ctx) {
   return torque;
 }
 
+std::optional<Vec2d> hold_direction(AutoSteerMode mode, const StepState &step) {
+  if (mode == AutoSteerMode::manual) return std::nullopt;
+
+  const auto directions = auto_steer_directions(step.state.velocity, step.orbital_orientation);
+  switch (mode) {
+  case AutoSteerMode::manual: return std::nullopt;
+  case AutoSteerMode::prograde: return directions.prograde;
+  case AutoSteerMode::retrograde: return -directions.prograde;
+  case AutoSteerMode::radial_out: return directions.radial_out;
+  case AutoSteerMode::radial_in: return -directions.radial_out;
+  }
+  return std::nullopt;
+}
+
 } // namespace
 
 void CommandPlugin::set_auto_steer_enabled(bool enabled, double current_angle_rad) noexcept {
@@ -37,7 +51,13 @@ void CommandPlugin::set_auto_steer_target(double angle_rad) noexcept {
 }
 
 void CommandPlugin::tick(CraftContext &ctx, const StepState &step) {
-  if (!auto_steer_enabled_ || step.pilot_locked) return;
+  if (!auto_steer_enabled_) return;
+
+  if (const auto direction = hold_direction(auto_steer_mode_, step)) {
+    // The craft's nose points along local +Y at zero attitude.
+    set_auto_steer_target(std::atan2(direction->y, direction->x) - std::numbers::pi / 2.0);
+  }
+  if (step.pilot_locked) return;
 
   auto &control = ctx.control();
   if (control.manual_steering() != 0.0) return;

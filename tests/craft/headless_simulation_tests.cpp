@@ -14,6 +14,7 @@
 #include <numbers>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_approx.hpp>
@@ -572,4 +573,27 @@ TEST_CASE("Headless mixed-density burn preserves the configured unit ratio") {
   craft.step(2.0, 1.0);
   CHECK_FALSE(engine_of(craft).enabled());
   CHECK(nto_live > 0.0);
+}
+
+TEST_CASE("Orbital hold uses the coasted velocity before the engine impulse") {
+  const auto context = primary_context();
+  auto config = primary_config();
+  config.parts.back().plugins.front().values = CommandConfig{true};
+  Craft craft(std::move(config), context, primary_types());
+  auto *command = craft.part("pod").get_plugin<CommandPlugin>();
+  REQUIRE(command);
+  command->set_auto_steer_enabled(true, craft.newtonian().angle_rad());
+  command->set_auto_steer_mode(flop::craft::AutoSteerMode::prograde);
+  craft.control().set_throttle(1.0);
+
+  const auto before_impulse = craft.state_at(1.0).velocity;
+  REQUIRE(craft.step(1.0, 1.0) != Vec2d{});
+  const auto after_impulse = craft.state_at(1.0).velocity;
+  CHECK_FALSE(after_impulse.approx(before_impulse));
+  CHECK(
+      command->auto_steer_target_rad() ==
+      Catch::Approx(
+          wrap_angle(std::atan2(before_impulse.y, before_impulse.x) - std::numbers::pi / 2.0)
+      )
+  );
 }

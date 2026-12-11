@@ -8,6 +8,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "flop/app/game_scene.hpp"
+#include "flop/craft/plugins/plugins.hpp"
 #include "flop/orbit/prediction/encounter.hpp"
 #include "flop/view/announcement.hpp"
 #include "flop/view/font7x9.hpp"
@@ -2054,4 +2055,46 @@ TEST_CASE("Map closest approaches project a verified minimum for the selected mo
   CHECK(view::pin_id(updated_marker->id) == previous_pin);
   CHECK(after_burn.front().ut_sec != previous.ut_sec);
   CHECK(prediction.encounters(world, view::Focus{craft}).empty());
+}
+
+TEST_CASE("Flight autosteer directions use the committed native orbit and camera orientation") {
+  using namespace flop;
+  world::Universe world({{"Root", 1000, 100, 86400, {}}});
+  const auto id = world.add_craft(
+      {"Orbiter",
+       craft::CraftOrbitState{"Root", {{9000, 0}, {0, -105.0}}, 0},
+       {},
+       {{"Pod",
+         "pod",
+         "Pod",
+         {},
+         0,
+         {},
+         {{"CommandPlugin", true, craft::plugin::CommandConfig{true}}}}},
+       true},
+      {{"Pod", "Pod", 1, true, {}}}
+  );
+  const std::vector<config::BodyVisualConfig> visuals{{"Root", "white", {}, {}, {}}};
+  view::CameraState camera{id};
+  CHECK_FALSE(camera.build_frame({world, visuals}).auto_steer);
+
+  world.controls().submit(world::ControlManager::SelectCraft{id});
+  (void)world.controls().apply_commands();
+  auto crafts = world.crafts();
+  auto *command = (*crafts.begin()).part("pod").get_plugin<craft::plugin::CommandPlugin>();
+  REQUIRE(command);
+  command->set_auto_steer_enabled(true, 0.0);
+  command->set_auto_steer_mode(craft::AutoSteerMode::radial_out);
+  camera.orientation_rad = std::numbers::pi / 2.0;
+
+  const auto frame = camera.build_frame({world, visuals});
+  REQUIRE(frame.auto_steer);
+  const auto &hud = *frame.auto_steer;
+  CHECK(hud.enabled);
+  CHECK(hud.mode == craft::AutoSteerMode::radial_out);
+  CHECK(hud.center_pixels.x == 640.0f);
+  CHECK(hud.center_pixels.y == 360.0f);
+  CHECK(hud.target.approx({1, 0}));
+  CHECK(hud.prograde.approx({-1, 0}));
+  CHECK(hud.radial_out.approx({0, 1}));
 }

@@ -202,7 +202,9 @@ LiveOrbitSample Universe::sample_craft_orbit(
       ut_sec_,
       output_frame_id,
       state,
-      CraftOrbitStamp{primary_frame_id, entry.published_seed_revision}
+      CraftOrbitStamp{
+          primary_frame_id, entry.published_seed_revision, orbit::orbital_orientation(seed.state)
+      }
   };
 }
 
@@ -324,7 +326,12 @@ TickResult Universe::tick(double dt_sec) {
       }
       steps.push_back(
           {id,
-           {next_ut_sec, dt_sec, seed.frame_id, state, controls_.pilot_locked()},
+           {next_ut_sec,
+            dt_sec,
+            seed.frame_id,
+            state,
+            controls_.pilot_locked(),
+            orbit::orbital_orientation(seed.state)},
            craft.seed_revision(),
            std::move(prepared_forecast)}
       );

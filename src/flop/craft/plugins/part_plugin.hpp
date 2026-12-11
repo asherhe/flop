@@ -33,6 +33,8 @@ struct StepState {
   orbit::FrameId frame_id{};
   orbit::StateVectors state{};
   bool pilot_locked{};
+  // Sign of angular momentum in the frame reached at the endpoint.
+  int orbital_orientation{};
 };
 
 class PartPlugin {

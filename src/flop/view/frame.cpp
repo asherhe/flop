@@ -259,6 +259,28 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
             result.sprites.back().corners_pixels[i] =
                 project(pos + corners[i].rotate(sprite_angle));
         } else if (
+            const auto *command = dynamic_cast<const craft::plugin::CommandPlugin *>(plugin.get())
+        ) {
+          if (id != universe.controls().active_craft_id() || result.auto_steer ||
+              !command->config().auto_steerable)
+            continue;
+
+          const auto directions = craft::auto_steer_directions(
+              sample.state.velocity, sample.craft->orbital_orientation
+          );
+          const auto to_screen = [this](Vec2d direction) {
+            const auto rotated = direction.rotate(-orientation_rad);
+            return Vec2d{rotated.x, -rotated.y};
+          };
+          result.auto_steer = AutoSteerDraw{
+              project(center),
+              command->auto_steer_enabled(),
+              command->auto_steer_mode(),
+              to_screen(Vec2d{0, 1}.rotate(command->auto_steer_target_rad())),
+              to_screen(directions.prograde),
+              to_screen(directions.radial_out),
+          };
+        } else if (
             const auto *light = dynamic_cast<const craft::plugin::LightPlugin *>(plugin.get())
         ) {
           const auto &visual = light->config();

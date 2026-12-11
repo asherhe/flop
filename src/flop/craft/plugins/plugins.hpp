@@ -4,6 +4,7 @@
 #include <optional>
 #include <utility>
 
+#include "flop/craft/autosteer.hpp"
 #include "flop/craft/control.hpp"
 #include "flop/craft/craft_context.hpp"
 #include "flop/craft/newtonian.hpp"
@@ -26,6 +27,8 @@ public:
 
   [[nodiscard]] const CommandConfig &config() const noexcept { return config_; }
   [[nodiscard]] bool auto_steer_enabled() const noexcept { return auto_steer_enabled_; }
+  [[nodiscard]] AutoSteerMode auto_steer_mode() const noexcept { return auto_steer_mode_; }
+  void set_auto_steer_mode(AutoSteerMode mode) noexcept { auto_steer_mode_ = mode; }
   [[nodiscard]] double auto_steer_target_rad() const noexcept { return auto_steer_target_rad_; }
 
   // Targets use the same attitude convention as CraftNewtonian::angle_rad().
@@ -35,6 +38,7 @@ public:
 private:
   CommandConfig config_;
   bool auto_steer_enabled_{};
+  AutoSteerMode auto_steer_mode_{AutoSteerMode::manual};
   double auto_steer_target_rad_{};
   std::optional<double> previous_error_;
   double integral_error_{};

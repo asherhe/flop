@@ -1,4 +1,5 @@
 #include <limits>
+#include <numbers>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -225,4 +226,37 @@ TEST_CASE("Autosteer integral skips saturation and resets after crossing the tar
   CHECK(control.steering() == Approx(0.125));
   command.tick(ctx, {3.0, 1.0});
   CHECK(control.steering() == Approx(-0.25));
+}
+
+TEST_CASE("Orbital autosteer holds use the native velocity and signed orbit orientation") {
+  using Catch::Approx;
+  using flop::Vec2d;
+  using flop::craft::AutoSteerMode;
+  using namespace flop::craft::plugin;
+  constexpr double pi = std::numbers::pi;
+
+  CommandPlugin command(CommandConfig{true}, true);
+  command.set_auto_steer_enabled(true, 0.0);
+  StepState step{.ut_sec = 1.0, .dt_sec = 1.0, .pilot_locked = true};
+  flop::testing::StubCraftContext ctx;
+  const auto target_for = [&](AutoSteerMode mode, Vec2d velocity, int orientation) {
+    step.state.velocity = velocity;
+    step.orbital_orientation = orientation;
+    command.set_auto_steer_mode(mode);
+    command.tick(ctx, step);
+    return command.auto_steer_target_rad();
+  };
+
+  CHECK(target_for(AutoSteerMode::prograde, {0, 2}, 1) == 0.0);
+  CHECK(target_for(AutoSteerMode::retrograde, {0, 2}, 1) == Approx(pi));
+  CHECK(target_for(AutoSteerMode::prograde, {0, -2}, -1) == Approx(pi));
+  CHECK(target_for(AutoSteerMode::retrograde, {0, -2}, -1) == 0.0);
+  CHECK(target_for(AutoSteerMode::radial_out, {0, 2}, 1) == Approx(1.5 * pi));
+  CHECK(target_for(AutoSteerMode::radial_out, {0, -2}, -1) == Approx(1.5 * pi));
+  CHECK(target_for(AutoSteerMode::radial_in, {0, 2}, 1) == Approx(0.5 * pi));
+  CHECK(target_for(AutoSteerMode::radial_in, {2, 0}, 0) == Approx(pi));
+  CHECK(target_for(AutoSteerMode::radial_out, {2, 0}, 0) == 0.0);
+  CHECK(target_for(AutoSteerMode::radial_out, {}, 0) == 0.0);
+  CHECK(target_for(AutoSteerMode::prograde, {}, 0) == Approx(1.5 * pi));
+  CHECK(target_for(AutoSteerMode::manual, {0, 2}, 1) == Approx(1.5 * pi));
 }
