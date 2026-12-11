@@ -45,9 +45,6 @@ struct RoutedInput {
   std::vector<PickIntent> picks;
   std::vector<FieldInput> field;
   bool invalidate_map{};
-  bool switch_planet_grid_preview{};
-  int planet_preview_size_steps{};
-  bool toggle_planet_preview_smaa{};
 };
 
 class InputRouter {

@@ -66,10 +66,10 @@ struct PlanetPass::Drawing {
   view::Viewport target_extent{};
   bool prepared{};
 
-  void resize(view::Viewport scene_extent, int minimum_pitch) {
+  void resize(view::Viewport scene_extent) {
     // Allow a partly visible texel at both ends of a fractional crop.
-    const auto capacity = [minimum_pitch](int pixels) {
-      return static_cast<int>(std::ceil(pixels / static_cast<double>(minimum_pitch))) + 1;
+    const auto capacity = [](int pixels) {
+      return static_cast<int>(std::ceil(pixels / view::PlanetGrid::pixels_per_texel)) + 1;
     };
     const view::Viewport extent{capacity(scene_extent.width), capacity(scene_extent.height)};
     if (target && target_extent.width == extent.width && target_extent.height == extent.height)
@@ -168,8 +168,8 @@ void PlanetPass::prepare(
   drawing_->prepared = true;
 }
 
-bool PlanetPass::can_draw(const view::MapDiscDraw &body, int texel_pixels) const {
-  return !body.root && body.radius_pixels >= texel_pixels &&
+bool PlanetPass::can_draw(const view::MapDiscDraw &body) const {
+  return !body.root && body.radius_pixels >= view::PlanetGrid::pixels_per_texel &&
          drawing_->materials.contains(body.name);
 }
 
@@ -177,19 +177,14 @@ void PlanetPass::record(
     SDL_GPUCommandBuffer *commands, SDL_GPUTexture *scene, const view::MapDrawData &map
 ) {
   auto &drawing = *drawing_;
-  const auto preview = map.planet_grid_preview;
-  const int pitch_limit =
-      preview == view::PlanetGridPreview::off ? view::PlanetGrid::fixed_texel_pixels : 1;
   for (const auto &body : map.bodies) {
-    if (!can_draw(body, map.planet_texel_pixels)) continue;
-    const auto grid = view::PlanetGrid::visible(
-        body.center_pixels, body.radius_pixels, map.viewport, preview, map.planet_texel_pixels
-    );
+    if (!can_draw(body)) continue;
+    const auto grid =
+        view::PlanetGrid::visible(body.center_pixels, body.radius_pixels, map.viewport);
     if (!grid) continue;
-    drawing.resize(map.viewport, pitch_limit);
+    drawing.resize(map.viewport);
     const float width = static_cast<float>(grid->extent.width);
     const float height = static_cast<float>(grid->extent.height);
-    const float pitch = static_cast<float>(grid->texel_pixels);
     const auto &textures = drawing.materials.at(body.name);
 
     SDL_GPUColorTargetInfo surface_target{};
@@ -208,7 +203,7 @@ void PlanetPass::record(
         {static_cast<float>(grid->normalized_origin.x),
          static_cast<float>(grid->normalized_origin.y),
          static_cast<float>(grid->normalized_step),
-         preview == view::PlanetGridPreview::off ? -1.0f : static_cast<float>(grid->checker_phase)},
+         0.0f},
         {static_cast<float>(body.sun_direction.x), static_cast<float>(body.sun_direction.y), 0, 0},
         {static_cast<float>(std::cos(body.surface_angle_rad)),
          static_cast<float>(std::sin(body.surface_angle_rad)),
@@ -241,8 +236,8 @@ void PlanetPass::record(
     const Composite composite{
         {static_cast<float>(grid->origin_pixels.x),
          static_cast<float>(grid->origin_pixels.y),
-         width * pitch,
-         height * pitch},
+         width * static_cast<float>(view::PlanetGrid::pixels_per_texel),
+         height * static_cast<float>(view::PlanetGrid::pixels_per_texel)},
         {width / drawing.target_extent.width, height / drawing.target_extent.height, 0, 0}
     };
     shader::push_uniforms(commands, drawing.camera, camera, drawing.scratch);

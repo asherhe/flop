@@ -22,14 +22,14 @@ TEST_CASE("Orthographic projection round trips at multiple zooms") {
   }
 }
 
-TEST_CASE("A planet's 2x grid follows fractional pan and crops to the viewport") {
+TEST_CASE("A planet's fixed 4px grid follows fractional pan and crops to the viewport") {
   using namespace flop;
   const view::Viewport size{801, 601};
   const Vec2d center{400.25, 300.75};
   const auto grid = view::PlanetGrid::visible(center, 99.5, size);
   REQUIRE(grid);
   CHECK(grid->origin_pixels.approx({300.25, 200.75}));
-  CHECK(grid->normalized_step * 99.5 == Catch::Approx(2.0));
+  CHECK(grid->normalized_step * 99.5 == Catch::Approx(4.0));
   const Vec2d pan{0.5, -0.25};
   const auto translated = view::PlanetGrid::visible(center + pan, 99.5, size);
   REQUIRE(translated);
@@ -38,75 +38,14 @@ TEST_CASE("A planet's 2x grid follows fractional pan and crops to the viewport")
 
   const auto clipped = view::PlanetGrid::visible(center, 20000.0, size);
   REQUIRE(clipped);
-  CHECK(clipped->extent.width <= 402);
-  CHECK(clipped->extent.height <= 302);
-  CHECK(clipped->origin_pixels.approx({-1.75, -1.25}));
-  CHECK(clipped->normalized_step * 20000.0 == Catch::Approx(2.0));
+  CHECK(clipped->extent.width <= 202);
+  CHECK(clipped->extent.height <= 152);
+  CHECK(clipped->origin_pixels.approx({-3.75, -3.25}));
+  CHECK(clipped->normalized_step * 20000.0 == Catch::Approx(4.0));
+  CHECK(clipped->origin_pixels.x + clipped->extent.width * 4.0 >= size.width);
+  CHECK(clipped->origin_pixels.y + clipped->extent.height * 4.0 >= size.height);
+  CHECK_FALSE(view::PlanetGrid::visible(center, 3.5, size));
   CHECK_FALSE(view::PlanetGrid::visible({-100.0, 5.0}, 10.0, size));
-}
-
-TEST_CASE("The planet grid preview compares constant screen pitch with power-of-two tiers") {
-  using namespace flop;
-  using enum view::PlanetGridPreview;
-  const view::Viewport size{801, 601};
-  const Vec2d center{400.25, 300.75};
-  const auto fixed = view::PlanetGrid::visible(center, 96, size, fixed_screen);
-  const auto fixed_zoom = view::PlanetGrid::visible(center, 120, size, fixed_screen);
-  const auto body = view::PlanetGrid::visible(center, 96, size, body_anchored);
-  const auto body_zoom = view::PlanetGrid::visible(center, 120, size, body_anchored);
-  const auto next_tier = view::PlanetGrid::visible(center, 128, size, body_anchored);
-  REQUIRE(fixed);
-  REQUIRE(fixed_zoom);
-  CHECK(fixed->texel_pixels == 2.0);
-  CHECK(fixed_zoom->texel_pixels == 2.0);
-  CHECK(fixed_zoom->extent.width > fixed->extent.width);
-  REQUIRE(body);
-  REQUIRE(body_zoom);
-  REQUIRE(next_tier);
-  CHECK(body->extent.width == 64);
-  CHECK(body_zoom->extent.width == 64);
-  CHECK(body_zoom->texel_pixels > body->texel_pixels);
-  CHECK(next_tier->extent.width == 128);
-  CHECK(next_tier->texel_pixels == 2.0);
-
-  const auto crop = view::PlanetGrid::visible({20.25, center.y}, 96, size, body_anchored);
-  REQUIRE(crop);
-  CHECK(crop->origin_pixels.x == Catch::Approx(-0.75));
-  CHECK(crop->checker_phase == 1.0);
-}
-
-TEST_CASE(
-    "Planet preview sizes cycle and affect both grid modes independently of normal rendering"
-) {
-  using namespace flop;
-  using enum view::PlanetGridPreview;
-  const view::Viewport size{801, 601};
-  const Vec2d center{400.25, 300.75};
-  int pitch = 1;
-  for (int expected : {1, 2, 4, 8, 16, 32}) {
-    CHECK(pitch == expected);
-    const auto fixed = view::PlanetGrid::visible(center, 96, size, fixed_screen, pitch);
-    REQUIRE(fixed);
-    CHECK(fixed->texel_pixels == expected);
-    pitch = view::next_planet_preview_texel_pixels(pitch);
-  }
-  CHECK(pitch == 1);
-
-  const auto body = view::PlanetGrid::visible(center, 96, size, body_anchored, 8);
-  const auto zoomed = view::PlanetGrid::visible(center, 120, size, body_anchored, 8);
-  const auto next_tier = view::PlanetGrid::visible(center, 128, size, body_anchored, 8);
-  const auto normal = view::PlanetGrid::visible(center, 96, size, off, 8);
-  REQUIRE(body);
-  REQUIRE(zoomed);
-  REQUIRE(next_tier);
-  REQUIRE(normal);
-  CHECK(body->extent.width == 16);
-  CHECK(body->texel_pixels == 12);
-  CHECK(zoomed->extent.width == 16);
-  CHECK(zoomed->texel_pixels == 15);
-  CHECK(next_tier->extent.width == 32);
-  CHECK(next_tier->texel_pixels == 8);
-  CHECK(normal->texel_pixels == 2);
 }
 
 TEST_CASE("The planet surface rotates at committed UT without rotating the camera grid") {

@@ -36,15 +36,11 @@ namespace {
 
 namespace fs = std::filesystem;
 
-struct StartupOptions {
-  config::AssetResolver assets;
-  bool planet_grid_preview;
-};
-
-// Use the assets beside the executable unless --assets supplies a path.
-std::optional<StartupOptions> startup_options(int argc, char **argv) {
+// pick assets folder root
+// use an explicit --assets <path> cli flag, if given. otherwise, use the assets folder beside the
+// executable. returns nullopt when --assets is present but not given a value
+std::optional<config::AssetResolver> resolve_assets(int argc, char **argv) {
   std::optional<fs::path> explicit_root;
-  bool planet_grid_preview = false;
   for (int i = 1; i < argc; ++i) {
     const std::string_view arg = argv[i];
     if (arg == "--assets") {
@@ -52,8 +48,6 @@ std::optional<StartupOptions> startup_options(int argc, char **argv) {
         return std::nullopt;
       }
       explicit_root = fs::path(argv[++i]);
-    } else if (arg == "--planet-grid-preview") {
-      planet_grid_preview = true;
     }
   }
   fs::path base;
@@ -62,27 +56,14 @@ std::optional<StartupOptions> startup_options(int argc, char **argv) {
   } else {
     base = fs::current_path();
   }
-  return StartupOptions{
-      config::AssetResolver::from_startup(base, explicit_root), planet_grid_preview
-  };
-}
-
-void update_planet_preview_title(SDL_Window *window, const view::MapViewState &map) {
-  const char *grid = map.planet_grid_preview == view::PlanetGridPreview::fixed_screen
-                         ? "Fixed" : "Power of two";
-  char title[112];
-  std::snprintf(
-      title, sizeof(title), "flop | %s %dx | SMAA %s | G grid, P size, H SMAA",
-      grid, map.planet_texel_pixels, map.post_process.antialiasing ? "on" : "off"
-  );
-  SDL_SetWindowTitle(window, title);
+  return config::AssetResolver::from_startup(base, explicit_root);
 }
 
 } // namespace
 
 std::optional<AppState> App::setup(int argc, char **argv, int &exit_code) {
-  const auto options = startup_options(argc, argv);
-  if (!options) {
+  const auto resolver = resolve_assets(argc, argv);
+  if (!resolver) {
     std::fprintf(stderr, "flop: --assets requires a path argument\n");
     exit_code = 2;
     return std::nullopt;
@@ -90,7 +71,7 @@ std::optional<AppState> App::setup(int argc, char **argv, int &exit_code) {
 
   AppState state;
   try {
-    state.scene = load_game_scene(options->assets);
+    state.scene = load_game_scene(*resolver);
   } catch (const std::exception &error) {
     std::fprintf(stderr, "flop: failed to load scene: %s\n", error.what());
     exit_code = 1;
@@ -126,7 +107,7 @@ std::optional<AppState> App::setup(int argc, char **argv, int &exit_code) {
 
   try {
     state.renderer = std::make_unique<render::Renderer>(
-        state.platform->window(), options->assets, std::move(*shader_registry)
+        state.platform->window(), *resolver, std::move(*shader_registry)
     );
     state.renderer->prepare_scene(universe);
   } catch (const std::exception &error) {
@@ -144,12 +125,6 @@ std::optional<AppState> App::setup(int argc, char **argv, int &exit_code) {
   state.platform->drawable_size(drawable.width, drawable.height);
   state.views.map.camera = view::make_map_camera(universe, drawable);
   state.views.map.body_orbits = view::sample_body_orbits(universe.reference_frames());
-  if (options->planet_grid_preview) {
-    state.views.active = view::ViewMode::map;
-    state.views.map.planet_grid_preview = view::PlanetGridPreview::fixed_screen;
-    state.views.map.post_process.antialiasing = false;
-    update_planet_preview_title(state.platform->window(), state.views.map);
-  }
 
   return state;
 }
@@ -256,24 +231,9 @@ bool present_frame(
     }
     if (state.views.active == view::ViewMode::map) {
       auto &map = state.views.map;
-      using enum view::PlanetGridPreview;
-      if (map.planet_grid_preview != off &&
-          (input.switch_planet_grid_preview || input.planet_preview_size_steps ||
-           input.toggle_planet_preview_smaa)) {
-        if (input.switch_planet_grid_preview)
-          map.planet_grid_preview =
-              map.planet_grid_preview == fixed_screen ? body_anchored : fixed_screen;
-        for (int step = 0; step < input.planet_preview_size_steps; ++step)
-          map.planet_texel_pixels = view::next_planet_preview_texel_pixels(map.planet_texel_pixels);
-        if (input.toggle_planet_preview_smaa)
-          map.post_process.antialiasing = !map.post_process.antialiasing;
-        update_planet_preview_title(state.platform->window(), map);
-      }
       const auto paths = map.trajectory.update(universe);
-      auto snapshot =
+      const auto snapshot =
           view::build_map_frame(universe, map.camera, drawable, paths, map.body_orbits);
-      snapshot.draw.planet_grid_preview = map.planet_grid_preview;
-      snapshot.draw.planet_texel_pixels = map.planet_texel_pixels;
       const auto viewport =
           state.renderer->present_map(snapshot.draw, map.post_process, state.scene.body_visuals);
       if (viewport) {

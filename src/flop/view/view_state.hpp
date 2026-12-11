@@ -25,8 +25,6 @@ struct MapViewState {
   std::vector<BodyOrbitPath> body_orbits;
   std::optional<Focus> target;
   std::optional<PresentedMap> presented;
-  PlanetGridPreview planet_grid_preview{PlanetGridPreview::off};
-  int planet_texel_pixels{PlanetGrid::fixed_texel_pixels};
 };
 
 struct ViewState {

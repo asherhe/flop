@@ -33,17 +33,6 @@ void InputRouter::game_key(const platform::KeyInput &key, RoutedInput &result) {
   }
   if (!key.pressed) return;
   switch (key.key) {
-  case InputKey::g:
-    if (result.active == ViewMode::map)
-      result.switch_planet_grid_preview = !result.switch_planet_grid_preview;
-    break;
-  case InputKey::h:
-    if (result.active == ViewMode::map)
-      result.toggle_planet_preview_smaa = !result.toggle_planet_preview_smaa;
-    break;
-  case InputKey::p:
-    if (result.active == ViewMode::map) ++result.planet_preview_size_steps;
-    break;
   case InputKey::m:
     result.active = result.active == ViewMode::flight ? ViewMode::map : ViewMode::flight;
     break;

@@ -119,36 +119,6 @@ TEST_CASE("Map picks and drags use the displayed crop and preserve gesture order
   CHECK(actions.camera[1].drawable.height == presented.viewport.target.height);
 }
 
-TEST_CASE("The planet grid preview switches only on a fresh map key press") {
-  InputRouter router;
-  CHECK_FALSE(route(router, flight, {KeyInput{InputKey::g, true}}).switch_planet_grid_preview);
-  CHECK_FALSE(route(router, map, {KeyInput{InputKey::g, true, true}}).switch_planet_grid_preview);
-  CHECK_FALSE(route(router, map, {KeyInput{InputKey::g, false}}).switch_planet_grid_preview);
-  CHECK(route(router, map, {KeyInput{InputKey::g, true}}).switch_planet_grid_preview);
-  CHECK_FALSE(route(
-                  router, map, {KeyInput{InputKey::g, true}, KeyInput{InputKey::g, true}}
-  ).switch_planet_grid_preview);
-}
-
-TEST_CASE("Preview size and SMAA keys ignore held repeats and other views") {
-  InputRouter router;
-  const auto outside_map =
-      route(router, flight, {KeyInput{InputKey::p, true}, KeyInput{InputKey::h, true}});
-  CHECK(outside_map.planet_preview_size_steps == 0);
-  CHECK_FALSE(outside_map.toggle_planet_preview_smaa);
-  const auto preview = route(
-      router,
-      map,
-      {KeyInput{InputKey::p, true},
-       KeyInput{InputKey::p, true, true},
-       KeyInput{InputKey::p, true},
-       KeyInput{InputKey::h, true},
-       KeyInput{InputKey::h, false}}
-  );
-  CHECK(preview.planet_preview_size_steps == 2);
-  CHECK(preview.toggle_planet_preview_smaa);
-}
-
 TEST_CASE("Resize and missing presentation suppress map gestures until a usable frame") {
   InputRouter router;
   (void)route(router, map, {PointerEdge{PointerButton::left, {25, 20}, true}});

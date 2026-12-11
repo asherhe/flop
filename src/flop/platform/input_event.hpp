@@ -32,10 +32,7 @@ enum class InputKey : std::uint8_t {
   up,
   down,
   home,
-  end,
-  g,
-  h,
-  p
+  end
 };
 
 struct KeyInput {
