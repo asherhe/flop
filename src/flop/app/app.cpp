@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <exception>
 #include <filesystem>
@@ -62,6 +63,17 @@ std::optional<StartupOptions> startup_options(int argc, char **argv) {
     base = fs::current_path();
   }
   return StartupOptions{config::AssetResolver::from_startup(base, explicit_root), tonemap_preview};
+}
+
+void update_solar_exposure(AppState &state) {
+  const auto &universe = *state.scene.universe;
+  const auto ut = universe.ut_sec();
+  auto &flight = state.views.flight;
+  auto &map = state.views.map;
+  flight.post_process.solar_exposure_stops =
+      flight.solar_exposure.update(flight.camera.offset_to_sun(universe), ut);
+  map.post_process.solar_exposure_stops =
+      map.solar_exposure.update(map.camera.offset_to_sun(universe), ut);
 }
 
 void update_tonemap_title(const AppState &state) {
@@ -155,6 +167,7 @@ std::optional<AppState> App::setup(int argc, char **argv, int &exit_code) {
   state.views.map.camera = view::make_map_camera(universe, drawable);
   state.views.map.body_orbits = view::sample_body_orbits(universe.reference_frames());
 
+  update_solar_exposure(state);
   if (state.tonemap_preview) update_tonemap_title(state);
   return state;
 }
@@ -318,15 +331,20 @@ bool App::loop_once(AppState &state) {
   );
   const bool switched = state.views.active != input.active;
   state.views.active = input.active;
-  if (state.tonemap_preview && (switched || !input.tonemap.empty())) {
-    for (const auto &gesture : input.tonemap)
-      gesture.apply(state.views);
-    update_tonemap_title(state);
-  }
+  for (const auto &gesture : input.tonemap)
+    gesture.apply(state.views);
   if (input.invalidate_map) presented.reset();
   apply_frame_commands(*state.scene.universe, input);
   const FrameSchedule schedule = schedule_ticks(state, input.scheduler, real_elapsed);
   run_fixed_steps(state, input.pilot, schedule);
+  const auto &settings = input.active == view::ViewMode::map ? state.views.map.post_process
+                                                            : state.views.flight.post_process;
+  const auto previous = settings.effective_exposure_stops();
+  update_solar_exposure(state);
+  if (state.tonemap_preview &&
+      (switched || !input.tonemap.empty() ||
+       std::round(100 * previous) != std::round(100 * settings.effective_exposure_stops())))
+    update_tonemap_title(state);
   return present_frame(state, input, logical, drawable);
 }
 

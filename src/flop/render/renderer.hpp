@@ -71,6 +71,7 @@ public:
   std::array<std::uint8_t, 4> readback_pixel(
       const view::FrameDrawData &frame, std::array<unsigned, 2> output_extent = {}
   );
+  std::vector<std::uint8_t> readback_frame(const view::FrameDrawData &frame);
   std::array<std::uint16_t, 4> readback_normal(const view::FrameDrawData &frame);
   std::array<std::uint16_t, 4> readback_scene(const view::FrameDrawData &frame);
   std::array<std::uint16_t, 4> readback_sanitized(const view::FrameDrawData &frame);
@@ -111,11 +112,13 @@ private:
   std::vector<std::byte> uniform_scratch_;
 #ifdef FLOP_RENDER_TESTING
   bool capture_{};
+  bool capture_full_frame_{};
   bool capture_normal_{};
   bool capture_scene_{};
   bool capture_sanitized_{};
   std::array<unsigned, 2> capture_output_extent_{};
   std::array<std::uint8_t, 4> captured_{};
+  std::vector<std::uint8_t> captured_frame_;
   std::array<std::uint16_t, 4> captured_normal_{};
 #endif
 };

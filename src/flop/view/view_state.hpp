@@ -16,11 +16,13 @@ struct FlightViewState {
   CameraState camera;
   ParticleScene particles;
   PostProcessSettings post_process;
+  SolarExposure solar_exposure;
 };
 
 struct MapViewState {
   CameraState camera;
   PostProcessSettings post_process;
+  SolarExposure solar_exposure;
   MapTrajectory trajectory;
   std::vector<BodyOrbitPath> body_orbits;
   std::optional<Focus> target;

@@ -52,3 +52,7 @@ atmosphere:
       _MiePhaseG:
         type: Float
         value: 0.6
+
+planet_shine:
+  color: "#ffbd85"
+  intensity: 0.12

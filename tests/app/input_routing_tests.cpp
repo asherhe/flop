@@ -121,10 +121,11 @@ TEST_CASE("Tone mapping preview keys are opt-in and follow the active view in ev
   const auto &pilot = views.flight.post_process;
   const auto &planet = views.map.post_process;
   CHECK(pilot.tone_mapper == ToneMapper::reinhard);
-  CHECK(pilot.effective_exposure_stops() == 0.25f);
+  CHECK(pilot.exposure_stops == 0.25f);
+  CHECK(pilot.match_middle_gray);
   CHECK(planet.tone_mapper == ToneMapper::hable);
   CHECK(planet.exposure_stops == -0.25f);
-  CHECK(planet.match_middle_gray);
+  CHECK_FALSE(planet.match_middle_gray);
 
   preview.active = input.active;
   const auto reset =
@@ -132,19 +133,19 @@ TEST_CASE("Tone mapping preview keys are opt-in and follow the active view in ev
   for (const auto &gesture : reset.tonemap)
     gesture.apply(views);
   CHECK(planet.exposure_stops == 0);
-  CHECK(planet.match_middle_gray);
+  CHECK_FALSE(planet.match_middle_gray);
   CHECK(pilot.exposure_stops == 0.25f);
   preview.field_focused = true;
   CHECK(route(router, preview, {match, cycle}).tonemap.empty());
 }
 
-TEST_CASE("Cycling tone curves keeps manual exposure separate from middle gray calibration") {
+TEST_CASE("Hable starts calibrated and cycling curves preserves the gray match") {
   ViewState views;
   const auto &settings = views.flight.post_process;
   const TonemapGesture cycle{ViewMode::flight, TonemapGesture::Action::cycle};
   const TonemapGesture match{ViewMode::flight, TonemapGesture::Action::match_gray};
-  CHECK(settings.effective_exposure_stops() == 0);
-  match.apply(views);
+  CHECK(settings.tone_mapper == ToneMapper::hable);
+  CHECK(settings.exposure_stops == 0);
   CHECK(std::exp2(settings.effective_exposure_stops()) == Catch::Approx(2.9275228));
   cycle.apply(views);
   CHECK(settings.tone_mapper == ToneMapper::reinhard);

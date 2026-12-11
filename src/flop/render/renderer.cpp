@@ -444,7 +444,10 @@ void Renderer::present(const view::FrameDrawData &frame) {
     if (!capture.texture) throw failure("create capture texture");
     SDL_GPUTransferBufferCreateInfo transfer{};
     transfer.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
-    transfer.size = (capture_normal_ || capture_scene_ || capture_sanitized_) ? 8 : 4;
+    if (capture_full_frame_)
+      transfer.size = output_width * output_height * 4;
+    else
+      transfer.size = (capture_normal_ || capture_scene_ || capture_sanitized_) ? 8 : 4;
     capture.download = SDL_CreateGPUTransferBuffer(device_, &transfer);
     if (!capture.download) throw failure("create capture buffer");
     output = capture.texture;
@@ -609,7 +612,9 @@ void Renderer::present(const view::FrameDrawData &frame) {
     } else if (capture_sanitized_) {
       region.texture = post_processor_->sanitized_texture();
     }
-    region.w = region.h = region.d = 1;
+    region.w = capture_full_frame_ ? output_width : 1;
+    region.h = capture_full_frame_ ? output_height : 1;
+    region.d = 1;
     SDL_GPUTextureTransferInfo destination{};
     destination.transfer_buffer = capture.download;
     SDL_DownloadFromGPUTexture(copy, &region, &destination);
@@ -626,7 +631,15 @@ void Renderer::present(const view::FrameDrawData &frame) {
     } else {
       const auto format = SDL_GetGPUSwapchainTextureFormat(device_, window_);
       const bool bgra = format == SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM_SRGB;
-      captured_ = {pixels[bgra ? 2 : 0], pixels[1], pixels[bgra ? 0 : 2], pixels[3]};
+      if (capture_full_frame_) {
+        captured_frame_.assign(pixels, pixels + std::size_t(output_width) * output_height * 4);
+        if (bgra) {
+          for (std::size_t i = 0; i < captured_frame_.size(); i += 4)
+            std::swap(captured_frame_[i], captured_frame_[i + 2]);
+        }
+      } else {
+        captured_ = {pixels[bgra ? 2 : 0], pixels[1], pixels[bgra ? 0 : 2], pixels[3]};
+      }
     }
     SDL_UnmapGPUTransferBuffer(device_, capture.download);
     return;
@@ -680,6 +693,21 @@ std::array<std::uint8_t, 4> Renderer::readback_pixel(
   capture_output_extent_ = {};
   return captured_;
 }
+std::vector<std::uint8_t> Renderer::readback_frame(const view::FrameDrawData &frame) {
+  capture_ = true;
+  capture_full_frame_ = true;
+  try {
+    present(frame);
+  } catch (...) {
+    capture_ = false;
+    capture_full_frame_ = false;
+    throw;
+  }
+  capture_ = false;
+  capture_full_frame_ = false;
+  return std::exchange(captured_frame_, {});
+}
+
 std::array<std::uint16_t, 4> Renderer::readback_normal(const view::FrameDrawData &frame) {
   capture_ = true;
   capture_normal_ = true;

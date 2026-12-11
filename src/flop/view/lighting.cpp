@@ -5,6 +5,9 @@
 #include <numbers>
 
 namespace flop::view {
+namespace {
+constexpr float solar_reference_distance_meters = 9.219544e10f; // sqrt(8.5e21) metres
+} // namespace
 
 double point_light_falloff(
     double distance, double inner_radius, double outer_radius, double falloff
@@ -26,12 +29,35 @@ Sunlight compute_sunlight(Vec2d to_sun) {
   result.direction = {x / distance, y / distance, 0, 0};
 
   // dividing before squaring avoids overflowing float at ordinary orbital distances
-  constexpr float reference_distance = 9.219544e10f; // sqrt(8.5e21) metres
-  const float ratio = reference_distance / distance;
+  const float ratio = solar_reference_distance_meters / distance;
   const float intensity = ratio * ratio;
   if (!std::isfinite(intensity)) return Sunlight{};
   result.color = {intensity, intensity, intensity, 0};
   return result;
+}
+
+float SolarExposure::update(Vec2d to_sun, double ut_sec) {
+  constexpr double compensation = 0.7;
+  constexpr double min_stops = -8.0;
+  constexpr double max_stops = 3.0;
+  constexpr double adaptation_time_sec = 2.0;
+  const double distance = to_sun.length();
+  const double target =
+      distance > 0.0 && std::isfinite(distance)
+          ? std::clamp(
+                2.0 * compensation * std::log2(distance / solar_reference_distance_meters),
+                min_stops,
+                max_stops
+            )
+          : 0.0;
+  if (!last_ut_sec_ || ut_sec < *last_ut_sec_) {
+    stops_ = target;
+  } else {
+    const double elapsed = ut_sec - *last_ut_sec_;
+    stops_ += (target - stops_) * -std::expm1(-elapsed / adaptation_time_sec);
+  }
+  last_ut_sec_ = ut_sec;
+  return static_cast<float>(stops_);
 }
 
 float sun_visibility(Vec2d craft_to_sun, Vec2d body_to_craft, float sun_radius, float body_radius) {
@@ -113,18 +139,14 @@ PlanetShine compute_planet_shine(
   const float light_distance = std::hypot(dx, dy);
   if (!(light_distance > 0) || !std::isfinite(light_distance)) return result;
 
-  // body cross section is normalized to hamswell's radius and multiplied by
-  // incident sunlight and inverse square falloff from the body to the craft
-  const float scaled_radius = radius / 3e6f;
-  const float sun_ratio = 9.219544e10f / sun_distance;
-  const float distance_ratio = radius / distance;
-
-  // unity's 0.5 factor is an artistic compatibility scale
-  result.intensity = 0.5f * fraction * sun_ratio * sun_ratio * scaled_radius * scaled_radius *
-                     angle_effect * distance_ratio * distance_ratio * authored_intensity;
+  // Use the apparent projected area once, scaled by incident sunlight and authored reflectance.
+  const float sun_ratio = solar_reference_distance_meters / sun_distance;
+  const float ratio = std::min(radius / distance, 1.0f);
+  // Unity's 0.5 factor is an artistic compatibility scale.
+  result.intensity =
+      0.5f * fraction * sun_ratio * sun_ratio * angle_effect * ratio * ratio * authored_intensity;
 
   // estimate the body's apparent angular size and the illuminated portion
-  const float ratio = std::min(radius / distance, 1.0f);
   const float angular_size = std::asin(ratio);
   const float light_size = angular_size * std::min(pi / 4, fraction * (1 - angle / pi));
 

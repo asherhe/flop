@@ -7,8 +7,8 @@
 [[vk::combinedImageSampler]] Texture2D bloom : register(t1, space2);
 [[vk::combinedImageSampler]] SamplerState bloom_sampler : register(s1, space2);
 cbuffer DisplayParams : register(b0, space3) {
-  float4 display_params; // exposure multiplier, linear white point, vignette intensity and smoothness
-  float4 mapping_params; // x: tonemapping enabled, y: ToneMapper (Hable, Reinhard, ACES fitted)
+  float4 display_params; // x: exposure multiplier, zw: vignette intensity and smoothness
+  float4 mapping_params; // x: tonemapping enabled, y: ToneMapper, zw: normalized Hable numerator
 };
 
 struct VertexOutput {
@@ -31,7 +31,7 @@ float4 fragment(VertexOutput input) : SV_Target0 {
   if (mapping_params.x > 0.5) {
     if (mapping_params.y == 1.0) color = reinhard(color);
     else if (mapping_params.y == 2.0) color = aces_fitted(color);
-    else color = filmic(color) / filmic(display_params.y.xxx);
+    else color = hable(color, mapping_params.zw);
   }
   return float4(saturate(color), 1);
 }

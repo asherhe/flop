@@ -49,6 +49,7 @@ struct CameraState {
   // return the picked position relative to the focus, in metres
   [[nodiscard]] std::optional<Vec2d> pick(Vec2d pixels, Viewport logical, Viewport drawable) const;
   [[nodiscard]] OrthographicProjection projection(Viewport drawable) const;
+  [[nodiscard]] Vec2d offset_to_sun(const world::Universe &universe) const;
 
   // collect all presentation data from the world and optional particle scene
   [[nodiscard]] FrameDrawData build_frame(const FrameBuildContext &context) const;
@@ -116,7 +117,8 @@ struct PostProcessSettings {
   float vignette_intensity{0.308f};
   float vignette_smoothness{0.454f};
   ToneMapper tone_mapper{ToneMapper::hable};
-  bool match_middle_gray{};
+  bool match_middle_gray{true};
+  float solar_exposure_stops{};
 
   [[nodiscard]] float effective_exposure_stops() const;
 };

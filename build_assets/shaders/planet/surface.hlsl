@@ -2,7 +2,7 @@
 
 cbuffer PlanetSurface : register(b0, space3) {
   float4 disc; // normalized origin xy, normalized texel size
-  float4 sun_direction;
+  float4 sun_direction; // xyz: unit direction, w: intensity
   float albedo_gain;
   float4 surface_axes; // cosine and sine of the surface angle in the camera axes
 };
@@ -47,5 +47,6 @@ float4 fragment(float4 position : SV_Position) : SV_Target0 {
   const float3 base = albedo.Sample(albedo_sampler, uv).rgb * albedo_gain;
   const float3 reflected = specular.Sample(specular_sampler, uv).rgb * shine;
   const float3 emission = night_lights.Sample(night_sampler, uv).rgb * night * 0.2;
-  return float4(base * (float3(0.08, 0.1, 0.1) + daylight) + reflected + emission, 1.0);
+  const float3 surface_light = base * (float3(0.08, 0.1, 0.1) + daylight) + reflected;
+  return float4(surface_light * sun_direction.w + emission, 1.0);
 }

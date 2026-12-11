@@ -150,11 +150,10 @@ MapFrame build_map_frame(
     const auto relative = camera_relative(sample.frame, sample.state.position, sample.ut_sec);
     const auto pixels = result.projection.project(relative);
     if (sample.radius_meters > 0.0) {
-      Vec2d sun_direction{};
+      Sunlight sunlight;
       if (sample.primary) {
         const auto offset = frames.offset(root->frame, sample.frame, ut).position;
-        if (const double distance = offset.length(); distance > 0.0)
-          sun_direction = offset.rotate(-camera.orientation_rad) / distance;
+        sunlight = compute_sunlight(offset.rotate(-camera.orientation_rad));
       }
       const double day = universe.body(sample.name).config().day_length_sec;
       const double spin = 2.0 * std::numbers::pi * (std::remainder(ut, day) / day);
@@ -163,8 +162,9 @@ MapFrame build_map_frame(
            sample.radius_meters * result.projection.pixels_per_meter,
            !sample.primary,
            sample.name,
-           sun_direction,
-           spin - camera.orientation_rad}
+           {sunlight.direction[0], sunlight.direction[1]},
+           spin - camera.orientation_rad,
+           sunlight.color[0]}
       );
       if (sample.primary) {
         const double radius = frames.frame(sample.frame).sphere_of_influence_radius *

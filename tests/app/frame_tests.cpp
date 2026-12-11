@@ -562,6 +562,39 @@ TEST_CASE("World sunlight is shared across sprite rotations") {
   CHECK(flop::view::to_sprite_local(absent, 1).direction[2] == 1);
 }
 
+TEST_CASE("Solar exposure compensates partially and adapts only with committed time") {
+  using namespace flop;
+  const Vec2d reference{9.219544e10f, 0};
+  view::SolarExposure flight, map;
+  CHECK(flight.update(reference, 20) == Catch::Approx(0));
+  CHECK(map.update(reference * 4, 20) == Catch::Approx(2.8));
+  CHECK(flight.update(reference * 4, 20) == Catch::Approx(0));
+  CHECK(flight.update(reference * 4, 22) == Catch::Approx(2.8 * -std::expm1(-1.0)));
+  CHECK(map.update(reference * 4, 22) == Catch::Approx(2.8));
+  CHECK(flight.update(reference * 4, 220) == Catch::Approx(2.8));
+  CHECK(flight.update(reference / 2, 0) == Catch::Approx(-1.4));
+  CHECK(map.update(reference * 8, 220) == Catch::Approx(3));
+  CHECK(map.update(reference / 128, 0) == Catch::Approx(-8));
+}
+
+TEST_CASE("Map discs carry the inverse square sunlight intensity of their bodies") {
+  using namespace flop;
+  world::Universe universe(
+      {{"Sun", 1e8, 100, 86400, {}},
+       {"Near", 1e6, 9.8, 86400, world::BodyOrbitConfig{"Sun", 9.2e10, 0, 0, 0, 0}},
+       {"Far", 1e6, 9.8, 86400, world::BodyOrbitConfig{"Sun", 18.4e10, 0, 0, 0, 0}}}
+  );
+  const view::CameraState camera{std::string{"Near"}};
+  const auto frame = view::build_map_frame(universe, camera, {1280, 720});
+  const auto near = std::ranges::find(frame.draw.bodies, "Near", &view::MapDiscDraw::name);
+  const auto far = std::ranges::find(frame.draw.bodies, "Far", &view::MapDiscDraw::name);
+  REQUIRE(near != frame.draw.bodies.end());
+  REQUIRE(far != frame.draw.bodies.end());
+  const auto sunlight = view::compute_sunlight(camera.offset_to_sun(universe));
+  CHECK(near->sun_intensity == Catch::Approx(sunlight.color[0]));
+  CHECK(far->sun_intensity == Catch::Approx(near->sun_intensity / 4.0));
+}
+
 TEST_CASE("Planet shine follows illuminated body geometry") {
   using flop::view::compute_planet_shine;
   const auto day = compute_planet_shine({9.2e10f, 0}, {4e6f, 0}, 3e6f, 1.0f);
@@ -573,6 +606,12 @@ TEST_CASE("Planet shine follows illuminated body geometry") {
   CHECK(day.spread > 0);
   CHECK(night.intensity == 0);
   CHECK(far.intensity < day.intensity);
+
+  // Equal apparent radius, phase, and reflectance give equal relative fill.
+  const auto giant = compute_planet_shine({9.2e10f, 0}, {8e7f, 0}, 6e7f, 1.0f);
+  CHECK(giant.intensity == Catch::Approx(day.intensity));
+  const auto dim = compute_planet_shine({18.4e10f, 0}, {8e7f, 0}, 6e7f, 0.2f);
+  CHECK(dim.intensity == Catch::Approx(day.intensity * 0.25f * 0.2f));
   CHECK(compute_planet_shine({0, 0}, {4e6f, 0}, 3e6f, 1).intensity == 0);
   CHECK(compute_planet_shine({9.2e10f, 0}, {0, 0}, 3e6f, 1).intensity == 0);
   CHECK(compute_planet_shine({9.2e10f, 0}, {4e6f, 0}, 3e6f, 0).intensity == 0);

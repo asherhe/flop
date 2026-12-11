@@ -48,6 +48,7 @@ FramePosition focus_position(const world::Universe &world, const Focus &focus) {
 
 float PostProcessSettings::effective_exposure_stops() const {
   float stops = std::isfinite(exposure_stops) ? exposure_stops : 0.0f;
+  if (std::isfinite(solar_exposure_stops)) stops += solar_exposure_stops;
   if (tonemapping && match_middle_gray) {
     // Solve curve(0.18 * exp2(offset)) = 0.18 for each preview curve.
     switch (tone_mapper) {
@@ -88,6 +89,14 @@ std::optional<Vec2d> CameraState::pick(Vec2d pixels, Viewport logical, Viewport 
     return std::nullopt;
   return position_meters +
          projection(drawable).unproject(drawable_pixels(pixels, logical, drawable));
+}
+
+Vec2d CameraState::offset_to_sun(const world::Universe &universe) const {
+  const auto sun = universe.find_body_id("Sun");
+  if (!sun) return {};
+  const auto focus = focus_position(universe, anchor_);
+  const auto sample = universe.sample_live_body(*sun, focus.frame).value();
+  return sample.state.position - focus.position;
 }
 
 FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
@@ -167,7 +176,7 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
             {static_cast<float>(body_to_sun.x), static_cast<float>(body_to_sun.y)},
             {static_cast<float>(craft_position.x), static_cast<float>(craft_position.y)},
             static_cast<float>(body.config().radius_meters),
-            static_cast<float>(visual->planet_shine->intensity)
+            static_cast<float>(visual->planet_shine->intensity * visual->albedo_gain)
         );
         const auto color = visual->planet_shine->color;
         shine_rgb = {color.r, color.g, color.b};

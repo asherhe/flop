@@ -68,3 +68,19 @@ build/linux-debug/dist/flop
 The final command opens the interactive scene for visual inspection; hold left
 Shift to raise throttle and left Ctrl to lower it. Linux and interactive visual
 appearance remain unverified in the Windows probe results above.
+
+
+# Solar-distance flight screenshots
+
+From the repository root:
+
+```powershell
+cmake --build --preset windows-debug --target flop flop_orbit_lighting_capture
+$env:Path = (Resolve-Path build/windows-debug/dist).Path + [IO.Path]::PathSeparator + $env:Path
+build/windows-debug/tools/gpu_probe/flop_orbit_lighting_capture.exe build/windows-debug/dist/assets build/windows-debug/orbit-captures
+```
+
+The capture loads the first craft from the bundled orbital test save. At UT zero it
+places a copy in a circular, sunlit orbit at 1.1 body radii around Pyrov, Hamswell,
+Gus, and Discus. The camera framing and Sun angle relative to the craft are fixed.
+The tool saves the full 1280 × 720 flight renderer output as one PNG per body.

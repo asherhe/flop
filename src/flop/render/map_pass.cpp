@@ -319,7 +319,12 @@ void MapPass::record(
   for (const auto &body : map.bodies) {
     if (planets_->can_draw(body)) continue;
     const shader::Float4 color = body.root ? shader::Float4{2.0f, 1.35f, 0.53f, 1.0f}
-                                           : shader::Float4{0.14f, 0.32f, 0.52f, 1.0f};
+                                           : shader::Float4{
+                                                 0.14f * body.sun_intensity,
+                                                 0.32f * body.sun_intensity,
+                                                 0.52f * body.sun_intensity,
+                                                 1.0f
+                                             };
     drawing_->draw(
         commands,
         body_pass,

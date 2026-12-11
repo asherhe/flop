@@ -23,7 +23,7 @@ struct AtmosphereVisualConfig {
 // body authors no planet_shine block.
 struct PlanetShineConfig {
   Color color;
-  double intensity{};
+  double intensity{}; // authored reflected-light strength before surface albedo gain
 };
 
 // the visual side of a celestial body, kept separate from world::BodyConfig so
