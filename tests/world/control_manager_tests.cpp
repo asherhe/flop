@@ -3,6 +3,7 @@
 // stale target fails cleanly without touching another craft, and changing the
 // active selection neutralizes the previous craft's held pilot input.
 
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -339,4 +340,43 @@ TEST_CASE("Reselecting the active craft preserves steering") {
   (void)controls.apply_commands();
   CHECK(universe.craft(id).control().steering() == 0.5);
   CHECK(universe.craft(id).control().throttle() == 0.4);
+}
+
+TEST_CASE("A locked pilot cannot apply autosteer torque through the world tick") {
+  Universe universe({root_body()}, resource_types());
+  auto config = pod_craft("Only");
+  config.orbit->state.position = {3.4e6, 0.0};
+  config.parts.front().plugins.front().values = CommandConfig{true, 1.0, 0.0, 0.0};
+  auto ballast = config.parts.front();
+  ballast.id = "ballast";
+  ballast.position_meters = {1.0, 0.0};
+  ballast.plugins.clear();
+  config.parts.push_back(std::move(ballast));
+
+  const auto id = universe.add_craft(std::move(config), pod_types());
+  auto &craft = *static_cast<flop::world::CraftAccess &>(universe).mutable_craft(id);
+  auto *command = craft.part("pod").get_plugin<CommandPlugin>();
+  REQUIRE(command);
+  command->set_auto_steer_enabled(true, craft.newtonian().angle_rad());
+  command->set_auto_steer_target(0.5);
+
+  auto &controls = universe.controls();
+  controls.submit(ControlManager::SelectCraft{id});
+  controls.submit(ControlManager::SetThrottle{0.5});
+  (void)controls.apply_commands();
+  controls.set_pilot_locked(true);
+  REQUIRE_FALSE(universe.tick(1.0).blocked);
+  CHECK(craft.control().steering() == 0.0);
+  CHECK(craft.control().throttle() == 0.0);
+  CHECK(craft.newtonian().angular_momentum_kg_m2_per_s() == 0.0);
+
+  controls.set_pilot_locked(false);
+  REQUIRE_FALSE(universe.tick(1.0).blocked);
+  CHECK(craft.control().steering() == 1.0);
+  CHECK(craft.newtonian().angular_momentum_kg_m2_per_s() == 40.0);
+
+  command->set_auto_steer_enabled(false, craft.newtonian().angle_rad());
+  REQUIRE_FALSE(universe.tick(1.0).blocked);
+  CHECK(craft.control().steering() == 0.0);
+  CHECK(craft.newtonian().angular_momentum_kg_m2_per_s() == 40.0);
 }

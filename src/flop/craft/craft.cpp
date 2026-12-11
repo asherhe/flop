@@ -177,6 +177,8 @@ Vec2d Craft::step(const plugin::StepState &step) {
       plugin->reset_step();
   }
 
+  control_.reset_steering();
+
   // control-phase plugins (the command pod) write steering before actuation-phase
   // plugins read it, regardless of the order parts were installed in
   for (auto &part : parts_) {

@@ -324,7 +324,7 @@ TickResult Universe::tick(double dt_sec) {
       }
       steps.push_back(
           {id,
-           {next_ut_sec, dt_sec, seed.frame_id, state},
+           {next_ut_sec, dt_sec, seed.frame_id, state, controls_.pilot_locked()},
            craft.seed_revision(),
            std::move(prepared_forecast)}
       );

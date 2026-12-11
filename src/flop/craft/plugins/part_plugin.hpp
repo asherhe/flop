@@ -32,6 +32,7 @@ struct StepState {
   double dt_sec;
   orbit::FrameId frame_id{};
   orbit::StateVectors state{};
+  bool pilot_locked{};
 };
 
 class PartPlugin {
