@@ -1,6 +1,7 @@
 #include "flop/view/map_viewport.hpp"
 
 #include <algorithm>
+#include <cmath>
 
 namespace flop::view {
 namespace {
@@ -23,7 +24,86 @@ Vec2d remap(Vec2d pixels, PixelRect from, PixelRect to) {
   };
 }
 
+constexpr int reference_height = 720;
+constexpr int inset_width = 320;
+constexpr int inset_height = 220;
+constexpr int inset_margin = 16;
+constexpr double hover_growth = 1.2;
+constexpr double fullscreen_duration_sec = 0.2;
+constexpr double hover_duration_sec = 0.14;
+
+double advance_progress(double progress, bool extending, double elapsed, double duration) {
+  const double step = std::max(0.0, elapsed) / duration;
+  return std::clamp(progress + (extending ? step : -step), 0.0, 1.0);
+}
+
+double smoothstep(double progress) {
+  return progress * progress * (3.0 - 2.0 * progress);
+}
+
+int interpolate_pixel(int from, int to, double progress) {
+  return static_cast<int>(std::lround(std::lerp(double(from), double(to), progress)));
+}
+
 } // namespace
+
+void MapPresentation::advance(double real_elapsed, bool fullscreen, bool inset_hovered) {
+  fullscreen_progress_ =
+      advance_progress(fullscreen_progress_, fullscreen, real_elapsed, fullscreen_duration_sec);
+  hover_progress_ =
+      advance_progress(hover_progress_, inset_hovered, real_elapsed, hover_duration_sec);
+}
+
+std::optional<MapViewport> MapPresentation::viewport(Viewport drawable) const {
+  if (drawable.width <= 0 || drawable.height <= 0) return std::nullopt;
+
+  const double window_scale = double(drawable.height) / reference_height;
+  const int margin = std::min(
+      static_cast<int>(std::lround(inset_margin * window_scale)),
+      (std::min(drawable.width, drawable.height) - 1) / 2
+  );
+  const double scale = std::min(
+      {window_scale,
+       (drawable.width - 2 * margin) / (inset_width * hover_growth),
+       (drawable.height - 2 * margin) / (inset_height * hover_growth)}
+  );
+  const auto extent = [scale](int size, double growth) {
+    return std::max(1, static_cast<int>(std::lround(size * scale * growth)));
+  };
+  const Viewport resting{extent(inset_width, 1.0), extent(inset_height, 1.0)};
+  const int resting_source_x = (drawable.width - resting.width) / 2;
+  const int resting_source_y = (drawable.height - resting.height) / 2;
+  const double growth = std::lerp(1.0, hover_growth, smoothstep(hover_progress_));
+  const Viewport inset{
+      std::min(extent(inset_width, growth), resting.width + resting_source_x),
+      std::min(extent(inset_height, growth), drawable.height - resting_source_y)
+  };
+  const double progress = smoothstep(fullscreen_progress_);
+
+  const int left = interpolate_pixel(drawable.width - margin - inset.width, 0, progress);
+  const int top = interpolate_pixel(margin, 0, progress);
+  const int right = interpolate_pixel(drawable.width - margin, drawable.width, progress);
+  const int bottom = interpolate_pixel(margin + inset.height, drawable.height, progress);
+  const PixelRect destination{left, top, right - left, bottom - top};
+
+  // Offset the centered crop so hover reveals pixels without moving the map.
+  const int inset_source_x = resting_source_x - (inset.width - resting.width);
+  const int hover_offset_x = inset_source_x - (drawable.width - inset.width) / 2;
+  const int hover_offset_y = resting_source_y - (drawable.height - inset.height) / 2;
+  const int max_source_x = drawable.width - destination.width;
+  const int max_source_y = drawable.height - destination.height;
+  const PixelRect source{
+      std::clamp(
+          max_source_x / 2 + interpolate_pixel(hover_offset_x, 0, progress), 0, max_source_x
+      ),
+      std::clamp(
+          max_source_y / 2 + interpolate_pixel(hover_offset_y, 0, progress), 0, max_source_y
+      ),
+      destination.width,
+      destination.height
+  };
+  return MapViewport{drawable, drawable, destination, source};
+}
 
 MapViewport MapViewport::full(Viewport drawable, Viewport target) {
   return {

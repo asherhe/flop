@@ -45,6 +45,103 @@ TEST_CASE("Orthographic projection round trips at multiple zooms") {
   }
 }
 
+TEST_CASE("Map hover reveals more pixels around the same on-screen point") {
+  using namespace flop;
+  view::MapPresentation presentation;
+  const view::Viewport drawable{1280, 720};
+  const auto resting = presentation.viewport(drawable);
+  REQUIRE(resting);
+  CHECK(resting->destination.x == 944);
+  CHECK(resting->destination.y == 16);
+  CHECK(resting->destination.width == 320);
+  CHECK(resting->destination.height == 220);
+
+  const Vec2d point{1000, 150};
+  const auto before_hover = resting->to_target(point, drawable);
+  REQUIRE(before_hover);
+
+  presentation.advance(1.0, false, true);
+  const auto hovered = presentation.viewport(drawable);
+  REQUIRE(hovered);
+  CHECK(hovered->destination.x == 880);
+  CHECK(hovered->destination.y == 16);
+  CHECK(hovered->destination.width == 384);
+  CHECK(hovered->destination.height == 264);
+  CHECK(hovered->source.width == hovered->destination.width);
+  CHECK(hovered->source.height == hovered->destination.height);
+  CHECK(hovered->to_target(point, drawable) == before_hover);
+}
+
+TEST_CASE("Map expansion reverses in place and fills an odd drawable") {
+  using namespace flop;
+  view::MapPresentation presentation;
+  const view::Viewport drawable{1281, 721};
+  const auto resting = presentation.viewport(drawable);
+  REQUIRE(resting);
+  CHECK(resting->destination.x % 2 == 1);
+
+  presentation.advance(0.08, true);
+  const auto expanding = presentation.viewport(drawable);
+  REQUIRE(expanding);
+  CHECK(expanding->destination.width > resting->destination.width);
+  CHECK(expanding->source.width == expanding->destination.width);
+  CHECK(expanding->source.height == expanding->destination.height);
+  const Vec2d middle{drawable.width * 0.5, drawable.height * 0.5};
+  const Vec2d crop_center{
+      expanding->source.x + expanding->source.width * 0.5,
+      expanding->source.y + expanding->source.height * 0.5
+  };
+  CHECK(std::abs(middle.x - crop_center.x) <= 0.5);
+  CHECK(std::abs(middle.y - crop_center.y) <= 0.5);
+
+  presentation.advance(0.0, false);
+  const auto turning = presentation.viewport(drawable);
+  REQUIRE(turning);
+  CHECK(turning->destination.x == expanding->destination.x);
+  CHECK(turning->destination.width == expanding->destination.width);
+
+  presentation.advance(0.08, false);
+  const auto closed = presentation.viewport(drawable);
+  REQUIRE(closed);
+  CHECK(closed->destination.x == resting->destination.x);
+  CHECK(closed->destination.width == resting->destination.width);
+
+  presentation.advance(1.0, true);
+  const auto full = presentation.viewport(drawable);
+  REQUIRE(full);
+  CHECK(full->destination.x == 0);
+  CHECK(full->destination.y == 0);
+  CHECK(full->destination.width == drawable.width);
+  CHECK(full->destination.height == drawable.height);
+  CHECK(full->to_target({1280.5, 720.5}, drawable) == Vec2d{1280.5, 720.5});
+}
+
+TEST_CASE("Map presentation fits after a resize during hover") {
+  using namespace flop;
+  view::MapPresentation presentation;
+  presentation.advance(0.07, false, true);
+  CHECK_FALSE(presentation.viewport({0, 0}));
+  const view::Viewport drawable{40, 110};
+  const auto map = presentation.viewport(drawable);
+  REQUIRE(map);
+  CHECK(map->destination.x >= 0);
+  CHECK(map->destination.y >= 0);
+  CHECK(map->destination.x + map->destination.width <= drawable.width);
+  CHECK(map->destination.y + map->destination.height <= drawable.height);
+
+  const Vec2d point{28, 10};
+  const auto resting = view::MapPresentation{}.viewport(drawable);
+  REQUIRE(resting);
+  const auto target = resting->to_target(point, drawable);
+  REQUIRE(target);
+  CHECK(map->to_target(point, drawable) == target);
+
+  presentation.advance(1.0, false, true);
+  const auto hovered = presentation.viewport(drawable);
+  REQUIRE(hovered);
+  CHECK(hovered->to_target(point, drawable) == target);
+}
+
 TEST_CASE("UI grid maps integer texels and excludes odd drawable remainders") {
   using namespace flop;
   const view::Viewport drawable{1001, 601};

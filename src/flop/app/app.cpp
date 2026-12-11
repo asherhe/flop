@@ -240,7 +240,7 @@ bool present_frame(
 
   try {
     const bool view_changed = std::exchange(state.views.active, input.active) != input.active;
-    if (view_changed && input.active == view::ViewMode::flight) state.views.map.name_fades = {};
+    state.views.map.presentation.advance(real_elapsed, input.active == view::ViewMode::map);
 
     const view::Focus *announced_focus = nullptr;
     for (const auto &gesture : input.camera) {

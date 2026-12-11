@@ -25,6 +25,16 @@ struct MapViewport {
   [[nodiscard]] std::optional<Vec2d> to_drawable(Vec2d pixels) const;
 };
 
+class MapPresentation {
+public:
+  void advance(double real_elapsed, bool fullscreen, bool inset_hovered = false);
+  [[nodiscard]] std::optional<MapViewport> viewport(Viewport drawable) const;
+
+private:
+  double fullscreen_progress_{};
+  double hover_progress_{};
+};
+
 // All rectangles here use UI texels. An empty result leaves just the symbol visible.
 [[nodiscard]] PixelRect place_map_name(
     PixelRect symbol, Viewport text, PixelRect bounds, std::span<const PixelRect> occupied
