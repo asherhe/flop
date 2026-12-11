@@ -46,6 +46,19 @@ FramePosition focus_position(const world::Universe &world, const Focus &focus) {
 }
 } // namespace
 
+float PostProcessSettings::effective_exposure_stops() const {
+  float stops = std::isfinite(exposure_stops) ? exposure_stops : 0.0f;
+  if (tonemapping && match_middle_gray) {
+    // Solve curve(0.18 * exp2(offset)) = 0.18 for each preview curve.
+    switch (tone_mapper) {
+    case ToneMapper::hable: stops += 1.549680f; break; // white point 11.2
+    case ToneMapper::reinhard: stops += 0.286304f; break;
+    case ToneMapper::aces_fitted: stops -= 0.467592f; break;
+    }
+  }
+  return std::clamp(stops, -16.0f, 16.0f);
+}
+
 void CameraState::update(
     const platform::CameraInput &input,
     int logical_width,

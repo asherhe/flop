@@ -15,6 +15,7 @@ std::optional<InputKey> input_key(SDL_Keycode key) {
   case SDLK_A: return InputKey::a;
   case SDLK_D: return InputKey::d;
   case SDLK_F: return InputKey::f;
+  case SDLK_G: return InputKey::g;
   case SDLK_M: return InputKey::m;
   case SDLK_O: return InputKey::o;
   case SDLK_T: return InputKey::t;
@@ -23,6 +24,9 @@ std::optional<InputKey> input_key(SDL_Keycode key) {
   case SDLK_COMMA: return InputKey::comma;
   case SDLK_PERIOD: return InputKey::period;
   case SDLK_SLASH: return InputKey::slash;
+  case SDLK_LEFTBRACKET: return InputKey::left_bracket;
+  case SDLK_RIGHTBRACKET: return InputKey::right_bracket;
+  case SDLK_BACKSLASH: return InputKey::backslash;
   case SDLK_ESCAPE: return InputKey::escape;
   case SDLK_RETURN:
   case SDLK_KP_ENTER: return InputKey::enter;

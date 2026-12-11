@@ -1,5 +1,7 @@
+#include <cmath>
 #include <initializer_list>
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include "flop/view/input_router.hpp"
@@ -91,6 +93,69 @@ TEST_CASE("Switching views cancels capture while keeping piloting available") {
   CHECK(controls.scheduler.warp_steps == 1);
   REQUIRE(controls.commands.size() == 1);
   CHECK(std::holds_alternative<world::ControlManager::SetThrottle>(controls.commands.front()));
+}
+
+TEST_CASE("Tone mapping preview keys are opt-in and follow the active view in event order") {
+  InputRouter router;
+  ViewState views;
+  auto preview = flight;
+  preview.tonemap_preview = true;
+  const KeyInput cycle{InputKey::t, true};
+  const KeyInput match{InputKey::g, true};
+  const KeyInput brighter{InputKey::right_bracket, true};
+  CHECK(route(router, flight, {cycle, match, brighter}).tonemap.empty());
+
+  const auto input = route(
+      router,
+      preview,
+      {cycle,
+       KeyInput{InputKey::t, true, true},
+       brighter,
+       KeyInput{InputKey::m, true},
+       match,
+       KeyInput{InputKey::left_bracket, true},
+       KeyInput{InputKey::g, false}}
+  );
+  for (const auto &gesture : input.tonemap)
+    gesture.apply(views);
+  const auto &pilot = views.flight.post_process;
+  const auto &planet = views.map.post_process;
+  CHECK(pilot.tone_mapper == ToneMapper::reinhard);
+  CHECK(pilot.effective_exposure_stops() == 0.25f);
+  CHECK(planet.tone_mapper == ToneMapper::hable);
+  CHECK(planet.exposure_stops == -0.25f);
+  CHECK(planet.match_middle_gray);
+
+  preview.active = input.active;
+  const auto reset =
+      route(router, preview, {brighter, brighter, KeyInput{InputKey::backslash, true}});
+  for (const auto &gesture : reset.tonemap)
+    gesture.apply(views);
+  CHECK(planet.exposure_stops == 0);
+  CHECK(planet.match_middle_gray);
+  CHECK(pilot.exposure_stops == 0.25f);
+  preview.field_focused = true;
+  CHECK(route(router, preview, {match, cycle}).tonemap.empty());
+}
+
+TEST_CASE("Cycling tone curves keeps manual exposure separate from middle gray calibration") {
+  ViewState views;
+  const auto &settings = views.flight.post_process;
+  const TonemapGesture cycle{ViewMode::flight, TonemapGesture::Action::cycle};
+  const TonemapGesture match{ViewMode::flight, TonemapGesture::Action::match_gray};
+  CHECK(settings.effective_exposure_stops() == 0);
+  match.apply(views);
+  CHECK(std::exp2(settings.effective_exposure_stops()) == Catch::Approx(2.9275228));
+  cycle.apply(views);
+  CHECK(settings.tone_mapper == ToneMapper::reinhard);
+  CHECK(std::exp2(settings.effective_exposure_stops()) == Catch::Approx(1.2195122));
+  cycle.apply(views);
+  CHECK(settings.tone_mapper == ToneMapper::aces_fitted);
+  CHECK(std::exp2(settings.effective_exposure_stops()) == Catch::Approx(0.7231708));
+  match.apply(views);
+  CHECK(settings.effective_exposure_stops() == 0);
+  cycle.apply(views);
+  CHECK(settings.tone_mapper == ToneMapper::hable);
 }
 
 TEST_CASE("Map picks and drags use the displayed crop and preserve gesture order") {

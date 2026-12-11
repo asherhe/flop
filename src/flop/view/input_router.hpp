@@ -19,6 +19,7 @@ struct InputRouteContext {
   Viewport drawable{};
   const PresentedMap *presented_map{};
   bool field_focused{};
+  bool tonemap_preview{};
 };
 
 struct CameraGesture {
@@ -26,6 +27,14 @@ struct CameraGesture {
   platform::CameraInput input;
   Viewport logical;
   Viewport drawable;
+};
+
+struct TonemapGesture {
+  enum class Action { cycle, match_gray, decrease, increase, reset };
+  ViewMode view;
+  Action action;
+
+  void apply(ViewState &views) const;
 };
 
 struct PickIntent {
@@ -42,6 +51,7 @@ struct RoutedInput {
   app::FrameActions scheduler{};
   std::vector<world::ControlManager::Command> commands;
   std::vector<CameraGesture> camera;
+  std::vector<TonemapGesture> tonemap;
   std::vector<PickIntent> picks;
   std::vector<FieldInput> field;
   bool invalidate_map{};

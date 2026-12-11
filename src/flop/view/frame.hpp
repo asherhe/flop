@@ -105,6 +105,9 @@ struct ParticleDraw {
   float angle_rad{};
   std::shared_ptr<const craft::plugin::ParticleConfig> config;
 };
+
+enum class ToneMapper { hable = 0, reinhard = 1, aces_fitted = 2 };
+
 struct PostProcessSettings {
   bool antialiasing{true};
   bool tonemapping{true};
@@ -112,6 +115,10 @@ struct PostProcessSettings {
   float white_point{11.2f};   // linear scene value mapped to display white
   float vignette_intensity{0.308f};
   float vignette_smoothness{0.454f};
+  ToneMapper tone_mapper{ToneMapper::hable};
+  bool match_middle_gray{};
+
+  [[nodiscard]] float effective_exposure_stops() const;
 };
 struct FrameDrawData {
   double ut_sec{};
