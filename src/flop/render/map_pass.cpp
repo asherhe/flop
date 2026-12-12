@@ -897,7 +897,8 @@ std::vector<view::PresentedMapLabel> MapPass::record(
       if (control.emphasized) rectangle(rect, {0.24f, 0.095f, 0.035f, 1});
       else rectangle(rect, color);
       const auto run = view::font7x9::layout(control.text);
-      const bool value = control.step == 0 && control.field != view::ManeuverField::erase;
+      const bool value = control.step == 0 && control.field != view::ManeuverField::erase &&
+                         control.field != view::ManeuverField::done;
       const auto left = grid->to_ui({double(rect.x), double(rect.y)});
       const double offset = value ? 3.0 : (double(rect.width) / grid->scale - run.extent.x) * 0.5;
       const auto origin = left + Vec2d{offset, 1};

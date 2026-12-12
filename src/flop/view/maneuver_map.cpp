@@ -43,6 +43,17 @@ struct ArcPick {
   std::optional<ManeuverTrajectorySource> source;
 };
 
+const app::ManeuverNode *forecast_first(const app::ManeuverPlanner &planner, world::CraftId craft) {
+  if (const auto *active = planner.executing(craft)) return active;
+  const app::ManeuverNode *first = nullptr;
+  for (const auto &node : planner.nodes()) {
+    if (node.craft == craft && !planner.missed_at_handoff(node) &&
+        (!first || std::pair{node.site.ut_sec, node.id} < std::pair{first->site.ut_sec, first->id}))
+      first = &node;
+  }
+  return first;
+}
+
 bool can_add_to_route(
     const app::ManeuverPlanner &planner,
     world::CraftId craft,
@@ -50,14 +61,14 @@ bool can_add_to_route(
     double ut
 ) {
   if (!source) {
-    const auto *first = planner.earliest(craft);
-    return !first || ut < first->site.ut_sec;
+    const auto *first = forecast_first(planner, craft);
+    return !first || (!first->execution && ut < first->site.ut_sec);
   }
   const auto *producer = planner.find(source->node);
   if (!producer || producer->craft != craft || ut <= producer->site.ut_sec) return false;
   const auto producer_order = std::pair{producer->site.ut_sec, producer->id};
   return std::ranges::none_of(planner.nodes(), [&](const auto &node) {
-    return node.craft == craft && node.site.ut_sec <= ut &&
+    return node.craft == craft && !planner.missed_at_handoff(node) && node.site.ut_sec <= ut &&
            std::pair{node.site.ut_sec, node.id} > producer_order;
   });
 }
@@ -349,6 +360,7 @@ bool ManeuverMap::route(
         editor_.select(focus_);
         editor_.cancel_input();
         editor_.clear_time_request();
+        if (node->execution) return true;
         drag_ = Drag{
             draft,
             grip->attachment,
@@ -417,10 +429,9 @@ bool ManeuverMap::route(
     if (const auto *node = planner.find(drag_->draft.id)) drag_->draft = *node;
   }
   if (release) {
-    if (auto *node = planner.find(drag_->draft.id)) {
+    if (auto *node = planner.find(drag_->draft.id); node && !node->execution) {
       if (drag_->draft.site.ut_sec == node->site.ut_sec) {
         drag_->draft.delivered_delta_v = node->delivered_delta_v;
-        drag_->draft.burn_window = node->burn_window;
       }
       *node = drag_->draft;
     }
@@ -493,16 +504,26 @@ std::span<const TrajectoryPath> ManeuverMap::update_preview(
     app::ManeuverPlanner &planner, world::Universe &universe
 ) {
   const auto craft = universe.controls().active_craft_id();
-  const auto *focused = focus_ ? planner.find(*focus_) : nullptr;
+  auto *focused = focus_ ? planner.find(*focus_) : nullptr;
   editor_.select(focused && focused->craft == craft ? focus_ : std::nullopt);
+  if (drag_) {
+    const auto *node = planner.find(drag_->draft.id);
+    if (!node || node->execution) drag_.reset();
+  }
+  if (focused && focused->craft == craft && planner.missed_at_handoff(*focused))
+    editor_.update(*focused, planner.neighbors(*focused), universe, nullptr, false);
+
+  const auto *first = forecast_first(planner, craft);
+  const auto *handoff = planner.last_burn(craft);
 
   std::vector<app::ManeuverNode *> nodes;
   for (const auto &node : planner.nodes()) {
-    if (node.craft != craft) continue;
+    if (node.craft != craft || planner.missed_at_handoff(node) ||
+        (first && std::pair{node.site.ut_sec, node.id} < std::pair{first->site.ut_sec, first->id}))
+      continue;
     if (drag_ && drag_->draft.id == node.id) {
       if (drag_->draft.site.ut_sec == node.site.ut_sec) {
         drag_->draft.delivered_delta_v = node.delivered_delta_v;
-        drag_->draft.burn_window = node.burn_window;
       }
       nodes.push_back(&drag_->draft);
     } else {
@@ -532,13 +553,21 @@ std::span<const TrajectoryPath> ManeuverMap::update_preview(
             node, neighbors, universe, time_edit_used ? &time_edit_->coverage : nullptr, progress
         );
     }
-    if (i == 0) {
-      if (node.site.ut_sec > universe.ut_sec()) {
-        const auto site = app::verified_maneuver_site(universe, craft, node.site.ut_sec);
+    if (!node.execution && i == 0) {
+      if (node.site.ut_sec >= universe.ut_sec()) {
+        auto site = app::verified_maneuver_site(universe, craft, node.site.ut_sec);
+        if (!site && handoff) {
+          try {
+            (void)app::request_maneuver_coverage(universe, craft, node.site.ut_sec);
+            site = app::verified_maneuver_site(universe, craft, node.site.ut_sec);
+          } catch (const std::exception &) {
+            // Preserve the authored node when the actual trajectory cannot reach its UT.
+          }
+        }
         if (!site) break;
         node.site = *site;
       }
-    } else {
+    } else if (!node.execution) {
       const auto &incoming = previews_[i - 1].coverage;
       auto site = sample_site(incoming, node.site.ut_sec, frames);
       if (!site && time_edit_used && time_edit_->node == node.id)
@@ -550,7 +579,9 @@ std::span<const TrajectoryPath> ManeuverMap::update_preview(
     auto state = node.site.state;
     state.velocity += node.remaining_delta_v();
     if (!is_finite(state.velocity)) break;
-    const orbit::OrbitState seed{node.site.ut_sec, state, node.site.frame};
+    const orbit::OrbitState seed =
+        node.execution ? node.execution->planned_exit
+                       : orbit::OrbitState{node.site.ut_sec, state, node.site.frame};
     const auto cutoff =
         i + 1 < nodes.size() ? std::optional{nodes[i + 1]->site.ut_sec} : std::nullopt;
 
@@ -619,7 +650,7 @@ void ManeuverMap::draw(
   const auto &frames = universe.reference_frames();
   const auto anchor = std::ranges::find(frame.samples, camera.anchor(), &MapSample::id);
   if (anchor == frame.samples.end()) return;
-  const app::ManeuverNode *first = planner.earliest(craft);
+  const auto *first = forecast_first(planner, craft);
   for (const auto &node : planner.nodes()) {
     if (node.craft != craft) continue;
     const auto output = std::ranges::find_if(previews_, [&](const auto &preview) {
@@ -633,8 +664,18 @@ void ManeuverMap::draw(
     const bool focused = focus_ == node.id;
     if (focused && show_editor) {
       const auto neighbors = planner.neighbors(node);
+      std::string_view forecast_status;
+      if (planner.missed_at_handoff(node)) forecast_status = "Missed at handoff";
+      else if (output == previews_.end()) forecast_status = "Forecast unavailable";
+      else if (node.authored_frame && *node.authored_frame != node.site.frame)
+        forecast_status = "Primary changed";
       frame.maneuver.editor = editor_.layout(
-          shown, neighbors, universe, viewport.drawable, source_orbit(shown, neighbors, universe)
+          shown,
+          neighbors,
+          universe,
+          viewport.drawable,
+          source_orbit(shown, neighbors, universe),
+          forecast_status
       );
     }
     struct Placement {
@@ -694,8 +735,10 @@ void ManeuverMap::draw(
           grip(end, positive, kind, color, handle_end_pixels, sign);
         }
       };
-      handles(basis.prograde, prograde_color, prograde_axis);
-      handles(basis.radial_out, radial_color, radial_axis);
+      if (!shown.execution) {
+        handles(basis.prograde, prograde_color, prograde_axis);
+        handles(basis.radial_out, radial_color, radial_axis);
+      }
       if (shown.planned_delta_v.length() > 0) {
         const auto direction = screen_direction(shown.planned_delta_v, frame.projection);
         const auto tip = *center + direction * direction_length_pixels;

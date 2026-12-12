@@ -39,7 +39,8 @@ public:
       app::ManeuverNeighbors neighbors,
       const world::Universe &universe,
       Viewport drawable,
-      const std::optional<orbit::OrbitState> &source
+      const std::optional<orbit::OrbitState> &source,
+      std::string_view forecast_status = {}
   ) const;
 
 private:

@@ -346,6 +346,9 @@ TEST_CASE("Live craft queries publish the completed tick's UT and seed revision"
   CHECK(kick.craft_id == id);
   CHECK(kick.ut_sec == burned->ut_sec);
   CHECK(kick.global_delta_v_m_per_s == burned->state.velocity - coast_state.velocity);
+  CHECK(kick.frame == burned->output_frame_id);
+  CHECK(kick.before == coast_state);
+  CHECK(kick.after == burned->state);
   CHECK_FALSE(craft.forecast().source_seed_revision);
   CHECK(craft.forecast().segments.patches.empty());
   const flop::orbit::UniversalPropagator orbit_after_burn(mu, craft.orbit_state());

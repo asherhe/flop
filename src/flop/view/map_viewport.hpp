@@ -88,7 +88,7 @@ struct MapManeuverLabel {
   std::optional<double> periodic_epoch{};
 };
 
-enum class ManeuverField { time, prograde, radial, time_step, delta_v_step, orbit, erase };
+enum class ManeuverField { time, prograde, radial, time_step, delta_v_step, orbit, erase, done };
 
 struct ManeuverEditorControl {
   ManeuverField field;

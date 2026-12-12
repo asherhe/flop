@@ -152,7 +152,8 @@ void ManeuverEditor::step(
         (void)apply(time, node.site.ut_sec + period * steps, node, universe, source);
     }
     return;
-  case erase: return;
+  case erase:
+  case done: return;
   default: break;
   }
   const double base = field == time && pending_ ? pending_->ut : value_at(field, node);
@@ -271,7 +272,7 @@ bool ManeuverEditor::route(
   if (const auto *wheel = std::get_if<PointerWheel>(&event)) {
     const auto *control = action_at(wheel->pixels);
     if (control && control->enabled && control->step == 0 && control->field != erase &&
-        std::isfinite(wheel->steps)) {
+        control->field != done && std::isfinite(wheel->steps)) {
       if (wheel_field_ != control->field) wheel_remainder_ = 0;
       wheel_field_ = control->field;
       wheel_remainder_ += std::clamp(wheel->steps, -32.0, 32.0);
@@ -296,14 +297,16 @@ bool ManeuverEditor::route(
         edit_.reset();
       } else if (control->step == 0 && numeric(control->field)) {
         begin(control->field, *node);
-      } else if (control->step != 0 || control->field == erase) {
+      } else if (control->step != 0 || control->field == erase || control->field == done) {
         edit_.reset();
         pressed_ = std::pair{control->field, control->step};
       }
     } else if (pressed_) {
       const auto captured = std::exchange(pressed_, std::nullopt);
       if (control && control->enabled && captured == std::pair{control->field, control->step}) {
-        if (control->field == erase) {
+        if (control->field == done) {
+          if (planner.finish_burn(node->id, universe)) select({});
+        } else if (control->field == erase) {
           planner.erase(node->id);
           select({});
         } else {
@@ -331,7 +334,13 @@ void ManeuverEditor::update(
     const orbit::OrbitPatchSegments *incoming,
     bool forecast_progress
 ) {
-  if (node_ != node.id || !pending_) return;
+  if (node_ != node.id) return;
+  if (node.execution) {
+    edit_.reset();
+    clear_time_request();
+    return;
+  }
+  if (!pending_) return;
   const auto fail = [&](std::string_view status) {
     pending_.reset();
     status_ = status;
@@ -388,7 +397,8 @@ std::optional<ManeuverEditorLayout> ManeuverEditor::layout(
     app::ManeuverNeighbors neighbors,
     const world::Universe &universe,
     Viewport drawable,
-    const std::optional<orbit::OrbitState> &source
+    const std::optional<orbit::OrbitState> &source,
+    std::string_view forecast_status
 ) const {
   constexpr int margin = 12;
   constexpr int width = 476;
@@ -429,11 +439,12 @@ std::optional<ManeuverEditorLayout> ManeuverEditor::layout(
     } else {
       text = fitted_text(std::move(text), field_width - 12);
     }
-    result.controls.push_back({field, 0, rect, std::move(text), true, caret});
+    const bool enabled = !node.execution;
+    result.controls.push_back({field, 0, rect, std::move(text), enabled, caret});
     result.controls.push_back(
-        {field, -1, {right - 2 * button - row_gap, y, button, row_height}, "-"}
+        {field, -1, {right - 2 * button - row_gap, y, button, row_height}, "-", enabled}
     );
-    result.controls.push_back({field, 1, {right - button, y, button, row_height}, "+"});
+    result.controls.push_back({field, 1, {right - button, y, button, row_height}, "+", enabled});
     y += row_height + row_gap;
   };
 
@@ -455,7 +466,7 @@ std::optional<ManeuverEditorLayout> ManeuverEditor::layout(
   constexpr int orbit_width =
       previous_orbit.size() * font7x9::advance * 2 + 2 * orbit_horizontal_padding;
   constexpr int delete_width = 112;
-  if (source) {
+  if (source && !node.execution) {
     const auto period = period_of(*source, universe);
     if (std::isfinite(period) && right - left >= 2 * (orbit_width + row_gap) + delete_width) {
       result.controls.push_back(
@@ -476,16 +487,19 @@ std::optional<ManeuverEditorLayout> ManeuverEditor::layout(
     }
   }
   result.controls.push_back(
-      {erase,
+      {node.execution ? done : erase,
        0,
        {right - delete_width, y, delete_width, row_height},
-       "Delete",
+       node.execution ? "Done" : "Delete",
        true,
        {},
-       node.site.ut_sec < universe.ut_sec() || node.burn_satisfied()}
+       node.execution || node.site.ut_sec < universe.ut_sec() || node.burn_satisfied()}
   );
-  if (!status_.empty()) {
-    result.labels.push_back({{double(left), double(y + row_height + row_gap)}, status_});
+  const auto status = status_.empty() ? forecast_status : std::string_view{status_};
+  if (!status.empty()) {
+    result.labels.push_back(
+        {{double(left), double(y + row_height + row_gap)}, std::string{status}}
+    );
   }
 
   constexpr int progress_width = 340;
@@ -507,8 +521,8 @@ std::optional<ManeuverEditorLayout> ManeuverEditor::layout(
     const auto remaining = node.remaining_delta_v();
     const auto *craft = universe.find_craft(node.craft);
     const auto duration = craft ? app::estimate_burn_duration(*craft, remaining) : std::nullopt;
-    const auto start = node.burn_window ? node.burn_window->start_ut
-                                        : node.site.ut_sec - 0.5 * duration.value_or(0);
+    const auto start = node.execution ? node.execution->window.start_ut
+                                      : node.site.ut_sec - 0.5 * duration.value_or(0);
     const auto row = [&](int offset, std::string text) {
       result.labels.push_back(
           {{double(panel.x + margin), double(panel.y + offset)},
@@ -516,11 +530,15 @@ std::optional<ManeuverEditorLayout> ManeuverEditor::layout(
       );
     };
     row(8, std::format("Left {:.2f} {}", remaining.length(), font7x9::meters_per_second));
-    if (node.burn_satisfied()) {
-      row(34, "Burn complete");
+    if (node.execution) {
+      const auto &window = node.execution->window;
+      if (node.burn_satisfied()) row(34, "Waiting for thrust to stop");
+      else if (universe.ut_sec() > window.end_ut && !window.covers_time(universe.ut_sec()))
+        row(34, "Burn window passed");
+      else row(34, "Forecast locked");
     } else {
       row(34, duration ? std::format("Burn time {:.1f} s", *duration) : "Burn time unavailable");
-      if (duration || node.burn_window) {
+      if (duration) {
         const auto countdown = start - universe.ut_sec();
         row(60,
             countdown >= 0 ? std::format("Start in {:.1f} s", countdown)

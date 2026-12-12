@@ -81,23 +81,194 @@ TEST_CASE("Only committed impulses in the scheduled burn window change the remai
   REQUIRE(burn);
   REQUIRE(burn->node == first);
 
-  const std::array burns{*burn};
+  REQUIRE(vehicle->control().throttle() == 0);
+  const auto burns = planner.prepare_burns(universe);
+  REQUIRE(burns.size() == 1);
   const auto impulse = 1.25 * planner.find(first)->planned_delta_v;
-  planner.record_burns(
-      burns, universe, {{{world::AppliedDeltaV{craft, site->ut_sec - 1.0e6, impulse}}}}
-  );
+  auto event = world::AppliedDeltaV{
+      craft,
+      site->ut_sec - 1.0e6,
+      impulse,
+      site->frame,
+      site->state,
+      {site->state.position, site->state.velocity + impulse}
+  };
+  planner.record_burns(burns, universe, {{{event}}});
   CHECK(planner.find(first)->delivered_delta_v == Vec2d{});
-  planner.record_burns(burns, universe, {{{world::AppliedDeltaV{craft, site->ut_sec, impulse}}}});
+  event.ut_sec = site->ut_sec;
+  planner.record_burns(burns, universe, {{{event}}});
   CHECK(planner.find(first)->delivered_delta_v == impulse);
   CHECK(
       planner.find(first)->remaining_delta_v().approx(-0.25 * planner.find(first)->planned_delta_v)
   );
   CHECK(planner.find(second)->delivered_delta_v == Vec2d{});
-  REQUIRE(planner.find(first)->burn_window);
+  REQUIRE(planner.find(first)->execution);
+  CHECK(planner.find(first)->execution->entry.state == event.before);
   later.ut_sec = site->ut_sec + 10;
-  REQUIRE(planner.find(first)->move_to(later));
-  CHECK_FALSE(planner.find(first)->burn_window);
-  CHECK(planner.find(first)->delivered_delta_v == Vec2d{});
+  CHECK_FALSE(planner.find(first)->move_to(later));
+  CHECK_FALSE(planner.find(first)->set_components({10, 0}));
+  CHECK_FALSE(planner.finish_burn(second, universe));
+  CHECK(planner.find(first)->delivered_delta_v == impulse);
+}
+
+TEST_CASE("An executing burn holds the chain steady and Done rebases from the actual orbit") {
+  using namespace flop::platform;
+  using namespace flop::view;
+  auto scene = load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));
+  auto &universe = *scene.universe;
+  REQUIRE_FALSE(scene.craft.empty());
+  const auto craft = scene.craft.front();
+  universe.controls().submit(world::ControlManager::SelectCraft{craft});
+  REQUIRE_FALSE(universe.tick(0).blocked);
+  const double now = universe.ut_sec();
+  REQUIRE(request_maneuver_coverage(universe, craft, now + 120));
+
+  ManeuverPlanner planner;
+  ManeuverMap map;
+  const auto start = verified_maneuver_site(universe, craft, now);
+  const auto next = verified_maneuver_site(universe, craft, now + 60);
+  const auto last = verified_maneuver_site(universe, craft, now + 120);
+  REQUIRE(start);
+  REQUIRE(next);
+  REQUIRE(last);
+  const auto a = planner.add(craft, *start);
+  const auto b = planner.add(craft, *next);
+  const auto c = planner.add(craft, *last);
+  REQUIRE(planner.find(a)->set_components({100, 15}));
+  REQUIRE(planner.find(b)->set_components({40, 0}));
+  REQUIRE(planner.find(c)->set_components({80, 20}));
+  const auto b_delta_v = planner.find(b)->planned_delta_v;
+  const auto c_delta_v = planner.find(c)->planned_delta_v;
+  const auto original = map.update_preview(planner, universe);
+  REQUIRE_FALSE(original.empty());
+  REQUIRE(original.front().seed);
+  const auto planned_exit = *original.front().seed;
+  const auto planned_b = planner.find(b)->site.state;
+  const auto planned_c = planner.find(c)->site.state;
+
+  universe.controls().submit(world::ControlManager::SetThrottle{0.5});
+  for (int i = 0; i < 2; ++i) {
+    const auto burns = planner.prepare_burns(universe);
+    const auto tick = universe.tick(0.1);
+    REQUIRE_FALSE(tick.blocked);
+    REQUIRE_FALSE(tick.facts.empty());
+    planner.record_burns(burns, universe, tick);
+    const auto preview = map.update_preview(planner, universe);
+    REQUIRE_FALSE(preview.empty());
+    CHECK(preview.front().seed == planned_exit);
+    CHECK(planner.find(b)->site.state == planned_b);
+    CHECK(planner.find(c)->site.state == planned_c);
+  }
+  REQUIRE(planner.find(a)->execution);
+  CHECK(planner.find(a)->delivered_delta_v != Vec2d{});
+  CHECK_FALSE(planner.find(a)->burn_satisfied());
+  const auto actual = universe.sample_live_craft(craft);
+  REQUIRE(actual);
+  auto old_site = *start;
+  old_site.ut_sec = now + 0.15;
+  const auto missed = planner.add(craft, old_site);
+
+  constexpr Viewport size{960, 640};
+  const auto viewport = MapViewport::full(size, size);
+  const auto camera = make_map_camera(universe, size);
+  PresentedMap presented{viewport, size, {size, 1}, {}};
+  REQUIRE(map.route(KeyInput{InputKey::n, true}, &presented, {}, true, planner, universe));
+  auto frame = build_map_frame(universe, camera, size);
+  map.draw(frame, viewport, camera, planner, universe, {}, true);
+  presented.maneuver = std::move(frame.maneuver);
+  REQUIRE(presented.maneuver.editor);
+  const auto &controls = presented.maneuver.editor->controls;
+  const auto done = std::ranges::find(controls, ManeuverField::done, &ManeuverEditorControl::field);
+  REQUIRE(done != controls.end());
+  const Vec2d point{done->rect.x + 4.0, done->rect.y + 4.0};
+  REQUIRE(map.route(
+      PointerEdge{PointerButton::left, point, true}, &presented, point, true, planner, universe
+  ));
+  REQUIRE(map.route(
+      PointerEdge{PointerButton::left, point, false}, &presented, point, true, planner, universe
+  ));
+  CHECK_FALSE(planner.find(a));
+  REQUIRE(planner.find(missed));
+  CHECK(planner.missed_at_handoff(*planner.find(missed)));
+  const auto *completed = planner.last_burn(craft);
+  REQUIRE(completed);
+  CHECK(
+      completed->actual_exit ==
+      orbit::OrbitState{actual->ut_sec, actual->state, actual->output_frame_id}
+  );
+
+  const auto rebased = map.update_preview(planner, universe);
+  REQUIRE_FALSE(rebased.empty());
+  REQUIRE(rebased.front().maneuver_source);
+  CHECK(rebased.front().maneuver_source->node == b);
+  REQUIRE(rebased.front().seed);
+  const auto actual_b = verified_maneuver_site(universe, craft, next->ut_sec);
+  REQUIRE(actual_b);
+  CHECK(planner.find(b)->site.state == actual_b->state);
+  CHECK(planner.find(b)->site.ut_sec == next->ut_sec);
+  CHECK(planner.find(b)->planned_delta_v == b_delta_v);
+  CHECK(planner.find(c)->site.ut_sec == last->ut_sec);
+  CHECK(planner.find(c)->planned_delta_v == c_delta_v);
+  CHECK(planner.find(c)->site.state.approx(
+      orbit::sample_conic(universe.reference_frames(), *rebased.front().seed, last->ut_sec).state
+  ));
+}
+
+TEST_CASE("Burn completion clamps the remaining delta-v tolerance across burn sizes") {
+  const auto check = [](double planned, double inside, double outside) {
+    ManeuverNode node{1, {}, {}, {planned, 0}, {planned, inside}};
+    CHECK(node.burn_satisfied());
+    node.delivered_delta_v.y = outside;
+    CHECK_FALSE(node.burn_satisfied());
+  };
+  check(0.05, 0.004, 0.006);
+  check(1, 0.009, 0.011);
+  check(10, 0.049, 0.051);
+  check(1000, 0.99, 1.01);
+}
+
+TEST_CASE("A satisfied burn hands off only after applied delta-v goes quiet") {
+  auto scene = load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));
+  auto &universe = *scene.universe;
+  REQUIRE_FALSE(scene.craft.empty());
+  const auto craft = scene.craft.front();
+  REQUIRE_FALSE(universe.tick(0).blocked);
+  const auto site = verified_maneuver_site(universe, craft, universe.ut_sec());
+  REQUIRE(site);
+  ManeuverPlanner planner;
+  const auto id = planner.add(craft, *site);
+  REQUIRE(planner.find(id)->set_components({10, 0}));
+  const auto impulse = 0.996 * planner.find(id)->planned_delta_v;
+  const auto event = world::AppliedDeltaV{
+      craft,
+      site->ut_sec,
+      impulse,
+      site->frame,
+      site->state,
+      {site->state.position, site->state.velocity + impulse}
+  };
+  const auto burns = planner.prepare_burns(universe);
+  REQUIRE(burns.size() == 1);
+  planner.record_burns(burns, universe, {{{event}}});
+  REQUIRE(planner.find(id)->burn_satisfied());
+  REQUIRE(planner.find(id)->execution);
+  auto *command = (*universe.crafts().begin()).find_auto_steer_command();
+  REQUIRE(command);
+  command->set_auto_steer_enabled(true, 0);
+  command->set_auto_steer_mode(craft::AutoSteerMode::maneuver);
+  planner.update_maneuver_holds(universe);
+  CHECK(command->auto_steer_mode() == craft::AutoSteerMode::maneuver);
+  auto tick = universe.tick(0.1);
+  REQUIRE_FALSE(tick.blocked);
+  planner.record_burns(burns, universe, tick);
+  REQUIRE(planner.find(id));
+  tick = universe.tick(0.2);
+  REQUIRE_FALSE(tick.blocked);
+  planner.record_burns(burns, universe, tick);
+  CHECK_FALSE(planner.find(id));
+  CHECK(command->auto_steer_mode() == craft::AutoSteerMode::manual);
+  REQUIRE(planner.last_burn(craft));
+  CHECK(planner.last_burn(craft)->actual_exit.epoch == universe.ut_sec());
 }
 
 TEST_CASE("Map maneuver hold follows the remaining burn vector while throttle stays manual") {
