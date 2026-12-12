@@ -54,6 +54,7 @@ constexpr std::array encounter_colors_srgb{
 struct MapComposite {
   shader::Float4 source_rect;
   shader::Float4 extents;
+  float gray_trajectories;
 };
 
 struct PolarGridUniforms {
@@ -650,13 +651,49 @@ struct MapPass::Drawing {
   shader::TextureSlot world;
   shader::TextureSlot orbits;
   shader::TextureSlot coverage;
+  shader::TextureSlot trajectory_mask;
   SDL_GPUSampler *sampler;
+  SDL_GPUGraphicsPipeline *trajectory_mask_pipeline;
   SDL_GPUGraphicsPipeline *polar_grid_pipeline;
   shader::UniformBuffer<PolarGridUniforms> polar_grid;
   shader::TextureSlot polar_grid_clip_slot;
   std::unique_ptr<GridClipTexture> polar_grid_clips;
   SDL_GPUTexture *solid{};
   SDL_GPUTexture *symbols_atlas{};
+
+  void draw_trajectories(
+      SDL_GPUCommandBuffer *commands,
+      SDL_GPURenderPass *pass,
+      const shader::CameraUniforms &projection,
+      std::span<const OrbitStrips> layers,
+      const view::MapSweep &sweep,
+      Uint32 &first,
+      bool mask
+  ) {
+    SDL_BindGPUGraphicsPipeline(pass, mask ? trajectory_mask_pipeline : trajectory_pipeline);
+    shader::push_uniforms(commands, trajectory_projection, projection, scratch);
+    const SDL_GPUBufferBinding binding{trajectory->vertices, 0};
+    SDL_BindGPUVertexBuffers(pass, 0, &binding, 1);
+    std::optional<shader::Float4> previous_color;
+    const float sweep_phase = sweep.active ? sweep.phase : -1.0f;
+    for (const auto &layer : layers) {
+      for (const auto &strip : layer) {
+        if (strip.vertices.size() < 3) continue;
+        const auto tint = strip.color;
+        const shader::Float4 color =
+            mask ? shader::Float4{1, 1, 1, tint.a} : shader::Float4{tint.r, tint.g, tint.b, tint.a};
+        if (color != previous_color) {
+          shader::push_uniforms(
+              commands, trajectory_style, TrajectoryStyle{color, sweep_phase}, scratch
+          );
+          previous_color = color;
+        }
+        const auto count = static_cast<Uint32>(strip.vertices.size());
+        SDL_DrawGPUPrimitives(pass, count, 1, first, 0);
+        first += count;
+      }
+    }
+  }
 
   void draw(
       SDL_GPUCommandBuffer *commands,
@@ -746,12 +783,18 @@ MapPass::MapPass(
           format,
           "MapComposite",
           {{"source_rect", shader::uniform_source<MapComposite, &MapComposite::source_rect>()},
-           {"extents", shader::uniform_source<MapComposite, &MapComposite::extents>()}}
+           {"extents", shader::uniform_source<MapComposite, &MapComposite::extents>()},
+           {"gray_trajectories",
+            shader::uniform_source<MapComposite, &MapComposite::gray_trajectories>()}}
       ),
       shader::find_texture_slot(composite, format, "world"),
       shader::find_texture_slot(composite, format, "orbits"),
       shader::find_texture_slot(composite, format, "coverage"),
+      shader::find_texture_slot(composite, format, "trajectory_mask"),
       nearest_sampler,
+      pipelines.get(
+          trajectory, alpha, SDL_GPU_TEXTUREFORMAT_R8_UNORM, PipelineCache::VertexLayout::trajectory
+      ),
       pipelines.get(grid, opaque, scene_format),
       shader::prepare_uniform_buffer<PolarGridUniforms>(
           grid,
@@ -774,6 +817,7 @@ MapPass::~MapPass() {
   if (display_) SDL_ReleaseGPUTexture(device_, display_);
   if (scene_) SDL_ReleaseGPUTexture(device_, scene_);
   if (orbits_) SDL_ReleaseGPUTexture(device_, orbits_);
+  if (trajectory_mask_) SDL_ReleaseGPUTexture(device_, trajectory_mask_);
 }
 
 void MapPass::prepare(
@@ -816,12 +860,16 @@ void MapPass::resize(view::Viewport viewport) {
   info.width = grid ? static_cast<Uint32>(grid->extent.width) : 1;
   info.height = grid ? static_cast<Uint32>(grid->extent.height) : 1;
   auto orbits = create("create map orbit texture");
+  info.format = SDL_GPU_TEXTUREFORMAT_R8_UNORM;
+  auto trajectory_mask = create("create map trajectory mask texture");
   if (scene_) release(scene_);
   if (display_) release(display_);
   if (orbits_) release(orbits_);
+  if (trajectory_mask_) release(trajectory_mask_);
   scene_ = scene.release();
   display_ = display.release();
   orbits_ = orbits.release();
+  trajectory_mask_ = trajectory_mask.release();
   extent_ = viewport;
 }
 
@@ -845,12 +893,16 @@ std::vector<view::PresentedMapLabel> MapPass::record(
       );
     }
   }
-  const std::array<OrbitStrips, 3> layers{map.body_orbit_strips, map.trajectory_strips, connectors};
-  const bool has_trajectory = world_grid && drawing_->trajectory->upload(commands, layers);
-  const Vec2d grid_reference{
-      viewport.source.x + viewport.source.width * 0.5,
-      viewport.source.y + viewport.source.height * 0.5,
+  const OrbitStrips trajectories = map.trajectory_strips;
+  const std::array<OrbitStrips, 4> layers{
+      map.body_orbit_strips,
+      map.gray_trajectories ? OrbitStrips{} : trajectories,
+      connectors,
+      map.gray_trajectories ? trajectories : OrbitStrips{},
   };
+  const bool has_trajectory = world_grid && drawing_->trajectory->upload(commands, layers);
+  const bool has_gray_trajectories = has_trajectory && !layers.back().empty();
+  const Vec2d grid_reference{map.viewport.width * 0.5, map.viewport.height * 0.5};
   if (world_grid && !map.polar_grids.empty())
     drawing_->polar_grid_clips->upload(commands, map.polar_grids, grid_reference);
 
@@ -898,36 +950,11 @@ std::vector<view::PresentedMapLabel> MapPass::record(
       const SDL_Rect full{0, 0, world_grid->extent.width, world_grid->extent.height};
       SDL_SetGPUScissor(orbit_pass, &full);
     }
-    if (has_trajectory) {
-      SDL_BindGPUGraphicsPipeline(orbit_pass, drawing_->trajectory_pipeline);
-      shader::push_uniforms(
-          commands, drawing_->trajectory_projection, projection, drawing_->scratch
+    Uint32 first = 0;
+    if (has_trajectory)
+      drawing_->draw_trajectories(
+          commands, orbit_pass, projection, std::span{layers}.first<3>(), map.sweep, first, false
       );
-      const SDL_GPUBufferBinding binding{drawing_->trajectory->vertices, 0};
-      SDL_BindGPUVertexBuffers(orbit_pass, 0, &binding, 1);
-      Uint32 first = 0;
-      shader::Float4 previous_color{};
-      const float sweep_phase = map.sweep.active ? map.sweep.phase : -1.0f;
-      for (const auto &layer : layers) {
-        for (const auto &strip : layer) {
-          if (strip.vertices.size() < 3) continue;
-          const auto tint = strip.color;
-          const shader::Float4 color{tint.r, tint.g, tint.b, tint.a};
-          if (first == 0 || color != previous_color) {
-            shader::push_uniforms(
-                commands,
-                drawing_->trajectory_style,
-                TrajectoryStyle{color, sweep_phase},
-                drawing_->scratch
-            );
-            previous_color = color;
-          }
-          const auto count = static_cast<Uint32>(strip.vertices.size());
-          SDL_DrawGPUPrimitives(orbit_pass, count, 1, first, 0);
-          first += count;
-        }
-      }
-    }
     if (!map.spheres_of_influence.empty()) {
       SDL_BindGPUGraphicsPipeline(orbit_pass, drawing_->soi_pipeline);
       shader::push_uniforms(commands, drawing_->camera, projection, drawing_->scratch);
@@ -941,6 +968,18 @@ std::vector<view::PresentedMapLabel> MapPass::record(
             {1.0f, 1.0f, 1.0f, soi_opacity * static_cast<float>(soi.visibility)}
         );
       }
+    }
+    orbits.reset();
+    if (has_gray_trajectories) {
+      target.texture = trajectory_mask_;
+      auto *pass = SDL_BeginGPURenderPass(commands, &target, 1, nullptr);
+      if (!pass) throw failure("begin map trajectory mask pass");
+      const std::unique_ptr<SDL_GPURenderPass, decltype(&SDL_EndGPURenderPass)> mask{
+          pass, SDL_EndGPURenderPass
+      };
+      drawing_->draw_trajectories(
+          commands, pass, projection, std::span{layers}.last<1>(), map.sweep, first, true
+      );
     }
   }
   target.texture = scene_;
@@ -980,7 +1019,8 @@ std::vector<view::PresentedMapLabel> MapPass::record(
   const auto covered = world_grid ? world_grid->drawable_extent() : view::Viewport{};
   const MapComposite composite{
       {float(source.x), float(source.y), float(source.width), float(source.height)},
-      {float(extent_.width), float(extent_.height), float(covered.width), float(covered.height)}
+      {float(extent_.width), float(extent_.height), float(covered.width), float(covered.height)},
+      has_gray_trajectories ? 1.0f : 0.0f,
   };
   target.texture = output;
   target.load_op = viewport.covers_drawable() ? SDL_GPU_LOADOP_DONT_CARE : SDL_GPU_LOADOP_LOAD;
@@ -1006,6 +1046,12 @@ std::vector<view::PresentedMapLabel> MapPass::record(
         pass, drawing_->orbits, world_grid ? orbits_ : display_, drawing_->sampler
     );
     shader::bind_texture(pass, drawing_->coverage, scene_, drawing_->sampler);
+    shader::bind_texture(
+        pass,
+        drawing_->trajectory_mask,
+        has_gray_trajectories ? trajectory_mask_ : display_,
+        drawing_->sampler
+    );
     SDL_DrawGPUPrimitives(pass, 4, 1, 0, 0);
   }
 

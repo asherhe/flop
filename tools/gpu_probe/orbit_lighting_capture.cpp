@@ -82,6 +82,7 @@ void check_map_mask(
     if (!condition) throw std::runtime_error(message);
   };
   view::PostProcessSettings settings{.exposure_stops = -2.0f};
+  map.gray_trajectories = false;
   const auto low_world = renderer.readback_map(map, settings, visuals);
   settings.exposure_stops = 2.0f;
   const auto high_world = renderer.readback_map(map, settings, visuals);
@@ -167,6 +168,22 @@ void check_map_mask(
         expect(actual == at(low, int(sx), int(sy)), "crop shifted map pixels");
       }
     }
+  }
+  map.gray_trajectories = true;
+  settings.tonemapping = false;
+  for (float exposure : {2.0f, 4.0f}) {
+    settings.exposure_stops = exposure;
+    auto background_map = map;
+    background_map.trajectory_strips.clear();
+    const auto background = renderer.readback_map(background_map, settings, visuals);
+    const auto gray = renderer.readback_map(map, settings, visuals);
+    const auto reference = at(background, 32);
+    const auto value = at(gray, 32);
+    const auto level = std::max({reference[0], reference[1], reference[2]});
+    expect(value[0] == value[1] && value[1] == value[2], "trajectory did not render gray");
+    expect(std::abs(value[0] - level * 1.35f) <= 1.5f, "trajectory contrast failed");
+    for (int x : {240, 640})
+      expect(at(gray, x) == at(background, x), "gray trajectory visible through body");
   }
   std::cout << "Map mask readback passed\n";
 }

@@ -559,6 +559,7 @@ MapFrame build_map_frame(
   const Vec2d crop_origin{double(crop.x), double(crop.y)};
   const Viewport crop_extent{crop.width, crop.height};
   MapFrame result{ut, projection, camera.position_meters, {}, {viewport, {}, {}, {}}};
+  result.draw.gray_trajectories = true;
   const auto &frames = universe.reference_frames();
   result.samples.reserve(universe.bodies().size() + universe.craft_count());
 
