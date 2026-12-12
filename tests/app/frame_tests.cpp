@@ -69,18 +69,56 @@ TEST_CASE("Orthographic projection round trips at multiple zooms") {
 
 TEST_CASE("Polar grid snaps world spacing and keeps twelve anchored sectors") {
   using namespace flop::view;
-  CHECK(polar_ring_spacing(0.14) == Catch::Approx(0.1));
-  CHECK(polar_ring_spacing(0.15) == Catch::Approx(0.2));
-  CHECK(polar_ring_spacing(4) == 5);
-  CHECK(polar_ring_spacing(8) == 10);
-  CHECK(polar_spoke_count(0) == 12);
-  CHECK(polar_spoke_count(150) == 24);
-  CHECK(polar_spoke_count(300) == 48);
-  CHECK(polar_spoke_count(600) == 96);
+  const auto ring = [](double meters) {
+    return polar_ring_interval(std::round(polar_ring_level(meters)));
+  };
+  CHECK(ring(0.14) == Catch::Approx(0.1));
+  CHECK(ring(0.15) == Catch::Approx(0.2));
+  CHECK(ring(4) == 5);
+  CHECK(ring(8) == 10);
+  const OrthographicProjection projection{{800, 600}, 1};
+  CHECK(make_polar_grid({}, projection, 0).spoke_count == 12);
+  CHECK(make_polar_grid({}, projection, 150).spoke_count == 24);
+  CHECK(make_polar_grid({}, projection, 300).spoke_count == 48);
+  CHECK(make_polar_grid({}, projection, 600).spoke_count == 96);
 
   const PixelRect crop{100, 200, 800, 600};
   CHECK(polar_grid_radius({500, 500}, crop) == Catch::Approx(1000 / std::sqrt(12.0)));
   CHECK(polar_grid_radius({-500, 500}, crop) == Catch::Approx(1000 * std::sqrt(13.0 / 12.0)));
+}
+
+TEST_CASE("Polar grid spacing dwells near the threshold and fades both ways") {
+  using namespace flop::view;
+  PolarGridPresentation presentation;
+  const OrthographicProjection projection{{800, 600}, 1};
+  std::array regions{PolarGridRegion{{}, make_polar_grid({}, projection, 1), {}, 0, {}}};
+  auto &grid = regions.front().grid;
+  grid.ring_level = grid.spoke_level = 0.49;
+  presentation.advance(regions, 1, 0);
+  CHECK(grid.ring_spacing_pixels == 1);
+  CHECK(grid.spoke_count == 12);
+
+  grid.ring_level = grid.spoke_level = 0.55;
+  presentation.advance(regions, 1, 1);
+  CHECK(grid.ring_blend == 0);
+  CHECK(grid.spoke_blend == 0);
+
+  grid.ring_level = grid.spoke_level = 0.65;
+  presentation.advance(regions, 1, 0.08);
+  CHECK(grid.ring_blend == 0.5f);
+  CHECK(grid.spoke_blend == 0.5f);
+  CHECK(grid.next_ring_spacing_pixels == 2);
+  CHECK(grid.next_spoke_count == 24);
+  presentation.advance(regions, 1, 0.08);
+  CHECK(grid.spoke_count == 24);
+
+  grid.ring_level = grid.spoke_level = 0.45;
+  presentation.advance(regions, 1, 1);
+  CHECK(grid.spoke_count == 24);
+  grid.ring_level = grid.spoke_level = 0.35;
+  presentation.advance(regions, 1, 0.08);
+  CHECK(grid.ring_blend == 0.5f);
+  CHECK(grid.spoke_blend == 0.5f);
 }
 
 TEST_CASE("Grid and body centers stay aligned when following a body or craft") {

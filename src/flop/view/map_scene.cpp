@@ -110,7 +110,9 @@ void extract_polar_grids(
       if (count) radius = std::sqrt(sum_squared / count);
     }
     const auto index = grids.size();
-    grids.push_back({make_polar_grid(soi.center, projection, radius), bounds, soi.radius, parent});
+    grids.push_back(
+        {soi.frame, make_polar_grid(soi.center, projection, radius), bounds, soi.radius, parent}
+    );
     if (found != children.end())
       for (const auto *child : found->second)
         self(self, *child, bounds, index);

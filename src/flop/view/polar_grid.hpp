@@ -1,11 +1,15 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <numbers>
 #include <optional>
+#include <span>
+#include <unordered_map>
 
+#include "flop/orbit/frame_id.hpp"
 #include "flop/view/map_viewport.hpp"
 
 namespace flop::view {
@@ -15,12 +19,19 @@ inline constexpr double polar_grid_base_spokes = 12;
 
 struct PolarGrid {
   Vec2d center_pixels;
+  double orientation_rad;
+  double ring_level;
+  double spoke_level;
   double ring_spacing_pixels;
   double spoke_count;
-  double orientation_rad;
+  double next_ring_spacing_pixels;
+  double next_spoke_count;
+  float ring_blend{};
+  float spoke_blend{};
 };
 
 struct PolarGridRegion {
+  orbit::FrameId frame;
   PolarGrid grid;
   PixelRect bounds;
   double soi_radius_pixels;
@@ -35,31 +46,100 @@ struct PolarGridRegion {
   return std::sqrt(offset.dot(offset) + (width * width + height * height) / 12.0);
 }
 
-[[nodiscard]] inline double polar_ring_spacing(double target_meters) {
-  const double decade = std::pow(10.0, std::floor(std::log10(target_meters)));
-  const double within_decade = target_meters / decade;
-  if (within_decade < std::numbers::sqrt2) return decade;
-  if (within_decade < std::sqrt(10.0)) return 2 * decade;
-  if (within_decade < std::sqrt(50.0)) return 5 * decade;
-  return 10 * decade;
+[[nodiscard]] inline double polar_ring_level(double target_meters) {
+  const double logarithm = std::log10(target_meters);
+  const double decade = std::floor(logarithm);
+  const double fraction = logarithm - decade;
+  constexpr double log_two = std::numbers::log10e * std::numbers::ln2;
+  constexpr double log_five = 1 - log_two;
+  if (fraction < log_two) return 3 * decade + fraction / log_two;
+  if (fraction < log_five) return 3 * decade + 1 + (fraction - log_two) / (log_five - log_two);
+  return 3 * decade + 2 + (fraction - log_five) / (1 - log_five);
 }
 
-[[nodiscard]] inline double polar_spoke_count(double radius_pixels) {
+[[nodiscard]] inline double polar_ring_interval(double level) {
+  constexpr std::array intervals{1.0, 2.0, 5.0};
+  const double decade = std::floor(level / 3);
+  return intervals[static_cast<std::size_t>(level - 3 * decade)] * std::pow(10.0, decade);
+}
+
+[[nodiscard]] inline double polar_spoke_level(double radius_pixels) {
   const double ideal = 2 * std::numbers::pi * radius_pixels / polar_grid_cell_pixels;
-  const double subdivisions = std::round(std::log2(std::max(1.0, ideal / polar_grid_base_spokes)));
-  return polar_grid_base_spokes * std::exp2(subdivisions);
+  return std::log2(std::max(1.0, ideal / polar_grid_base_spokes));
+}
+
+inline void set_polar_grid_spacing(
+    PolarGrid &grid, double ring, double spoke, double pixels_per_meter
+) {
+  const double ring_floor = std::floor(ring);
+  const double spoke_floor = std::floor(spoke);
+  grid.ring_spacing_pixels = polar_ring_interval(ring_floor) * pixels_per_meter;
+  grid.next_ring_spacing_pixels = polar_ring_interval(std::ceil(ring)) * pixels_per_meter;
+  grid.spoke_count = polar_grid_base_spokes * std::exp2(spoke_floor);
+  grid.next_spoke_count = polar_grid_base_spokes * std::exp2(std::ceil(spoke));
+  grid.ring_blend = static_cast<float>(ring - ring_floor);
+  grid.spoke_blend = static_cast<float>(spoke - spoke_floor);
 }
 
 [[nodiscard]] inline PolarGrid make_polar_grid(
     Vec2d center, const OrthographicProjection &projection, double radius_pixels
 ) {
-  return {
+  PolarGrid grid{
       center,
-      polar_ring_spacing(polar_grid_cell_pixels / projection.pixels_per_meter) *
-          projection.pixels_per_meter,
-      polar_spoke_count(radius_pixels),
       projection.orientation_rad,
+      polar_ring_level(polar_grid_cell_pixels / projection.pixels_per_meter),
+      polar_spoke_level(radius_pixels),
+      0,
+      0,
+      0,
+      0,
   };
+  set_polar_grid_spacing(
+      grid, std::round(grid.ring_level), std::round(grid.spoke_level), projection.pixels_per_meter
+  );
+  return grid;
 }
+
+class PolarGridPresentation {
+public:
+  void advance(std::span<PolarGridRegion> regions, double pixels_per_meter, double elapsed_sec) {
+    for (auto &region : regions) {
+      auto &grid = region.grid;
+      auto &levels = levels_[region.frame];
+      set_polar_grid_spacing(
+          grid,
+          levels.ring.advance(grid.ring_level, elapsed_sec),
+          levels.spoke.advance(grid.spoke_level, elapsed_sec),
+          pixels_per_meter
+      );
+    }
+  }
+
+private:
+  struct Level {
+    std::optional<double> target;
+    double displayed{};
+
+    double advance(double ideal, double elapsed_sec) {
+      constexpr double hysteresis = 0.08;
+      constexpr double fade_sec = 0.16;
+      const double nearest = std::round(ideal);
+      if (!target || std::abs(nearest - displayed) > 1.5) {
+        target = nearest;
+        displayed = nearest;
+      }
+      if (std::abs(ideal - *target) > 0.5 + hysteresis) target = nearest;
+      const double step = std::clamp(elapsed_sec / fade_sec, 0.0, 1.0);
+      displayed += std::clamp(*target - displayed, -step, step);
+      return displayed;
+    }
+  };
+
+  struct Levels {
+    Level ring;
+    Level spoke;
+  };
+  std::unordered_map<orbit::FrameId, Levels> levels_;
+};
 
 } // namespace flop::view
