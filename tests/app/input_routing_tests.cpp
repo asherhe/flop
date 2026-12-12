@@ -787,3 +787,120 @@ TEST_CASE("Full-map autosteer captures its buttons before map interactions") {
   CHECK(uncovered.commands.empty());
   REQUIRE(uncovered.selection.pinned.size() == 1);
 }
+
+TEST_CASE("Context menu shortcuts act on the planet picked from the presented map") {
+  const Focus first = std::string{"Kerbin"};
+  const Focus second = std::string{"Mun"};
+  auto frame = presented;
+  frame.viewport = MapViewport::full({800, 600}, {800, 600});
+  frame.logical = {400, 300};
+  frame.labels = {
+      {first, {80, 80, 16, 16}, {100, 80, 48, 16}}, {second, {650, 480, 16, 16}, {670, 480, 48, 16}}
+  };
+  const InputRouteContext context{ViewMode::map, frame.logical, frame.viewport.drawable, &frame};
+  InputRouter router;
+
+  const auto opened = route(router, context, {PointerEdge{PointerButton::right, {52, 42}, true}});
+  REQUIRE(opened.context_menu);
+  CHECK(opened.context_menu->rows[1].text == "[T] Target");
+  const auto focused =
+      route(router, context, {PointerMotion{{326, 242}, {}}, KeyInput{InputKey::f, true}});
+  CHECK_FALSE(focused.context_menu);
+  REQUIRE(focused.camera.size() == 1);
+  CHECK(focused.camera.front().focus == first);
+
+  const auto targeted = route(
+      router,
+      context,
+      {PointerEdge{PointerButton::right, {42, 42}, true},
+       PointerMotion{{326, 242}, {}},
+       KeyInput{InputKey::t, true}}
+  );
+  CHECK(targeted.selection.target == first);
+  CHECK_FALSE(targeted.context_menu);
+
+  auto with_target = context;
+  with_target.selection = targeted.selection;
+  const auto reopened =
+      route(router, with_target, {PointerEdge{PointerButton::right, {42, 42}, true}});
+  REQUIRE(reopened.context_menu);
+  CHECK(reopened.context_menu->rows[1].text == "[T] Clear target");
+  const auto narrow_grid = UiGrid::make({200, 120});
+  REQUIRE(narrow_grid);
+  const auto wrapped = reopened.context_menu->layout(*narrow_grid);
+  REQUIRE(wrapped);
+  CHECK(wrapped->rows[1].extent.y == 2 * font7x9::line_height);
+  const auto box = wrapped->bounds;
+  CHECK(wrapped->row_at({double(box.x + 1), double(box.y + box.height - 1)}) == 1);
+  const auto cleared = route(
+      router,
+      with_target,
+      {PointerEdge{PointerButton::left, {46, 62}, true},
+       PointerEdge{PointerButton::left, {46, 62}, false}}
+  );
+  CHECK_FALSE(cleared.context_menu);
+  CHECK_FALSE(cleared.selection.target);
+  CHECK(cleared.selection.pinned.empty());
+  CHECK(cleared.picks.empty());
+  CHECK(cleared.camera.empty());
+}
+
+TEST_CASE("The minimap menu stays within its crop and lets outside input through") {
+  const Focus first = std::string{"Kerbin"};
+  const Focus second = std::string{"Mun"};
+  auto frame = presented;
+  frame.viewport = {{800, 600}, {800, 600}, {460, 20, 320, 220}, {240, 190, 320, 220}};
+  frame.logical = {400, 300};
+  frame.labels = {
+      {first, {760, 220, 16, 16}, {700, 220, 48, 16}},
+      {second, {470, 34, 16, 16}, {490, 34, 48, 16}}
+  };
+  const InputRouteContext context{ViewMode::flight, frame.logical, frame.viewport.drawable, &frame};
+  InputRouter router;
+
+  const auto opened = route(
+      router,
+      context,
+      {PointerEdge{PointerButton::right, {381, 111}, true}, PointerMotion{{180, 190}, {}}}
+  );
+  REQUIRE(opened.context_menu);
+  CHECK(opened.inset_hovered);
+  const auto grid = map_ui_grid(frame.viewport);
+  REQUIRE(grid);
+  const auto layout = opened.context_menu->layout(*grid);
+  REQUIRE(layout);
+  CHECK(layout->bounds.x + layout->bounds.width == grid->extent.width);
+  CHECK(layout->bounds.y + layout->bounds.height == grid->extent.height);
+
+  const auto controls = route(
+      router,
+      context,
+      {PointerWheel{{380, 110}, 1}, KeyInput{InputKey::w, true}, KeyInput{InputKey::escape, true}}
+  );
+  CHECK_FALSE(controls.context_menu);
+  CHECK_FALSE(controls.scheduler.toggle_pause);
+  CHECK(controls.pilot.throttle_rate == 1);
+  REQUIRE(controls.camera.size() == 1);
+  CHECK(controls.camera.front().view == ViewMode::map);
+
+  const auto replaced = route(
+      router,
+      context,
+      {PointerEdge{PointerButton::right, {351, 111}, true},
+       PointerEdge{PointerButton::right, {250, 20}, true},
+       KeyInput{InputKey::f, true}}
+  );
+  REQUIRE(replaced.camera.size() == 1);
+  CHECK(replaced.camera.front().focus == second);
+  CHECK_FALSE(replaced.context_menu);
+
+  const auto pinned = route(
+      router,
+      context,
+      {PointerEdge{PointerButton::right, {381, 111}, true},
+       PointerEdge{PointerButton::left, {236, 18}, true},
+       PointerEdge{PointerButton::left, {236, 18}, false}}
+  );
+  CHECK_FALSE(pinned.context_menu);
+  CHECK(pinned.selection.pinned == std::vector<MapLabelId>{second});
+}

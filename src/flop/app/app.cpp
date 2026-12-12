@@ -405,6 +405,7 @@ bool present_frame(
     snapshot.draw.sweep.phase =
         static_cast<float>(map.sweep_elapsed_sec / view::map_sweep_period_sec);
     snapshot.draw.reset_label_positions = !map.presented;
+    snapshot.draw.context_menu = input.context_menu;
     auto map_hud = input.active == view::ViewMode::map && viewport->covers_drawable()
                        ? view::build_map_hud(universe, map.camera.orientation_rad)
                        : view::HudDrawData{};

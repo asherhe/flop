@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "flop/utils/color.hpp"
+#include "flop/view/context_menu.hpp"
 #include "flop/view/focus.hpp"
 #include "flop/view/orthographic_projection.hpp"
 #include "flop/view/trajectory_path.hpp"
@@ -124,6 +125,7 @@ struct MapDrawData {
   double label_elapsed_sec{};
   bool reset_label_positions{true};
   bool show_atmosphere_sample_count{};
+  std::optional<ContextMenu> context_menu{};
 };
 
 } // namespace flop::view

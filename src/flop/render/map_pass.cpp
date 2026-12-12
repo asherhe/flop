@@ -537,6 +537,7 @@ struct MapPass::Drawing {
   shader::TextureSlot orbits;
   shader::TextureSlot coverage;
   SDL_GPUSampler *sampler;
+  SDL_GPUTexture *menu_background{};
 
   void draw(
       SDL_GPUCommandBuffer *commands,
@@ -651,6 +652,8 @@ void MapPass::prepare(
     drawing_->icon_atlas = textures.get("assets/shared/ui/icons.png", ColorSpace::srgb);
   if (!drawing_->font_atlas)
     drawing_->font_atlas = textures.get("assets/shared/ui/font7x9.png", ColorSpace::srgb);
+  if (map.context_menu && !drawing_->menu_background)
+    drawing_->menu_background = textures.get_solid({1, 1, 1, 1}, ColorSpace::srgb);
 }
 
 void MapPass::resize(view::Viewport viewport) {
@@ -830,9 +833,7 @@ std::vector<view::PresentedMapLabel> MapPass::record(
     SDL_DrawGPUPrimitives(pass, 4, 1, 0, 0);
   }
 
-  const auto grid = view::UiGrid::make(
-      {destination.width, destination.height}, {double(destination.x), double(destination.y)}
-  );
+  const auto grid = view::map_ui_grid(viewport);
   if (!grid) return {};
   std::vector<view::PresentedMapLabel> labels;
   std::vector<MapText> names;
@@ -841,6 +842,25 @@ std::vector<view::PresentedMapLabel> MapPass::record(
   append_map_labels(
       map, viewport, *grid, drawing_->font_atlas, labels, names, sprites, drawing_->name_positions
   );
+  if (map.context_menu) {
+    if (const auto menu = map.context_menu->layout(*grid)) {
+      const auto [x, y, width, height] = menu->bounds;
+      sprites.push_back(
+          {drawing_->menu_background,
+           {float(x), float(y), float(width), float(height)},
+           {0, 0, 1, 1},
+           {0.025f, 0.035f, 0.055f, 1}}
+      );
+      Vec2d origin{
+          double(x + view::ContextMenuLayout::padding_x),
+          double(y + view::ContextMenuLayout::padding_y)
+      };
+      for (const auto &run : menu->rows) {
+        append_text_sprites(sprites, drawing_->font_atlas, run, origin, grid->extent);
+        origin.y += run.extent.y + 2 * view::ContextMenuLayout::padding_y;
+      }
+    }
+  }
   if (sprites.empty()) return labels;
 
   ui.rasterize(commands, *grid, viewport.drawable, sprites);

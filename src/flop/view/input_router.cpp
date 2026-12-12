@@ -33,6 +33,19 @@ std::optional<TonemapGesture::Action> tonemap_action(platform::InputKey key) {
   }
 }
 
+void apply_map_action(
+    platform::InputKey key,
+    const Focus &object,
+    const InputRouteContext &context,
+    RoutedInput &result
+) {
+  if (key == platform::InputKey::f)
+    result.camera.push_back({ViewMode::map, {}, context.logical, context.drawable, object});
+  else
+    result.selection.target =
+        result.selection.target == object ? std::nullopt : std::optional{object};
+}
+
 } // namespace
 
 void TonemapGesture::apply(ViewState &views) const {
@@ -106,6 +119,8 @@ RoutedInput InputRouter::route(
       (!map && capture_ && capture_->view == ViewMode::map))
     capture_.reset();
 
+  if (!map || field_focused_) context_menu_.reset();
+
   auto *widget = context.presented_auto_steer;
   if (widget && (!usable_window || context.field_focused || !widget->layout.interactive ||
                  (context.active == ViewMode::map && (!map || !map->viewport.covers_drawable())) ||
@@ -120,6 +135,8 @@ RoutedInput InputRouter::route(
     widget = nullptr;
     capture_.reset();
     auto_steer_capture_.reset();
+    context_menu_.reset();
+    menu_captured_left_ = false;
     result.invalidate_map = true;
   };
   const auto view_at = [&](Vec2d pixels) -> std::optional<ViewMode> {
@@ -156,6 +173,22 @@ RoutedInput InputRouter::route(
   const auto hovered = [&]() -> std::optional<MapLabelId> {
     if (!pointer_over_map() || (capture_ && capture_->dragging)) return {};
     return map->label_at(*pointer_);
+  };
+  const auto drawable_point = [&](Vec2d pixels) {
+    return Vec2d{
+        pixels.x * context.drawable.width / context.logical.width,
+        pixels.y * context.drawable.height / context.logical.height
+    };
+  };
+  const auto menu_grid = map ? map_ui_grid(map->viewport) : std::nullopt;
+  const auto menu_row_at = [&](Vec2d pixels) -> std::optional<std::size_t> {
+    if (!context_menu_ || !menu_grid) return {};
+    const auto layout = context_menu_->menu.layout(*menu_grid);
+    return layout ? layout->row_at(menu_grid->to_ui(drawable_point(pixels))) : std::nullopt;
+  };
+  const auto choose_menu_row = [&](std::size_t row) {
+    context_menu_->invoke(context_menu_->menu.rows[row].shortcut, context, result);
+    context_menu_.reset();
   };
   const auto camera = [&](ViewMode view, Vec2d delta, double zoom) {
     if (view == ViewMode::flight) {
@@ -199,6 +232,18 @@ RoutedInput InputRouter::route(
       if (field_focused_) {
         result.field.emplace_back(*key);
       } else {
+        if (context_menu_ && key->pressed && !key->repeat) {
+          if (key->key == InputKey::escape) {
+            context_menu_.reset();
+            continue;
+          }
+          const auto &rows = context_menu_->menu.rows;
+          const auto row = std::ranges::find(rows, key->key, &ContextMenuRow::shortcut);
+          if (row != rows.end()) {
+            choose_menu_row(static_cast<std::size_t>(row - rows.begin()));
+            continue;
+          }
+        }
         if (context.tonemap_preview && key->pressed && !key->repeat) {
           if (const auto action = tonemap_action(key->key)) {
             result.tonemap.push_back({result.active, *action});
@@ -216,16 +261,10 @@ RoutedInput InputRouter::route(
               if (object) break;
             }
           }
-          if (!object) continue;
-          if (key->key == InputKey::f)
-            result.camera.push_back(
-                {ViewMode::map, {}, context.logical, context.drawable, *object}
-            );
-          else
-            result.selection.target =
-                result.selection.target == *object ? std::nullopt : std::optional{*object};
+          if (object) apply_map_action(key->key, *object, context, result);
           continue;
         }
+        if (key->key == InputKey::m && key->pressed && !key->repeat) context_menu_.reset();
         game_key(*key, result);
         if (result.active != context.active) {
           widget = nullptr;
@@ -242,6 +281,41 @@ RoutedInput InputRouter::route(
         camera(*view, {}, wheel->steps);
     } else if (const auto *edge = std::get_if<PointerEdge>(&event)) {
       pointer_ = edge->pixels;
+      const auto row = menu_row_at(edge->pixels);
+      if (edge->button == PointerButton::left && !edge->pressed && menu_captured_left_) {
+        menu_captured_left_ = false;
+        if (context_menu_ && row && row == context_menu_->pressed_row) choose_menu_row(*row);
+        if (context_menu_) context_menu_->pressed_row.reset();
+        continue;
+      }
+      if (edge->pressed && context_menu_) {
+        if (row) {
+          if (edge->button == PointerButton::left) {
+            context_menu_->pressed_row = row;
+            menu_captured_left_ = true;
+          }
+          continue;
+        }
+        context_menu_.reset();
+      }
+      if (edge->button == PointerButton::right && edge->pressed && !field_focused_ && !capture_) {
+        const auto label = hovered();
+        const auto *object = label ? std::get_if<Focus>(&*label) : nullptr;
+        if (object && std::holds_alternative<std::string>(*object)) {
+          ContextMenu menu{
+              drawable_point(edge->pixels),
+              {{"[F] Focus", InputKey::f},
+               {result.selection.target == *object ? "[T] Clear target" : "[T] Target",
+                InputKey::t}}
+          };
+          if (menu_grid && menu.layout(*menu_grid)) {
+            auto invoke = [planet = *object](
+                              InputKey key, const InputRouteContext &route, RoutedInput &input
+                          ) { apply_map_action(key, planet, route, input); };
+            context_menu_ = OpenContextMenu{std::move(menu), std::move(invoke)};
+          }
+        }
+      }
       if (edge->button != PointerButton::left) continue;
       if (edge->pressed) {
         if (const auto *button = widget_button(edge->pixels)) {
@@ -318,7 +392,7 @@ RoutedInput InputRouter::route(
   result.selection.hovered = hovered();
   if (result.active == ViewMode::map || !map) {
     inset_hovered_ = false;
-  } else if (capture_ && capture_->view == ViewMode::map) {
+  } else if (context_menu_ || (capture_ && capture_->view == ViewMode::map)) {
     inset_hovered_ = true;
   } else if (!pointer_over_map()) {
     inset_hovered_ = false;
@@ -328,6 +402,7 @@ RoutedInput InputRouter::route(
     inset_hovered_ = resting && resting->to_target(*pointer_, context.logical).has_value();
   }
   result.inset_hovered = inset_hovered_;
+  if (context_menu_) result.context_menu = context_menu_->menu;
   result.pilot = {
       static_cast<double>(held_.throttle_up) - held_.throttle_down,
       static_cast<double>(held_.steer_ccw) - held_.steer_cw,

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <optional>
 #include <span>
 #include <variant>
@@ -62,6 +63,7 @@ struct RoutedInput {
   bool inset_hovered{};
   std::optional<craft::AutoSteerMode> auto_steer_hovered;
   bool auto_steer_dragging{};
+  std::optional<ContextMenu> context_menu{};
 };
 
 class InputRouter {
@@ -88,12 +90,20 @@ private:
     bool dragging{};
   };
 
+  struct OpenContextMenu {
+    ContextMenu menu;
+    std::function<void(platform::InputKey, const InputRouteContext &, RoutedInput &)> invoke;
+    std::optional<std::size_t> pressed_row{};
+  };
+
   void game_key(const platform::KeyInput &key, RoutedInput &result);
 
   std::optional<Vec2d> pointer_;
   PilotKeys held_;
   std::optional<Capture> capture_;
   std::optional<AutoSteerCapture> auto_steer_capture_;
+  std::optional<OpenContextMenu> context_menu_;
+  bool menu_captured_left_{};
   bool inset_hovered_{};
   bool field_focused_{};
   bool window_focused_{true};
