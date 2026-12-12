@@ -41,6 +41,11 @@ namespace {
 
 namespace fs = std::filesystem;
 
+constexpr world::RecenterThresholds FRAME_RECENTER_THRESHOLDS{
+    .position_meters = 1e4,
+    .velocity_m_per_s = 100,
+};
+
 struct StartupOptions {
   config::AssetResolver assets;
   bool tonemap_preview;
@@ -127,8 +132,14 @@ std::optional<AppState> App::setup(int argc, char **argv, int &exit_code) {
 
   // select active craft, using first defined craft
   if (!state.scene.craft.empty()) {
-    univ_controls.submit(world::ControlManager::SelectCraft{state.scene.craft.front()});
+    const auto id = state.scene.craft.front();
+    univ_controls.submit(world::ControlManager::SelectCraft{id});
     universe.tick(0.0);
+    const auto sample = universe.sample_live_craft(id).value();
+    state.comoving_frame.emplace(
+        orbit::OrbitState{sample.ut_sec, sample.state, sample.output_frame_id},
+        FRAME_RECENTER_THRESHOLDS
+    );
   }
 
   // shader registry is scaffolding: built here, moved into the renderer, then
@@ -233,10 +244,7 @@ std::vector<world::AppliedSOICrossing> run_fixed_steps(
 
   const double real_dt = TickScheduler::REAL_TIME_STEP_SEC;
   const double sim_dt = real_dt * schedule.warp;
-  // focus changes also clear particles on paused and other no-tick frames
-  auto &flight = state.views.flight;
-  const auto &anchor = flight.camera.anchor();
-  flight.particles.set_focus(anchor);
+  auto &particles = state.views.flight.particles;
   if (state.physics_blocked) {
     return crossings;
   }
@@ -248,7 +256,6 @@ std::vector<world::AppliedSOICrossing> run_fixed_steps(
       univ_controls.set_pilot_sample(state.pilot_control.sample());
       univ_controls.apply_pilot_sample();
     }
-    flight.particles.begin_step(universe, anchor);
     const auto burns = state.maneuvers.prepare_burns(universe);
     const auto tick = universe.tick(sim_dt);
     if (tick.blocked) {
@@ -272,7 +279,19 @@ std::vector<world::AppliedSOICrossing> run_fixed_steps(
     }
     state.maneuvers.record_burns(burns, universe, tick);
     state.maneuvers.update_maneuver_holds(universe);
-    flight.particles.end_step(universe, anchor, sim_dt);
+    if (state.comoving_frame) {
+      // the scene's initial craft anchors the frame independently of pilot and camera selection.
+      const auto sample = universe.sample_live_craft(state.scene.craft.front()).value();
+      const orbit::OrbitState attached{sample.ut_sec, sample.state, sample.output_frame_id};
+      if (const auto frame_step =
+              state.comoving_frame->advance(universe.reference_frames(), attached)) {
+        particles.step(universe, *state.comoving_frame, *frame_step);
+      } else {
+        // restart transient state at committed UT if the independent reference orbit runs out.
+        particles.clear();
+        state.comoving_frame.emplace(attached, FRAME_RECENTER_THRESHOLDS);
+      }
+    }
   }
   return crossings;
 }

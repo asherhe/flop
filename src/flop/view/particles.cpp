@@ -18,11 +18,11 @@ double ParticleSystem::sample_random(const std::array<double, 2> &range) {
   return std::uniform_real_distribution<double>(range[0], range[1])(random_);
 }
 
-void ParticleSystem::advance(double dt_sec, Vec2d focus_displacement_meters) {
+void ParticleSystem::advance(double dt_sec, const orbit::StateVectors &correction) {
   if (!(dt_sec > 0.0) || !std::isfinite(dt_sec)) return;
   for (auto &particle : particles_) {
-    // particles do not yet follow gravity or physical reference frame changes
-    particle.position_meters += particle.velocity_m_per_s * dt_sec - focus_displacement_meters;
+    particle.position_meters += particle.velocity_m_per_s * dt_sec + correction.position;
+    particle.velocity_m_per_s += correction.velocity;
     particle.age_sec += dt_sec;
   }
   std::erase_if(particles_, [](const auto &particle) {

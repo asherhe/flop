@@ -441,8 +441,15 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
     }
   }
 
-  if (context.particles)
-    context.particles->append_draw_data(result, projection, camera.position_meters);
+  if (context.particles) {
+    context.particles->append_draw_data(
+        result,
+        projection,
+        universe.reference_frames(),
+        {universe.ut_sec(), {focus.position, {}}, focus.frame},
+        camera.position_meters
+    );
+  }
 
   append_flight_hud(result, universe);
   return result;
