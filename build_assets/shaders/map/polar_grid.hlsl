@@ -12,7 +12,8 @@ cbuffer PolarGrid : register(b0, space3) {
   float3 lod_blend;    // ring blend, minor spoke blend, major spoke blend
 };
 
-static const float minor_weight = 0.625;
+// keep the minor lines at a 0.010 linear lift with the overlay's 0.040 gain
+static const float minor_weight = 0.25;
 
 float4 vertex(uint id : SV_VertexID) : SV_Position {
   float2 uv = float2(id & 1, id >> 1);

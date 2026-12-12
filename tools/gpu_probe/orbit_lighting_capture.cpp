@@ -287,17 +287,25 @@ void check_map_mask(
   weighted.viewport = capture_extent;
   const Vec2d grid_center{639, 359};
   weighted.polar_grids.push_back(
-      {{}, view::make_polar_grid(grid_center, projection, 600), bounds, 0, std::nullopt}
+      {{}, view::make_polar_grid(grid_center, projection, 1500), bounds, 0, std::nullopt}
   );
   const auto weighted_image = renderer.readback_map(weighted, settings, {});
-  const int minor_ring = at(weighted_image, 669, 399)[0];
-  const int major_ring = at(weighted_image, 699, 439)[0];
-  expect(major_ring >= minor_ring + 4, "a major ring did not stand out from a minor ring");
+  // sample both rings on the same ray between spokes
+  const int minor_ring = at(weighted_image, 681, 503)[0];
+  const int major_ring = at(weighted_image, 695, 551)[0];
   const int minor_spoke = at(weighted_image, 761, 367)[0];
   const int base_spoke = at(weighted_image, 761, 359)[0];
-  const int added_major_spoke = at(weighted_image, 761, 375)[0];
+  const int added_major_spoke = at(weighted_image, 751, 389)[0];
+  std::cout << "Grid brightness (8-bit sRGB), minor/major ring " << minor_ring << '/' << major_ring
+            << ", minor/base/refined spoke " << minor_spoke << '/' << base_spoke << '/'
+            << added_major_spoke << '\n';
+  constexpr int major_contrast = 24;
   expect(
-      base_spoke >= minor_spoke + 4 && added_major_spoke >= minor_spoke + 4,
+      major_ring >= minor_ring + major_contrast, "a major ring did not stand out from a minor ring"
+  );
+  expect(
+      base_spoke >= minor_spoke + major_contrast &&
+          added_major_spoke >= minor_spoke + major_contrast,
       "the base and refined major spokes did not stand out"
   );
 
@@ -341,7 +349,7 @@ void check_map_mask(
   nested.polar_grids.clear();
   const auto fill_only = renderer.readback_map(nested, settings, {});
   expect(
-      at(grid_over_fill, 300, 359)[0] >= at(fill_only, 300, 359)[0] + 2,
+      at(grid_over_fill, 300, 359)[0] >= at(fill_only, 300, 359)[0] + 5,
       "SOI fills dimmed the polar grid"
   );
   std::cout << "Map mask readback passed\n";
