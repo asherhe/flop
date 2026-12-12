@@ -28,9 +28,9 @@ float4 fragment(VertexOutput input) : SV_Target0 {
   float4 color = trajectory_color;
   color.a *= input.opacity;
   if (sweep_phase >= 0.0 && input.sweep_position >= 0.0) {
-    // The opacity drops sharply across the head and fades gradually behind it.
+    // keep the route readable behind the sweep head
     const float ramp = frac(input.sweep_position - sweep_phase);
-    color.a *= lerp(0.2, 1.0, ramp);
+    color.a *= lerp(0.5, 1.0, ramp);
   }
   return color;
 }

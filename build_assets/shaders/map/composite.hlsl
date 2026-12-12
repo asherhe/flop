@@ -29,8 +29,8 @@ VertexOutput vertex(uint id : SV_VertexID) {
 float trajectory_gray(float3 background) {
   const float value = max(background.r, max(background.g, background.b));
   float srgb = value <= 0.0031308 ? value * 12.92 : 1.055 * pow(value, 1.0 / 2.4) - 0.055;
-  // a proportional lift alone can be less than one display step in dark space
-  srgb = saturate(max(srgb * 1.35, srgb + 22.0 / 255.0));
+  // reserve enough display contrast for the trajectory at the low point of the sweep
+  srgb = saturate(max(srgb * 1.35, srgb + 48.0 / 255.0));
   return srgb <= 0.04045 ? srgb / 12.92 : pow((srgb + 0.055) / 1.055, 2.4);
 }
 

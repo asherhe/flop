@@ -87,6 +87,71 @@ void check_grid_contrast(
   write_capture(output, grid, viewport.drawable);
 }
 
+void check_live_trajectory(
+    render::Renderer &renderer,
+    const config::AssetResolver &resolver,
+    const std::filesystem::path &output
+) {
+  auto scene = app::load_game_scene(resolver);
+  auto &universe = *scene.universe;
+  universe.controls().submit(world::ControlManager::SelectCraft{scene.craft.at(0)});
+  universe.tick(0.0);
+
+  view::MapViewState map;
+  map.camera = view::make_map_camera(universe, capture_extent);
+  map.post_process.solar_exposure_stops =
+      map.solar_exposure.update(map.camera.offset_to_sun(universe), universe.ut_sec());
+  map.body_orbits = view::sample_body_orbits(universe.reference_frames());
+  const auto paths = map.trajectory.update(universe);
+  for (bool fullscreen : {true, false}) {
+    map.presentation.advance(1, fullscreen);
+    auto viewport = map.presentation.viewport(capture_extent).value();
+    auto frame = view::build_map_frame(
+        universe,
+        map.camera,
+        capture_extent,
+        paths,
+        map.body_orbits,
+        scene.body_visuals,
+        {},
+        &viewport
+    );
+    if (frame.draw.trajectory_strips.empty() || !frame.draw.sweep.active)
+      throw std::runtime_error("the startup orbit did not generate a swept trajectory");
+    const auto name = fullscreen ? "live-orbit.png" : "live-orbit-minimap.png";
+    viewport.drawable = {viewport.destination.width, viewport.destination.height};
+    viewport.destination = {0, 0, viewport.drawable.width, viewport.drawable.height};
+    const auto capture = [&](const view::MapDrawData &draw) {
+      return renderer.readback_map(draw, map.post_process, scene.body_visuals, viewport);
+    };
+    auto backdrop = frame.draw;
+    backdrop.trajectory_strips.clear();
+    const auto background = capture(backdrop);
+    const auto count_contrast = [&](const auto &pixels, int steps) {
+      std::size_t count = 0;
+      for (std::size_t channel = 0; channel < pixels.size(); channel += 4)
+        if (int(pixels[channel]) - int(background[channel]) >= steps) ++count;
+      return count;
+    };
+    frame.draw.sweep.active = false;
+    const auto route_pixels = count_contrast(capture(frame.draw), 8);
+    if (route_pixels < 100)
+      throw std::runtime_error("the startup orbit has too few visible pixels");
+    frame.draw.sweep.active = true;
+    std::size_t least_readable = route_pixels;
+    for (float phase : {0.0f, 0.25f, 0.5f, 0.75f}) {
+      frame.draw.sweep.phase = phase;
+      const auto pixels = capture(frame.draw);
+      least_readable = std::min(least_readable, count_contrast(pixels, 24));
+      if (phase == 0.5f) write_capture(output / name, pixels, viewport.drawable);
+    }
+    std::cout << name << " trajectory pixels with at least 24 steps of contrast: " << least_readable
+              << '/' << route_pixels << '\n';
+    if (least_readable * 5 < route_pixels * 4)
+      throw std::runtime_error("the startup orbit loses contrast during the sweep");
+  }
+}
+
 void check_map_mask(
     render::Renderer &renderer,
     view::MapDrawData map,
@@ -211,7 +276,7 @@ void check_map_mask(
     const auto level = std::max({reference[0], reference[1], reference[2]});
     expect(value[0] == value[1] && value[1] == value[2], "trajectory did not render gray");
     expect(
-        std::abs(value[0] - std::max(level * 1.35f, level + 22.0f)) <= 1.5f,
+        std::abs(value[0] - std::max(level * 1.35f, level + 48.0f)) <= 1.5f,
         "trajectory contrast failed"
     );
     for (int x : {240, 640})
@@ -434,6 +499,7 @@ void capture_orbits(
     capture_atmosphere(
         renderer, world::Universe(bodies, resources), visuals, output, mode, map_body
     );
+    if (mode == Capture::mask) check_live_trajectory(renderer, resolver, output);
     return;
   }
 
