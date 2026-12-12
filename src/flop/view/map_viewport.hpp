@@ -77,6 +77,7 @@ struct MapManeuverGrip {
   unsigned axis;
   double radius;
   std::optional<double> epoch{};
+  double arm_sign{1};
 };
 
 struct MapManeuverLabel {

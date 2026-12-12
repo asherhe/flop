@@ -116,7 +116,9 @@ TEST_CASE("A stationary displacement keeps changing maneuver delta-v in real tim
       planner,
       universe
   ));
-  CHECK(planner.find(node)->components().approx({10, 0}));
+  CHECK(planner.find(node)->components().approx(
+      {2000 * std::expm1(10 / 1101.4535850411492) / std::expm1(1.0), 0}
+  ));
   CHECK(universe.ut_sec() == site->ut_sec);
 }
 
@@ -172,7 +174,7 @@ TEST_CASE("A focused maneuver keeps full-size grips when the orbit is too small 
   editor.draw(snapshot, viewport, camera, planner, universe, {});
   CHECK(snapshot.maneuver.grips.size() == 5);
   REQUIRE_FALSE(snapshot.draw.maneuver_shapes.empty());
-  CHECK(snapshot.draw.maneuver_shapes.front().width == 12);
+  CHECK(snapshot.draw.maneuver_shapes.back().width == 12);
   CHECK(std::ranges::count(snapshot.draw.maneuver_shapes, 12.0, &MapManeuverShape::width) == 5);
 }
 

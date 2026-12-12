@@ -14,11 +14,13 @@
 namespace flop::view {
 namespace {
 
-// UI tint uniforms blend in linear RGB before the swapchain encodes sRGB.
-const Color node_color = Color{0.94f, 0.61f, 0.10f}.srgb_to_linear();
-const Color prograde_color = Color{0.19f, 0.70f, 0.12f}.srgb_to_linear();
-const Color radial_color = Color{0.08f, 0.42f, 0.88f}.srgb_to_linear();
+// Match the sRGB colors in directions.png (manual, prograde, and radial).
+const Color node_color = Color{222 / 255.0f, 72 / 255.0f, 85 / 255.0f}.srgb_to_linear();
+const Color prograde_color = Color{118 / 255.0f, 213 / 255.0f, 53 / 255.0f}.srgb_to_linear();
+const Color radial_color = Color{99 / 255.0f, 155 / 255.0f, 1.0f}.srgb_to_linear();
 constexpr double handle_length_pixels = 40;
+// Half the diagonal of a fixed 1920x1080 reference, in input pixels.
+constexpr double reference_drag_pixels = 1101.4535850411492;
 // The map overlay rasterizes each UI texel into two drawable pixels.
 constexpr double handle_stroke_pixels = 2 * 2;
 constexpr int handle_end_pixels = 6 * 2;
@@ -242,8 +244,15 @@ bool ManeuverMap::route(
         editor_.select(focus_);
         editor_.cancel_input();
         editor_.clear_time_request();
-        drag_ =
-            Drag{draft, grip->attachment, edge->pixels, grip->direction, grip->axis, grip->epoch};
+        drag_ = Drag{
+            draft,
+            grip->attachment,
+            edge->pixels,
+            grip->direction,
+            grip->axis,
+            grip->epoch,
+            grip->arm_sign
+        };
         return true;
       }
     }
@@ -254,7 +263,7 @@ bool ManeuverMap::route(
   if (!motion && !release) return false;
   const auto pixels = motion ? motion->pixels : edge->pixels;
   if (is_finite(pixels) && drag_->axis != time_axis) {
-    drag_->delta_v_rate = (pixels - drag_->start).dot(drag_->direction);
+    drag_->displacement = (pixels - drag_->start).dot(drag_->direction);
   } else if (is_finite(pixels) && (pixels - drag_->start).length() >= 2) {
     const auto clamped = map->clamp_to_map(pixels);
     if (const auto position = map->viewport.to_target(clamped, map->logical)) {
@@ -285,9 +294,11 @@ bool ManeuverMap::route(
 }
 
 void ManeuverMap::advance_drag(double real_dt_sec) {
-  if (!drag_ || drag_->delta_v_rate == 0 || !(real_dt_sec > 0)) return;
+  if (!drag_ || drag_->displacement == 0 || !(real_dt_sec > 0)) return;
   auto value = drag_->draft.components();
-  const double change = drag_->delta_v_rate * real_dt_sec;
+  const double rate =
+      2000 * std::expm1(std::abs(drag_->displacement) / reference_drag_pixels) / std::expm1(1.0);
+  const double change = std::copysign(rate, drag_->displacement) * real_dt_sec;
   if (drag_->axis == prograde_axis) value.x += change;
   else value.y += change;
   (void)drag_->draft.set_components(value);
@@ -391,17 +402,24 @@ void ManeuverMap::draw(
                           anchor->state.position - camera.position_meters;
       const auto center = viewport.to_drawable(
           frame.projection.project(origin + position),
-          static_cast<int>(direction_length_pixels + 16)
+          static_cast<int>(std::max(direction_length_pixels, 1.5 * handle_length_pixels) + 16)
       );
       if (!center) continue;
-      const auto grip = [&](Vec2d pixels, Vec2d direction, unsigned axis, Color color, int size) {
+      const auto grip = [&](Vec2d pixels,
+                            Vec2d direction,
+                            unsigned axis,
+                            Color color,
+                            int size,
+                            double arm_sign = 1) {
         frame.maneuver.grips.push_back(
-            {node.id, attachment, pixels, direction, axis, size * 0.5 + 3.0, epoch}
+            {node.id, attachment, pixels, direction, axis, size * 0.5 + 3.0, epoch, arm_sign}
         );
         frame.draw.maneuver_shapes.push_back({pixels, pixels, double(size), color});
       };
-      grip(*center, {}, time_axis, node_color, focused ? 12 : 10);
-      if (!focused || attachment != site.frame) continue;
+      if (!focused || attachment != site.frame) {
+        grip(*center, {}, time_axis, node_color, focused ? 12 : 10);
+        continue;
+      }
       const auto basis =
           orbit::steering_basis(site.state.velocity, orbit::orbital_orientation(site.state));
       const auto handles = [&](std::optional<Vec2d> axis, Color color, unsigned kind) {
@@ -409,9 +427,12 @@ void ManeuverMap::draw(
         const auto positive = screen_direction(*axis, frame.projection);
         for (const double sign : {-1.0, 1.0}) {
           const auto direction = sign * positive;
-          const auto end = *center + direction * handle_length_pixels;
+          double scale = 1;
+          if (drag_ && drag_->draft.id == node.id && drag_->axis == kind && drag_->arm_sign == sign)
+            scale += 0.5 * std::clamp(sign * drag_->displacement / handle_length_pixels, -1.0, 1.0);
+          const auto end = *center + direction * (handle_length_pixels * scale);
           frame.draw.maneuver_shapes.push_back({*center, end, handle_stroke_pixels, color});
-          grip(end, positive, kind, color, handle_end_pixels);
+          grip(end, positive, kind, color, handle_end_pixels, sign);
         }
       };
       handles(basis.prograde, prograde_color, prograde_axis);
@@ -425,6 +446,7 @@ void ManeuverMap::draw(
           frame.draw.maneuver_shapes.push_back({wing, tip, 2.0, node_color});
         }
       }
+      grip(*center, {}, time_axis, node_color, 12);
     }
   }
 

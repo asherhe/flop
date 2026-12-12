@@ -59,7 +59,8 @@ private:
     Vec2d direction;
     unsigned axis;
     std::optional<double> epoch;
-    double delta_v_rate{};
+    double arm_sign{1};
+    double displacement{};
   };
 
   std::optional<app::ManeuverId> focus_;
