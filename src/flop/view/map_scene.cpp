@@ -805,7 +805,8 @@ MapFrame build_map_frame(
         live_start = TrajectorySample{start_ut, active->state.position};
         live_patch = i;
       }
-      if (!preview) sweep_patches[i] = {start_ut, path.samples.back().ut_sec, path.closed};
+      if (!preview)
+        sweep_patches[i] = {start_ut, path.samples.back().ut_sec, path.closed, {}, path.orbit_epoch};
 
       // The attachment body stays at its current position. Only motion within
       // that body's frame is evaluated at the forecast time.

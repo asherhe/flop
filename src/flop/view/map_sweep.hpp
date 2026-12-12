@@ -17,6 +17,8 @@ struct SweepPatch {
   bool closed{};
   // Visible centerline times across every drawn placement of the patch.
   std::vector<TrajectoryInterval> visible{};
+  // Stable reference for a repeating orbit, independent of forecast refreshes.
+  std::optional<double> orbit_epoch{};
 };
 
 // Maps route time to the pulse's position in one pass, from 0 to 1.
@@ -43,6 +45,7 @@ public:
 private:
   std::vector<Span> spans_;
   bool periodic_{};
+  double periodic_offset_{};
 };
 
 } // namespace flop::view

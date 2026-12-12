@@ -1901,6 +1901,22 @@ TEST_CASE("A complete visible lap sweeps without a seam") {
   CHECK(*chord.position(0, 181) == 1);
 }
 
+TEST_CASE("A refreshed orbit keeps its sweep anchored to the same position") {
+  using flop::view::SweepPatch;
+  using flop::view::SweepTimeline;
+  const auto before = SweepTimeline::make(std::vector<SweepPatch>{
+      {100, 200, true, {{100, 200}}, 20},
+  });
+  const auto after = SweepTimeline::make(std::vector<SweepPatch>{
+      {150, 250, true, {{150, 250}}, 20},
+  });
+  REQUIRE(before.periodic());
+  REQUIRE(after.periodic());
+  // The shader wraps positions modulo one, even across the refreshed seam.
+  CHECK(std::fmod(*before.position(0, 175), 1.0) ==
+        Catch::Approx(std::fmod(*after.position(0, 175), 1.0)));
+}
+
 TEST_CASE("A clipped solar arrival spends its sweep time on the visible arcs") {
   using flop::view::SweepPatch;
   using flop::view::SweepTimeline;
@@ -1979,8 +1995,7 @@ TEST_CASE("A clipped return ellipse never interpolates the sweep backward at its
   REQUIRE(whole.sweep.size() == whole.vertices.size());
   REQUIRE(whole.sweep.size() >= 4);
   CHECK(whole.vertices.front() == whole.vertices[whole.vertices.size() - 2]);
-  CHECK(whole.sweep.front() == 0);
-  CHECK(whole.sweep.back() == 1);
+  CHECK(whole.sweep.back() - whole.sweep.front() == Catch::Approx(1));
   CHECK(std::ranges::is_sorted(whole.sweep));
 }
 
