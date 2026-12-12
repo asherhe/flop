@@ -878,6 +878,7 @@ std::vector<view::PresentedMapLabel> MapPass::record(
       );
     };
     rectangle(editor->panel, {0.012f, 0.018f, 0.027f, 0.96f});
+    if (editor->progress_panel) rectangle(*editor->progress_panel, {0.012f, 0.018f, 0.027f, 0.96f});
     for (const auto &label : editor->labels) {
       append_text_sprites(
           sprites,

@@ -264,7 +264,9 @@ bool ManeuverEditor::route(
     return control == layout.controls.end() ? nullptr : &*control;
   };
   const auto over_panel = [&](Vec2d pixels) {
-    return contains(layout.panel, map.to_drawable(pixels));
+    const auto point = map.to_drawable(pixels);
+    return contains(layout.panel, point) ||
+           (layout.progress_panel && contains(*layout.progress_panel, point));
   };
   if (const auto *wheel = std::get_if<PointerWheel>(&event)) {
     const auto *control = action_at(wheel->pixels);
@@ -480,10 +482,51 @@ std::optional<ManeuverEditorLayout> ManeuverEditor::layout(
        "Delete",
        true,
        {},
-       node.site.ut_sec < universe.ut_sec() || node.remaining_delta_v() == Vec2d{}}
+       node.site.ut_sec < universe.ut_sec() || node.burn_satisfied()}
   );
   if (!status_.empty()) {
     result.labels.push_back({{double(left), double(y + row_height + row_gap)}, status_});
+  }
+
+  constexpr int progress_width = 340;
+  constexpr int progress_height = 88;
+  if (right + 3 * margin + progress_width <= drawable.width) {
+    result.progress_panel = PixelRect{
+        right + 2 * margin,
+        drawable.height - progress_height - margin,
+        progress_width,
+        progress_height
+    };
+  } else if (result.panel.y >= progress_height + 2 * margin) {
+    result.progress_panel = PixelRect{
+        margin, result.panel.y - progress_height - margin, progress_width, progress_height
+    };
+  }
+  if (result.progress_panel) {
+    const auto panel = *result.progress_panel;
+    const auto remaining = node.remaining_delta_v();
+    const auto *craft = universe.find_craft(node.craft);
+    const auto duration = craft ? app::estimate_burn_duration(*craft, remaining) : std::nullopt;
+    const auto start = node.burn_window ? node.burn_window->start_ut
+                                        : node.site.ut_sec - 0.5 * duration.value_or(0);
+    const auto row = [&](int offset, std::string text) {
+      result.labels.push_back(
+          {{double(panel.x + margin), double(panel.y + offset)},
+           fitted_text(std::move(text), panel.width - 2 * margin)}
+      );
+    };
+    row(8, std::format("Left {:.2f} {}", remaining.length(), font7x9::meters_per_second));
+    if (node.burn_satisfied()) {
+      row(34, "Burn complete");
+    } else {
+      row(34, duration ? std::format("Burn time {:.1f} s", *duration) : "Burn time unavailable");
+      if (duration || node.burn_window) {
+        const auto countdown = start - universe.ut_sec();
+        row(60,
+            countdown >= 0 ? std::format("Start in {:.1f} s", countdown)
+                           : std::format("Start {:.1f} s ago", -countdown));
+      }
+    }
   }
   return result;
 }

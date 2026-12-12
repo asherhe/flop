@@ -2,18 +2,118 @@
 
 #include <algorithm>
 #include <cmath>
+#include <exception>
+#include <numbers>
 #include <utility>
 
+#include "flop/craft/plugins/engine.hpp"
 #include "flop/world/universe.hpp"
 
 namespace flop::app {
 namespace {
+
+constexpr double burn_angle_margin = 5 * std::numbers::pi / 180;
+constexpr double completion_threshold_m_per_s = 0.01;
+constexpr double full_turn = 2 * std::numbers::pi;
+
+double forward_angle(Vec2d from, Vec2d to, int orientation) {
+  const double angle = std::atan2(orientation * from.cross(to), from.dot(to));
+  return angle < 0 ? angle + full_turn : angle;
+}
+
+std::optional<ManeuverBurnWindow> make_burn_window(
+    const ManeuverNode &node, const craft::Craft &craft, const world::Universe &universe
+) {
+  if (node.burn_window) return node.burn_window;
+  const auto site =
+      verified_maneuver_site(universe, node.craft, node.site.ut_sec).value_or(node.site);
+  const auto orientation = orbit::orbital_orientation(site.state);
+  if (orientation == 0) return {};
+  const orbit::OrbitState reference{site.ut_sec, site.state, site.frame};
+  const double mu = universe.reference_frames().frame(site.frame).gravitational_parameter;
+  try {
+    const double period = orbit::geometry(mu, reference).period;
+    const double duration = estimate_burn_duration(craft, node.remaining_delta_v()).value_or(0);
+    // Associate progress with the scheduled passage. Long multi-orbit burns need their own model.
+    const double half = std::min(duration * 0.5, period * 0.25);
+    const double start = site.ut_sec - half;
+    const double end = site.ut_sec + half;
+    const orbit::UniversalPropagator coast(mu, reference);
+    return ManeuverBurnWindow{
+        reference,
+        mu,
+        period,
+        start,
+        end,
+        coast.position_at(start),
+        coast.position_at(end),
+        orientation
+    };
+  } catch (const std::exception &) {
+    return {};
+  }
+}
 
 orbit::SteeringBasis site_basis(const ManeuverSite &site) {
   return orbit::steering_basis(site.state.velocity, orbit::orbital_orientation(site.state));
 }
 
 } // namespace
+
+bool ManeuverBurnWindow::covers_time(double ut) const {
+  // Angular proximity repeats on a closed orbit. Compare only with the scheduled pass.
+  if (std::abs(ut - reference.epoch) >= period * 0.5) return false;
+  if (ut >= start_ut && ut <= end_ut) return true;
+  try {
+    const auto position = orbit::UniversalPropagator(mu, reference).position_at(ut);
+    const double angle = ut < start_ut ? forward_angle(position, start_direction, orientation)
+                                       : forward_angle(end_direction, position, orientation);
+    return angle <= burn_angle_margin;
+  } catch (const std::exception &) {
+    return false;
+  }
+}
+
+bool ManeuverBurnWindow::covers_position(Vec2d native_position) const {
+  const double sweep = forward_angle(start_direction, end_direction, orientation);
+  const double angle = forward_angle(start_direction, native_position, orientation);
+  return angle <= sweep + burn_angle_margin || angle >= full_turn - burn_angle_margin;
+}
+
+bool ManeuverNode::burn_satisfied() const {
+  return remaining_delta_v().length() <= completion_threshold_m_per_s;
+}
+
+std::optional<double> estimate_burn_duration(const craft::Craft &craft, Vec2d delta_v) {
+  constexpr double standard_gravity_m_per_s2 = 9.8; // Same conversion as EnginePlugin.
+  const double magnitude = delta_v.length();
+  if (magnitude == 0) return 0;
+  Vec2d thrust;
+  double mass_flow = 0;
+  const auto parts = craft.parts();
+  for (std::size_t i = 0; i < parts.size(); ++i) {
+    for (const auto &plugin : parts[i].installed_plugins()) {
+      const auto *engine = dynamic_cast<const craft::plugin::EnginePlugin *>(plugin.get());
+      if (!engine || !engine->enabled()) continue;
+      const auto &config = engine->config();
+      if (!(config.thrust_newtons > 0 && config.isp_sec > 0) || config.propellant_ratio.empty())
+        continue;
+      const auto dry = std::ranges::any_of(config.propellant_ratio, [&](const auto &propellant) {
+        return propellant.second > 0 && craft.resources().read(craft, i, propellant.first) <= 0;
+      });
+      if (dry) continue;
+      thrust += config.thrust_newtons * config.thrust_direction.rotate(parts[i].angle_rad);
+      mass_flow += config.thrust_newtons / (config.isp_sec * standard_gravity_m_per_s2);
+    }
+  }
+  const double force = thrust.length();
+  if (!(force > 0 && mass_flow > 0)) return {};
+  const double exhaust_velocity = force / mass_flow;
+  const double duration = craft.mass_properties().total_mass_kg / mass_flow *
+                          -std::expm1(-magnitude / exhaust_velocity);
+  if (!std::isfinite(duration)) return {};
+  return duration;
+}
 
 void ManeuverNode::refresh_site(const world::Universe &universe) {
   if (site.ut_sec <= universe.ut_sec()) return;
@@ -46,6 +146,7 @@ bool ManeuverNode::move_to(ManeuverSite destination) {
   moved.site = destination;
   if (!moved.set_components(original)) return false;
   moved.delivered_delta_v = {};
+  moved.burn_window.reset();
   *this = moved;
   return true;
 }
@@ -91,6 +192,60 @@ ManeuverId ManeuverPlanner::add(world::CraftId craft, ManeuverSite site) {
 
 void ManeuverPlanner::erase(ManeuverId id) {
   std::erase_if(nodes_, [id](const ManeuverNode &node) { return node.id == id; });
+}
+
+std::optional<TrackedManeuverBurn> ManeuverPlanner::next_burn(
+    const craft::Craft &craft, const world::Universe &universe
+) const {
+  const auto id = static_cast<world::CraftId>(craft.runtime_id());
+  const double now = universe.ut_sec();
+  std::optional<TrackedManeuverBurn> result;
+  for (const auto &node : nodes_) {
+    if (node.craft != id || (node.burn_satisfied() && !node.burn_window)) continue;
+    if (result) {
+      const auto &picked = *find(result->node);
+      if (std::pair{picked.site.ut_sec, picked.id} <= std::pair{node.site.ut_sec, node.id})
+        continue;
+    }
+    const auto window = make_burn_window(node, craft, universe);
+    if (!window || (now > window->end_ut && !window->covers_time(now))) continue;
+    result = TrackedManeuverBurn{id, node.id, *window};
+  }
+  return result;
+}
+
+std::vector<TrackedManeuverBurn> ManeuverPlanner::prepare_burns(
+    const world::Universe &universe
+) const {
+  std::vector<TrackedManeuverBurn> burns;
+  if (nodes_.empty()) return burns;
+  for (const auto &craft : universe.crafts()) {
+    if (craft.control().throttle() <= 0) continue;
+    if (const auto burn = next_burn(craft, universe)) burns.push_back(*burn);
+  }
+  return burns;
+}
+
+void ManeuverPlanner::record_burns(
+    std::span<const TrackedManeuverBurn> burns,
+    const world::Universe &universe,
+    const world::TickResult &tick
+) {
+  if (burns.empty() || tick.blocked) return;
+  for (const auto &fact : tick.facts) {
+    const auto *impulse = std::get_if<world::AppliedDeltaV>(&fact);
+    if (!impulse) continue;
+    const auto burn = std::ranges::find(burns, impulse->craft_id, &TrackedManeuverBurn::craft);
+    if (burn == burns.end() || !burn->window.covers_time(impulse->ut_sec)) continue;
+    auto *node = find(burn->node);
+    const auto sample = universe.sample_live_craft(impulse->craft_id);
+    if (!node || !sample || sample->ut_sec != impulse->ut_sec ||
+        sample->output_frame_id != burn->window.reference.frame_id ||
+        !burn->window.covers_position(sample->state.position))
+      continue;
+    node->delivered_delta_v += impulse->global_delta_v_m_per_s;
+    if (!node->burn_window) node->burn_window = burn->window;
+  }
 }
 
 const orbit::OrbitForecast *request_maneuver_coverage(

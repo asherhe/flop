@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <numbers>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -22,6 +23,80 @@ TEST_CASE("Maneuver time edits carry local components and reset delivered delta-
   CHECK(node.components() == Vec2d{3, -2});
   CHECK(node.planned_delta_v == Vec2d{-3, -2});
   CHECK(node.delivered_delta_v == Vec2d{});
+}
+
+TEST_CASE("Burn windows use local orbital angle at both ends of the scheduled pass") {
+  const auto check = [](double radius) {
+    constexpr double mu = 1.0e14;
+    const orbit::OrbitState reference{1.0e8, {{radius, 0}, {0, std::sqrt(mu / radius)}}, {}};
+    const auto period = orbit::geometry(mu, reference).period;
+    const auto angular_time = [period](double degrees) { return period * degrees / 360; };
+    const auto position = [radius](double degrees) {
+      return Vec2d{radius, 0}.rotate(degrees * std::numbers::pi / 180);
+    };
+    const ManeuverBurnWindow window{
+        reference,
+        mu,
+        period,
+        reference.epoch - angular_time(1),
+        reference.epoch + angular_time(1),
+        position(-1),
+        position(1),
+        1
+    };
+    for (const auto offset : {-5.0, 0.0, 5.0}) {
+      CHECK(window.covers_time(reference.epoch + angular_time(offset)));
+      CHECK(window.covers_position(position(offset)));
+    }
+    for (const auto offset : {-180.0, -7.0, 7.0, 180.0}) {
+      CHECK_FALSE(window.covers_time(reference.epoch + angular_time(offset)));
+      CHECK_FALSE(window.covers_position(position(offset)));
+    }
+    CHECK_FALSE(window.covers_time(reference.epoch - 2 * period));
+    CHECK_FALSE(window.covers_time(reference.epoch + period));
+  };
+  check(1.0e6);
+  check(1.0e8);
+}
+
+TEST_CASE("Only committed impulses in the scheduled burn window change the remainder") {
+  auto scene = load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));
+  auto &universe = *scene.universe;
+  REQUIRE_FALSE(scene.craft.empty());
+  const auto craft = scene.craft.front();
+  REQUIRE_FALSE(universe.tick(0).blocked);
+  const auto site = verified_maneuver_site(universe, craft, universe.ut_sec());
+  REQUIRE(site);
+  const auto *vehicle = universe.find_craft(craft);
+  REQUIRE(vehicle);
+  ManeuverPlanner planner;
+  const auto first = planner.add(craft, *site);
+  auto later = *site;
+  later.ut_sec += 120;
+  const auto second = planner.add(craft, later);
+  REQUIRE(planner.find(first)->set_components({20, 0}));
+  REQUIRE(planner.find(second)->set_components({25, 0}));
+  const auto burn = planner.next_burn(*vehicle, universe);
+  REQUIRE(burn);
+  REQUIRE(burn->node == first);
+
+  const std::array burns{*burn};
+  const auto impulse = 1.25 * planner.find(first)->planned_delta_v;
+  planner.record_burns(
+      burns, universe, {{{world::AppliedDeltaV{craft, site->ut_sec - 1.0e6, impulse}}}}
+  );
+  CHECK(planner.find(first)->delivered_delta_v == Vec2d{});
+  planner.record_burns(burns, universe, {{{world::AppliedDeltaV{craft, site->ut_sec, impulse}}}});
+  CHECK(planner.find(first)->delivered_delta_v == impulse);
+  CHECK(
+      planner.find(first)->remaining_delta_v().approx(-0.25 * planner.find(first)->planned_delta_v)
+  );
+  CHECK(planner.find(second)->delivered_delta_v == Vec2d{});
+  REQUIRE(planner.find(first)->burn_window);
+  later.ut_sec = site->ut_sec + 10;
+  REQUIRE(planner.find(first)->move_to(later));
+  CHECK_FALSE(planner.find(first)->burn_window);
+  CHECK(planner.find(first)->delivered_delta_v == Vec2d{});
 }
 
 TEST_CASE("Maneuver ordering is independent of insertion order except for equal times") {

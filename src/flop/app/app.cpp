@@ -245,6 +245,7 @@ void run_fixed_steps(
       univ_controls.apply_pilot_sample();
     }
     flight.particles.begin_step(universe, anchor);
+    const auto burns = state.maneuvers.prepare_burns(universe);
     const auto tick = universe.tick(sim_dt);
     if (tick.blocked) {
       const auto &failure = *tick.blocked;
@@ -259,6 +260,7 @@ void run_fixed_steps(
       state.physics_blocked = true;
       return;
     }
+    state.maneuvers.record_burns(burns, universe, tick);
     flight.particles.end_step(universe, anchor, sim_dt);
   }
 }

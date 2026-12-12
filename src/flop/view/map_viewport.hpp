@@ -110,6 +110,7 @@ struct ManeuverEditorLayout {
   PixelRect panel;
   std::vector<ManeuverEditorControl> controls{};
   std::vector<ManeuverEditorLabel> labels{};
+  std::optional<PixelRect> progress_panel{};
 };
 
 struct MapManeuverPresentation {

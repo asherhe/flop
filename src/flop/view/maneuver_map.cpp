@@ -417,7 +417,13 @@ bool ManeuverMap::route(
     if (const auto *node = planner.find(drag_->draft.id)) drag_->draft = *node;
   }
   if (release) {
-    if (auto *node = planner.find(drag_->draft.id)) *node = drag_->draft;
+    if (auto *node = planner.find(drag_->draft.id)) {
+      if (drag_->draft.site.ut_sec == node->site.ut_sec) {
+        drag_->draft.delivered_delta_v = node->delivered_delta_v;
+        drag_->draft.burn_window = node->burn_window;
+      }
+      *node = drag_->draft;
+    }
     drag_.reset();
   }
   return true;
@@ -493,7 +499,15 @@ std::span<const TrajectoryPath> ManeuverMap::update_preview(
   std::vector<app::ManeuverNode *> nodes;
   for (const auto &node : planner.nodes()) {
     if (node.craft != craft) continue;
-    nodes.push_back(drag_ && drag_->draft.id == node.id ? &drag_->draft : planner.find(node.id));
+    if (drag_ && drag_->draft.id == node.id) {
+      if (drag_->draft.site.ut_sec == node.site.ut_sec) {
+        drag_->draft.delivered_delta_v = node.delivered_delta_v;
+        drag_->draft.burn_window = node.burn_window;
+      }
+      nodes.push_back(&drag_->draft);
+    } else {
+      nodes.push_back(planner.find(node.id));
+    }
   }
   std::ranges::sort(nodes, {}, [](const auto *node) {
     return std::pair{node->site.ut_sec, node->id};

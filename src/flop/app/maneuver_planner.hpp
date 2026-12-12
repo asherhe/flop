@@ -11,6 +11,11 @@
 
 namespace flop::world {
 class Universe;
+struct TickResult;
+} // namespace flop::world
+
+namespace flop::craft {
+class Craft;
 }
 
 namespace flop::app {
@@ -23,14 +28,30 @@ struct ManeuverSite {
   orbit::StateVectors state;
 };
 
+struct ManeuverBurnWindow {
+  orbit::OrbitState reference;
+  double mu;
+  double period;
+  double start_ut;
+  double end_ut;
+  Vec2d start_direction;
+  Vec2d end_direction;
+  int orientation;
+
+  [[nodiscard]] bool covers_time(double ut) const;
+  [[nodiscard]] bool covers_position(Vec2d native_position) const;
+};
+
 struct ManeuverNode {
   ManeuverId id;
   world::CraftId craft;
   ManeuverSite site;
   Vec2d planned_delta_v;
   Vec2d delivered_delta_v;
+  std::optional<ManeuverBurnWindow> burn_window{};
 
   void refresh_site(const world::Universe &universe);
+  [[nodiscard]] bool burn_satisfied() const;
   [[nodiscard]] Vec2d components() const;
   [[nodiscard]] Vec2d remaining_delta_v() const { return planned_delta_v - delivered_delta_v; }
   [[nodiscard]] bool set_components(Vec2d value);
@@ -46,6 +67,12 @@ struct ManeuverNeighbors {
   }
 };
 
+struct TrackedManeuverBurn {
+  world::CraftId craft;
+  ManeuverId node;
+  ManeuverBurnWindow window;
+};
+
 class ManeuverPlanner {
 public:
   [[nodiscard]] std::span<const ManeuverNode> nodes() const { return nodes_; }
@@ -57,10 +84,26 @@ public:
   void erase(ManeuverId id);
   void refresh_sites(const world::Universe &universe);
 
+  [[nodiscard]] std::optional<TrackedManeuverBurn> next_burn(
+      const craft::Craft &craft, const world::Universe &universe
+  ) const;
+  [[nodiscard]] std::vector<TrackedManeuverBurn> prepare_burns(
+      const world::Universe &universe
+  ) const;
+  void record_burns(
+      std::span<const TrackedManeuverBurn> burns,
+      const world::Universe &universe,
+      const world::TickResult &tick
+  );
+
 private:
   std::vector<ManeuverNode> nodes_;
   ManeuverId next_id_{1};
 };
+
+[[nodiscard]] std::optional<double> estimate_burn_duration(
+    const craft::Craft &craft, Vec2d delta_v
+);
 
 [[nodiscard]] const orbit::OrbitForecast *request_maneuver_coverage(
     world::Universe &universe, world::CraftId craft, double ut_sec
