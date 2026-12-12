@@ -182,15 +182,14 @@ std::vector<UiSprite> map_sprites(
     const float left = static_cast<float>(texel.x) - icon_tile_size * 0.5f;
     const float y = static_cast<float>(texel.y);
     shader::Float4 text_tint{1, 1, 1, alpha};
-    const auto orbit_color = marker.id.preview ? view::preview_trajectory_color.srgb_to_linear()
-                                               : view::craft_trajectory_color;
+    const auto orbit_color = marker.forecast_color.value_or(view::craft_trajectory_color);
     switch (marker.kind) {
     case view::OrbitMarkerKind::periapsis:
     case view::OrbitMarkerKind::apoapsis: {
       const float top = y - icon_tile_size;
       const float tile_x = marker.kind == view::OrbitMarkerKind::periapsis ? 16.0f : 32.0f;
       const auto apsis_color =
-          marker.id.preview ? orbit_color : view::craft_trajectory_color.srgb_to_linear();
+          marker.forecast_color.value_or(view::craft_trajectory_color.srgb_to_linear());
       const auto color = shader::Float4{apsis_color.r, apsis_color.g, apsis_color.b, alpha};
 
       add_icon(left, top, 0.0f, 32, color);
@@ -216,7 +215,7 @@ std::vector<UiSprite> map_sprites(
       );
       break;
     case view::OrbitMarkerKind::encounter: {
-      const auto color = marker.id.preview ? orbit_color : encounter_color(marker.encounter_number);
+      const auto color = marker.forecast_color.value_or(encounter_color(marker.encounter_number));
       text_tint = {color.r, color.g, color.b, alpha};
       add_icon(left, y - icon_tile_size, 0, 32, text_tint);
       break;
@@ -700,8 +699,7 @@ std::vector<view::PresentedMapLabel> MapPass::record(
     for (const auto &connector : map.approach_connectors) {
       connectors.push_back(
           {dashed_line(connector.craft_pixels, connector.target_pixels, *world_grid, 5, 3, 1.25),
-           connector.preview ? view::preview_trajectory_color.srgb_to_linear()
-                             : encounter_color(connector.number)}
+           connector.forecast_color.value_or(encounter_color(connector.number))}
       );
     }
   }

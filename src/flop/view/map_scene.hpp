@@ -43,6 +43,7 @@ struct ManeuverPathPlacement {
   orbit::FrameId attachment;
   double epoch;
   TrajectoryInterval interval;
+  std::optional<ManeuverTrajectorySource> maneuver_source{};
 };
 
 struct MapFrame {
@@ -159,7 +160,8 @@ private:
     std::span<const MapEncounter> encounters = {},
     const MapViewport *layout = nullptr,
     std::span<const TrajectoryPath> maneuver_preview = {},
-    std::span<const MapEncounter> preview_encounters = {}
+    std::span<const MapEncounter> preview_encounters = {},
+    std::span<const TrajectoryPath> time_edit_paths = {}
 );
 
 } // namespace flop::view

@@ -373,7 +373,8 @@ bool present_frame(
         encounters,
         &*viewport,
         preview,
-        preview_encounters
+        preview_encounters,
+        state.maneuver_map.time_edit_paths()
     );
     const auto retired = map.marker_tracker.update(
         snapshot.draw.orbit_markers,
@@ -392,13 +393,15 @@ bool present_frame(
     });
     snapshot.maneuver.logical = logical;
     for (const auto &marker : snapshot.draw.orbit_markers) {
-      if (marker.id.preview || marker.id.craft != universe.controls().active_craft_id()) continue;
+      if (marker.id.craft != universe.controls().active_craft_id()) continue;
       const auto interval = marker.forecast_interval;
-      const auto period = marker.recurring && snapshot.ut_sec >= interval.begin_ut &&
+      const auto period = marker.periodic_epoch && snapshot.ut_sec >= interval.begin_ut &&
                                   snapshot.ut_sec < interval.end_ut
                               ? std::optional{interval.end_ut - interval.begin_ut}
                               : std::nullopt;
-      snapshot.maneuver.labels.push_back({view::MapLabelId{marker.id}, marker.ut_sec, period});
+      snapshot.maneuver.labels.push_back(
+          {view::MapLabelId{marker.id}, marker.ut_sec, period, marker.periodic_epoch}
+      );
     }
     state.maneuver_map.draw(
         snapshot,

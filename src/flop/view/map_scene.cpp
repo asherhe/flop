@@ -174,7 +174,7 @@ std::span<const std::uint64_t> MapMarkerTracker::update(
 ) {
   const auto same_relationship = [](const OrbitMarkerId &a, const OrbitMarkerId &b) {
     return a.craft == b.craft && a.kind == b.kind && a.target == b.target &&
-           a.preview == b.preview &&
+           a.preview == b.preview && a.producing_node() == b.producing_node() &&
            (a.crossing || b.crossing ? a.crossing == b.crossing : a.frame == b.frame);
   };
   std::vector<Event> current;
@@ -423,6 +423,7 @@ std::span<const MapEncounter> MapEncounterForecast::update(
              event.ut,
              {path.samples.front().ut_sec, path.samples.back().ut_sec}}
         );
+        encounters_.back().id.maneuver_source = path.maneuver_source;
       }
     }
   }
@@ -458,7 +459,8 @@ MapFrame build_map_frame(
     std::span<const MapEncounter> encounters,
     const MapViewport *layout,
     std::span<const TrajectoryPath> maneuver_preview,
-    std::span<const MapEncounter> preview_encounters
+    std::span<const MapEncounter> preview_encounters,
+    std::span<const TrajectoryPath> time_edit_paths
 ) {
   const double ut = universe.ut_sec();
   auto projection = camera.projection(viewport);
@@ -538,15 +540,16 @@ MapFrame build_map_frame(
   };
   // Lines placed in a frame fade while the viewport sits inside a smaller SOI
   // nested below it. Zooming in never fades a line in the innermost frame.
-  const auto context_visibility = [&](orbit::FrameId attachment, bool route, bool preview = false) {
-    double visibility = 1;
-    for (const auto &soi : containments) {
-      if ((!route || on_route(soi.body, preview ? maneuver_preview : trajectories)) &&
-          nested_below(soi.body, attachment))
-        visibility *= 1 - soi.containment;
-    }
-    return static_cast<float>(visibility);
-  };
+  const auto context_visibility =
+      [&](orbit::FrameId attachment, bool route, std::span<const TrajectoryPath> paths = {}) {
+        double visibility = 1;
+        for (const auto &soi : containments) {
+          if ((!route || on_route(soi.body, paths.empty() ? trajectories : paths)) &&
+              nested_below(soi.body, attachment))
+            visibility *= 1 - soi.containment;
+        }
+        return static_cast<float>(visibility);
+      };
   result.draw.labels.reserve(result.samples.size());
   for (const auto &sample : result.samples) {
     const auto relative = camera_relative(sample.frame, sample.state.position, sample.ut_sec);
@@ -690,7 +693,10 @@ MapFrame build_map_frame(
   std::vector<std::vector<double>> route_times;
   std::vector<std::size_t> route_patches;
   std::optional<std::size_t> live_patch;
-  const auto draw_route = [&](std::span<const TrajectoryPath> paths, bool preview) {
+  const auto draw_route = [&](std::span<const TrajectoryPath> paths,
+                              std::optional<Color> forecast_color = {},
+                              bool pick_only = false) {
+    const bool preview = forecast_color.has_value();
     for (std::size_t i = 0; i < paths.size(); ++i) {
       const auto &path = paths[i];
       if (path.samples.empty()) continue;
@@ -710,9 +716,13 @@ MapFrame build_map_frame(
       // The attachment body stays at its current position. Only motion within
       // that body's frame is evaluated at the forecast time.
       const auto draw_path = [&](orbit::FrameId attachment, Vec2d origin, float opacity) {
-        if (!preview)
+        if (!pick_only)
           result.maneuver_placements.push_back(
-              {path.frame, attachment, path.orbit_epoch, {start_ut, path.samples.back().ut_sec}}
+              {path.frame,
+               attachment,
+               path.orbit_epoch,
+               {start_ut, path.samples.back().ut_sec},
+               path.maneuver_source}
           );
         if (opacity == 0) return;
         auto intervals = draw_trajectory_path(
@@ -736,27 +746,32 @@ MapFrame build_map_frame(
           );
         }
         const auto first_strip = result.draw.trajectory_strips.size();
-        auto color = (preview ? preview_trajectory_color : craft_trajectory_color).srgb_to_linear();
+        auto color = forecast_color.value_or(craft_trajectory_color.srgb_to_linear());
         color.a *= opacity;
-        append_strips(result.draw.trajectory_strips, color);
-        const auto period = path.closed && attachment == path.frame && start_ut <= ut &&
+        if (!pick_only) append_strips(result.draw.trajectory_strips, color);
+        const auto period = !preview && path.closed && attachment == path.frame && start_ut <= ut &&
                                     ut < path.samples.back().ut_sec
                                 ? std::optional{path.samples.back().ut_sec - start_ut}
                                 : std::nullopt;
         for (std::size_t j = 0; j < strip_times.size(); ++j) {
           auto &times = strip_times[j];
-          const auto &vertices = result.draw.trajectory_strips[first_strip + j].vertices;
-          if (preview) {
-            dash_trajectory_strip(result.draw.trajectory_strips[first_strip + j], path, times);
-            continue;
-          }
-          auto &pick = result.maneuver.arcs.emplace_back(
-              MapArcPick{path.frame, attachment, {}, path.orbit_epoch, color, period}
+          const auto &vertices =
+              pick_only ? strips[j] : result.draw.trajectory_strips[first_strip + j].vertices;
+          auto &picks = pick_only ? result.maneuver.time_edit_arcs : result.maneuver.arcs;
+          auto &pick = picks.emplace_back(
+              MapArcPick{
+                  path.frame, attachment, {}, path.orbit_epoch, color, period, path.maneuver_source
+              }
           );
           pick.points.reserve(times.size() / 2);
           for (std::size_t vertex = 1; vertex < times.size(); vertex += 2) {
             if (!pick.points.empty() && times[vertex] == pick.points.back().ut) continue;
             pick.points.push_back({(vertices[vertex - 1] + vertices[vertex]) / 2.0, times[vertex]});
+          }
+          if (pick_only) continue;
+          if (preview) {
+            dash_trajectory_strip(result.draw.trajectory_strips[first_strip + j], path, times);
+            continue;
           }
           if (path.fade_out_begin_ut) {
             auto &opacities = result.draw.trajectory_strips[first_strip + j].vertex_opacity;
@@ -769,6 +784,7 @@ MapFrame build_map_frame(
           route_patches.push_back(i);
         }
         strip_times.clear();
+        strips.clear();
       };
       // Route lines never fade with zoom-out, so short patches leave no gap.
       const auto &primary = frames.frame(path.frame);
@@ -777,12 +793,13 @@ MapFrame build_map_frame(
               return other.frame == *parent && !other.samples.empty();
             }))
           draw_path(
-              *parent, camera_relative(*parent, {}, ut), context_visibility(*parent, true, preview)
+              *parent, camera_relative(*parent, {}, ut), context_visibility(*parent, true, paths)
           );
       }
       const auto origin = camera_relative(path.frame, {}, ut);
-      const float native_opacity = context_visibility(path.frame, true, preview);
+      const float native_opacity = context_visibility(path.frame, true, paths);
       draw_path(path.frame, origin, native_opacity);
+      if (pick_only) continue;
 
       const auto add_marker = [&](const TrajectoryMarker &marker, const TrajectorySample &sample) {
         const bool apsis =
@@ -804,8 +821,11 @@ MapFrame build_map_frame(
         );
         draw.id.crossing = marker.crossing;
         draw.id.preview = preview;
+        draw.id.maneuver_source = path.maneuver_source;
+        draw.forecast_color = forecast_color;
         draw.forecast_interval = {path.samples.front().ut_sec, path.samples.back().ut_sec};
         draw.recurring = apsis && path.closed;
+        if (draw.recurring && !preview) draw.periodic_epoch = path.orbit_epoch;
         draw.trajectory_opacity = native_opacity;
       };
 
@@ -830,7 +850,7 @@ MapFrame build_map_frame(
       }
     }
   };
-  draw_route(trajectories, false);
+  draw_route(trajectories);
   const auto timeline = SweepTimeline::make(sweep_patches);
   if (!timeline.empty()) {
     result.draw.sweep.active = true;
@@ -860,7 +880,19 @@ MapFrame build_map_frame(
     );
   }
 
-  draw_route(maneuver_preview, true);
+  std::vector<std::pair<std::optional<ManeuverTrajectorySource>, Color>> forecast_colors;
+  while (!maneuver_preview.empty()) {
+    const auto next = std::ranges::find_if(maneuver_preview, [&](const auto &path) {
+      return path.maneuver_source != maneuver_preview.front().maneuver_source;
+    });
+    const auto count = static_cast<std::size_t>(next - maneuver_preview.begin());
+    const auto slot = (forecast_colors.size() + 1) % maneuver_trajectory_palette.size();
+    const auto color = maneuver_trajectory_palette[slot].srgb_to_linear();
+    forecast_colors.emplace_back(maneuver_preview.front().maneuver_source, color);
+    draw_route(maneuver_preview.first(count), color);
+    maneuver_preview = maneuver_preview.subspan(count);
+  }
+  draw_route(time_edit_paths, Color{}, true);
   const auto draw_encounters = [&](std::span<const MapEncounter> events, bool preview) {
     unsigned number = 0;
     for (const auto &event : events) {
@@ -869,7 +901,16 @@ MapFrame build_map_frame(
       ++number;
       const auto craft = result.projection.project(origin + event.position_meters);
       const auto target = result.projection.project(origin + event.target_position_meters);
-      result.draw.approach_connectors.push_back({craft, target, number, preview});
+      std::optional<Color> forecast_color;
+      if (preview) {
+        const auto entry = std::ranges::find_if(forecast_colors, [&](const auto &route) {
+          return route.first == event.id.maneuver_source;
+        });
+        forecast_color = entry != forecast_colors.end()
+                             ? entry->second
+                             : maneuver_trajectory_palette[1].srgb_to_linear();
+      }
+      result.draw.approach_connectors.push_back({craft, target, number, forecast_color});
       const auto marker = [&](Vec2d position, bool target_endpoint) {
         auto id = event.id;
         id.target_endpoint = target_endpoint;
@@ -886,6 +927,7 @@ MapFrame build_map_frame(
              number,
              event.forecast_interval}
         );
+        result.draw.orbit_markers.back().forecast_color = forecast_color;
       };
       marker(craft, false);
       marker(target, true);

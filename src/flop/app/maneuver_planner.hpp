@@ -37,12 +37,22 @@ struct ManeuverNode {
   [[nodiscard]] bool move_to(ManeuverSite destination);
 };
 
+struct ManeuverNeighbors {
+  const ManeuverNode *previous{};
+  const ManeuverNode *next{};
+
+  [[nodiscard]] bool allows(double ut) const {
+    return (!previous || ut > previous->site.ut_sec) && (!next || ut < next->site.ut_sec);
+  }
+};
+
 class ManeuverPlanner {
 public:
   [[nodiscard]] std::span<const ManeuverNode> nodes() const { return nodes_; }
   [[nodiscard]] const ManeuverNode *find(ManeuverId id) const;
   [[nodiscard]] ManeuverNode *find(ManeuverId id);
   [[nodiscard]] const ManeuverNode *earliest(world::CraftId craft) const;
+  [[nodiscard]] ManeuverNeighbors neighbors(const ManeuverNode &node) const;
   ManeuverId add(world::CraftId craft, ManeuverSite site);
   void erase(ManeuverId id);
   void refresh_sites(const world::Universe &universe);

@@ -41,6 +41,11 @@ public:
       bool show_editor = false
   );
 
+  [[nodiscard]] std::span<const TrajectoryPath> time_edit_paths() const {
+    if (time_edit_) return time_edit_->paths;
+    return {};
+  }
+
   std::span<const MapEncounter> preview_encounters(
       const world::Universe &universe, const std::optional<Focus> &target
   );
@@ -52,6 +57,16 @@ public:
   [[nodiscard]] bool dragging() const { return drag_.has_value(); }
 
 private:
+  [[nodiscard]] std::optional<app::ManeuverSite> placement_site(
+      const app::ManeuverPlanner &planner,
+      world::Universe &universe,
+      world::CraftId craft,
+      double ut,
+      orbit::FrameId frame,
+      std::optional<double> periodic_epoch,
+      std::optional<ManeuverTrajectorySource> source
+  ) const;
+
   struct Drag {
     app::ManeuverNode draft;
     orbit::FrameId attachment;
@@ -79,6 +94,29 @@ private:
     bool complete{};
   };
 
+  struct TimeEditForecast {
+    app::ManeuverId node;
+    ManeuverTrajectorySource source;
+    orbit::OrbitState seed;
+    orbit::OrbitPatchSegments coverage;
+    std::optional<double> sample_begin{};
+    std::vector<TrajectoryPath> paths{};
+  };
+
+  bool extend_time_edit(
+      const app::ManeuverNode &node,
+      app::ManeuverNeighbors neighbors,
+      const PreviewForecast &incoming,
+      const world::Universe &universe
+  );
+
+  [[nodiscard]] std::optional<orbit::OrbitState> source_orbit(
+      const app::ManeuverNode &node,
+      app::ManeuverNeighbors neighbors,
+      const world::Universe &universe
+  ) const;
+
+  std::optional<TimeEditForecast> time_edit_;
   std::vector<PreviewForecast> previews_;
   std::uint64_t next_preview_revision_{};
   std::vector<TrajectoryPath> preview_paths_;

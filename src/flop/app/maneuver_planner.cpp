@@ -67,6 +67,22 @@ const ManeuverNode *ManeuverPlanner::earliest(world::CraftId craft) const {
   return first;
 }
 
+ManeuverNeighbors ManeuverPlanner::neighbors(const ManeuverNode &node) const {
+  const auto order = [](const ManeuverNode &value) {
+    return std::pair{value.site.ut_sec, value.id};
+  };
+  ManeuverNeighbors result;
+  for (const auto &other : nodes_) {
+    if (other.craft != node.craft || other.id == node.id) continue;
+    if (order(other) < order(node)) {
+      if (!result.previous || order(other) > order(*result.previous)) result.previous = &other;
+    } else if (!result.next || order(other) < order(*result.next)) {
+      result.next = &other;
+    }
+  }
+  return result;
+}
+
 ManeuverId ManeuverPlanner::add(world::CraftId craft, ManeuverSite site) {
   const auto id = next_id_++;
   nodes_.push_back({id, craft, site, {}, {}});

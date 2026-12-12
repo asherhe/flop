@@ -43,6 +43,12 @@ struct OrbitMarkerId {
   bool target_endpoint{};
   std::optional<SoiCrossing> crossing{};
   bool preview{};
+  std::optional<ManeuverTrajectorySource> maneuver_source{};
+
+  [[nodiscard]] std::optional<std::uint64_t> producing_node() const {
+    if (maneuver_source) return maneuver_source->node;
+    return {};
+  }
 
   friend bool operator==(const OrbitMarkerId &, const OrbitMarkerId &) = default;
 };
@@ -54,7 +60,7 @@ struct OrbitMarkerId {
   return (first.kind == OrbitMarkerKind::soi_capture ||
           first.kind == OrbitMarkerKind::soi_escape) &&
          first.kind == second.kind && first.craft == second.craft &&
-         first.preview == second.preview &&
+         first.preview == second.preview && first.producing_node() == second.producing_node() &&
          (first.event_serial || second.event_serial
               ? first.event_serial == second.event_serial
               : first.epoch == second.epoch && first.crossing == second.crossing) &&
@@ -66,6 +72,7 @@ using MapLabelId = std::variant<Focus, OrbitMarkerId>;
 [[nodiscard]] inline MapLabelId pin_id(MapLabelId id) {
   if (auto *marker = std::get_if<OrbitMarkerId>(&id)) {
     marker->target_endpoint = false;
+    if (marker->maneuver_source) marker->maneuver_source->revision = 0;
     if (marker->event_serial) {
       marker->frame = {};
       marker->epoch = 0;

@@ -56,16 +56,6 @@ std::optional<double> parse(std::string_view text) {
   return value;
 }
 
-std::optional<orbit::OrbitState> source_orbit(
-    const world::Universe &universe, world::CraftId id, double ut_sec
-) {
-  const auto *craft = universe.find_craft(id);
-  if (!craft || craft->forecast().source_seed_revision != craft->seed_revision()) return {};
-  const auto *patch = craft->forecast().segments.patch_at(ut_sec);
-  if (!patch) return {};
-  return patch->orbit;
-}
-
 double period_of(const orbit::OrbitState &source, const world::Universe &universe) {
   const auto mu = universe.reference_frames().frame(source.frame_id).gravitational_parameter;
   return orbit::geometry(mu, source).period;
@@ -141,7 +131,11 @@ bool ManeuverEditor::apply(
 }
 
 void ManeuverEditor::step(
-    ManeuverField field, int steps, app::ManeuverNode &node, const world::Universe &universe
+    ManeuverField field,
+    int steps,
+    app::ManeuverNode &node,
+    const world::Universe &universe,
+    const std::optional<orbit::OrbitState> &source
 ) {
   const auto change_step = [steps](std::size_t current, std::size_t size) {
     return static_cast<std::size_t>(
@@ -152,7 +146,7 @@ void ManeuverEditor::step(
   case time_step: time_step_ = change_step(time_step_, time_steps.size()); return;
   case delta_v_step: delta_v_step_ = change_step(delta_v_step_, delta_v_steps.size()); return;
   case orbit:
-    if (const auto source = source_orbit(universe, node.craft, node.site.ut_sec)) {
+    if (source) {
       const auto period = period_of(*source, universe);
       if (std::isfinite(period))
         (void)apply(time, node.site.ut_sec + period * steps, node, universe, source);
@@ -248,7 +242,8 @@ bool ManeuverEditor::route(
     const platform::InputEvent &event,
     const PresentedMap &map,
     app::ManeuverPlanner &planner,
-    world::Universe &universe
+    world::Universe &universe,
+    const std::optional<orbit::OrbitState> &source
 ) {
   using namespace platform;
   if (!node_ || !map.maneuver.editor || map.maneuver.editor->node != *node_) return false;
@@ -282,7 +277,7 @@ bool ManeuverEditor::route(
       wheel_remainder_ -= steps;
       if (steps != 0) {
         edit_.reset();
-        step(control->field, steps, *node, universe);
+        step(control->field, steps, *node, universe, source);
       }
     } else {
       wheel_field_.reset();
@@ -310,7 +305,7 @@ bool ManeuverEditor::route(
           planner.erase(node->id);
           select({});
         } else {
-          step(control->field, control->step, *node, universe);
+          step(control->field, control->step, *node, universe, source);
         }
       }
       return true;
@@ -322,9 +317,19 @@ bool ManeuverEditor::route(
   return false;
 }
 
-void ManeuverEditor::update(app::ManeuverPlanner &planner, world::Universe &universe) {
-  auto *node = node_ ? planner.find(*node_) : nullptr;
-  if (!node || !pending_) return;
+std::optional<double> ManeuverEditor::requested_time() const {
+  if (pending_) return pending_->ut;
+  return {};
+}
+
+void ManeuverEditor::update(
+    app::ManeuverNode &node,
+    app::ManeuverNeighbors neighbors,
+    world::Universe &universe,
+    const orbit::OrbitPatchSegments *incoming,
+    bool forecast_progress
+) {
+  if (node_ != node.id || !pending_) return;
   const auto fail = [&](std::string_view status) {
     pending_.reset();
     status_ = status;
@@ -334,25 +339,41 @@ void ManeuverEditor::update(app::ManeuverPlanner &planner, world::Universe &univ
     fail("That time has passed");
     return;
   }
+  if (!neighbors.allows(ut)) {
+    fail("Time crosses another maneuver");
+    return;
+  }
   try {
-    const auto *craft = universe.find_craft(node->craft);
-    if (!craft) {
-      fail("Craft unavailable");
-      return;
+    std::optional<app::ManeuverSite> site;
+    if (neighbors.previous) {
+      if (const auto *patch = incoming ? incoming->patch_at(ut) : nullptr) {
+        if (const auto sample =
+                incoming->sample_at(ut, patch->orbit.frame_id, universe.reference_frames()))
+          site = app::ManeuverSite{ut, sample->native_frame_id, sample->state};
+      }
+    } else {
+      const auto *craft = universe.find_craft(node.craft);
+      if (!craft) {
+        fail("Craft unavailable");
+        return;
+      }
+      const auto before = craft->forecast().forecast_revision;
+      const auto *forecast = app::request_maneuver_coverage(universe, node.craft, ut);
+      site = app::verified_maneuver_site(universe, node.craft, ut);
+      incoming = forecast ? &forecast->segments : nullptr;
+      forecast_progress =
+          forecast && incoming->endpoint_resolved && forecast->forecast_revision != before;
     }
-    const auto before = craft->forecast().forecast_revision;
-    const auto *forecast = app::request_maneuver_coverage(universe, node->craft, ut);
-    if (const auto site = app::verified_maneuver_site(universe, node->craft, ut)) {
-      if (pending_->source && source_orbit(universe, node->craft, ut) != pending_->source) {
+    if (site) {
+      const auto *patch = incoming ? incoming->patch_at(ut) : nullptr;
+      if (pending_->source && (!patch || patch->orbit != *pending_->source)) {
         fail("Orbit ends before that time");
-      } else if (!node->move_to(*site)) {
+      } else if (!node.move_to(*site)) {
         fail("Direction unavailable");
       } else {
         clear_time_request();
       }
-    } else if (
-        !forecast || !forecast->segments.endpoint_resolved || forecast->forecast_revision == before
-    ) {
+    } else if (!forecast_progress) {
       fail("Forecast unavailable");
     }
   } catch (const std::exception &) {
@@ -361,7 +382,11 @@ void ManeuverEditor::update(app::ManeuverPlanner &planner, world::Universe &univ
 }
 
 std::optional<ManeuverEditorLayout> ManeuverEditor::layout(
-    const app::ManeuverNode &node, const world::Universe &universe, Viewport drawable
+    const app::ManeuverNode &node,
+    app::ManeuverNeighbors neighbors,
+    const world::Universe &universe,
+    Viewport drawable,
+    const std::optional<orbit::OrbitState> &source
 ) const {
   constexpr int margin = 12;
   constexpr int width = 476;
@@ -428,7 +453,7 @@ std::optional<ManeuverEditorLayout> ManeuverEditor::layout(
   constexpr int orbit_width =
       previous_orbit.size() * font7x9::advance * 2 + 2 * orbit_horizontal_padding;
   constexpr int delete_width = 112;
-  if (const auto source = source_orbit(universe, node.craft, node.site.ut_sec)) {
+  if (source) {
     const auto period = period_of(*source, universe);
     if (std::isfinite(period) && right - left >= 2 * (orbit_width + row_gap) + delete_width) {
       result.controls.push_back(
@@ -436,13 +461,15 @@ std::optional<ManeuverEditorLayout> ManeuverEditor::layout(
            -1,
            {left, y, orbit_width, row_height},
            std::string(previous_orbit),
-           node.site.ut_sec - period >= universe.ut_sec()}
+           node.site.ut_sec - period >= universe.ut_sec() &&
+               neighbors.allows(node.site.ut_sec - period)}
       );
       result.controls.push_back(
           {orbit,
            1,
            {left + orbit_width + row_gap, y, orbit_width, row_height},
-           std::string(next_orbit)}
+           std::string(next_orbit),
+           neighbors.allows(node.site.ut_sec + period)}
       );
     }
   }

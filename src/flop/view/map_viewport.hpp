@@ -67,6 +67,7 @@ struct MapArcPick {
   double epoch{};
   Color color{};
   std::optional<double> period{};
+  std::optional<ManeuverTrajectorySource> maneuver_source{};
 };
 
 struct MapManeuverGrip {
@@ -84,6 +85,7 @@ struct MapManeuverLabel {
   MapLabelId id;
   double ut;
   std::optional<double> period{};
+  std::optional<double> periodic_epoch{};
 };
 
 enum class ManeuverField { time, prograde, radial, time_step, delta_v_step, orbit, erase };
@@ -116,6 +118,7 @@ struct MapManeuverPresentation {
   std::vector<MapManeuverGrip> grips;
   std::vector<MapManeuverLabel> labels;
   std::optional<ManeuverEditorLayout> editor{};
+  std::vector<MapArcPick> time_edit_arcs{};
 };
 
 struct PresentedMap {

@@ -21,12 +21,25 @@ public:
       const platform::InputEvent &event,
       const PresentedMap &map,
       app::ManeuverPlanner &planner,
-      world::Universe &universe
+      world::Universe &universe,
+      const std::optional<orbit::OrbitState> &source
   );
-  void update(app::ManeuverPlanner &planner, world::Universe &universe);
+
+  [[nodiscard]] std::optional<double> requested_time() const;
+  void update(
+      app::ManeuverNode &node,
+      app::ManeuverNeighbors neighbors,
+      world::Universe &universe,
+      const orbit::OrbitPatchSegments *incoming,
+      bool forecast_progress
+  );
 
   [[nodiscard]] std::optional<ManeuverEditorLayout> layout(
-      const app::ManeuverNode &node, const world::Universe &universe, Viewport drawable
+      const app::ManeuverNode &node,
+      app::ManeuverNeighbors neighbors,
+      const world::Universe &universe,
+      Viewport drawable,
+      const std::optional<orbit::OrbitState> &source
   ) const;
 
 private:
@@ -46,7 +59,11 @@ private:
   bool key(const platform::KeyInput &key, app::ManeuverNode &node, const world::Universe &universe);
   void text(std::string_view text);
   void step(
-      ManeuverField field, int steps, app::ManeuverNode &node, const world::Universe &universe
+      ManeuverField field,
+      int steps,
+      app::ManeuverNode &node,
+      const world::Universe &universe,
+      const std::optional<orbit::OrbitState> &source
   );
   bool apply(
       ManeuverField field,
