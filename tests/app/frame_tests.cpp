@@ -40,6 +40,25 @@ TEST_CASE("Announcements hold, fade, and restart when replaced") {
   CHECK(announcement.draw().text.empty());
 }
 
+TEST_CASE("Queued crossing announcements display once in order") {
+  flop::view::Announcement announcement;
+  announcement.show("Time Warp: x1000");
+  announcement.enqueue("Entered Mozza's SOI");
+  announcement.enqueue("Entered Hamswell's SOI");
+  announcement.show("Focus: Hamswell");
+
+  CHECK(announcement.draw().text == "Entered Mozza's SOI");
+  announcement.advance(2.5);
+  CHECK(announcement.draw().text == "Entered Mozza's SOI");
+  CHECK(announcement.draw().opacity == 0.25f);
+
+  announcement.advance(5.0);
+  CHECK(announcement.draw().text == "Entered Hamswell's SOI");
+  CHECK(announcement.draw().opacity == 1.0f);
+  announcement.advance(3.0);
+  CHECK(announcement.draw().text.empty());
+}
+
 TEST_CASE("Orthographic projection round trips at multiple zooms") {
   const flop::Vec2d position{3.123456789, -7.987654321};
   for (const double pixels_per_meter : {0.125, 5.0, 256.0}) {

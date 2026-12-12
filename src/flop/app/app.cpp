@@ -11,6 +11,8 @@
 #include <optional>
 #include <string_view>
 #include <utility>
+#include <variant>
+#include <vector>
 
 #include <SDL3/SDL.h>
 
@@ -218,14 +220,16 @@ FrameSchedule schedule_ticks(AppState &state, FrameActions actions, double real_
 
 // sim phase: advance the world by schedule.fixed_step_count fixed steps.
 // apply held input only at warp rates that allow piloting.
-void run_fixed_steps(
+std::vector<world::AppliedSOICrossing> run_fixed_steps(
     AppState &state, const input::PilotActions &pilot, const FrameSchedule &schedule
 ) {
   world::Universe &universe = *state.scene.universe;
   world::ControlManager &univ_controls = universe.controls();
+  const auto active_id = univ_controls.active_craft_id();
+  std::vector<world::AppliedSOICrossing> crossings;
 
   // read current throttle before integrating pilot input for each fixed step
-  const craft::Craft *active = universe.find_craft(univ_controls.active_craft_id());
+  const craft::Craft *active = universe.find_craft(active_id);
 
   const double real_dt = TickScheduler::REAL_TIME_STEP_SEC;
   const double sim_dt = real_dt * schedule.warp;
@@ -234,7 +238,7 @@ void run_fixed_steps(
   const auto &anchor = flight.camera.anchor();
   flight.particles.set_focus(anchor);
   if (state.physics_blocked) {
-    return;
+    return crossings;
   }
 
   for (int step = 0; step < schedule.fixed_step_count; ++step) {
@@ -257,10 +261,17 @@ void run_fixed_steps(
           failure.detail.c_str()
       );
       state.physics_blocked = true;
-      return;
+      break;
+    }
+    for (const auto &fact : tick.facts) {
+      if (const auto *crossing = std::get_if<world::AppliedSOICrossing>(&fact);
+          crossing && crossing->craft_id == active_id) {
+        crossings.push_back(*crossing);
+      }
     }
     flight.particles.end_step(universe, anchor, sim_dt);
   }
+  return crossings;
 }
 
 std::string_view focus_name(const world::Universe &universe, const view::Focus &focus) {
@@ -463,7 +474,11 @@ bool App::loop_once(AppState &state) {
   state.scene.universe->controls().advance_auto_steer(real_elapsed);
   apply_frame_commands(*state.scene.universe, input);
   const FrameSchedule schedule = schedule_ticks(state, input.scheduler, real_elapsed);
-  run_fixed_steps(state, input.pilot, schedule);
+  const auto crossings = run_fixed_steps(state, input.pilot, schedule);
+  const auto &frames = state.scene.universe->reference_frames();
+  for (const auto &crossing : crossings) {
+    state.announcement.enqueue(std::format("Entered {}'s SOI", frames.frame(crossing.to).name));
+  }
   if (schedule.warp_limited) {
     state.announcement.show(
         std::format("Cannot warp past x{:g} while throttle is on!", POWERED_WARP_CEILING)
