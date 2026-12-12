@@ -603,7 +603,10 @@ bool ManeuverMap::extend_time_edit(
   }
   if (advanced || !edit.sample_begin || *edit.sample_begin != begin) {
     edit.sample_begin = begin;
-    edit.paths = sample_trajectory_paths(edit.coverage, frames, begin).paths;
+    edit.paths = sample_trajectory_paths(
+                     edit.coverage, frames, begin, std::numeric_limits<double>::infinity(), false
+    )
+                     .paths;
     for (auto &path : edit.paths)
       path.maneuver_source = edit.source;
   }
@@ -729,7 +732,16 @@ std::span<const TrajectoryPath> ManeuverMap::update_preview(
     preview.complete = !coverage.endpoint_resolved || coverage.searched_through >= preview.end_ut;
     if (!advanced) continue;
     preview.source.revision = ++next_preview_revision_;
-    preview.paths = sample_trajectory_paths(coverage, frames, seed.epoch).paths;
+    double display_end = preview.end_ut;
+    if (cutoff) {
+      const double pass_end = trajectory_forecast_end(frames, seed, seed.epoch);
+      display_end =
+          std::min(*cutoff, extend_arrival_horizon(frames, coverage, seed.epoch, pass_end));
+    }
+    preview.paths = sample_trajectory_paths(
+                        coverage, frames, seed.epoch, display_end, !cutoff || display_end < *cutoff
+    )
+                        .paths;
     for (auto &path : preview.paths)
       path.maneuver_source = preview.source;
     changed = true;

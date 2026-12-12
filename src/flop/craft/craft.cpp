@@ -218,34 +218,6 @@ Vec2d Craft::step(const plugin::StepState &step) {
   return delta_v;
 }
 
-std::optional<orbit::OrbitPatchSegments> Craft::prepare_live_forecast(
-    double begin_ut_sec, double end_ut_sec, std::size_t step_limit
-) const {
-  if (!std::isfinite(begin_ut_sec) || !std::isfinite(end_ut_sec) || end_ut_sec < begin_ut_sec) {
-    throw std::invalid_argument("Invalid craft forecast interval");
-  }
-
-  const auto &frames = context_->reference_frames();
-  const auto &cached = forecast_.segments;
-  // A predicted crossing before begin does not describe a craft still on this seed at begin.
-  const bool crossed_before_begin =
-      cached.patches.size() > 1 && cached.patches[1].begin_ut < begin_ut_sec;
-  if (forecast_.source_seed_revision != seed_revision_ || cached.patches.empty() ||
-      cached.patches.front().begin_ut > begin_ut_sec || cached.searched_through < begin_ut_sec ||
-      crossed_before_begin) {
-    return orbit::build_patches(frames, orbit_state_, begin_ut_sec, end_ut_sec, step_limit);
-  }
-  if (end_ut_sec <= cached.searched_through || !cached.endpoint_resolved) {
-    return std::nullopt;
-  }
-
-  auto extended = cached;
-  if (orbit::extend_patches(frames, extended, end_ut_sec, step_limit)) {
-    return extended;
-  }
-  return std::nullopt;
-}
-
 void Craft::publish_forecast(orbit::OrbitPatchSegments segments) {
   forecast_ = {std::move(segments), forecast_.forecast_revision + 1, seed_revision_};
 }

@@ -14,8 +14,6 @@ namespace {
 struct PreparedCraftStep {
   CraftId id;
   craft::plugin::StepState endpoint;
-  std::uint64_t source_seed_revision;
-  std::optional<orbit::OrbitPatchSegments> forecast;
 };
 
 struct PreparedCrossing {
@@ -295,8 +293,9 @@ TickResult Universe::tick(double dt_sec) {
     };
 
     try {
-      auto prepared_forecast = craft.prepare_live_forecast(ut_sec_, next_ut_sec);
-      const auto &coverage = prepared_forecast ? *prepared_forecast : craft.forecast().segments;
+      // Resolve crossings only over this tick, starting from the committed orbit.
+      const auto coverage =
+          orbit::build_patches(frames_, craft.orbit_state(), ut_sec_, next_ut_sec);
       const auto *destination = coverage.patch_at(next_ut_sec);
       if (!destination) {
         const bool resolved = coverage.endpoint_resolved;
@@ -331,9 +330,7 @@ TickResult Universe::tick(double dt_sec) {
             seed.frame_id,
             state,
             controls_.pilot_locked(),
-            orbit::orbital_orientation(seed.state)},
-           craft.seed_revision(),
-           std::move(prepared_forecast)}
+            orbit::orbital_orientation(seed.state)}}
       );
     } catch (const std::domain_error &error) {
       return invalid_trajectory(error);
@@ -372,13 +369,6 @@ TickResult Universe::tick(double dt_sec) {
       );
     }
   }
-  for (auto &step : steps) {
-    auto &craft = *craft_.at(step.id).craft;
-    if (step.forecast && craft.seed_revision() == step.source_seed_revision) {
-      craft.publish_forecast(std::move(*step.forecast));
-    }
-  }
-
   publish_tick(next_ut_sec);
   return result;
 }

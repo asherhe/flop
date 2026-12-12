@@ -371,7 +371,8 @@ TEST_CASE("Live craft queries publish the completed tick's UT and seed revision"
   CHECK_FALSE(coast_tick.blocked);
   CHECK(coast_tick.facts.empty());
   CHECK(craft.orbit_state() == seed_after_burn);
-  CHECK(craft.forecast().source_seed_revision == craft.seed_revision());
+  CHECK_FALSE(craft.forecast().source_seed_revision);
+  CHECK(craft.forecast().segments.patches.empty());
   const auto coast = universe.sample_live_craft(id);
   REQUIRE(coast);
   REQUIRE(coast->craft);
@@ -446,7 +447,7 @@ TEST_CASE("A numerical preflight failure leaves the last committed orbit readabl
 }
 
 
-TEST_CASE("Coasting crossings use shared forecast coverage and commit in time order") {
+TEST_CASE("Live crossings commit in time order while the display forecast stays separate") {
   Universe universe({crossing_root(), crossing_moon()}, resource_types());
   const auto later_id = universe.add_craft(approaching_craft(-650), craft_types());
   const auto earlier_id = universe.add_craft(approaching_craft(-600), craft_types());
@@ -470,7 +471,7 @@ TEST_CASE("Coasting crossings use shared forecast coverage and commit in time or
   const double earlier_ut = earlier_forecast.segments.patches.back().begin_ut;
   REQUIRE(earlier_ut < later_ut);
 
-  // Coast within cached coverage before entering either SOI.
+  // The live tick leaves the display forecast untouched while both craft coast.
   const auto coast = universe.tick(earlier_ut / 2);
   CHECK_FALSE(coast.blocked);
   CHECK(coast.facts.empty());
@@ -486,8 +487,8 @@ TEST_CASE("Coasting crossings use shared forecast coverage and commit in time or
   const auto &second = std::get<AppliedSOICrossing>(tick.facts[1]);
   CHECK(first.craft_id == earlier_id);
   CHECK(second.craft_id == later_id);
-  CHECK(first.ut_sec == earlier_ut);
-  CHECK(second.ut_sec == later_ut);
+  CHECK(first.ut_sec == Approx(earlier_ut).epsilon(0).margin(1e-12));
+  CHECK(second.ut_sec == Approx(later_ut).epsilon(0).margin(1e-12));
   CHECK(earlier.seed_revision() == earlier_revision + 1);
   CHECK(later.seed_revision() == later_revision + 1);
   CHECK_FALSE(earlier.forecast().source_seed_revision);

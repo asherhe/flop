@@ -139,11 +139,6 @@ public:
   // Resolve arrivals in the same update and retain the verified prefix on budget exhaustion.
   [[nodiscard]] std::span<const TrajectoryPath> update(
       world::Universe &universe, std::size_t search_steps = 4096
-  ) {
-    return update(universe, {}, search_steps);
-  }
-  [[nodiscard]] std::span<const TrajectoryPath> update(
-      world::Universe &universe, const std::optional<Focus> &target, std::size_t search_steps = 4096
   );
   [[nodiscard]] std::span<const MapEncounter> encounters(
       world::Universe &universe, const std::optional<Focus> &target
@@ -154,7 +149,6 @@ private:
   struct Request {
     world::CraftId craft;
     std::uint64_t seed_revision;
-    std::optional<Focus> target;
     double begin_ut;
     double end_ut;
     double refresh_ut;
@@ -170,10 +164,7 @@ private:
 
 // Choose a horizon in the seed's own frame, including its escape when reachable.
 [[nodiscard]] double trajectory_forecast_end(
-    const orbit::RefFrameManager &frames,
-    const orbit::OrbitState &seed,
-    double begin_ut,
-    const orbit::OrbitState *target = nullptr
+    const orbit::RefFrameManager &frames, const orbit::OrbitState &seed, double begin_ut
 );
 
 // Preserve subsequent arcs past a crossing at the current horizon.
@@ -181,8 +172,7 @@ private:
     const orbit::RefFrameManager &frames,
     const orbit::OrbitPatchSegments &coverage,
     double begin_ut,
-    double end_ut,
-    const orbit::OrbitState *target = nullptr
+    double end_ut
 );
 
 inline constexpr std::size_t map_forecast_horizon_passes = 8;

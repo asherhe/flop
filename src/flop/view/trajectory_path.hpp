@@ -49,6 +49,8 @@ struct TrajectoryPath {
   std::optional<ManeuverTrajectorySource> maneuver_source{};
   // A recurring conic is drawn once even when more laps have been verified.
   double verified_end_ut{};
+  // Remaining native-frame distance for each sample of a terminal open arc.
+  std::vector<double> open_end_distances{};
 };
 
 struct SampledTrajectories {
@@ -67,7 +69,8 @@ struct SampledTrajectories {
     const orbit::OrbitPatchSegments &coverage,
     const orbit::RefFrameManager &frames,
     double begin_ut,
-    double end_ut = std::numeric_limits<double>::infinity()
+    double end_ut = std::numeric_limits<double>::infinity(),
+    bool fade_open_end = true
 );
 
 struct BodyOrbitPath {

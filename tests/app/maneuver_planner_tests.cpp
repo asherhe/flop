@@ -903,6 +903,7 @@ TEST_CASE("A hyperbolic maneuver preview reaches the SOI beyond one hour") {
                path.markers.end();
   });
   REQUIRE(escape != paths.end());
+  CHECK(escape + 1 == paths.end());
   const auto radius = universe.reference_frames().frame(site->frame).sphere_of_influence_radius;
   CHECK(std::abs(escape->samples.back().position_meters.length() - radius) < 1.0);
 
@@ -963,6 +964,43 @@ TEST_CASE("The first maneuver preview includes the arc after escape") {
   REQUIRE(paths.front().maneuver_source);
   CHECK(paths.front().maneuver_source->node == node);
   CHECK(paths[1].maneuver_source == paths.front().maneuver_source);
+}
+
+TEST_CASE("A later maneuver keeps its verified site beyond the visible pass") {
+  using namespace flop::view;
+  world::Universe universe({{"Root", 1000, 100, 86400, {}}});
+  constexpr double radius = 9000;
+  const double mu = universe.body("Root").gravitational_parameter();
+  const double speed = std::sqrt(mu / radius);
+  const double period = 2 * std::numbers::pi * radius / speed;
+  const auto craft = universe.add_craft(
+      {"Probe",
+       craft::CraftOrbitState{"Root", {{radius, 0}, {0, speed}}, 0},
+       {},
+       {{"Pod", "a", "A", {}, 0, {}, {}}},
+       true},
+      {{"Pod", "Pod", 1, true, {}}}
+  );
+  universe.controls().submit(world::ControlManager::SelectCraft{craft});
+  REQUIRE_FALSE(universe.tick(0).blocked);
+  const auto first = verified_maneuver_site(universe, craft, 0);
+  REQUIRE(first);
+  const double later_ut = 3.25 * period;
+  REQUIRE(request_maneuver_coverage(universe, craft, later_ut));
+  const auto second = verified_maneuver_site(universe, craft, later_ut);
+  REQUIRE(second);
+
+  ManeuverPlanner planner;
+  const auto first_id = planner.add(craft, *first);
+  const auto second_id = planner.add(craft, *second);
+  ManeuverMap map;
+  const auto paths = map.update_preview(planner, universe);
+  REQUIRE(paths.size() == 2);
+  REQUIRE(paths.front().maneuver_source);
+  CHECK(paths.front().maneuver_source->node == first_id);
+  CHECK(paths.front().verified_end_ut < 1.01 * period);
+  CHECK(planner.find(second_id)->site.ut_sec == later_ut);
+  CHECK(paths.back().samples.front().ut_sec == later_ut);
 }
 
 TEST_CASE("Three maneuver forecasts seed each burn from its predecessor") {

@@ -1200,7 +1200,7 @@ TEST_CASE("The map requests forecast coverage and replaces its trajectory after 
 
   const auto initial_paths = trajectory.update(world);
   REQUIRE_FALSE(initial_paths.empty());
-  CHECK(craft.forecast().segments.searched_through == Catch::Approx(world.ut_sec() + 4 * period));
+  CHECK(craft.forecast().segments.searched_through == Catch::Approx(world.ut_sec() + period));
   const auto initial = view::build_map_frame(world, camera, size, initial_paths);
   REQUIRE_FALSE(initial.draw.trajectory_strips.empty());
   REQUIRE(initial.draw.orbit_markers.size() == 2);
@@ -2439,48 +2439,22 @@ TEST_CASE("Approach grouping checks each native orbit and the miss distance") {
   CHECK(alternatives.draw.approach_connectors.size() == 2);
 }
 
-TEST_CASE("The starting Mozza view hides the next-lap approach independently of the camera") {
+TEST_CASE("The starting Mozza view shows only the approach on the current pass") {
   using namespace flop;
   const auto scene = app::load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));
   auto &world = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   world.controls().submit(world::ControlManager::SelectCraft{scene.craft.front()});
   REQUIRE_FALSE(world.tick(0).blocked);
-  const view::Focus target{std::string{"Mozza"}};
   view::MapTrajectory forecast;
-  const auto paths = forecast.update(world, target);
-  const auto encounters = forecast.encounters(world, target);
-  REQUIRE(encounters.size() >= 2);
-  REQUIRE(encounters[0].target_orbit_point);
-  REQUIRE(encounters[1].target_orbit_point);
-  REQUIRE(encounters[0].craft_period);
-  CHECK(
-      (encounters[1].ut_sec - encounters[0].ut_sec) / *encounters[0].craft_period ==
-      Catch::Approx(1.0).margin(0.01)
-  );
-
-  constexpr view::Viewport size{1280, 720};
-  auto camera = view::make_map_camera(world, size);
-  const auto check = [&](const auto &map) {
-    REQUIRE(map.draw.approach_connectors.size() == 1);
-    unsigned endpoints = 0;
-    for (const auto &marker : map.draw.orbit_markers) {
-      if (marker.kind != view::OrbitMarkerKind::encounter) continue;
-      CHECK(marker.ut_sec == encounters.front().ut_sec);
-      CHECK(marker.repeated_approach_eta.empty());
-      ++endpoints;
-    }
-    CHECK(endpoints == 2);
-  };
-  const auto map = view::build_map_frame(world, camera, size, paths, {}, {}, encounters);
-  check(map);
-  camera.position_meters +=
-      map.projection.unproject(map.draw.approach_connectors.front().target_pixels);
-  camera.lens_span_meters /= 4;
-  check(view::build_map_frame(world, camera, {2560, 1440}, paths, {}, {}, encounters));
+  const auto paths = forecast.update(world);
+  const auto encounters = forecast.encounters(world, view::Focus{std::string{"Mozza"}});
+  REQUIRE(encounters.size() == 1);
+  REQUIRE_FALSE(paths.empty());
+  CHECK(encounters.front().ut_sec < paths.back().verified_end_ut);
 }
 
-TEST_CASE("The first map update shows an approach beyond the drawn lap") {
+TEST_CASE("The map finds approaches within the current pass") {
   using namespace flop;
   world::Universe world(
       {{"Root", 1000, 100, 86400, {}},
@@ -2492,8 +2466,7 @@ TEST_CASE("The first map update shows an approach beyond the drawn lap") {
   const auto mean_motion = [mu](double radius) { return std::sqrt(mu / radius) / radius; };
   const double ship_motion = mean_motion(ship_radius);
   const double period = 2 * std::numbers::pi / ship_motion;
-  double conjunction = 2.5 * period;
-  bool select_horizon = false;
+  const double conjunction = 0.65 * period;
   const auto add_probe = [&](double radius, double phase) {
     return world.add_craft(
         {"Probe",
@@ -2512,10 +2485,6 @@ TEST_CASE("The first map update shows an approach beyond the drawn lap") {
   view::Focus target{std::string{"Moon"}};
   double target_phase = 0;
   SECTION("Celestial target") {}
-  SECTION("A selected target extends the search across a slow conjunction cycle") {
-    select_horizon = true;
-    conjunction = 6 * period;
-  }
   SECTION("Inactive craft without precomputed coverage") {
     target_phase = 0.75;
     target = add_probe(target_radius, target_phase);
@@ -2529,7 +2498,7 @@ TEST_CASE("The first map update shows an approach beyond the drawn lap") {
     CHECK_FALSE(world.craft(*other).forecast().source_seed_revision);
 
   view::MapTrajectory forecast;
-  auto paths = select_horizon ? forecast.update(world, target) : forecast.update(world);
+  auto paths = forecast.update(world);
   REQUIRE(paths.size() == 1);
   REQUIRE(paths.front().closed);
   CHECK(paths.front().samples.back().ut_sec == Catch::Approx(period));
@@ -2548,7 +2517,7 @@ TEST_CASE("The first map update shows an approach beyond the drawn lap") {
   REQUIRE(resumed.size() == 1);
   CHECK(resumed.front().ut_sec == Catch::Approx(conjunction));
   CHECK(approaches.front().separation_meters == Catch::Approx(target_radius - ship_radius));
-  CHECK(forecast.coverage().encounter_through >= 4 * period * (1 - 1e-12));
+  CHECK(forecast.coverage().encounter_through >= period * (1 - 1e-12));
 
   const view::Viewport viewport{800, 600};
   const auto camera = view::make_map_camera(world, viewport);
@@ -2565,8 +2534,8 @@ TEST_CASE("The first map update shows an approach beyond the drawn lap") {
   };
   const auto pin = encounter_pin(map.draw.orbit_markers);
 
-  REQUIRE_FALSE(world.tick(1.25 * period).blocked);
-  paths = select_horizon ? forecast.update(world, target) : forecast.update(world);
+  REQUIRE_FALSE(world.tick(0.25 * period).blocked);
+  paths = forecast.update(world);
   const auto remaining = forecast.encounters(world, target);
   REQUIRE(remaining.size() == 1);
   CHECK(remaining.front().ut_sec == Catch::Approx(conjunction));
@@ -2575,7 +2544,7 @@ TEST_CASE("The first map update shows an approach beyond the drawn lap") {
   CHECK(encounter_pin(map.draw.orbit_markers) == pin);
 }
 
-TEST_CASE("The first map update resolves a lunar capture more than two laps ahead") {
+TEST_CASE("A later lunar capture appears when it reaches the current pass") {
   using namespace flop;
   world::Universe world(
       {{"Root", 1000, 100, 86400, {}},
@@ -2606,6 +2575,10 @@ TEST_CASE("The first map update resolves a lunar capture more than two laps ahea
   REQUIRE(*expected.crossing_ut > 2 * period);
 
   view::MapTrajectory forecast;
+  const auto early = forecast.update(world);
+  REQUIRE(early.size() == 1);
+  CHECK(early.front().closed);
+  REQUIRE_FALSE(world.tick(2 * period).blocked);
   const auto paths = forecast.update(world);
   REQUIRE(paths.size() >= 2);
   REQUIRE(paths[1].frame == moon);

@@ -97,13 +97,6 @@ private:
 
   Vec2d step(const plugin::StepState &step);
 
-  // Return replacement coverage if the search changes it. Live preflight holds
-  // this aside until the tick succeeds.
-  [[nodiscard]] std::optional<orbit::OrbitPatchSegments> prepare_live_forecast(
-      double begin_ut_sec,
-      double end_ut_sec,
-      std::size_t step_limit = orbit::DEFAULT_ENCOUNTER_STEP_LIMIT
-  ) const;
   void publish_forecast(orbit::OrbitPatchSegments segments);
 
   struct NativeOrbitSample {

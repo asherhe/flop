@@ -420,6 +420,26 @@ TEST_CASE("Map trajectory paths retain their native frames across predicted SOI 
   }));
 }
 
+TEST_CASE("Map routes draw the current patch and up to six future patches") {
+  const RefFrameManager frames({{"planet", planet_mu, {}, {}, 0}});
+  const auto planet = frames.frame_id("planet");
+  OrbitState seed = circular_orbit;
+  seed.frame_id = planet;
+  OrbitPatchSegments coverage{{}, 100};
+  for (int i = 0; i < 10; ++i)
+    coverage.patches.push_back({seed, i * 10.0, (i + 1) * 10.0});
+
+  const auto initial = sample_trajectory_paths(coverage, frames, 0).paths;
+  REQUIRE(initial.size() == 7);
+  CHECK(initial.back().verified_end_ut == 70);
+  REQUIRE(coverage.patch_at(95));
+
+  const auto later = sample_trajectory_paths(coverage, frames, 25).paths;
+  REQUIRE(later.size() == 7);
+  CHECK(later.front().samples.front().ut_sec == 25);
+  CHECK(later.back().verified_end_ut == 90);
+}
+
 TEST_CASE("A same-time SOI chain exposes all verified crossing relationships") {
   const RefFrameManager frames({
       {"planet", planet_mu, {}, {}, 0},
@@ -474,6 +494,16 @@ TEST_CASE("An open solar pass is clipped to twice the largest planetary apoapsis
   CHECK(path.samples.back().ut_sec < 800);
   CHECK(path.samples.front().position_meters.length() == Catch::Approx(30000));
   CHECK(path.samples.back().position_meters.length() == Catch::Approx(30000));
+  REQUIRE(path.open_end_distances.size() == path.samples.size());
+  CHECK(path.open_end_distances.back() == 0);
+  for (std::size_t i = 1; i < path.samples.size(); ++i) {
+    const double chord =
+        (path.samples[i].position_meters - path.samples[i - 1].position_meters).length();
+    CHECK(path.open_end_distances[i - 1] - path.open_end_distances[i] == Catch::Approx(chord));
+  }
+  const auto without_fade = sample_trajectory_paths(coverage, frames, -800, 800, false);
+  REQUIRE(without_fade.paths.size() == 1);
+  CHECK(without_fade.paths.front().open_end_distances.empty());
   REQUIRE(path.markers.size() == 1);
   CHECK(path.markers.front().kind == OrbitMarkerKind::periapsis);
 

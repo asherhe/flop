@@ -396,7 +396,7 @@ bool present_frame(
 
     std::optional<view::FrameDrawData> flight;
     if (!viewport->covers_drawable()) flight = build_flight();
-    const auto paths = map.trajectory.update(universe, map.selection.target);
+    const auto paths = map.trajectory.update(universe);
     const auto encounters = map.trajectory.encounters(universe, map.selection.target);
     const auto preview = state.maneuver_map.update_preview(state.maneuvers, universe);
     const auto preview_encounters =

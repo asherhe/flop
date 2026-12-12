@@ -25,9 +25,6 @@ constexpr double zoom_out_fade_start_pixels = 24.0;
 constexpr double zoom_out_fade_end_pixels = 8.0;
 constexpr double parent_frame_reveal_start = 0.8;
 constexpr double parent_frame_reveal_end = 1.5;
-constexpr double forecast_laps = 4;
-constexpr double max_conjunction_laps = 12;
-constexpr double conjunction_eccentricity_limit = 0.1;
 constexpr double forecast_refresh_laps = 0.125;
 constexpr std::size_t target_forecast_search_steps = 8192;
 
@@ -147,23 +144,6 @@ double soi_containment(Vec2d center, double radius, Viewport viewport) {
              parent_frame_reveal_start, parent_frame_reveal_end, std::hypot(far_x, far_y) / radius
          );
 }
-const orbit::OrbitState *target_orbit(
-    const world::Universe &universe, const std::optional<Focus> &target, world::CraftId active
-) {
-  if (!target) return nullptr;
-  if (const auto *name = std::get_if<std::string>(&*target)) {
-    if (!universe.find_body_id(*name)) return nullptr;
-    const auto &body = universe.reference_frames().frame(universe.frame_id(*name));
-    return body.orbit_about_parent ? &*body.orbit_about_parent : nullptr;
-  }
-  const auto id = std::get<world::CraftId>(*target);
-  const auto *craft = universe.find_craft(id);
-  const auto live = universe.sample_live_craft(id);
-  return id != active && craft && live && craft->seed_revision() == live->craft->seed_revision
-             ? &craft->orbit_state()
-             : nullptr;
-}
-
 double open_orbit_window(double mu, const orbit::StateVectors &state) {
   const double radius = state.position.length();
   const double speed = std::max(state.velocity.length(), std::sqrt(mu / radius));
@@ -209,10 +189,7 @@ double open_orbit_end(
 }
 
 double trajectory_forecast_end(
-    const orbit::RefFrameManager &frames,
-    const orbit::OrbitState &seed,
-    double begin_ut,
-    const orbit::OrbitState *target
+    const orbit::RefFrameManager &frames, const orbit::OrbitState &seed, double begin_ut
 ) {
   const auto &primary = frames.frame(seed.frame_id);
   const double mu = primary.gravitational_parameter;
@@ -222,25 +199,7 @@ double trajectory_forecast_end(
     const auto state = orbit::UniversalPropagator(mu, seed).state_at(begin_ut);
     return open_orbit_end(frames, seed, state, begin_ut);
   }
-  double laps = forecast_laps;
-  if (target && target->frame_id == seed.frame_id &&
-      shape.eccentricity < conjunction_eccentricity_limit) {
-    const auto other = orbit::geometry(mu, *target);
-    if (std::isfinite(other.period) && other.eccentricity < conjunction_eccentricity_limit) {
-      // Relative mean motion estimates the conjunction cadence on near-circular orbits.
-      // It only sizes the search. Propagation still determines whether and when events occur.
-      const double relative_turns = std::abs(
-          std::copysign(1.0, shape.specific_angular_momentum) -
-          std::copysign(period / other.period, other.specific_angular_momentum)
-      );
-      if (relative_turns > 64 * std::numeric_limits<double>::epsilon()) {
-        laps = std::clamp(
-            1 / relative_turns + forecast_refresh_laps, forecast_laps, max_conjunction_laps
-        );
-      }
-    }
-  }
-  const double end_ut = begin_ut + laps * period;
+  const double end_ut = begin_ut + period;
   if (primary.parent && std::isfinite(end_ut) && end_ut > begin_ut) {
     const auto escape = orbit::first_soi_escape(frames, seed, begin_ut, end_ut, 0);
     if (escape.crossing_ut && *escape.crossing_ut > begin_ut) return *escape.crossing_ut;
@@ -252,14 +211,34 @@ double extend_arrival_horizon(
     const orbit::RefFrameManager &frames,
     const orbit::OrbitPatchSegments &coverage,
     double begin_ut,
-    double end_ut,
-    const orbit::OrbitState *target
+    double end_ut
 ) {
-  if (coverage.patches.size() < 2) return end_ut;
-  const auto *tail = coverage.patch_at(end_ut);
-  if (!tail || tail == &coverage.patches.front() || tail->begin_ut < begin_ut) return end_ut;
-  const double arrival_end = trajectory_forecast_end(frames, tail->orbit, tail->begin_ut, target);
-  return std::isfinite(arrival_end) ? std::max(end_ut, arrival_end) : end_ut;
+  const auto &patches = coverage.patches;
+  if (patches.size() < 2 || patches[1].begin_ut < begin_ut || patches[1].begin_ut > end_ut)
+    return end_ut;
+
+  const auto &arrival = patches[1];
+  double outcome_end = trajectory_forecast_end(frames, arrival.orbit, arrival.begin_ut);
+  if (!std::isfinite(outcome_end)) return end_ut;
+  std::size_t outcome = 1;
+  // A flyby includes the outbound crossing back into the original primary and
+  // a pass on the resulting orbit. A different encounter starts a new story.
+  if (patches.size() > 2 && patches[2].begin_ut <= outcome_end &&
+      frames.frame(arrival.orbit.frame_id).parent == patches.front().orbit.frame_id &&
+      patches[2].orbit.frame_id == patches.front().orbit.frame_id) {
+    outcome = 2;
+    outcome_end = trajectory_forecast_end(frames, patches[2].orbit, patches[2].begin_ut);
+    if (!std::isfinite(outcome_end)) return end_ut;
+  }
+
+  if (patches.size() > outcome + 1 && patches[outcome + 1].begin_ut <= outcome_end) {
+    const auto &next = patches[outcome + 1];
+    // Preserve the escape marker when the outcome itself leaves this primary.
+    if (frames.frame(patches[outcome].orbit.frame_id).parent == next.orbit.frame_id)
+      return next.begin_ut;
+    return std::nextafter(next.begin_ut, patches[outcome].begin_ut);
+  }
+  return outcome_end;
 }
 
 std::span<const std::uint64_t> MapMarkerTracker::update(
@@ -354,7 +333,7 @@ std::span<const std::uint64_t> MapMarkerTracker::update(
 }
 
 std::span<const TrajectoryPath> MapTrajectory::update(
-    world::Universe &universe, const std::optional<Focus> &target, std::size_t search_steps
+    world::Universe &universe, std::size_t search_steps
 ) {
   const auto id = universe.controls().active_craft_id();
   const auto committed = universe.sample_live_craft(id);
@@ -374,13 +353,12 @@ std::span<const TrajectoryPath> MapTrajectory::update(
   auto &craft = *active;
   const double ut = committed->ut_sec;
   const auto &frames = universe.reference_frames();
-  const auto *target_seed = target_orbit(universe, target, id);
   if (!request_ || request_->craft != id || request_->seed_revision != craft.seed_revision() ||
-      request_->target != target || ut >= request_->refresh_ut) {
+      ut >= request_->refresh_ut) {
     const auto &seed = craft.orbit_state();
     const double mu = frames.frame(seed.frame_id).gravitational_parameter;
     const double period = orbit::geometry(mu, seed).period;
-    const double end_ut = trajectory_forecast_end(frames, seed, ut, target_seed);
+    const double end_ut = trajectory_forecast_end(frames, seed, ut);
     double refresh_ut = std::numeric_limits<double>::infinity();
     if (std::isfinite(period)) refresh_ut = ut + forecast_refresh_laps * period;
     else if (
@@ -388,7 +366,7 @@ std::span<const TrajectoryPath> MapTrajectory::update(
         !primary.parent && !(solar_display_radius(frames, primary) > 0)
     )
       refresh_ut = std::midpoint(ut, end_ut);
-    request_ = Request{id, craft.seed_revision(), target, ut, end_ut, refresh_ut};
+    request_ = Request{id, craft.seed_revision(), ut, end_ut, refresh_ut};
     sampled_revision_.reset();
     encounters_.invalidate();
     paths_.clear();
@@ -404,11 +382,10 @@ std::span<const TrajectoryPath> MapTrajectory::update(
   for (std::size_t pass = 0; pass < map_forecast_horizon_passes; ++pass) {
     const double requested_end = std::max(ut, request_->end_ut);
     const auto &forecast = craft.predict_patches(ut, requested_end, search_steps);
-    const double next_end = extend_arrival_horizon(
-        frames, forecast.segments, request_->begin_ut, requested_end, target_seed
-    );
-    if (next_end == requested_end) break;
+    const double next_end =
+        extend_arrival_horizon(frames, forecast.segments, request_->begin_ut, requested_end);
     request_->end_ut = next_end;
+    if (next_end <= requested_end) break;
   }
 
   const auto &forecast = craft.forecast();
@@ -775,7 +752,19 @@ MapFrame build_map_frame(
     color.a = opacity;
     append_strips(result.draw.body_orbit_strips, color);
   }
-  const auto lap_opacity = [](const TrajectoryPath &path, double ut) {
+  const auto end_opacity = [](const TrajectoryPath &path, double ut) {
+    if (!path.open_end_distances.empty()) {
+      const auto next = std::ranges::lower_bound(path.samples, ut, {}, &TrajectorySample::ut_sec);
+      if (next == path.samples.begin()) return 1.0f;
+      if (next == path.samples.end()) return 0.0f;
+      const auto previous = std::prev(next);
+      const auto index = static_cast<std::size_t>(next - path.samples.begin());
+      const double fraction = (ut - previous->ut_sec) / (next->ut_sec - previous->ut_sec);
+      const auto &remaining = path.open_end_distances;
+      constexpr double open_fade_fraction = 0.2;
+      const double distance = std::lerp(remaining[index - 1], remaining[index], fraction);
+      return static_cast<float>(smoothstep(0, remaining.front() * open_fade_fraction, distance));
+    }
     return path.fade_out_begin_ut
                ? static_cast<float>(
                      1 - smoothstep(*path.fade_out_begin_ut, path.samples.back().ut_sec, ut)
@@ -803,7 +792,7 @@ MapFrame build_map_frame(
                 strip.vertices[i - 2] + (strip.vertices[i] - strip.vertices[i - 2]) * fraction;
             const auto right =
                 strip.vertices[i - 1] + (strip.vertices[i + 1] - strip.vertices[i - 1]) * fraction;
-            const auto alpha = lap_opacity(path, std::lerp(times[i - 2], times[i], fraction));
+            const auto alpha = end_opacity(path, std::lerp(times[i - 2], times[i], fraction));
             if (restart && !vertices.empty()) {
               vertices.push_back(vertices.back());
               vertices.push_back(left);
@@ -918,11 +907,11 @@ MapFrame build_map_frame(
             dash_trajectory_strip(result.draw.trajectory_strips[first_strip + j], path, times);
             continue;
           }
-          if (path.fade_out_begin_ut) {
+          if (path.fade_out_begin_ut || !path.open_end_distances.empty()) {
             auto &opacities = result.draw.trajectory_strips[first_strip + j].vertex_opacity;
             opacities.reserve(times.size());
             for (const double time : times) {
-              opacities.push_back(lap_opacity(path, time));
+              opacities.push_back(end_opacity(path, time));
             }
           }
           route_times.push_back(std::move(times));

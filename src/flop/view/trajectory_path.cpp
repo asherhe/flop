@@ -344,7 +344,8 @@ SampledTrajectories sample_trajectory_paths(
     const orbit::OrbitPatchSegments &coverage,
     const orbit::RefFrameManager &frames,
     double begin_ut,
-    double end_ut
+    double end_ut,
+    bool fade_open_end
 ) {
   if (!std::isfinite(begin_ut) || !std::isfinite(coverage.searched_through)) return {};
   const double verified_end =
@@ -353,7 +354,8 @@ SampledTrajectories sample_trajectory_paths(
           : std::nextafter(coverage.searched_through, -std::numeric_limits<double>::infinity());
   SampledTrajectories result;
   auto &paths = result.paths;
-  paths.reserve(coverage.patches.size());
+  constexpr std::size_t max_displayed_patches = 1 + 6;
+  paths.reserve(std::min(coverage.patches.size(), max_displayed_patches));
   std::optional<double> solar_radius;
   const auto crossing_kind = [&](orbit::FrameId from, orbit::FrameId to) {
     return frames.frame(from).parent == to ? OrbitMarkerKind::soi_escape
@@ -440,8 +442,22 @@ SampledTrajectories sample_trajectory_paths(
            ++from)
         append_crossing(from, last);
     }
+    const bool complete_end = coverage.endpoint_resolved &&
+                              end == std::min(coverage.searched_through, end_ut) &&
+                              (!std::isfinite(end_ut) || coverage.searched_through >= end_ut);
+    if (fade_open_end && !std::isfinite(geometry.period) && !verified_crossing &&
+        (complete_end || result.reached_solar_limit)) {
+      auto &remaining = path.open_end_distances;
+      remaining.resize(path.samples.size());
+      for (std::size_t k = remaining.size() - 1; k > 0; --k) {
+        remaining[k - 1] =
+            remaining[k] +
+            (path.samples[k].position_meters - path.samples[k - 1].position_meters).length();
+      }
+      if (!(remaining.front() > 0) || !std::isfinite(remaining.front())) remaining.clear();
+    }
     paths.push_back(std::move(path));
-    if (result.reached_solar_limit) break;
+    if (result.reached_solar_limit || paths.size() == max_displayed_patches) break;
   }
   // These offsets depend on the forecast UTs, never on the camera or current UT.
   for (auto &path : paths) {
