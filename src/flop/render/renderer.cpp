@@ -735,8 +735,12 @@ void append_auto_steer_sprites(
 ) {
   constexpr float atlas_size = 64.0f;
   // Atlas coordinates follow auto_steer_controls, with the free-direction handle first.
-  constexpr std::array<Vec2d, 5> idle{{{0, 0}, {0, 16}, {16, 16}, {0, 32}, {16, 32}}};
-  constexpr std::array<Vec2d, 5> active{{{16, 0}, {32, 16}, {48, 16}, {32, 32}, {48, 32}}};
+  constexpr std::array<Vec2d, view::auto_steer_controls.size()> idle{
+      {{0, 0}, {0, 16}, {16, 16}, {0, 32}, {16, 32}, {0, 48}}
+  };
+  constexpr std::array<Vec2d, view::auto_steer_controls.size()> active{
+      {{16, 0}, {32, 16}, {48, 16}, {32, 32}, {48, 32}, {32, 48}}
+  };
 
   const auto &handle = layout.buttons.front();
   const Vec2d line = handle.center - layout.center;
@@ -759,8 +763,12 @@ void append_auto_steer_sprites(
     });
   }
 
-  for (std::size_t i = layout.buttons.size(); i-- > 0;) {
+  for (auto slot = view::auto_steer_front_to_back.rbegin();
+       slot != view::auto_steer_front_to_back.rend();
+       ++slot) {
+    const auto i = *slot;
     const auto &button = layout.buttons[i];
+    if (button.size <= 0) continue;
     const auto tile = button.active || button.hovered ? active[i] : idle[i];
     const float size = static_cast<float>(button.size);
     sprites.push_back({

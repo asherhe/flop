@@ -25,11 +25,12 @@ double available_steering_torque(const CraftContext &ctx) {
 }
 
 std::optional<Vec2d> hold_direction(AutoSteerMode mode, const StepState &step) {
-  if (mode == AutoSteerMode::manual) return std::nullopt;
+  if (mode == AutoSteerMode::manual || mode == AutoSteerMode::maneuver) return std::nullopt;
 
   const auto directions = auto_steer_directions(step.state.velocity, step.orbital_orientation);
   switch (mode) {
-  case AutoSteerMode::manual: return std::nullopt;
+  case AutoSteerMode::manual:
+  case AutoSteerMode::maneuver: return std::nullopt;
   case AutoSteerMode::prograde: return directions.prograde;
   case AutoSteerMode::retrograde: return -directions.prograde;
   case AutoSteerMode::radial_out: return directions.radial_out;
@@ -48,6 +49,7 @@ void CommandPlugin::set_auto_steer_enabled(bool enabled, double current_angle_ra
   previous_error_.reset();
   integral_error_ = 0.0;
   if (enabled) set_auto_steer_target(current_angle_rad);
+  else if (auto_steer_mode_ == AutoSteerMode::maneuver) set_auto_steer_mode(AutoSteerMode::manual);
 }
 
 void CommandPlugin::set_auto_steer_mode(AutoSteerMode mode) noexcept {
@@ -76,6 +78,17 @@ void CommandPlugin::advance_auto_steer(double real_dt_sec) noexcept {
   const double progress = 1.0 - remaining * remaining * remaining;
   set_auto_steer_target(transition.start_rad + transition.delta_rad * progress);
   if (transition.elapsed_sec == hold_transition_sec) hold_transition_.reset();
+}
+
+void CommandPlugin::track_maneuver_direction(std::optional<Vec2d> global_direction) noexcept {
+  if (!auto_steer_enabled_ || auto_steer_mode_ != AutoSteerMode::maneuver) return;
+  if (!global_direction || !is_finite(*global_direction) || *global_direction == Vec2d{}) {
+    set_auto_steer_mode(AutoSteerMode::manual);
+  } else if (!hold_transition_) {
+    set_auto_steer_target(
+        std::atan2(global_direction->y, global_direction->x) - std::numbers::pi / 2
+    );
+  }
 }
 
 void CommandPlugin::set_auto_steer_target(double angle_rad) noexcept {

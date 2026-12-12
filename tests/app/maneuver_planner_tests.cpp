@@ -7,6 +7,7 @@
 
 #include "flop/app/game_scene.hpp"
 #include "flop/app/maneuver_planner.hpp"
+#include "flop/craft/plugins/plugins.hpp"
 #include "flop/view/input_router.hpp"
 #include "flop/view/maneuver_map.hpp"
 #include "flop/view/map_scene.hpp"
@@ -44,11 +45,11 @@ TEST_CASE("Burn windows use local orbital angle at both ends of the scheduled pa
         position(1),
         1
     };
-    for (const auto offset : {-5.0, 0.0, 5.0}) {
+    for (const auto offset : {-15.0, 0.0, 15.0}) {
       CHECK(window.covers_time(reference.epoch + angular_time(offset)));
       CHECK(window.covers_position(position(offset)));
     }
-    for (const auto offset : {-180.0, -7.0, 7.0, 180.0}) {
+    for (const auto offset : {-180.0, -17.0, 17.0, 180.0}) {
       CHECK_FALSE(window.covers_time(reference.epoch + angular_time(offset)));
       CHECK_FALSE(window.covers_position(position(offset)));
     }
@@ -97,6 +98,60 @@ TEST_CASE("Only committed impulses in the scheduled burn window change the remai
   REQUIRE(planner.find(first)->move_to(later));
   CHECK_FALSE(planner.find(first)->burn_window);
   CHECK(planner.find(first)->delivered_delta_v == Vec2d{});
+}
+
+TEST_CASE("Map maneuver hold follows the remaining burn vector while throttle stays manual") {
+  using craft::AutoSteerMode;
+  auto scene = load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));
+  auto &universe = *scene.universe;
+  REQUIRE_FALSE(scene.craft.empty());
+  const auto id = scene.craft.front();
+  universe.controls().submit(world::ControlManager::SelectCraft{id});
+  REQUIRE_FALSE(universe.tick(0).blocked);
+  const auto site = verified_maneuver_site(universe, id, universe.ut_sec());
+  REQUIRE(site);
+  auto vehicles = universe.crafts();
+  const auto selected = std::ranges::find(vehicles, id, [](const auto &craft) {
+    return static_cast<world::CraftId>(craft.runtime_id());
+  });
+  REQUIRE(selected != vehicles.end());
+  auto &craft = *selected;
+  auto *command = craft.find_auto_steer_command();
+  REQUIRE(command);
+  command->set_auto_steer_enabled(true, 0.0);
+  craft.control().set_throttle(0.25);
+
+  ManeuverPlanner planner;
+  const auto first = planner.add(id, *site);
+  REQUIRE(planner.find(first)->set_components({60, -12}));
+  const auto direction = planner.steering_direction(craft, universe);
+  REQUIRE(direction);
+  const auto hud = view::build_map_hud(universe, 0.0, direction);
+  REQUIRE(hud.auto_steer);
+  REQUIRE(hud.auto_steer->maneuver);
+  CHECK(hud.auto_steer->maneuver->approx({direction->x, -direction->y}));
+  universe.controls().submit(
+      world::ControlManager::SelectAutoSteerHold{
+          id, AutoSteerMode::maneuver, std::atan2(direction->y, direction->x) - std::numbers::pi / 2
+      }
+  );
+  REQUIRE_FALSE(universe.tick(0).blocked);
+  universe.controls().advance_auto_steer(0.1);
+  planner.update_maneuver_holds(universe);
+  CHECK(command->auto_steer_mode() == AutoSteerMode::maneuver);
+  CHECK(Vec2d{0, 1}.rotate(command->auto_steer_target_rad()).approx(*direction));
+
+  auto *node = planner.find(first);
+  node->delivered_delta_v = node->planned_delta_v - Vec2d{-5, 8};
+  planner.update_maneuver_holds(universe);
+  CHECK(
+      Vec2d{0, 1}.rotate(command->auto_steer_target_rad()).approx(Vec2d{-5, 8} / std::hypot(5, 8))
+  );
+  node->delivered_delta_v = node->planned_delta_v;
+  planner.update_maneuver_holds(universe);
+  CHECK_FALSE(planner.steering_direction(craft, universe));
+  CHECK(command->auto_steer_mode() == AutoSteerMode::manual);
+  CHECK(craft.control().throttle() == 0.25);
 }
 
 TEST_CASE("Maneuver ordering is independent of insertion order except for equal times") {
@@ -368,6 +423,11 @@ TEST_CASE("A stationary displacement keeps changing maneuver delta-v in real tim
   ManeuverPlanner planner;
   ManeuverMap editor;
   const auto node = planner.add(craft, *site);
+  REQUIRE(planner.find(node)->set_components({0, 10}));
+  const auto *vehicle = universe.find_craft(craft);
+  REQUIRE(vehicle);
+  const auto original_direction = planner.steering_direction(*vehicle, universe);
+  REQUIRE(original_direction);
   constexpr Viewport viewport{120, 100};
   PresentedMap map{MapViewport::full(viewport, viewport), viewport, {viewport, 1}, {}};
   map.maneuver.grips.push_back({node, site->frame, {50, 50}, {1, 0}, 1, 8});
@@ -380,6 +440,16 @@ TEST_CASE("A stationary displacement keeps changing maneuver delta-v in real tim
   );
   editor.advance_drag(0.25);
   editor.advance_drag(0.75);
+  REQUIRE(editor.draft());
+  const auto draft_direction = planner.steering_direction(*vehicle, universe, editor.draft());
+  REQUIRE(draft_direction);
+  CHECK_FALSE(draft_direction->approx(*original_direction));
+  CHECK(draft_direction->approx(
+      editor.draft()->remaining_delta_v() / editor.draft()->remaining_delta_v().length()
+  ));
+  const auto committed = planner.steering_direction(*vehicle, universe);
+  REQUIRE(committed);
+  CHECK(committed->approx(*original_direction));
 
   REQUIRE(
       editor.route(PointerMotion{{50, 50}, {-10, 0}}, &map, Vec2d{50, 50}, true, planner, universe)
@@ -394,8 +464,12 @@ TEST_CASE("A stationary displacement keeps changing maneuver delta-v in real tim
       universe
   ));
   CHECK(planner.find(node)->components().approx(
-      {4000 * std::expm1(10 / 1101.4535850411492) / std::expm1(1.0), 0}
+      {4000 * std::expm1(10 / 1101.4535850411492) / std::expm1(1.0), 10}
   ));
+  CHECK_FALSE(editor.draft());
+  const auto released_direction = planner.steering_direction(*vehicle, universe);
+  REQUIRE(released_direction);
+  CHECK(released_direction->approx(*draft_direction));
   CHECK(universe.ut_sec() == site->ut_sec);
 }
 

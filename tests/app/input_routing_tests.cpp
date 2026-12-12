@@ -636,6 +636,8 @@ TEST_CASE("Autosteer takes the E press and captures drag and hold input from its
       {1, 0},
       {0, -1},
       {1, 0},
+      AutoSteerPlacement::craft_center,
+      Vec2d{1, 0},
   };
   AutoSteerPresentation presentation;
   const auto appearance = presentation.advance(true, {}, false, 0.25);
@@ -687,6 +689,22 @@ TEST_CASE("Autosteer takes the E press and captures drag and hold input from its
   CHECK(selected.mode == AutoSteerMode::prograde);
   CHECK(selected.angle_rad == Catch::Approx(std::numbers::pi / 2.0));
 
+  const auto cross = grid.to_drawable(widget.layout.buttons.back().center);
+  const Vec2d flight_maneuver{
+      cross.x * logical.width / drawable.width, cross.y * logical.height / drawable.height
+  };
+  const auto burn = route(
+      router,
+      context,
+      {PointerEdge{PointerButton::left, flight_maneuver, true},
+       PointerEdge{PointerButton::left, flight_maneuver, false}}
+  );
+  REQUIRE(burn.commands.size() == 1);
+  CHECK(
+      std::get<ControlManager::SelectAutoSteerHold>(burn.commands.front()).mode ==
+      AutoSteerMode::maneuver
+  );
+
   (void)route(router, context, {PointerEdge{PointerButton::left, handle, true}});
   const auto stale =
       route(router, context, {WindowInput::resized, PointerMotion{{320, 160}, {-64, 40}}});
@@ -699,7 +717,7 @@ TEST_CASE("Full-map autosteer captures its buttons before map interactions") {
   const auto id = static_cast<world::CraftId>(1);
   const Viewport drawable{1280, 720};
   const auto grid = UiGrid::make(drawable).value();
-  const AutoSteerDraw draw{
+  AutoSteerDraw draw{
       id,
       {},
       0.0,
@@ -710,7 +728,7 @@ TEST_CASE("Full-map autosteer captures its buttons before map interactions") {
       {0, -1},
       AutoSteerPlacement::bottom_right,
   };
-  const PresentedAutoSteer widget{drawable, layout_auto_steer(draw, {1.0}, drawable, grid).value()};
+  PresentedAutoSteer widget{drawable, layout_auto_steer(draw, {1.0}, drawable, grid).value()};
   const Vec2d prograde = grid.to_drawable(widget.layout.buttons[1].center);
   const Vec2d handle = grid.to_drawable(widget.layout.buttons.front().center);
   PresentedMap full{
@@ -745,6 +763,26 @@ TEST_CASE("Full-map autosteer captures its buttons before map interactions") {
   CHECK(
       std::holds_alternative<world::ControlManager::SelectAutoSteerHold>(select.commands.front())
   );
+
+  draw.maneuver = draw.prograde;
+  widget.layout = layout_auto_steer(draw, {1.0}, drawable, grid).value();
+  const auto &cross = widget.layout.buttons.back();
+  const auto &prograde_button = widget.layout.buttons[1];
+  CHECK((cross.center - widget.layout.center).length() == Catch::Approx(40));
+  CHECK(cross.center == prograde_button.center);
+  CHECK(prograde_button.direction == Vec2d{1, 0});
+  const auto maneuver = grid.to_drawable(cross.center);
+  const auto burn = route(
+      router,
+      context,
+      {PointerEdge{PointerButton::left, maneuver, true},
+       PointerEdge{PointerButton::left, maneuver, false}}
+  );
+  REQUIRE(burn.commands.size() == 1);
+  const auto held = std::get<world::ControlManager::SelectAutoSteerHold>(burn.commands.front());
+  CHECK(held.mode == AutoSteerMode::maneuver);
+  CHECK(held.angle_rad == Catch::Approx(-std::numbers::pi / 2));
+  CHECK(burn.picks.empty());
 
   const auto drag = route(
       router,

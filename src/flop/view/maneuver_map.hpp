@@ -55,6 +55,7 @@ public:
   void cancel_editor_input() { editor_.cancel_input(); }
   [[nodiscard]] bool typing() const { return editor_.typing(); }
   [[nodiscard]] bool dragging() const { return drag_.has_value(); }
+  [[nodiscard]] const app::ManeuverNode *draft() const { return drag_ ? &drag_->draft : nullptr; }
 
 private:
   [[nodiscard]] std::optional<app::ManeuverSite> placement_site(

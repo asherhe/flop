@@ -2346,6 +2346,12 @@ TEST_CASE("Flight autosteer directions use the committed native orbit and camera
   const auto layout = view::layout_auto_steer(*map_hud.auto_steer, {1.0}, drawable, grid);
   REQUIRE(layout);
   CHECK(layout->center == Vec2d{552, 244});
+  CHECK(layout->buttons.back().size == 0);
+  CHECK_FALSE(hud.maneuver);
+  const auto burn_frame = camera.build_frame({world, visuals, nullptr, drawable, Vec2d{1, 0}});
+  REQUIRE(burn_frame.hud.auto_steer);
+  REQUIRE(burn_frame.hud.auto_steer->maneuver);
+  CHECK(burn_frame.hud.auto_steer->maneuver->approx({0, 1}));
 
   const view::Viewport larger{1480, 840};
   const auto larger_grid = view::UiGrid::make(larger).value();

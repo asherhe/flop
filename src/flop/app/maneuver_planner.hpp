@@ -85,8 +85,16 @@ public:
   void refresh_sites(const world::Universe &universe);
 
   [[nodiscard]] std::optional<TrackedManeuverBurn> next_burn(
-      const craft::Craft &craft, const world::Universe &universe
+      const craft::Craft &craft,
+      const world::Universe &universe,
+      const ManeuverNode *draft = nullptr
   ) const;
+  [[nodiscard]] std::optional<Vec2d> steering_direction(
+      const craft::Craft &craft,
+      const world::Universe &universe,
+      const ManeuverNode *draft = nullptr
+  ) const;
+  void update_maneuver_holds(world::Universe &universe) const;
   [[nodiscard]] std::vector<TrackedManeuverBurn> prepare_burns(
       const world::Universe &universe
   ) const;

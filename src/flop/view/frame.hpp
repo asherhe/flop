@@ -24,6 +24,7 @@ struct FrameBuildContext {
   const std::vector<config::BodyVisualConfig> &body_visuals;
   const ParticleScene *particles{};
   Viewport viewport{1280, 720};
+  std::optional<Vec2d> maneuver_direction{};
 };
 struct FrameDrawData;
 struct CameraState {
@@ -125,7 +126,9 @@ struct HudDrawData {
 };
 
 [[nodiscard]] HudDrawData build_map_hud(
-    const world::Universe &world, double camera_orientation_rad
+    const world::Universe &world,
+    double camera_orientation_rad,
+    std::optional<Vec2d> maneuver_direction = {}
 );
 
 struct ParticleDraw {

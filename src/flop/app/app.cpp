@@ -261,6 +261,7 @@ void run_fixed_steps(
       return;
     }
     state.maneuvers.record_burns(burns, universe, tick);
+    state.maneuvers.update_maneuver_holds(universe);
     flight.particles.end_step(universe, anchor, sim_dt);
   }
 }
@@ -340,10 +341,15 @@ bool present_frame(
         state.views.presented_auto_steer =
             view::PresentedAutoSteer{logical, std::move(*presented_widget)};
     };
+    const auto maneuver_direction = [&] {
+      return active
+                 ? state.maneuvers.steering_direction(*active, universe, state.maneuver_map.draft())
+                 : std::nullopt;
+    };
     const auto build_flight = [&] {
       auto &flight = state.views.flight;
       auto draw_data = flight.camera.build_frame(
-          {universe, state.scene.body_visuals, &flight.particles, drawable}
+          {universe, state.scene.body_visuals, &flight.particles, drawable, maneuver_direction()}
       );
       draw_data.post_process = flight.post_process;
       draw_data.hud.auto_steer_appearance = appearance;
@@ -423,9 +429,10 @@ bool present_frame(
     snapshot.draw.sweep.phase =
         static_cast<float>(map.sweep_elapsed_sec / view::map_sweep_period_sec);
     snapshot.draw.reset_label_positions = !map.presented;
-    auto map_hud = input.active == view::ViewMode::map && viewport->covers_drawable()
-                       ? view::build_map_hud(universe, map.camera.orientation_rad)
-                       : view::HudDrawData{};
+    auto map_hud =
+        input.active == view::ViewMode::map && viewport->covers_drawable()
+            ? view::build_map_hud(universe, map.camera.orientation_rad, maneuver_direction())
+            : view::HudDrawData{};
     map_hud.auto_steer_appearance = appearance;
     map.presented = state.renderer->present_map(
         snapshot,
@@ -502,6 +509,7 @@ bool App::loop_once(AppState &state) {
 
   state.scene.universe->controls().advance_auto_steer(real_elapsed);
   apply_frame_commands(*state.scene.universe, input);
+  state.maneuvers.update_maneuver_holds(*state.scene.universe);
   const FrameSchedule schedule = schedule_ticks(state, input.scheduler, real_elapsed);
   run_fixed_steps(state, input.pilot, schedule);
   if (schedule.warp_limited) {

@@ -7,12 +7,13 @@
 #include <utility>
 
 #include "flop/craft/plugins/engine.hpp"
+#include "flop/craft/plugins/plugins.hpp"
 #include "flop/world/universe.hpp"
 
 namespace flop::app {
 namespace {
 
-constexpr double burn_angle_margin = 5 * std::numbers::pi / 180;
+constexpr double burn_angle_margin = 15 * std::numbers::pi / 180;
 constexpr double completion_threshold_m_per_s = 0.01;
 constexpr double full_turn = 2 * std::numbers::pi;
 
@@ -195,23 +196,46 @@ void ManeuverPlanner::erase(ManeuverId id) {
 }
 
 std::optional<TrackedManeuverBurn> ManeuverPlanner::next_burn(
-    const craft::Craft &craft, const world::Universe &universe
+    const craft::Craft &craft, const world::Universe &universe, const ManeuverNode *draft
 ) const {
   const auto id = static_cast<world::CraftId>(craft.runtime_id());
   const double now = universe.ut_sec();
   std::optional<TrackedManeuverBurn> result;
-  for (const auto &node : nodes_) {
+  const ManeuverNode *picked = nullptr;
+  for (const auto &committed : nodes_) {
+    const auto &node = draft && draft->id == committed.id ? *draft : committed;
     if (node.craft != id || (node.burn_satisfied() && !node.burn_window)) continue;
-    if (result) {
-      const auto &picked = *find(result->node);
-      if (std::pair{picked.site.ut_sec, picked.id} <= std::pair{node.site.ut_sec, node.id})
-        continue;
-    }
+    if (picked &&
+        std::pair{picked->site.ut_sec, picked->id} <= std::pair{node.site.ut_sec, node.id})
+      continue;
     const auto window = make_burn_window(node, craft, universe);
     if (!window || (now > window->end_ut && !window->covers_time(now))) continue;
     result = TrackedManeuverBurn{id, node.id, *window};
+    picked = &node;
   }
   return result;
+}
+
+std::optional<Vec2d> ManeuverPlanner::steering_direction(
+    const craft::Craft &craft, const world::Universe &universe, const ManeuverNode *draft
+) const {
+  const auto burn = next_burn(craft, universe, draft);
+  if (!burn) return {};
+  const auto *node = draft && draft->id == burn->node ? draft : find(burn->node);
+  if (!node || node->burn_satisfied()) return {};
+  const auto remaining = node->remaining_delta_v();
+  const auto magnitude = remaining.length();
+  if (!std::isfinite(magnitude)) return {};
+  return remaining / magnitude;
+}
+
+void ManeuverPlanner::update_maneuver_holds(world::Universe &universe) const {
+  for (auto &craft : universe.crafts()) {
+    auto *command = craft.find_auto_steer_command();
+    if (command && command->auto_steer_enabled() &&
+        command->auto_steer_mode() == craft::AutoSteerMode::maneuver)
+      command->track_maneuver_direction(steering_direction(craft, universe));
+  }
 }
 
 std::vector<TrackedManeuverBurn> ManeuverPlanner::prepare_burns(
