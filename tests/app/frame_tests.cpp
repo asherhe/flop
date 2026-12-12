@@ -2593,3 +2593,31 @@ TEST_CASE("A selected target craft gets an encounter forecast from its committed
   REQUIRE(reused.size() == 1);
   CHECK(reused.front().ut_sec == ut);
 }
+
+TEST_CASE("Map forecasts find closest approach to the root from another frame") {
+  using namespace flop;
+  world::Universe world(
+      {{"Root", 0.1, 100, 86400, {}},
+       {"Primary", 0.1, 100, 86400, world::BodyOrbitConfig{"Root", 4, 0, 0, 0, 0}}},
+      -0.125
+  );
+  const auto primary = world.frame_id("Primary");
+  const orbit::OrbitState subject{0, {{-1, 0}, {0, -1}}, primary};
+  const view::TrajectoryPath path{
+      primary, {{-0.125, {-1, 0}}, {0.125, {-1, 0}}}, false, {}, 0, 0, subject
+  };
+  view::MapEncounterForecast forecast;
+  const auto events = forecast.update(world, view::Focus{std::string("Root")}, {&path, 1}, 0.125);
+  REQUIRE(events.size() == 1);
+  const auto &event = events.front();
+  CHECK(event.ut_sec == Catch::Approx(0).margin(1e-12));
+  CHECK(event.id.frame == primary);
+  CHECK(event.position_meters.approx({-1, 0}));
+  CHECK(event.target_position_meters.approx({-4, 0}));
+  CHECK(event.separation_meters == Catch::Approx(3));
+  CHECK(forecast.searched_through() == 0.125);
+
+  const auto primary_events =
+      forecast.update(world, view::Focus{std::string("Primary")}, {&path, 1}, 0.125);
+  CHECK(primary_events.empty());
+}

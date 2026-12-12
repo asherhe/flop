@@ -22,11 +22,18 @@ public:
   using SampleType = TranslatedSample;
 
   TranslatedEncounterSearch(
-      const RefFrameManager &frames, const OrbitState &first, const OrbitState &second
+      const RefFrameManager &frames,
+      const OrbitState &first,
+      FrameId second_frame,
+      const OrbitState *second
   ) :
       first_mu_(frames.frame(first.frame_id).gravitational_parameter),
-      second_mu_(frames.frame(second.frame_id).gravitational_parameter), first_(first_mu_, first),
-      second_(second_mu_, second) {
+      second_mu_(frames.frame(second_frame).gravitational_parameter), first_(first_mu_, first) {
+    double step = detail::local_time_scale(first.state, first_mu_);
+    if (second) {
+      second_.emplace(second_mu_, *second);
+      step = std::min(step, detail::local_time_scale(second->state, second_mu_));
+    }
     const auto ancestors = [&](FrameId frame) {
       std::vector<FrameId> path;
       for (std::optional<FrameId> current = frame; current;
@@ -35,7 +42,7 @@ public:
       }
       return path;
     };
-    auto from = ancestors(second.frame_id);
+    auto from = ancestors(second_frame);
     auto to = ancestors(first.frame_id);
     // Cancel shared ancestors before evaluating any ephemerides. A large
     // shared displacement should never enter the relative state or its bounds.
@@ -43,10 +50,6 @@ public:
       from.pop_back();
       to.pop_back();
     }
-    double step = std::min(
-        detail::local_time_scale(first.state, first_mu_),
-        detail::local_time_scale(second.state, second_mu_)
-    );
     const auto append = [&](const std::vector<FrameId> &path, double sign) {
       for (const auto id : path) {
         const auto &frame = frames.frame(id);
@@ -63,12 +66,14 @@ public:
   [[nodiscard]] double refinement_cell() const { return refinement_cell_; }
 
   [[nodiscard]] SampleType at(double ut) const {
-    SampleType sample;
+    SampleType sample{};
     sample.ut = ut;
     sample.first = first_.state_at(ut);
-    sample.second = second_.state_at(ut);
     add_motion(sample, sample.first, first_mu_, 1);
-    add_motion(sample, sample.second, second_mu_, -1);
+    if (second_) {
+      sample.second = second_->state_at(ut);
+      add_motion(sample, sample.second, second_mu_, -1);
+    }
     for (const auto &arc : offsets_) {
       const auto state = arc.propagator->state_at(ut);
       sample.second.position += arc.sign * state.position;
@@ -124,7 +129,7 @@ private:
   double first_mu_;
   double second_mu_;
   UniversalPropagator first_;
-  UniversalPropagator second_;
+  std::optional<UniversalPropagator> second_;
   std::vector<Arc> offsets_;
   double refinement_cell_;
 };
@@ -205,7 +210,26 @@ EncounterSearchResult closest_approaches_in_first_frame(
     return closest_approaches(frames, first, second, begin_ut, end_ut, step_limit);
   }
   detail::validate_interval(begin_ut, end_ut);
-  const TranslatedEncounterSearch search(frames, first, second);
+  const TranslatedEncounterSearch search(frames, first, second.frame_id, &second);
+  return find_approaches(search, begin_ut, end_ut, step_limit);
+}
+
+EncounterSearchResult closest_approaches_to_frame_origin(
+    const RefFrameManager &frames,
+    const OrbitState &orbit,
+    FrameId target,
+    double begin_ut,
+    double end_ut,
+    std::size_t step_limit
+) {
+  detail::validate_interval(begin_ut, end_ut);
+  const auto &frame = frames.frame(target);
+  if (orbit.frame_id != target && frame.orbit_about_parent) {
+    return closest_approaches_in_first_frame(
+        frames, orbit, *frame.orbit_about_parent, begin_ut, end_ut, step_limit
+    );
+  }
+  const TranslatedEncounterSearch search(frames, orbit, target, nullptr);
   return find_approaches(search, begin_ut, end_ut, step_limit);
 }
 

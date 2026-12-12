@@ -367,19 +367,12 @@ std::span<const MapEncounter> MapEncounterForecast::update(
   const auto &frames = universe.reference_frames();
   const double now = universe.ut_sec();
   std::span<const orbit::OrbitPatch> target_patches;
-  orbit::OrbitPatch body_patch;
   std::optional<orbit::FrameId> body_frame;
   std::uint64_t revision = 0;
   double verified_end = std::numeric_limits<double>::infinity();
   if (const auto *name = std::get_if<std::string>(&*target)) {
     if (universe.find_body_id(*name)) {
-      const auto &frame = frames.frame(universe.frame_id(*name));
-      body_frame = frame.id;
-      if (frame.orbit_about_parent) {
-        constexpr double infinity = std::numeric_limits<double>::infinity();
-        body_patch = {*frame.orbit_about_parent, -infinity, infinity};
-        target_patches = std::span{&body_patch, 1};
-      }
+      body_frame = universe.frame_id(*name);
     }
   } else {
     const auto craft_id = std::get<world::CraftId>(*target);
@@ -422,7 +415,7 @@ std::span<const MapEncounter> MapEncounterForecast::update(
       }
     }
   }
-  if (target_patches.empty()) {
+  if (target_patches.empty() && !body_frame) {
     target_revision_.reset();
     searched_through_ = -std::numeric_limits<double>::infinity();
     return {};
@@ -441,17 +434,10 @@ std::span<const MapEncounter> MapEncounterForecast::update(
   std::optional<double> continuation;
   std::vector<MapEncounter> batch;
   for (const auto &path : paths) {
-    if (!path.seed || path.samples.empty()) continue;
-    for (const auto &patch : target_patches) {
-      // The primary is the center of this path, so its apses already mark
-      // the radial extrema. Encounters compare the path to moving targets.
-      if (path.frame == body_frame) continue;
-      const double begin = std::max({resume, path.samples.front().ut_sec, patch.begin_ut});
-      const double end = std::min({path.samples.back().ut_sec, patch.end_ut, verified_end});
-      if (begin >= end) continue;
-      const auto result = orbit::closest_approaches_in_first_frame(
-          frames, *path.seed, patch.orbit, begin, end, search_steps
-      );
+    // The path's primary is already represented by the radial apsis markers.
+    if (!path.seed || path.samples.empty() || path.frame == body_frame) continue;
+
+    const auto collect = [&](const orbit::EncounterSearchResult &result, double end) {
       if (result.searched_through < end) {
         continuation = std::min(continuation.value_or(end), result.searched_through);
       }
@@ -465,6 +451,32 @@ std::span<const MapEncounter> MapEncounterForecast::update(
              {path.samples.front().ut_sec, path.samples.back().ut_sec}}
         );
         batch.back().id.maneuver_source = path.maneuver_source;
+      }
+    };
+
+    const double path_begin = std::max(resume, path.samples.front().ut_sec);
+    const double path_end = std::min(path.samples.back().ut_sec, verified_end);
+    if (body_frame) {
+      if (path_begin < path_end) {
+        collect(
+            orbit::closest_approaches_to_frame_origin(
+                frames, *path.seed, *body_frame, path_begin, path_end, search_steps
+            ),
+            path_end
+        );
+      }
+      continue;
+    }
+    for (const auto &patch : target_patches) {
+      const double begin = std::max(path_begin, patch.begin_ut);
+      const double end = std::min(path_end, patch.end_ut);
+      if (begin < end) {
+        collect(
+            orbit::closest_approaches_in_first_frame(
+                frames, *path.seed, patch.orbit, begin, end, search_steps
+            ),
+            end
+        );
       }
     }
   }
