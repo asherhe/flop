@@ -23,6 +23,7 @@ add_executable(flop_core_tests
     orbit/reference_frame_tests.cpp
     orbit/state_tests.cpp
     world/celestial_body_tests.cpp
+    world/comoving_frame_tests.cpp
     world/control_manager_tests.cpp
     world/local_frame_tests.cpp
     world/craft_ownership_tests.cpp
