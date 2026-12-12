@@ -352,3 +352,16 @@ TEST_CASE("An early candidate provides the same reach bound with either sibling 
   CHECK(b.transition->next_orbit.frame_id == reordered.frame_id("early"));
   CHECK(a.transition->next_orbit.epoch == b.transition->next_orbit.epoch);
 }
+
+TEST_CASE("Extending a forecast over a tangent touch preserves the original patch") {
+  const OrbitState initial{0, {{1, 0}, {0, 1}}, FrameId{1}};
+  const RefFrameManager frames({
+      {"planet", 1, {}, {}, 0},
+      {"moon", 0.001, "planet", OrbitState{0, {{4, 0}, {0, 0.5}}}, 3},
+  });
+  const auto whole = build_patches(frames, initial, -0.01, 0.01);
+  auto split = build_patches(frames, initial, -0.01, -1e-8);
+  REQUIRE(whole.patches.size() == 1);
+  REQUIRE(extend_patches(frames, split, 0.01));
+  CHECK(split == whole);
+}

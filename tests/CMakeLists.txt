@@ -18,6 +18,7 @@ add_executable(flop_core_tests
     math/key_curve_tests.cpp
     math/noise_tests.cpp
     orbit/encounter_tests.cpp
+    orbit/encounter_oracle_tests.cpp
     orbit/patched_conics_tests.cpp
     orbit/propagation_tests.cpp
     orbit/reference_frame_tests.cpp
