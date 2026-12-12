@@ -33,7 +33,6 @@ add_executable(flop_core_tests
 )
 target_link_libraries(flop_core_tests PRIVATE flop_core Catch2::Catch2WithMain)
 target_include_directories(flop_core_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-catch_discover_tests(flop_core_tests PROPERTIES LABELS core)
 
 add_executable(flop_app_tests
     "${PROJECT_SOURCE_DIR}/src/flop/render/shader/registry.cpp"
@@ -60,6 +59,9 @@ target_link_libraries(flop_app_tests PRIVATE flop_core Catch2::Catch2WithMain)
 target_include_directories(flop_app_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(flop_app_tests PRIVATE
     FLOP_TEST_ASSET_ROOT="${FLOP_ASSETS_DIR}")
+
+flop_add_gcc_runtime(flop_test_gcc_runtime flop_core_tests flop_app_tests)
+catch_discover_tests(flop_core_tests PROPERTIES LABELS core)
 catch_discover_tests(flop_app_tests PROPERTIES LABELS app)
 
 if(TARGET flop_shader_package)

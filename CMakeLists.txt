@@ -15,6 +15,7 @@ list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 
 include(CTest)
 include(dependencies)
+include(gcc_runtime)
 
 if(FLOP_BUILD_GAME)
     include(shader_toolchain)

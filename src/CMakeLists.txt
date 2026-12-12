@@ -95,28 +95,6 @@ if(FLOP_BUILD_GAME)
         add_dependencies(flop flop_sdl_runtime)
     endif()
 
-    # copy runtime .dlls on windows if necessary
-    if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-        set(flop_gcc_runtime_dlls)
-        get_filename_component(flop_compiler_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
-        foreach(dll IN ITEMS libgcc_s_seh-1.dll libstdc++-6.dll libwinpthread-1.dll)
-            unset(dll_path CACHE)
-            find_file(dll_path NAMES "${dll}"
-                HINTS "${flop_compiler_dir}" ${CMAKE_CXX_IMPLICIT_LINK_DIRECTORIES}
-                NO_DEFAULT_PATH
-            )
-            if(NOT dll_path)
-                message(FATAL_ERROR "Could not locate MinGW runtime ${dll} near ${CMAKE_CXX_COMPILER}")
-            endif()
-            list(APPEND flop_gcc_runtime_dlls "${dll_path}")
-        endforeach()
-        add_custom_target(flop_gcc_runtime
-            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                ${flop_gcc_runtime_dlls} "$<TARGET_FILE_DIR:flop>"
-            COMMENT "Copying MinGW runtime DLLs"
-            VERBATIM
-        )
-        add_dependencies(flop flop_gcc_runtime)
-    endif()
+    flop_add_gcc_runtime(flop_gcc_runtime flop)
 endif()
 
