@@ -112,6 +112,7 @@ struct MapText {
   shader::Float4 tint;
   std::string text;
   unsigned encounter_number{};
+  bool compact_approach{};
 };
 
 std::string format_ut(double ut) {
@@ -158,7 +159,6 @@ std::vector<UiSprite> map_sprites(
   std::vector<MarkerIcon> markers;
   markers.reserve(map.orbit_markers.size());
   for (const auto &marker : map.orbit_markers) {
-    if (marker.encounter_number > 9) continue;
     const float alpha =
         marker.trajectory_opacity * marker.label_alpha(icon_width_pixels(viewport, grid));
     if (alpha == 0) continue;
@@ -177,9 +177,26 @@ std::vector<UiSprite> map_sprites(
   }
 
   // Paint selectable symbols above orbit markers, in the same order as the hit rectangles.
-  for (const auto &[source, texel, alpha] : markers) {
+  for (std::size_t index = 0; index < markers.size(); ++index) {
+    const auto &[source, texel, alpha] = markers[index];
     const auto &marker = *source;
-    const float left = static_cast<float>(texel.x) - icon_tile_size * 0.5f;
+    double center_x = texel.x;
+    if (marker.id.crossing || marker.kind == view::OrbitMarkerKind::encounter) {
+      // Repeated conjunctions and instantaneous SOI chains can land on the
+      // same pixel. Keep every marker separately selectable at that anchor.
+      const auto shares_anchor = [&](const MarkerIcon &other) {
+        if (other.texel != texel || other.marker->id.craft != marker.id.craft) return false;
+        if (marker.kind == view::OrbitMarkerKind::encounter)
+          return other.marker->kind == marker.kind;
+        return other.marker->id.crossing && other.marker->ut_sec == marker.ut_sec &&
+               other.marker->id.maneuver_source == marker.id.maneuver_source;
+      };
+      const auto count = std::ranges::count_if(markers, shares_anchor);
+      const auto before = std::ranges::count_if(std::span{markers}.first(index), shares_anchor);
+      center_x +=
+          (static_cast<double>(before) - (static_cast<double>(count) - 1) / 2) * icon_tile_size;
+    }
+    const float left = static_cast<float>(center_x) - icon_tile_size * 0.5f;
     const float y = static_cast<float>(texel.y);
     shader::Float4 text_tint{1, 1, 1, alpha};
     const auto orbit_color = marker.forecast_color.value_or(view::craft_trajectory_color);
@@ -222,36 +239,56 @@ std::vector<UiSprite> map_sprites(
     }
     }
     const auto [x, top, w, h] = sprites.back().bounds;
-    const auto symbol = clip_label({x, top}, {w, h}, grid);
-    if (!symbol.width) continue;
-    presented.push_back({marker.id, symbol, {}});
+    double hit_left = x;
+    double hit_right = x + w;
     if (marker.kind == view::OrbitMarkerKind::encounter) {
       const auto run = view::font7x9::layout(std::to_string(marker.encounter_number));
-      append_text_sprites(sprites, font, run, {x + 4, top + 2}, grid.extent, {1, 1, 1, alpha});
+      const Vec2d origin{std::floor(x + (w - run.extent.x) / 2), top + 2};
+      if (run.extent.x > w) {
+        append_text_sprites(
+            sprites, font, run, origin + Vec2d{1, 1}, grid.extent, {0, 0, 0, alpha}
+        );
+      }
+      append_text_sprites(sprites, font, run, origin, grid.extent, {1, 1, 1, alpha});
+      hit_left = std::min(hit_left, origin.x);
+      hit_right = std::max(hit_right, origin.x + run.extent.x);
     }
-    if (marker.text_alpha == 0) continue;
-    text_tint[3] *= marker.text_alpha;
+    const auto symbol = clip_label({hit_left, top}, {hit_right - hit_left, h}, grid);
+    if (!symbol.width) continue;
+    presented.push_back({marker.id, symbol, {}});
+    const bool has_eta = !marker.approach_eta.empty();
+    const bool compact_approach = has_eta && marker.text_alpha == 0;
+    if (marker.text_alpha == 0 && !has_eta) continue;
+    if (has_eta) text_tint = {1, 1, 1, alpha};
+    else text_tint[3] *= marker.text_alpha;
     const bool apsis = marker.kind == view::OrbitMarkerKind::periapsis ||
                        marker.kind == view::OrbitMarkerKind::apoapsis;
     std::string text;
     if (apsis) text = view::format_distance(marker.distance_meters);
-    else if (marker.kind == view::OrbitMarkerKind::encounter)
+    else if (marker.kind == view::OrbitMarkerKind::encounter) {
+      if (compact_approach) text = marker.approach_eta;
+      else {
+        text = std::format(
+            "{}\nUT {}", view::format_distance(marker.distance_meters), format_ut(marker.ut_sec)
+        );
+        if (has_eta) text = marker.approach_eta + "\n" + text;
+      }
+    } else
       text = std::format(
-          "{}\nUT {}", view::format_distance(marker.distance_meters), format_ut(marker.ut_sec)
-      );
-    else
-      text = std::format(
-          "{}\nUT {}",
+          "{}{}{}\nUT {}",
           marker.kind == view::OrbitMarkerKind::soi_capture ? "SOI capture" : "SOI escape",
+          marker.crossing_body.empty() ? "" : " ",
+          marker.crossing_body,
           format_ut(marker.ut_sec)
       );
     names.push_back(
         {presented.size() - 1,
-         {int(x), int(top), int(w), int(h)},
+         {int(hit_left), int(top), int(hit_right - hit_left), int(h)},
          marker.state,
          text_tint,
          std::move(text),
-         marker.encounter_number}
+         marker.encounter_number,
+         compact_approach}
     );
   }
   for (const auto &body : map.bodies) {
@@ -362,11 +399,13 @@ void append_map_labels(
     auto &label = presented[name.index];
     auto run = layout(name.text);
     if (is_target_endpoint(name)) {
-      const auto paired =
-          std::ranges::find(presented, view::pin_id(label.id), &view::PresentedMapLabel::id);
-      // If the craft endpoint could not show the data, use the target endpoint.
-      if (paired != presented.end() && paired->name.width > 0)
-        run = layout(std::format("Approach {}: Target", name.encounter_number));
+      const auto event_id = view::pin_id(label.id);
+      const bool craft_readout = std::ranges::any_of(presented, [&](const auto &other) {
+        return other.name.width > 0 && view::pin_id(other.id) == event_id;
+      });
+      // Show a single countdown, using the target endpoint if the craft readout could not fit.
+      if (craft_readout && name.compact_approach) continue;
+      if (craft_readout) run = layout(std::format("Approach {}: Target", name.encounter_number));
     }
     if (run.glyphs.empty()) continue;
     const auto rect = view::place_map_name(

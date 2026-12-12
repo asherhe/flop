@@ -1200,7 +1200,7 @@ TEST_CASE("The map requests forecast coverage and replaces its trajectory after 
 
   const auto initial_paths = trajectory.update(world);
   REQUIRE_FALSE(initial_paths.empty());
-  CHECK(craft.forecast().segments.searched_through == Catch::Approx(world.ut_sec() + period));
+  CHECK(craft.forecast().segments.searched_through == Catch::Approx(world.ut_sec() + 4 * period));
   const auto initial = view::build_map_frame(world, camera, size, initial_paths);
   REQUIRE_FALSE(initial.draw.trajectory_strips.empty());
   REQUIRE(initial.draw.orbit_markers.size() == 2);
@@ -1347,6 +1347,7 @@ TEST_CASE("The map draws the verified prefix while its forecast request is incom
   const auto &coverage = craft.forecast().segments;
   CHECK(coverage.searched_through < world.ut_sec() + period);
   CHECK(paths.back().samples.back().ut_sec <= coverage.searched_through);
+  CHECK(trajectory.coverage().orbit_limited);
   const view::Viewport size{800, 600};
   const auto map = view::build_map_frame(world, view::make_map_camera(world, size), size, paths);
   CHECK_FALSE(map.draw.trajectory_strips.empty());
@@ -1409,8 +1410,6 @@ TEST_CASE("The map requests an open forecast through verified escape on its firs
   auto paths = trajectory.update(world);
   REQUIRE_FALSE(paths.empty());
   CHECK(paths.front().samples.back().ut_sec == Catch::Approx(*expected_escape.crossing_ut));
-  // The escape can fall exactly at the request end. The parent arc grows on the next update.
-  paths = trajectory.update(world);
   REQUIRE(paths.size() >= 2);
   CHECK(paths.front().frame == planet);
   CHECK(paths[1].frame == sun);
@@ -1427,10 +1426,6 @@ TEST_CASE("The map requests an open forecast through verified escape on its firs
       orbit::geometry(frames.frame(sun).gravitational_parameter, arrival.orbit).period;
   REQUIRE(std::isfinite(arrival_period));
   const double arrival_end = arrival.begin_ut + arrival_period;
-  for (int frame = 0; frame < 40 && craft.forecast().segments.searched_through < arrival_end;
-       ++frame) {
-    paths = trajectory.update(world);
-  }
   CHECK(craft.forecast().segments.searched_through >= arrival_end);
 
   const auto revision = craft.forecast().forecast_revision;
@@ -1461,6 +1456,7 @@ TEST_CASE("The map requests an open forecast through verified escape on its firs
       local.draw.orbit_markers, view::OrbitMarkerKind::soi_escape, &view::MapOrbitMarkerDraw::kind
   );
   REQUIRE(marker != local.draw.orbit_markers.end());
+  CHECK(marker->crossing_body == "Planet");
   CHECK(marker->trajectory_opacity == 1.0f);
   CHECK(marker->anchor_pixels.approx((escape[escape.size() - 2] + escape.back()) * 0.5));
   view::CameraState solar{std::string{"Sun"}};
@@ -2257,8 +2253,7 @@ TEST_CASE("Map closest approaches project a verified minimum for the selected mo
   const view::Viewport viewport{800, 600};
   const auto camera = view::make_map_camera(world, viewport);
   view::MapTrajectory prediction;
-  (void)prediction.update(world, 4096);
-  const auto paths = prediction.update(world, 4096);
+  const auto paths = prediction.update(world);
   REQUIRE_FALSE(paths.empty());
   const auto events = prediction.encounters(world, view::Focus{std::string("Moon")});
   REQUIRE(events.size() == 1);
@@ -2305,6 +2300,205 @@ TEST_CASE("Map closest approaches project a verified minimum for the selected mo
   CHECK(view::pin_id(updated_marker->id) == previous_pin);
   CHECK(after_burn.front().ut_sec != previous.ut_sec);
   CHECK(prediction.encounters(world, view::Focus{craft}).empty());
+}
+
+TEST_CASE("The map shows only the next two approaches across live and planned paths") {
+  using namespace flop;
+  world::Universe world({{"Root", 1000, 100, 86400, {}}});
+  const auto root = world.frame_id("Root");
+  const view::CameraState camera{std::string{"Root"}};
+  const view::Viewport viewport{800, 600};
+  const auto approach = [&](double ut) {
+    return view::MapEncounter{
+        {{}, root, view::OrbitMarkerKind::encounter, ut},
+        {9000, 0},
+        {9000, 10000 / (1 + ut)},
+        10000 / (1 + ut),
+        ut,
+        {0, ut + 60}
+    };
+  };
+  const std::array live{approach(5), approach(20), approach(40), approach(60)};
+  const std::array planned{approach(15), approach(30)};
+  const auto check =
+      [&](const view::MapFrame &frame, std::array<double, 2> times, std::array<bool, 2> preview) {
+        REQUIRE(frame.draw.approach_connectors.size() == 2);
+        REQUIRE(frame.draw.orbit_markers.size() == 4);
+        for (std::size_t i = 0; i < times.size(); ++i) {
+          const auto &craft = frame.draw.orbit_markers[2 * i];
+          const auto &target = frame.draw.orbit_markers[2 * i + 1];
+          CHECK(craft.ut_sec == times[i]);
+          CHECK(target.ut_sec == times[i]);
+          CHECK(craft.approach_eta == "in " + std::to_string(int(times[i] - frame.ut_sec)) + "s");
+          CHECK(target.approach_eta == craft.approach_eta);
+          CHECK(craft.encounter_number == i + 1);
+          CHECK(target.encounter_number == i + 1);
+          CHECK(craft.id.preview == preview[i]);
+          CHECK(target.id.preview == preview[i]);
+          CHECK_FALSE(craft.id.target_endpoint);
+          CHECK(target.id.target_endpoint);
+        }
+      };
+  check(view::build_map_frame(world, camera, viewport, {}, {}, {}, live), {5, 20}, {false, false});
+  check(
+      view::build_map_frame(world, camera, viewport, {}, {}, {}, live, nullptr, {}, planned),
+      {5, 15},
+      {false, true}
+  );
+  REQUIRE_FALSE(world.tick(6).blocked);
+  check(
+      view::build_map_frame(world, camera, viewport, {}, {}, {}, live, nullptr, {}, planned),
+      {15, 20},
+      {true, false}
+  );
+
+  const std::array distant{approach(3726), approach(183606)};
+  const auto distant_frame = view::build_map_frame(world, camera, viewport, {}, {}, {}, distant);
+  REQUIRE(distant_frame.draw.orbit_markers.size() == 4);
+  CHECK(distant_frame.draw.orbit_markers[0].approach_eta == "in 1h 2m");
+  CHECK(distant_frame.draw.orbit_markers[2].approach_eta == "in 2d 3h");
+}
+
+TEST_CASE("The first map update shows an approach beyond the drawn lap") {
+  using namespace flop;
+  world::Universe world(
+      {{"Root", 1000, 100, 86400, {}},
+       {"Moon", 50, 1, 86400, world::BodyOrbitConfig{"Root", 10000, 0, 0, 0, 0}}}
+  );
+  const double mu = world.body("Root").gravitational_parameter();
+  constexpr double ship_radius = 9000;
+  constexpr double target_radius = 10000;
+  const auto mean_motion = [mu](double radius) { return std::sqrt(mu / radius) / radius; };
+  const double ship_motion = mean_motion(ship_radius);
+  const double period = 2 * std::numbers::pi / ship_motion;
+  double conjunction = 2.5 * period;
+  bool select_horizon = false;
+  const auto add_probe = [&](double radius, double phase) {
+    return world.add_craft(
+        {"Probe",
+         craft::CraftOrbitState{
+             "Root",
+             {Vec2d{radius, 0}.rotate(phase), Vec2d{0, mean_motion(radius) * radius}.rotate(phase)},
+             0
+         },
+         {},
+         {{"Pod", "a", "A", {}, 0, {}, {}}},
+         true},
+        {{"Pod", "Pod", 1, true, {}}}
+    );
+  };
+
+  view::Focus target{std::string{"Moon"}};
+  double target_phase = 0;
+  SECTION("Celestial target") {}
+  SECTION("A selected target extends the search across a slow conjunction cycle") {
+    select_horizon = true;
+    conjunction = 6 * period;
+  }
+  SECTION("Inactive craft without precomputed coverage") {
+    target_phase = 0.75;
+    target = add_probe(target_radius, target_phase);
+  }
+  const auto ship = add_probe(
+      ship_radius, target_phase - conjunction * (ship_motion - mean_motion(target_radius))
+  );
+  world.controls().submit(world::ControlManager::SelectCraft{ship});
+  REQUIRE_FALSE(world.tick(0).blocked);
+  if (const auto *other = std::get_if<world::CraftId>(&target))
+    CHECK_FALSE(world.craft(*other).forecast().source_seed_revision);
+
+  view::MapTrajectory forecast;
+  auto paths = select_horizon ? forecast.update(world, target) : forecast.update(world);
+  REQUIRE(paths.size() == 1);
+  REQUIRE(paths.front().closed);
+  CHECK(paths.front().samples.back().ut_sec == Catch::Approx(period));
+  const auto approaches = forecast.encounters(world, target);
+  REQUIRE(approaches.size() == 1);
+  CHECK(approaches.front().ut_sec == Catch::Approx(conjunction));
+
+  view::MapEncounterForecast incremental;
+  const double end = forecast.coverage().orbit_through;
+  CHECK(incremental.update(world, target, paths, end, 16).empty());
+  REQUIRE(incremental.searched_through() < end);
+  std::span<const view::MapEncounter> resumed;
+  for (int frame = 0; frame < 100 && incremental.searched_through() < end; ++frame)
+    resumed = incremental.update(world, target, paths, end, 16);
+  CHECK(incremental.searched_through() == end);
+  REQUIRE(resumed.size() == 1);
+  CHECK(resumed.front().ut_sec == Catch::Approx(conjunction));
+  CHECK(approaches.front().separation_meters == Catch::Approx(target_radius - ship_radius));
+  CHECK(forecast.coverage().encounter_through >= 4 * period * (1 - 1e-12));
+
+  const view::Viewport viewport{800, 600};
+  const auto camera = view::make_map_camera(world, viewport);
+  auto map = view::build_map_frame(world, camera, viewport, paths, {}, {}, approaches);
+  REQUIRE(map.draw.approach_connectors.size() == 1);
+  view::MapMarkerTracker tracker;
+  (void)tracker.update(map.draw.orbit_markers, 0, ship, target, forecast.coverage());
+  const auto encounter_pin = [](const auto &markers) {
+    const auto marker = std::ranges::find(
+        markers, view::OrbitMarkerKind::encounter, &view::MapOrbitMarkerDraw::kind
+    );
+    REQUIRE(marker != markers.end());
+    return view::pin_id(marker->id);
+  };
+  const auto pin = encounter_pin(map.draw.orbit_markers);
+
+  REQUIRE_FALSE(world.tick(1.25 * period).blocked);
+  paths = select_horizon ? forecast.update(world, target) : forecast.update(world);
+  const auto remaining = forecast.encounters(world, target);
+  REQUIRE(remaining.size() == 1);
+  CHECK(remaining.front().ut_sec == Catch::Approx(conjunction));
+  map = view::build_map_frame(world, camera, viewport, paths, {}, {}, remaining);
+  (void)tracker.update(map.draw.orbit_markers, world.ut_sec(), ship, target, forecast.coverage());
+  CHECK(encounter_pin(map.draw.orbit_markers) == pin);
+}
+
+TEST_CASE("The first map update resolves a lunar capture more than two laps ahead") {
+  using namespace flop;
+  world::Universe world(
+      {{"Root", 1000, 100, 86400, {}},
+       {"Moon", 50, 1, 86400, world::BodyOrbitConfig{"Root", 10000, 0, 0, 0, 0}}}
+  );
+  constexpr double radius = 9900;
+  constexpr double phase = -0.255;
+  const double mu = world.body("Root").gravitational_parameter();
+  const double speed = std::sqrt(mu / radius);
+  const double period = 2 * std::numbers::pi * radius / speed;
+  const auto ship = world.add_craft(
+      {"Probe",
+       craft::CraftOrbitState{
+           "Root", {Vec2d{radius, 0}.rotate(phase), Vec2d{0, speed}.rotate(phase)}, 0
+       },
+       {},
+       {{"Pod", "a", "A", {}, 0, {}, {}}},
+       true},
+      {{"Pod", "Pod", 1, true, {}}}
+  );
+  world.controls().submit(world::ControlManager::SelectCraft{ship});
+  REQUIRE_FALSE(world.tick(0).blocked);
+  const auto moon = world.frame_id("Moon");
+  const auto &frames = world.reference_frames();
+  const auto expected =
+      orbit::first_soi_entry(frames, world.craft(ship).orbit_state(), moon, 0, 4 * period);
+  REQUIRE(expected.crossing_ut);
+  REQUIRE(*expected.crossing_ut > 2 * period);
+
+  view::MapTrajectory forecast;
+  const auto paths = forecast.update(world);
+  REQUIRE(paths.size() >= 2);
+  REQUIRE(paths[1].frame == moon);
+  CHECK(paths.front().samples.back().ut_sec == Catch::Approx(*expected.crossing_ut));
+  CHECK(paths[1].samples.front().ut_sec == paths.front().samples.back().ut_sec);
+  CHECK(paths[1].samples.back().ut_sec > paths[1].samples.front().ut_sec);
+  const auto marker = std::ranges::find(
+      paths.front().markers, view::OrbitMarkerKind::soi_capture, &view::TrajectoryMarker::kind
+  );
+  REQUIRE(marker != paths.front().markers.end());
+  CHECK(marker->sample.ut_sec == paths[1].samples.front().ut_sec);
+  const auto offset = frames.offset(moon, paths.front().frame, marker->sample.ut_sec);
+  CHECK((paths[1].samples.front().position_meters + offset.position)
+            .approx(marker->sample.position_meters));
 }
 
 TEST_CASE("Flight autosteer directions use the committed native orbit and camera orientation") {

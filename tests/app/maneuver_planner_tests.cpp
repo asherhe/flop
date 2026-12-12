@@ -715,8 +715,7 @@ TEST_CASE("Periodic hover and labels pick a verified UT on the next pass") {
   const auto mu = universe.reference_frames().frame(seed.frame_id).gravitational_parameter;
   const double period = orbit::geometry(mu, seed).period;
   REQUIRE(period > 20);
-  MapTrajectory trajectory;
-  (void)trajectory.update(universe);
+  REQUIRE(request_maneuver_coverage(universe, craft, start + period));
   REQUIRE_FALSE(universe.tick(20).blocked);
   const auto now = universe.ut_sec();
 
@@ -927,6 +926,43 @@ TEST_CASE("A hyperbolic maneuver preview reaches the SOI beyond one hour") {
   CHECK(std::ranges::any_of(frame.draw.orbit_markers, [](const auto &marker) {
     return marker.id.preview && marker.kind == OrbitMarkerKind::periapsis;
   }));
+}
+
+TEST_CASE("The first maneuver preview includes the arc after escape") {
+  using namespace flop::view;
+  world::Universe universe(
+      {{"Sun", 3e6, 9.8, 86400, {}},
+       {"Planet", 1000, 5, 86400, world::BodyOrbitConfig{"Sun", 2e9, 0, 0, 0, 0}}}
+  );
+  constexpr double radius = 5000;
+  const double speed = std::sqrt(universe.body("Planet").gravitational_parameter() / radius);
+  const auto craft = universe.add_craft(
+      {"Probe",
+       craft::CraftOrbitState{"Planet", {{radius, 0}, {0, speed}}, 0},
+       {},
+       {{"Pod", "a", "A", {}, 0, {}, {}}},
+       true},
+      {{"Pod", "Pod", 1, true, {}}}
+  );
+  universe.controls().submit(world::ControlManager::SelectCraft{craft});
+  REQUIRE_FALSE(universe.tick(0).blocked);
+  REQUIRE(request_maneuver_coverage(universe, craft, 0));
+  const auto site = verified_maneuver_site(universe, craft, 0);
+  REQUIRE(site);
+
+  ManeuverPlanner planner;
+  const auto node = planner.add(craft, *site);
+  REQUIRE(planner.find(node)->set_components({55 - speed, 0}));
+  ManeuverMap map;
+  const auto paths = map.update_preview(planner, universe);
+  REQUIRE(paths.size() >= 2);
+  CHECK(paths.front().frame == universe.frame_id("Planet"));
+  CHECK(paths[1].frame == universe.frame_id("Sun"));
+  CHECK(paths.front().samples.back().ut_sec == paths[1].samples.front().ut_sec);
+  CHECK(paths[1].samples.back().ut_sec > paths[1].samples.front().ut_sec);
+  REQUIRE(paths.front().maneuver_source);
+  CHECK(paths.front().maneuver_source->node == node);
+  CHECK(paths[1].maneuver_source == paths.front().maneuver_source);
 }
 
 TEST_CASE("Three maneuver forecasts seed each burn from its predecessor") {

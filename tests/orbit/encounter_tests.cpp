@@ -96,6 +96,26 @@ TEST_CASE("Closest approach finds the conjunction of two circular body orbits") 
   CHECK(grazing.searched_through == expected_ut + 1);
 }
 
+TEST_CASE("Closest approach transforms an independently orbiting target at the encounter UT") {
+  const auto frames = planet_and_moon(150);
+  const auto moon = frames.frame_id("moon");
+  constexpr double ut = 10;
+  constexpr double radius = 50;
+  const OrbitState target{ut, {{radius, 0}, {0, std::sqrt(MOON_MU / radius)}}, moon};
+  const auto offset = frames.offset(moon, PLANET, ut);
+  const OrbitState subject{
+      ut, {target.state.position + offset.position, offset.velocity + Vec2d{25, 0}}, PLANET
+  };
+  const auto result =
+      closest_approaches_across_frames(frames, subject, target, ut - 0.25, ut + 0.25);
+  REQUIRE(result.encounters.size() == 1);
+  const auto &encounter = result.encounters.front();
+  CHECK(encounter.ut == Approx(ut));
+  CHECK(encounter.first.position.approx(encounter.second.position));
+  CHECK(encounter.second.position.approx(target.state.position + offset.position));
+  CHECK(encounter.second.velocity.approx(target.state.velocity + offset.velocity));
+}
+
 TEST_CASE("SOI entry finds a short flyby with both interval endpoints outside") {
   const auto result = closest_approaches(planet_and_moon(150), FLYBY, MOON, 0, 25);
   REQUIRE(result.encounters.size() == 1);

@@ -47,6 +47,8 @@ struct TrajectoryPath {
   // Optional start of the opacity falloff toward the last sample.
   std::optional<double> fade_out_begin_ut{};
   std::optional<ManeuverTrajectorySource> maneuver_source{};
+  // A recurring conic is drawn once even when more laps have been verified.
+  double verified_end_ut{};
 };
 
 struct SampledTrajectories {
@@ -62,7 +64,10 @@ struct SampledTrajectories {
 // sample the verified portions at or after begin_ut, keeping each arc in its native frame.
 // a closed path represents one covered revolution, including the timed return to its start.
 [[nodiscard]] SampledTrajectories sample_trajectory_paths(
-    const orbit::OrbitPatchSegments &coverage, const orbit::RefFrameManager &frames, double begin_ut
+    const orbit::OrbitPatchSegments &coverage,
+    const orbit::RefFrameManager &frames,
+    double begin_ut,
+    double end_ut = std::numeric_limits<double>::infinity()
 );
 
 struct BodyOrbitPath {

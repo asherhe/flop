@@ -698,7 +698,7 @@ std::span<const TrajectoryPath> ManeuverMap::update_preview(
     const bool replace = i >= previews_.size() || previews_[i].source.node != node.id ||
                          previews_[i].seed != seed || previews_[i].cutoff != cutoff;
     if (replace) {
-      const auto end = cutoff ? *cutoff : preview_horizon(frames, seed);
+      const auto end = cutoff ? *cutoff : trajectory_forecast_end(frames, seed, seed.epoch);
       if (!std::isfinite(end) || end < seed.epoch) break;
       if (i < previews_.size()) previews_.resize(i);
       previews_.push_back(
@@ -712,21 +712,22 @@ std::span<const TrajectoryPath> ManeuverMap::update_preview(
     }
     auto &preview = previews_[i];
     ++resolved;
-    if (!replace) {
-      if (preview.complete) continue;
-      if (!orbit::extend_patches(frames, preview.coverage, preview.end_ut, forecast_search_steps)) {
-        preview.complete = true;
-        continue;
-      }
+    if (preview.complete) continue;
+    auto &coverage = preview.coverage;
+    bool advanced = replace;
+    for (std::size_t pass = 0; pass < map_forecast_horizon_passes; ++pass) {
+      if (!cutoff)
+        preview.end_ut = extend_arrival_horizon(frames, coverage, seed.epoch, preview.end_ut);
+      if (coverage.searched_through >= preview.end_ut || !coverage.endpoint_resolved) break;
+      if (!orbit::extend_patches(frames, coverage, preview.end_ut, forecast_search_steps)) break;
+      advanced = true;
+      // A step-limited prefix can be resumed on the next map update.
+      if (coverage.searched_through < preview.end_ut) break;
     }
-
-    const auto &coverage = preview.coverage;
-    if (!cutoff && coverage.endpoint_resolved && coverage.searched_through >= preview.end_ut &&
-        std::exchange(preview.may_extend_arrival, false) && coverage.patches.size() > 1) {
-      const auto arrival_end = preview_horizon(frames, coverage.patches.back().orbit);
-      if (std::isfinite(arrival_end)) preview.end_ut = std::max(preview.end_ut, arrival_end);
-    }
+    if (!cutoff)
+      preview.end_ut = extend_arrival_horizon(frames, coverage, seed.epoch, preview.end_ut);
     preview.complete = !coverage.endpoint_resolved || coverage.searched_through >= preview.end_ut;
+    if (!advanced) continue;
     preview.source.revision = ++next_preview_revision_;
     preview.paths = sample_trajectory_paths(coverage, frames, seed.epoch).paths;
     for (auto &path : preview.paths)
@@ -876,13 +877,13 @@ void ManeuverMap::draw(
 }
 
 std::span<const MapEncounter> ManeuverMap::preview_encounters(
-    const world::Universe &universe, const std::optional<Focus> &target
+    world::Universe &universe, const std::optional<Focus> &target
 ) {
   return preview_encounters_.update(
       universe,
       target,
       preview_paths_,
-      preview_paths_.empty() ? universe.ut_sec() : preview_paths_.back().samples.back().ut_sec
+      preview_paths_.empty() ? universe.ut_sec() : preview_paths_.back().verified_end_ut
   );
 }
 

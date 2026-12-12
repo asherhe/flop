@@ -396,7 +396,7 @@ bool present_frame(
 
     std::optional<view::FrameDrawData> flight;
     if (!viewport->covers_drawable()) flight = build_flight();
-    const auto paths = map.trajectory.update(universe);
+    const auto paths = map.trajectory.update(universe, map.selection.target);
     const auto encounters = map.trajectory.encounters(universe, map.selection.target);
     const auto preview = state.maneuver_map.update_preview(state.maneuvers, universe);
     const auto preview_encounters =
@@ -467,6 +467,13 @@ bool present_frame(
         input.active == view::ViewMode::map && viewport->covers_drawable()
             ? view::build_map_hud(universe, map.camera.orientation_rad, maneuver_direction())
             : view::HudDrawData{};
+    if (input.active == view::ViewMode::map && viewport->covers_drawable()) {
+      const auto coverage = map.trajectory.coverage();
+      if (coverage.orbit_limited)
+        map_hud.text.push_back({"Trajectory forecast limited", view::HudAnchor::top_left, {8, 8}});
+      else if (coverage.encounter_limited)
+        map_hud.text.push_back({"Approach forecast limited", view::HudAnchor::top_left, {8, 8}});
+    }
     map_hud.auto_steer_appearance = appearance;
     map.presented = state.renderer->present_map(
         snapshot,

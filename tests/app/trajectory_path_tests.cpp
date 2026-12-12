@@ -420,6 +420,35 @@ TEST_CASE("Map trajectory paths retain their native frames across predicted SOI 
   }));
 }
 
+TEST_CASE("A same-time SOI chain exposes all verified crossing relationships") {
+  const RefFrameManager frames({
+      {"planet", planet_mu, {}, {}, 0},
+      {"moon", 5e4, "planet", circular_orbit, 150},
+      {"submoon", 5, "moon", OrbitState{0, {{75, 0}, {0, 25}}}, 5},
+  });
+  const auto planet = frames.frame_id("planet");
+  const auto moon = frames.frame_id("moon");
+  const auto submoon = frames.frame_id("submoon");
+  const OrbitState initial{0, {{orbit_radius + 75, -600}, {0, 140}}, planet};
+  const OrbitState transient{5, {{75, -40}, {0, 40}}, moon};
+  const OrbitState destination{5, {{8, 0}, {0, 1}}, submoon};
+  const OrbitPatchSegments coverage{{{initial, 0, 5}, {transient, 5, 5}, {destination, 5, 10}}, 10};
+  for (const double begin : {0.0, 5.0}) {
+    const auto sampled = sample_trajectory_paths(coverage, frames, begin);
+    REQUIRE(sampled.paths.size() == (begin == 0 ? 2 : 1));
+    const auto &markers = sampled.paths.front().markers;
+    std::vector<flop::view::SoiCrossing> crossings;
+    for (const auto &marker : markers) {
+      if (!marker.crossing) continue;
+      CHECK(marker.sample.ut_sec == 5);
+      crossings.push_back(*marker.crossing);
+    }
+    REQUIRE(crossings.size() == 2);
+    CHECK(crossings[0] == flop::view::SoiCrossing{planet, moon});
+    CHECK(crossings[1] == flop::view::SoiCrossing{moon, submoon});
+  }
+}
+
 TEST_CASE("An open solar pass is clipped to twice the largest planetary apoapsis") {
   const auto eccentric_planet =
       state_at_epoch_from_elements(planet_mu, 0, {std::sqrt(planet_mu * 7500), 0.5, 0, 0});

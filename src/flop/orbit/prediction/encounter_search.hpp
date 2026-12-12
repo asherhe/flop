@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <limits>
 #include <numeric>
+#include <span>
 #include <stdexcept>
 
 #include "flop/orbit/prediction/encounter.hpp"
@@ -90,19 +91,42 @@ struct Sample {
   }
 };
 
+struct FrameMotion {
+  const UniversalPropagator &propagator;
+  double mu;
+  double sign;
+};
+
 class Search {
 public:
-  Search(double mu, const UniversalPropagator &first, const UniversalPropagator *second) :
-      mu_(mu), first_(first), second_(second) {}
+  Search(
+      double mu,
+      const UniversalPropagator &first,
+      const UniversalPropagator *second,
+      std::optional<double> second_mu = {},
+      std::span<const FrameMotion> frame_motions = {}
+  ) :
+      mu_(mu), first_(first), second_(second), second_mu_(second_mu.value_or(mu)),
+      frame_motions_(frame_motions) {}
 
   [[nodiscard]] Sample at(double ut) const {
-    return {ut, first_.state_at(ut), second_ ? second_->state_at(ut) : StateVectors{}};
+    Sample sample{ut, first_.state_at(ut), second_ ? second_->state_at(ut) : StateVectors{}};
+    for (const auto &motion : frame_motions_) {
+      const auto offset = motion.propagator.state_at(ut);
+      sample.second.position += offset.position * motion.sign;
+      sample.second.velocity += offset.velocity * motion.sign;
+    }
+    return sample;
   }
 
   [[nodiscard]] Sample next(const Sample &current, double end_ut) const {
     double step = local_time_scale(current.first, mu_);
     if (second_) {
-      step = std::min(step, local_time_scale(current.second, mu_));
+      const auto native = frame_motions_.empty() ? current.second : second_->state_at(current.ut);
+      step = std::min(step, local_time_scale(native, second_mu_));
+    }
+    for (const auto &motion : frame_motions_) {
+      step = std::min(step, local_time_scale(motion.propagator.state_at(current.ut), motion.mu));
     }
     const double future = std::max(current.ut + step, std::nextafter(current.ut, end_ut));
     return at(std::min(future, end_ut));
@@ -112,6 +136,8 @@ private:
   double mu_;
   const UniversalPropagator &first_;
   const UniversalPropagator *second_;
+  double second_mu_;
+  std::span<const FrameMotion> frame_motions_;
 };
 
 // bracket an upward zero crossing and return its post-crossing side

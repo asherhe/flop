@@ -6,6 +6,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include "flop/view/frame.hpp"
@@ -69,6 +70,8 @@ struct MapEncounter {
 struct MapForecastCoverage {
   double orbit_through{-std::numeric_limits<double>::infinity()};
   double encounter_through{-std::numeric_limits<double>::infinity()};
+  bool orbit_limited{};
+  bool encounter_limited{};
 };
 
 class MapMarkerTracker {
@@ -98,29 +101,44 @@ class MapEncounterForecast {
 public:
   void invalidate() { target_revision_.reset(); }
   [[nodiscard]] std::span<const MapEncounter> update(
-      const world::Universe &universe,
+      world::Universe &universe,
       const std::optional<Focus> &target,
       std::span<const TrajectoryPath> paths,
-      double orbit_through
+      double orbit_through,
+      std::size_t search_steps = 8192
   );
   [[nodiscard]] double searched_through() const { return searched_through_; }
 
 private:
+  struct PendingSearch {
+    std::size_t path_index;
+    std::variant<orbit::FrameId, orbit::OrbitState> target;
+    double begin_ut;
+    double end_ut;
+    std::optional<double> approaching_ut{};
+  };
+
   std::optional<Focus> target_;
   world::CraftId craft_{};
   std::optional<std::uint64_t> target_revision_;
   std::vector<MapEncounter> encounters_;
+  std::vector<PendingSearch> pending_;
   double searched_through_{-std::numeric_limits<double>::infinity()};
 };
 
 class MapTrajectory {
 public:
-  // Request a bounded amount of forecast work per visible frame and retain sampled geometry.
+  // Resolve arrivals in the same update and retain the verified prefix on budget exhaustion.
   [[nodiscard]] std::span<const TrajectoryPath> update(
-      world::Universe &universe, std::size_t search_steps = 1024
+      world::Universe &universe, std::size_t search_steps = 4096
+  ) {
+    return update(universe, {}, search_steps);
+  }
+  [[nodiscard]] std::span<const TrajectoryPath> update(
+      world::Universe &universe, const std::optional<Focus> &target, std::size_t search_steps = 4096
   );
   [[nodiscard]] std::span<const MapEncounter> encounters(
-      const world::Universe &universe, const std::optional<Focus> &target
+      world::Universe &universe, const std::optional<Focus> &target
   );
   [[nodiscard]] MapForecastCoverage coverage() const { return coverage_; }
 
@@ -128,6 +146,7 @@ private:
   struct Request {
     world::CraftId craft;
     std::uint64_t seed_revision;
+    std::optional<Focus> target;
     double begin_ut;
     double end_ut;
     double refresh_ut;
@@ -141,6 +160,25 @@ private:
   MapEncounterForecast encounters_;
 };
 
+// Choose a horizon in the seed's own frame, including its escape when reachable.
+[[nodiscard]] double trajectory_forecast_end(
+    const orbit::RefFrameManager &frames,
+    const orbit::OrbitState &seed,
+    double begin_ut,
+    const orbit::OrbitState *target = nullptr
+);
+
+// Preserve subsequent arcs past a crossing at the current horizon.
+[[nodiscard]] double extend_arrival_horizon(
+    const orbit::RefFrameManager &frames,
+    const orbit::OrbitPatchSegments &coverage,
+    double begin_ut,
+    double end_ut,
+    const orbit::OrbitState *target = nullptr
+);
+
+inline constexpr std::size_t map_forecast_horizon_passes = 8;
+
 // End open trajectories at the primary's SOI or at the solar display limit.
 [[nodiscard]] double open_orbit_end(
     const orbit::RefFrameManager &frames,
@@ -150,6 +188,7 @@ private:
 );
 
 [[nodiscard]] CameraState make_map_camera(const world::Universe &universe, Viewport viewport);
+// Approach spans are ordered by event time. The map displays the next two across both spans.
 [[nodiscard]] MapFrame build_map_frame(
     const world::Universe &universe,
     const CameraState &camera,

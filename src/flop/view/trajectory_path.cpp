@@ -341,7 +341,10 @@ PathBounds clip_open_solar_path(
 } // namespace
 
 SampledTrajectories sample_trajectory_paths(
-    const orbit::OrbitPatchSegments &coverage, const orbit::RefFrameManager &frames, double begin_ut
+    const orbit::OrbitPatchSegments &coverage,
+    const orbit::RefFrameManager &frames,
+    double begin_ut,
+    double end_ut
 ) {
   if (!std::isfinite(begin_ut) || !std::isfinite(coverage.searched_through)) return {};
   const double verified_end =
@@ -359,7 +362,7 @@ SampledTrajectories sample_trajectory_paths(
   for (std::size_t i = 0; i < coverage.patches.size(); ++i) {
     const auto &patch = coverage.patches[i];
     double begin = std::max(patch.begin_ut, begin_ut);
-    double end = std::min(patch.end_ut, verified_end);
+    double end = std::min({patch.end_ut, verified_end, end_ut});
     if (!std::isfinite(begin) || !std::isfinite(end) || end <= begin) continue;
     const auto &primary = frames.frame(patch.orbit.frame_id);
     const double mu = primary.gravitational_parameter;
@@ -408,26 +411,34 @@ SampledTrajectories sample_trajectory_paths(
     }
 
     path.orbit_epoch = patch.orbit.epoch;
+    path.verified_end_ut = end;
     path.apsis_fade_size_meters = std::isfinite(geometry.apoapsis)
                                       ? std::midpoint(geometry.periapsis, geometry.apoapsis)
                                       : frames.frame(path.frame).sphere_of_influence_radius;
     const auto &first = path.samples.front();
     const auto &last = path.samples.back();
-    if (i > 0 && first.ut_sec == patch.begin_ut && coverage.patches[i - 1].end_ut == first.ut_sec &&
+    const auto append_crossing = [&](std::size_t from, const TrajectorySample &sample) {
+      const auto source = coverage.patches[from].orbit.frame_id;
+      const auto target = coverage.patches[from + 1].orbit.frame_id;
+      path.markers.push_back({crossing_kind(source, target), sample, SoiCrossing{source, target}});
+    };
+    if (i > 0 && first.ut_sec == patch.begin_ut &&
         (paths.empty() || paths.back().samples.back().ut_sec != first.ut_sec)) {
-      path.markers.push_back(
-          {crossing_kind(coverage.patches[i - 1].orbit.frame_id, patch.orbit.frame_id),
-           first,
-           SoiCrossing{coverage.patches[i - 1].orbit.frame_id, patch.orbit.frame_id}}
-      );
+      // The source may have no visible arc when the map starts at the transition.
+      auto from = i;
+      while (from > 0 && coverage.patches[from - 1].end_ut == first.ut_sec)
+        --from;
+      for (; from < i; ++from)
+        append_crossing(from, first);
     }
-    // A same-UT chain uses the first crossing's icon at the verified patch endpoint.
-    if (verified_crossing && i + 1 < coverage.patches.size()) {
-      path.markers.push_back(
-          {crossing_kind(patch.orbit.frame_id, coverage.patches[i + 1].orbit.frame_id),
-           last,
-           SoiCrossing{patch.orbit.frame_id, coverage.patches[i + 1].orbit.frame_id}}
-      );
+    if (verified_crossing) {
+      // Intermediate frames can have zero duration. Preserve every verified
+      // crossing at the common endpoint even when no arc can be drawn for it.
+      for (auto from = i;
+           from + 1 < coverage.patches.size() && coverage.patches[from].end_ut == last.ut_sec &&
+           coverage.patches[from + 1].begin_ut == last.ut_sec;
+           ++from)
+        append_crossing(from, last);
     }
     paths.push_back(std::move(path));
     if (result.reached_solar_limit) break;

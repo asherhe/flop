@@ -76,7 +76,7 @@ public:
   }
 
   std::span<const MapEncounter> preview_encounters(
-      const world::Universe &universe, const std::optional<Focus> &target
+      world::Universe &universe, const std::optional<Focus> &target
   );
   void advance_drag(double real_dt_sec);
   void cancel_drag() { drag_.reset(); }
@@ -127,7 +127,6 @@ private:
     double end_ut;
     std::optional<double> cutoff;
     std::vector<TrajectoryPath> paths;
-    bool may_extend_arrival{true};
     bool complete{};
   };
 
