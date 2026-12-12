@@ -250,3 +250,86 @@ TEST_CASE("Analytic SOI escape handles parabolic, near-parabolic and hyperbolic 
     check_escape(MU, seed, radius, -expected_ut / 2, expected_ut);
   }
 }
+
+TEST_CASE("A short close pass survives clipping and all of its extrema are found") {
+  const OrbitState subject{0, {{1, 0}, {0, 1.49999}}, PLANET};
+  const OrbitState target{0, {{-1, 0}, {0, -0.5}}, PLANET};
+  const RefFrameManager frames({
+      {"planet", 1, {}, {}, 0},
+      {"moon", 0.001, "planet", target, 2 - 1e-10},
+  });
+  const auto moon = frames.frame_id("moon");
+  const auto full = first_soi_entry(frames, subject, moon, -0.002, 0.02);
+  const auto clipped = first_soi_entry(frames, subject, moon, -0.002, 0.008);
+  const auto resumed = first_soi_entry(frames, subject, moon, 0.002, 0.02);
+  REQUIRE(full.crossing_ut);
+  CHECK(full.crossing_ut == clipped.crossing_ut);
+  CHECK(full.crossing_ut == resumed.crossing_ut);
+  CHECK(*full.crossing_ut == Approx(0.00327383).margin(1e-6));
+
+  const auto approaches = closest_approaches(frames, subject, target, -0.02, 0.02);
+  REQUIRE(approaches.encounters.size() == 2);
+  CHECK(approaches.encounters[0].ut == Approx(-0.00894488).margin(1e-7));
+  CHECK(approaches.encounters[1].ut == Approx(0.00894488).margin(1e-7));
+}
+
+TEST_CASE("Clipping a tangency keeps coverage and assigns the minimum to one interval") {
+  const OrbitState subject{0, {{1, 0}, {0, 1}}, PLANET};
+  const OrbitState target{0, {{4, 0}, {0, 0.5}}, PLANET};
+  const RefFrameManager frames({
+      {"planet", 1, {}, {}, 0},
+      {"moon", 0.001, "planet", target, 3},
+  });
+  const auto moon = frames.frame_id("moon");
+  for (double end : {-2e-8, -1e-8, 0., 0.01}) {
+    const auto entry = first_soi_entry(frames, subject, moon, -0.01, end);
+    CHECK_FALSE(entry.crossing_ut);
+    CHECK(entry.searched_through == end);
+  }
+  const auto full = closest_approaches(frames, subject, target, -0.01, 0.01);
+  const auto left = closest_approaches(frames, subject, target, -0.01, 0);
+  const auto right = closest_approaches(frames, subject, target, 0, 0.01);
+  REQUIRE(full.encounters.size() == 1);
+  REQUIRE(left.encounters.size() == 1);
+  CHECK(left.encounters.front().ut == full.encounters.front().ut);
+  CHECK(right.encounters.empty());
+}
+
+TEST_CASE("Search coverage stops when timestamps cannot resolve a relative orbit") {
+  constexpr double epoch = 0x1p53;
+  const OrbitState subject{epoch, {{1, 0}, {0, 1}}, PLANET};
+  const OrbitState target{epoch, {{-1, 0}, {0, 1}}, PLANET};
+  const RefFrameManager frames({
+      {"planet", 1, {}, {}, 0},
+      {"moon", 0.001, "planet", target, 0.3},
+  });
+  const auto entry = first_soi_entry(frames, subject, frames.frame_id("moon"), epoch, epoch + 2);
+  const auto approach = closest_approaches(frames, subject, target, epoch, epoch + 2);
+  CHECK_FALSE(entry.crossing_ut);
+  CHECK(entry.searched_through == epoch);
+  CHECK(approach.encounters.empty());
+  CHECK(approach.searched_through == epoch);
+}
+
+TEST_CASE("Radius exit rejects invalid boundaries") {
+  const OrbitState subject{0, {{1, 0}, {0.5, 1}}, PLANET};
+  for (double radius :
+       {-1.,
+        0.,
+        std::numeric_limits<double>::quiet_NaN(),
+        std::numeric_limits<double>::infinity()}) {
+    CHECK_THROWS_AS(first_radius_exit(1, subject, radius, 0, 1), std::invalid_argument);
+  }
+}
+
+TEST_CASE("An ordinary radial exit keeps the same timestamp after a continuation") {
+  const OrbitState subject{0, {{2, 0}, {0, 1.5}}, PLANET};
+  const auto whole = first_radius_exit(3, subject, 4, 0, 12);
+  REQUIRE(whole.crossing_ut);
+  for (double start : {0.5, 0.7, 2., 3.}) {
+    const auto continued = first_radius_exit(3, subject, 4, start, 12);
+    CHECK(continued.crossing_ut == whole.crossing_ut);
+  }
+  const auto clipped = first_radius_exit(3, subject, 4, 0, *whole.crossing_ut);
+  CHECK(clipped.crossing_ut == whole.crossing_ut);
+}

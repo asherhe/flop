@@ -82,17 +82,44 @@ SOITransitionSearchResult next_soi_transition(
     }
   };
 
-  // check if the body has an SOI first
+  double escape_coverage = end_ut;
   if (center.parent) {
-    consider(first_soi_escape(frames, orbit, begin_ut, end_ut, step_limit), *center.parent);
+    const auto escape = first_soi_escape(frames, orbit, begin_ut, end_ut, step_limit);
+    escape_coverage = escape.searched_through;
+    consider(escape, *center.parent);
   }
+
+  struct IncompleteChild {
+    FrameId frame;
+    double covered;
+  };
+  std::vector<IncompleteChild> incomplete;
   for (const auto &child : frames.frames()) {
     if (child.parent != center.id) {
       continue;
     }
-    consider(
-        first_soi_entry(frames, orbit, child.id, begin_ut, searched_through, step_limit), child.id
+    const double useful_through = candidate ? candidate->ut : end_ut;
+    const auto result = detail::search_child_entry(
+        frames, orbit, child.id, begin_ut, end_ut, step_limit, useful_through
     );
+    if (!result.crossing_ut && result.searched_through < useful_through) {
+      incomplete.push_back({child.id, result.searched_through});
+    }
+    consider(result, child.id);
+  }
+
+  if (candidate && candidate->ut > searched_through) {
+    // A child searched before we knew the candidate may also be ruled out
+    // by the reach bound. Give it the same opportunity in either order.
+    searched_through = std::min(candidate->ut, escape_coverage);
+    for (const auto &child : incomplete) {
+      if (child.covered < searched_through &&
+          !detail::child_stays_outside_soi(
+              frames, propagator, child.frame, begin_ut, candidate->ut
+          )) {
+        searched_through = child.covered;
+      }
+    }
   }
 
   // another search's coverage can expire before the first predicted transition

@@ -2493,3 +2493,36 @@ TEST_CASE("Hover marks the button without changing its size or hit bounds") {
   const auto outside = button.center + Vec2d{button.size / 2.0, 0.0};
   CHECK(hover->button_at(outside) == idle->button_at(outside));
 }
+
+TEST_CASE("Map encounter forecasts continue beyond their first bounded search") {
+  using namespace flop;
+  world::Universe world({
+      {"Root", 1, 1, 86400, {}},
+      {"Target", 0.01, 0.01, 86400, world::BodyOrbitConfig{"Root", 1, 0, 0, 0, 0}},
+  });
+  const auto root = world.frame_id("Root");
+  const orbit::OrbitState subject{0, {{100, 0}, {0, 0.1}}, root};
+  const view::TrajectoryPath path{root, {{0, {100, 0}}, {200, {100, 0}}}, false, {}, 0, 0, subject};
+  const view::Focus target{std::string("Target")};
+  view::MapEncounterForecast forecast;
+
+  const auto first = forecast.update(world, target, {&path, 1}, 200);
+  REQUIRE_FALSE(first.empty());
+  const double first_frontier = forecast.searched_through();
+  CHECK(first_frontier < 70);
+  REQUIRE_FALSE(world.tick(70).blocked);
+
+  const auto continued = forecast.update(world, target, {&path, 1}, 200);
+  REQUIRE_FALSE(continued.empty());
+  CHECK(continued.front().ut_sec > world.ut_sec());
+  CHECK(forecast.searched_through() > world.ut_sec());
+  const auto first_future_ut = continued.front().ut_sec;
+
+  const auto extended = forecast.update(world, target, {&path, 1}, 200);
+  REQUIRE_FALSE(extended.empty());
+  CHECK(extended.front().ut_sec == first_future_ut);
+  CHECK(forecast.searched_through() > 2 * first_frontier);
+  for (std::size_t i = 1; i < extended.size(); ++i) {
+    CHECK(extended[i - 1].ut_sec < extended[i].ut_sec);
+  }
+}

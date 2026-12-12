@@ -37,7 +37,7 @@ inline constexpr std::size_t DEFAULT_ENCOUNTER_STEP_LIMIT = 250000;
 
 // gets a list of encounters with the given orbit over the requested time interval.
 // both orbits must name the same frame in frames. propagation uses that frame's gravity.
-// a minimum is confirmed by samples with distinguishable approach and recession rates.
+// minima at a shared boundary belong to the interval ending there.
 // the step limit bounds adaptive sampling. bracket refinement is separate.
 [[nodiscard]] EncounterSearchResult closest_approaches(
     const RefFrameManager &frames,
@@ -51,6 +51,7 @@ inline constexpr std::size_t DEFAULT_ENCOUNTER_STEP_LIMIT = 250000;
 // detects an intercept with a celestial body at the first inward crossing of its SOI.
 // the target must be a child of the subject's frame. both orbits use the shared
 // parent frame's gravity, and the SOI radius comes from the target frame.
+// overlap must exceed the estimated separation roundoff to confirm entry.
 // a subject already inside and moving inward at begin_ut reports an immediate crossing.
 // a singleton interval only checks for that immediate crossing.
 // to express the state in the capturing body's frame, subtract that body's position

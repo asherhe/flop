@@ -357,6 +357,7 @@ std::span<const MapEncounter> MapEncounterForecast::update(
     encounters_.clear();
   }
   if (!target || *target == Focus{active} || paths.empty()) {
+    invalidate();
     searched_through_ = -std::numeric_limits<double>::infinity();
     return {};
   }
@@ -395,27 +396,34 @@ std::span<const MapEncounter> MapEncounterForecast::update(
     searched_through_ = -std::numeric_limits<double>::infinity();
     return {};
   }
-  if (target_revision_ == revision) return encounters_;
+  const double now = universe.ut_sec();
+  std::erase_if(encounters_, [=](const MapEncounter &event) { return event.ut_sec < now; });
+  if (target_revision_ != revision) {
+    encounters_.clear();
+    resume_ut_ = now;
+  }
+  if (!resume_ut_) {
+    return encounters_;
+  }
 
-  target_revision_ = revision;
-  encounters_.clear();
-  searched_through_ = std::min(orbit_through, verified_end);
+  const double resume = std::max(now, *resume_ut_);
+  std::optional<double> continuation;
+  std::vector<MapEncounter> batch;
   constexpr std::size_t search_steps = 1024;
   for (const auto &path : paths) {
     if (!path.seed || path.samples.empty()) continue;
     for (const auto &patch : target_patches) {
       if (path.frame != patch.orbit.frame_id) continue;
-      const double begin =
-          std::max({universe.ut_sec(), path.samples.front().ut_sec, patch.begin_ut});
+      const double begin = std::max({resume, path.samples.front().ut_sec, patch.begin_ut});
       const double end = std::min({path.samples.back().ut_sec, patch.end_ut, verified_end});
       if (begin >= end) continue;
       const auto result =
           orbit::closest_approaches(frames, *path.seed, patch.orbit, begin, end, search_steps);
-      searched_through_ = result.searched_through < end
-                              ? std::min(searched_through_, result.searched_through)
-                              : searched_through_;
+      if (result.searched_through < end) {
+        continuation = std::min(continuation.value_or(end), result.searched_through);
+      }
       for (const auto &event : result.encounters) {
-        encounters_.push_back(
+        batch.push_back(
             {{active, path.frame, OrbitMarkerKind::encounter, 0, target},
              event.first.position,
              event.second.position,
@@ -423,11 +431,20 @@ std::span<const MapEncounter> MapEncounterForecast::update(
              event.ut,
              {path.samples.front().ut_sec, path.samples.back().ut_sec}}
         );
-        encounters_.back().id.maneuver_source = path.maneuver_source;
+        batch.back().id.maneuver_source = path.maneuver_source;
       }
     }
   }
-  std::ranges::sort(encounters_, {}, &MapEncounter::ut_sec);
+  // Commit events through the common frontier so the next slice owns
+  // the remaining times without duplicating a comparison's later events.
+  if (continuation) {
+    std::erase_if(batch, [&](const MapEncounter &event) { return event.ut_sec > *continuation; });
+  }
+  std::ranges::sort(batch, {}, &MapEncounter::ut_sec);
+  encounters_.insert(encounters_.end(), batch.begin(), batch.end());
+  target_revision_ = revision;
+  resume_ut_ = continuation;
+  searched_through_ = std::min(orbit_through, continuation.value_or(verified_end));
   return encounters_;
 }
 

@@ -2,6 +2,8 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <utility>
+#include <vector>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -279,4 +281,74 @@ TEST_CASE("Patch prediction validates inputs and retains the seed over a singlet
   CHECK_THROWS_AS(
       build_patches(frames, OrbitState{0, {}, initial.frame_id}, 0, 10), std::invalid_argument
   );
+}
+
+TEST_CASE("Sibling ordering cannot change the first non-simultaneous entry") {
+  const OrbitState subject{0, {{1, 0}, {0, 1.49999}}, FrameId{1}};
+  const OrbitState grazing{0, {{-1, 0}, {0, -0.5}}, FrameId{1}};
+  const OrbitState competing{0, {{1, 0.05}, {0, 1}}, FrameId{1}};
+  std::vector<RefFrameDefinition> definitions{
+      {"root", 1, {}, {}, 0},
+      {"grazing", 0.001, "root", grazing, 2 - 1e-10},
+      {"competing", 0.001, "root", competing, 0.0465},
+  };
+  const RefFrameManager original(definitions);
+  std::swap(definitions[1], definitions[2]);
+  const RefFrameManager reordered(definitions);
+  const auto a = next_soi_transition(original, subject, -0.002, 0.02);
+  const auto b = next_soi_transition(reordered, subject, -0.002, 0.02);
+  REQUIRE(a.transition);
+  REQUIRE(b.transition);
+  CHECK(a.transition->next_orbit.frame_id == original.frame_id("grazing"));
+  CHECK(b.transition->next_orbit.frame_id == reordered.frame_id("grazing"));
+  CHECK(a.transition->next_orbit.epoch == b.transition->next_orbit.epoch);
+}
+
+TEST_CASE("An early SOI candidate prunes only children beyond its conservative reach") {
+  const OrbitState subject{0, {{2, 0}, {1, 1}}, FrameId{2}};
+  const auto system = [&](StateVectors child) {
+    return RefFrameManager({
+        {"star", 1, {}, {}, 0},
+        {"planet", 3, "star", OrbitState{0, {{1, 0}, {0, 1}}}, 2.0001},
+        {"moon", 0.001, "planet", OrbitState{0, child}, 0.1},
+    });
+  };
+  const auto distant = system({{-2, 0}, {0, -1}});
+  const auto escape = first_soi_escape(distant, subject, 0, 10, 0);
+  REQUIRE(escape.crossing_ut);
+  const auto early = next_soi_transition(distant, subject, 0, 10, 0);
+  REQUIRE(early.transition);
+  CHECK(early.transition->next_orbit.frame_id == distant.frame_id("star"));
+  CHECK(early.transition->next_orbit.epoch == *escape.crossing_ut);
+
+  const auto nearby = system({{2.1, 0}, {0, 1}});
+  const auto budget_limited = next_soi_transition(nearby, subject, 0, 10, 0);
+  CHECK_FALSE(budget_limited.transition);
+  CHECK(budget_limited.searched_through == 0);
+  const auto verified = next_soi_transition(nearby, subject, 0, 10);
+  REQUIRE(verified.transition);
+  CHECK(verified.transition->next_orbit.frame_id == nearby.frame_id("moon"));
+  CHECK(verified.transition->next_orbit.epoch < *escape.crossing_ut);
+}
+
+TEST_CASE("An early candidate provides the same reach bound with either sibling order") {
+  const OrbitState subject{0, {{1, 0}, {0, 1}}, FrameId{1}};
+  constexpr double phase = 0.09;
+  const OrbitState early{0, {Vec2d{1, 0}.rotate(phase), Vec2d{0, -1}.rotate(phase)}, FrameId{1}};
+  const OrbitState distant{0, {{-0.25, 0}, {0, -2}}, FrameId{1}};
+  std::vector<RefFrameDefinition> definitions{
+      {"root", 1, {}, {}, 0},
+      {"early", 0.001, "root", early, 0.02},
+      {"distant", 0.001, "root", distant, 0.76},
+  };
+  const RefFrameManager original(definitions);
+  std::swap(definitions[1], definitions[2]);
+  const RefFrameManager reordered(definitions);
+  const auto a = next_soi_transition(original, subject, 0, 1, 1);
+  const auto b = next_soi_transition(reordered, subject, 0, 1, 1);
+  REQUIRE(a.transition);
+  REQUIRE(b.transition);
+  CHECK(a.transition->next_orbit.frame_id == original.frame_id("early"));
+  CHECK(b.transition->next_orbit.frame_id == reordered.frame_id("early"));
+  CHECK(a.transition->next_orbit.epoch == b.transition->next_orbit.epoch);
 }

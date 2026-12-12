@@ -186,13 +186,33 @@ SOISearchResult first_radius_exit(
     std::size_t step_limit
 ) {
   detail::validate_interval(begin_ut, end_ut);
+  if (!(radius_meters > 0) || !std::isfinite(radius_meters)) {
+    throw std::invalid_argument("Invalid exit radius");
+  }
   const UniversalPropagator propagator(mu, subject);
-  const detail::Search search(mu, propagator, nullptr);
+  const detail::Search search(mu, propagator, nullptr, subject);
   const detail::Sample start = search.at(begin_ut);
   if (begin_ut == end_ut) {
     return detail::search_sphere_crossing(search, start, radius_meters, 1, end_ut, 0);
   }
   if (const auto result = analytic_escape(mu, propagator, start, radius_meters, end_ut)) {
+    if (result->crossing_ut && *result->crossing_ut > begin_ut) {
+      // Angle-based estimates can differ by a few representable times when a
+      // continuation starts partway along the same seed. Polish both from
+      // the same bracket before committing the escape time.
+      const auto crossing = detail::aligned_crossing(
+          search,
+          *result->crossing_ut,
+          [=](const detail::Sample &sample) { return sample.separation() - radius_meters; },
+          [&](const detail::Sample &lower, const detail::Sample &upper) {
+            return detail::moves_through(search, lower, upper, 1);
+          }
+      );
+      if (crossing && crossing->ut > begin_ut) {
+        return crossing->ut <= end_ut ? SOISearchResult{crossing->ut, crossing->ut}
+                                      : SOISearchResult{std::nullopt, end_ut};
+      }
+    }
     return *result;
   }
   return detail::search_sphere_crossing(search, start, radius_meters, 1, end_ut, step_limit);

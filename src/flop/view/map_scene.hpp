@@ -109,6 +109,7 @@ private:
   std::optional<Focus> target_;
   world::CraftId craft_{};
   std::optional<std::uint64_t> target_revision_;
+  std::optional<double> resume_ut_;
   std::vector<MapEncounter> encounters_;
   double searched_through_{-std::numeric_limits<double>::infinity()};
 };

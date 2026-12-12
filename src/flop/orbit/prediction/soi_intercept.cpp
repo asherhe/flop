@@ -25,15 +25,49 @@ bool cannot_enter(double mu, const OrbitState &subject, const OrbitState &center
   }
 }
 
+bool stays_outside_sphere(double mu, const detail::Sample &start, double radius, double end_ut) {
+  const double duration = end_ut - start.ut;
+  const auto first = detail::acceleration_bounds(start.first, mu, duration);
+  const auto second = detail::acceleration_bounds(start.second, mu, duration);
+  if (!first || !second) {
+    return false;
+  }
+  const double speed = (start.first.velocity - start.second.velocity).length();
+  const double acceleration = first->max_acceleration + second->max_acceleration;
+  const double displacement = duration * (speed + 0.5 * acceleration * duration);
+
+  // Both positions stay in the balls used to derive the acceleration bounds.
+  const double error = 2 * start.separation_error(radius);
+  return start.separation() - radius > displacement + error;
+}
+
 } // namespace
 
-SOISearchResult first_soi_entry(
+bool detail::child_stays_outside_soi(
+    const RefFrameManager &frames,
+    const UniversalPropagator &subject,
+    FrameId target,
+    double begin_ut,
+    double end_ut
+) {
+  const auto &child = frames.frame(target);
+  const double mu = frames.frame(child.parent.value()).gravitational_parameter;
+  const Sample at_begin{
+      begin_ut,
+      subject.state_at(begin_ut),
+      frames.propagator_about_parent(target).state_at(begin_ut)
+  };
+  return stays_outside_sphere(mu, at_begin, child.sphere_of_influence_radius, end_ut);
+}
+
+SOISearchResult detail::search_child_entry(
     const RefFrameManager &frames,
     const OrbitState &subject,
     FrameId target,
     double begin_ut,
     double end_ut,
-    std::size_t step_limit
+    std::size_t step_limit,
+    std::optional<double> candidate_ut
 ) {
   detail::validate_interval(begin_ut, end_ut);
   const auto &parent = frames.frame(subject.frame_id);
@@ -47,10 +81,30 @@ SOISearchResult first_soi_entry(
   if (cannot_enter(mu, subject, center.orbit_about_parent.value(), radius)) {
     return {std::nullopt, end_ut};
   }
-  const detail::Search search(mu, first, &frames.propagator_about_parent(target));
-  return detail::search_sphere_crossing(
-      search, search.at(begin_ut), radius, -1, end_ut, step_limit
+  const detail::Search search(
+      mu,
+      first,
+      &frames.propagator_about_parent(target),
+      subject,
+      &center.orbit_about_parent.value()
   );
+  const auto start = search.at(begin_ut);
+  if (candidate_ut && *candidate_ut < end_ut &&
+      stays_outside_sphere(mu, start, radius, *candidate_ut)) {
+    return {std::nullopt, *candidate_ut};
+  }
+  return detail::search_sphere_crossing(search, start, radius, -1, end_ut, step_limit);
+}
+
+SOISearchResult first_soi_entry(
+    const RefFrameManager &frames,
+    const OrbitState &subject,
+    FrameId target,
+    double begin_ut,
+    double end_ut,
+    std::size_t step_limit
+) {
+  return detail::search_child_entry(frames, subject, target, begin_ut, end_ut, step_limit);
 }
 
 } // namespace flop::orbit
