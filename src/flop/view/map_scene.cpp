@@ -354,6 +354,7 @@ std::span<const MapEncounter> MapEncounterForecast::update(
     target_ = target;
     craft_ = active;
     target_revision_.reset();
+    target_forecast_.reset();
     encounters_.clear();
   }
   if (!target || *target == Focus{active} || paths.empty()) {
@@ -362,7 +363,9 @@ std::span<const MapEncounter> MapEncounterForecast::update(
     return {};
   }
 
+  constexpr std::size_t search_steps = 1024;
   const auto &frames = universe.reference_frames();
+  const double now = universe.ut_sec();
   std::span<const orbit::OrbitPatch> target_patches;
   orbit::OrbitPatch body_patch;
   std::optional<orbit::FrameId> body_frame;
@@ -382,15 +385,41 @@ std::span<const MapEncounter> MapEncounterForecast::update(
     const auto craft_id = std::get<world::CraftId>(*target);
     const auto *craft = universe.find_craft(craft_id);
     const auto committed = universe.sample_live_craft(craft_id);
-    if (craft && committed &&
-        craft->forecast().source_seed_revision == committed->craft->seed_revision) {
-      const auto &forecast = craft->forecast();
-      revision = forecast.forecast_revision;
-      const auto &coverage = forecast.segments;
-      verified_end = coverage.endpoint_resolved
-                         ? coverage.searched_through
-                         : std::nextafter(coverage.searched_through, -verified_end);
-      target_patches = coverage.patches;
+    if (craft && committed && craft->seed_revision() == committed->craft->seed_revision) {
+      revision = committed->craft->seed_revision;
+      double horizon = now;
+      for (const auto &path : paths) {
+        if (path.seed && !path.samples.empty()) {
+          horizon = std::max(horizon, path.samples.back().ut_sec);
+        }
+      }
+      // Forecast the target through the visible paths, even when its live
+      // forecast contains only the last physics tick or is still empty.
+      if (target_forecast_ && (target_forecast_->seed_revision != revision ||
+                               target_forecast_->segments.searched_through < now)) {
+        target_forecast_.reset();
+      }
+      try {
+        if (target_forecast_) {
+          (void)orbit::extend_patches(frames, target_forecast_->segments, horizon, search_steps);
+        } else {
+          target_forecast_ = TargetForecast{
+              revision,
+              orbit::build_patches(frames, craft->orbit_state(), now, horizon, search_steps)
+          };
+        }
+      } catch (const std::domain_error &) {
+        // A failed search leaves any previous verified prefix usable.
+      } catch (const std::runtime_error &) {
+        // A failed search leaves any previous verified prefix usable.
+      }
+      if (target_forecast_) {
+        const auto &coverage = target_forecast_->segments;
+        verified_end = coverage.endpoint_resolved
+                           ? coverage.searched_through
+                           : std::nextafter(coverage.searched_through, -verified_end);
+        target_patches = coverage.patches;
+      }
     }
   }
   if (target_patches.empty()) {
@@ -398,20 +427,19 @@ std::span<const MapEncounter> MapEncounterForecast::update(
     searched_through_ = -std::numeric_limits<double>::infinity();
     return {};
   }
-  const double now = universe.ut_sec();
   std::erase_if(encounters_, [=](const MapEncounter &event) { return event.ut_sec < now; });
   if (target_revision_ != revision) {
     encounters_.clear();
     resume_ut_ = now;
   }
-  if (!resume_ut_) {
+  const double resume = std::max(now, resume_ut_.value_or(now));
+  if (resume >= verified_end) {
+    target_revision_ = revision;
+    searched_through_ = std::min(orbit_through, verified_end);
     return encounters_;
   }
-
-  const double resume = std::max(now, *resume_ut_);
   std::optional<double> continuation;
   std::vector<MapEncounter> batch;
-  constexpr std::size_t search_steps = 1024;
   for (const auto &path : paths) {
     if (!path.seed || path.samples.empty()) continue;
     for (const auto &patch : target_patches) {
@@ -448,8 +476,10 @@ std::span<const MapEncounter> MapEncounterForecast::update(
   std::ranges::sort(batch, {}, &MapEncounter::ut_sec);
   encounters_.insert(encounters_.end(), batch.begin(), batch.end());
   target_revision_ = revision;
-  resume_ut_ = continuation;
-  searched_through_ = std::min(orbit_through, continuation.value_or(verified_end));
+  // A target can gain coverage without reseeding. Keep the comparison
+  // frontier so later updates search only its newly available interval.
+  resume_ut_ = continuation.value_or(verified_end);
+  searched_through_ = std::min(orbit_through, *resume_ut_);
   return encounters_;
 }
 

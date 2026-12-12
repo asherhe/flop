@@ -2549,3 +2549,47 @@ TEST_CASE("Map forecasts show encounters with a body outside the path frame") {
   CHECK(events.front().target_position_meters.approx({1, 0}));
   CHECK(forecast.searched_through() == 0.125);
 }
+
+TEST_CASE("A selected target craft gets an encounter forecast from its committed seed") {
+  using namespace flop;
+  world::Universe world(
+      {{"Root", 1, 1, 86400, {}},
+       {"Primary", 1, 0.0001, 86400, world::BodyOrbitConfig{"Root", 4, 0, 0, 0, 0}}},
+      -0.125
+  );
+  const auto target = world.add_craft(
+      {"Target",
+       craft::CraftOrbitState{"Root", {{5, 0}, {0, std::sqrt(1. / 5)}}, 0},
+       {},
+       {{"Pod", "pod", "Pod", {}, 0, {}, {}}},
+       true},
+      {{"Pod", "Pod", 1, true, {}}}
+  );
+  const auto primary = world.frame_id("Primary");
+  const orbit::OrbitState subject{0, {{1, 0}, {0, 0.01}}, primary};
+  const view::TrajectoryPath path{
+      primary, {{-0.125, {1, 0}}, {0.125, {1, 0}}}, false, {}, 0, 0, subject
+  };
+  const auto &live = world.craft(target);
+  REQUIRE(live.forecast().segments.patches.empty());
+  view::MapEncounterForecast forecast;
+
+  auto prefix = path;
+  prefix.samples.back().ut_sec = -0.01;
+  CHECK(forecast.update(world, view::Focus{target}, {&prefix, 1}, -0.01).empty());
+  CHECK(forecast.searched_through() == -0.01);
+  const auto events = forecast.update(world, view::Focus{target}, {&path, 1}, 0.125);
+  REQUIRE(events.size() == 1);
+  const auto ut = events.front().ut_sec;
+  CHECK(ut == Catch::Approx(0).margin(1e-12));
+  CHECK(events.front().id.frame == primary);
+  CHECK(events.front().target_position_meters.approx({1, 0}));
+  CHECK(forecast.searched_through() == 0.125);
+  CHECK(live.forecast().segments.patches.empty());
+  CHECK(world.ut_sec() == -0.125);
+
+  REQUIRE_FALSE(world.tick(0.01).blocked);
+  const auto reused = forecast.update(world, view::Focus{target}, {&path, 1}, 0.125);
+  REQUIRE(reused.size() == 1);
+  CHECK(reused.front().ut_sec == ut);
+}
