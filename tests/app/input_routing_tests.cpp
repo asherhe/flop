@@ -5,6 +5,7 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "flop/view/input_router.hpp"
 
@@ -891,8 +892,10 @@ TEST_CASE("Full-map autosteer captures its buttons before map interactions") {
   REQUIRE(uncovered.selection.pinned.size() == 1);
 }
 
-TEST_CASE("Context menu shortcuts act on the planet picked from the presented map") {
-  const Focus first = std::string{"Kerbin"};
+TEST_CASE("Map label shortcuts and context menus act on the same object") {
+  const bool spacecraft = GENERATE(false, true);
+  CAPTURE(spacecraft);
+  const Focus first = spacecraft ? Focus{world::CraftId{1}} : Focus{std::string{"Kerbin"}};
   const Focus second = std::string{"Mun"};
   auto frame = presented;
   frame.viewport = MapViewport::full({800, 600}, {800, 600});
@@ -906,6 +909,10 @@ TEST_CASE("Context menu shortcuts act on the planet picked from the presented ma
 
   const auto opened = route(router, context, {PointerEdge{PointerButton::right, {52, 42}, true}});
   REQUIRE(opened.context_menu);
+  REQUIRE(opened.context_menu->rows.size() == 2);
+  CHECK(opened.context_menu->rows[0].shortcut == InputKey::f);
+  CHECK(opened.context_menu->rows[1].shortcut == InputKey::t);
+  CHECK(opened.context_menu->rows[0].text == "[F] Focus");
   CHECK(opened.context_menu->rows[1].text == "[T] Target");
   const auto focused =
       route(router, context, {PointerMotion{{326, 242}, {}}, KeyInput{InputKey::f, true}});
@@ -947,6 +954,16 @@ TEST_CASE("Context menu shortcuts act on the planet picked from the presented ma
   CHECK(cleared.selection.pinned.empty());
   CHECK(cleared.picks.empty());
   CHECK(cleared.camera.empty());
+
+  const auto hovered = route(
+      router,
+      context,
+      {PointerMotion{{52, 42}, {}}, KeyInput{InputKey::f, true}, KeyInput{InputKey::t, true}}
+  );
+  CHECK_FALSE(hovered.context_menu);
+  REQUIRE(hovered.camera.size() == 1);
+  CHECK(hovered.camera.front().focus == first);
+  CHECK(hovered.selection.target == first);
 }
 
 TEST_CASE("The visible planet disc can be focused when its icon and center are outside the crop") {
@@ -1000,12 +1017,12 @@ TEST_CASE("The visible planet disc can be focused when its icon and center are o
 
   SECTION("A craft symbol takes priority over the disc") {
     const Focus craft = static_cast<world::CraftId>(1);
-    frame.labels.push_back({craft, {495, 125, 10, 10}, {}});
-    const auto focused = route(
-        router,
-        context,
-        {PointerEdge{PointerButton::right, surface, true}, KeyInput{InputKey::f, true}}
-    );
+    frame.labels.push_back({craft, {495, 125, 10, 10}, {}, Vec2d{500, 130}});
+    const auto opened = route(router, context, {PointerEdge{PointerButton::right, surface, true}});
+    REQUIRE(opened.context_menu);
+    CHECK(opened.context_menu->label == MapLabelId{craft});
+    REQUIRE(opened.context_menu->rows.size() == 2);
+    const auto focused = route(router, context, {KeyInput{InputKey::f, true}});
     CHECK_FALSE(focused.context_menu);
     REQUIRE(focused.camera.size() == 1);
     CHECK(focused.camera.front().focus == craft);

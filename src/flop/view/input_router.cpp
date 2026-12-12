@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string_view>
 
 namespace flop::view {
 namespace {
@@ -33,17 +34,34 @@ std::optional<TonemapGesture::Action> tonemap_action(platform::InputKey key) {
   }
 }
 
-void apply_map_action(
-    platform::InputKey key,
-    const Focus &object,
-    const InputRouteContext &context,
-    RoutedInput &result
-) {
-  if (key == platform::InputKey::f)
-    result.camera.push_back({ViewMode::map, {}, context.logical, context.drawable, object});
-  else
-    result.selection.target =
-        result.selection.target == object ? std::nullopt : std::optional{object};
+struct LabelAction {
+  platform::InputKey shortcut;
+  bool on_body_disc;
+  std::string_view (*menu_text)(const Focus &, const MapSelection &);
+  void (*invoke)(const Focus &, const InputRouteContext &, RoutedInput &);
+};
+
+constexpr LabelAction label_actions[]{
+    {platform::InputKey::f,
+     true,
+     [](const Focus &, const MapSelection &) -> std::string_view { return "[F] Focus"; },
+     [](const Focus &object, const InputRouteContext &context, RoutedInput &result) {
+       result.camera.push_back({ViewMode::map, {}, context.logical, context.drawable, object});
+     }},
+    {platform::InputKey::t,
+     false,
+     [](const Focus &object, const MapSelection &selection) -> std::string_view {
+       return selection.target == object ? "[T] Clear target" : "[T] Target";
+     },
+     [](const Focus &object, const InputRouteContext &, RoutedInput &result) {
+       result.selection.target =
+           result.selection.target == object ? std::nullopt : std::optional{object};
+     }},
+};
+
+const LabelAction *find_label_action(platform::InputKey key) {
+  const auto action = std::ranges::find(label_actions, key, &LabelAction::shortcut);
+  return action != std::ranges::end(label_actions) ? action : nullptr;
 }
 
 } // namespace
@@ -253,19 +271,22 @@ RoutedInput InputRouter::route(
       label = *body;
     }
     const auto *object = std::get_if<Focus>(&*label);
-    if (!object || !std::holds_alternative<std::string>(*object)) return;
+    if (!object) return;
     const auto anchor = context_menu_label_anchor(map->labels, *label);
     if (!anchor) return;
-    ContextMenu menu{drawable_point - *anchor, {{"[F] Focus", InputKey::f}}, *label};
-    if (!hit_disc) {
+    ContextMenu menu{drawable_point - *anchor, {}, *label};
+    for (const auto &action : label_actions) {
+      if (hit_disc && !action.on_body_disc) continue;
       menu.rows.push_back(
-          {result.selection.target == *object ? "[T] Clear target" : "[T] Target", InputKey::t}
+          {std::string{action.menu_text(*object, result.selection)}, action.shortcut}
       );
     }
     open_menu(
         {std::move(menu),
-         [planet = *object](InputKey key, const InputRouteContext &route, RoutedInput &input) {
-           apply_map_action(key, planet, route, input);
+         [object = *object](InputKey key, const InputRouteContext &route, RoutedInput &input) {
+           const auto *action = find_label_action(key);
+           if (!action) return false;
+           action->invoke(object, route, input);
            return true;
          }}
     );
@@ -391,11 +412,11 @@ RoutedInput InputRouter::route(
             continue;
           }
         }
-        if (key->pressed && !key->repeat && (key->key == InputKey::f || key->key == InputKey::t) &&
-            map && (map->viewport.covers_drawable() || pointer_over_map())) {
+        const auto *action = key->pressed && !key->repeat ? find_label_action(key->key) : nullptr;
+        if (action && map && (map->viewport.covers_drawable() || pointer_over_map())) {
           const auto label = hovered();
           const Focus *object = label ? std::get_if<Focus>(&*label) : nullptr;
-          if (!label && key->key == InputKey::f && pointer_over_map() &&
+          if (!label && action->on_body_disc && pointer_over_map() &&
               (!capture_ || !capture_->dragging))
             object = map->body_at(*pointer_);
           if (!label && !object) {
@@ -405,7 +426,7 @@ RoutedInput InputRouter::route(
               if (object) break;
             }
           }
-          if (object) apply_map_action(key->key, *object, context, result);
+          if (object) action->invoke(*object, context, result);
           continue;
         }
         if (key->key == InputKey::m && key->pressed && !key->repeat) context_menu_.reset();
