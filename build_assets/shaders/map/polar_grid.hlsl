@@ -67,6 +67,7 @@ float4 fragment(float4 position : SV_Position) : SV_Target0 {
     spoke = lerp(spoke, next_spoke, lod_blend.y);
   }
 
-  const float opacity = max(ring, spoke) * 0.32;
-  return float4(0.003 * opacity.xxx, opacity);
+  // add light in the orbit layer so the grid stays visible as space exposure changes
+  const float light = max(ring, spoke) * 0.010;
+  return float4(light.xxx, 0);
 }

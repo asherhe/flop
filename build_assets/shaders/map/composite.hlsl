@@ -29,7 +29,8 @@ VertexOutput vertex(uint id : SV_VertexID) {
 float trajectory_gray(float3 background) {
   const float value = max(background.r, max(background.g, background.b));
   float srgb = value <= 0.0031308 ? value * 12.92 : 1.055 * pow(value, 1.0 / 2.4) - 0.055;
-  srgb = saturate(srgb * 1.35);
+  // a proportional lift alone can be less than one display step in dark space
+  srgb = saturate(max(srgb * 1.35, srgb + 22.0 / 255.0));
   return srgb <= 0.04045 ? srgb / 12.92 : pow((srgb + 0.055) / 1.055, 2.4);
 }
 
@@ -44,8 +45,10 @@ float4 fragment(VertexOutput input) : SV_Target0 {
     float visible = 1.0 - coverage.SampleLevel(coverage_sampler, uv, 0).a;
     background = orbit.rgb * visible + background * (1.0 - orbit.a * visible);
     if (gray_trajectories > 0 && visible > 0) {
-      const float strength = trajectory_mask.SampleLevel(trajectory_sampler, center / extents.zw, 0).r;
-      if (strength > 0) background = lerp(background, trajectory_gray(background).xxx, strength * visible);
+      const float strength =
+          trajectory_mask.SampleLevel(trajectory_sampler, center / extents.zw, 0).r;
+      if (strength > 0)
+        background = lerp(background, trajectory_gray(background).xxx, strength * visible);
     }
   }
   return float4(background, 1);

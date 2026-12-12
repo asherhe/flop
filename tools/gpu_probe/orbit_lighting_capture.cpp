@@ -44,19 +44,47 @@ enum class Capture {
 };
 constexpr std::array destinations{"Pyrov", "Hamswell", "Gus", "Discus"};
 
-void write_capture(const std::filesystem::path &path, const std::vector<std::uint8_t> &pixels) {
+void write_capture(
+    const std::filesystem::path &path,
+    const std::vector<std::uint8_t> &pixels,
+    view::Viewport extent = capture_extent
+) {
   constexpr int channels = 4;
-  if (pixels.size() != std::size_t(capture_extent.width) * capture_extent.height * channels)
+  if (pixels.size() != std::size_t(extent.width) * extent.height * channels)
     throw std::runtime_error("incomplete screenshot buffer");
   if (!stbi_write_png(
           path.string().c_str(),
-          capture_extent.width,
-          capture_extent.height,
+          extent.width,
+          extent.height,
           channels,
           pixels.data(),
-          capture_extent.width * channels
+          extent.width * channels
       ))
     throw std::runtime_error("could not write " + path.string());
+}
+
+void check_grid_contrast(
+    render::Renderer &renderer,
+    view::MapDrawData map,
+    std::span<const config::BodyVisualConfig> visuals,
+    const view::PostProcessSettings &settings,
+    const view::MapViewport &viewport,
+    const std::filesystem::path &output
+) {
+  const auto grid = renderer.readback_map(map, settings, visuals, viewport);
+  map.polar_grids.clear();
+  const auto space = renderer.readback_map(map, settings, visuals, viewport);
+  std::size_t visible_pixels = 0;
+  for (std::size_t channel = 0; channel < grid.size(); channel += 4) {
+    if (int(grid[channel]) - int(space[channel]) >= 8) ++visible_pixels;
+  }
+  if (visible_pixels < grid.size() / 4 / 100)
+    throw std::runtime_error(
+        "polar grid has insufficient contrast in " + output.filename().string()
+    );
+  std::cout << output.filename()
+            << " grid pixels with at least 8 steps of contrast: " << visible_pixels << '\n';
+  write_capture(output, grid, viewport.drawable);
 }
 
 void check_map_mask(
@@ -182,10 +210,13 @@ void check_map_mask(
     const auto value = at(gray, 32);
     const auto level = std::max({reference[0], reference[1], reference[2]});
     expect(value[0] == value[1] && value[1] == value[2], "trajectory did not render gray");
-    expect(std::abs(value[0] - level * 1.35f) <= 1.5f, "trajectory contrast failed");
+    expect(
+        std::abs(value[0] - std::max(level * 1.35f, level + 22.0f)) <= 1.5f,
+        "trajectory contrast failed"
+    );
     for (int x : {240, 640})
       expect(at(gray, x) == at(background, x), "gray trajectory visible through body");
-    if (exposure == 2.0f) write_capture(output / "polar-grid.png", gray);
+    if (exposure == 2.0f) write_capture(output / "polar-grid-trajectories.png", gray);
   }
 
   const view::PixelRect bounds{0, 0, capture_extent.width, capture_extent.height};
@@ -289,6 +320,24 @@ void capture_atmosphere(
 
   if (mode == Capture::mask) {
     check_map_mask(renderer, scene(300), visuals, output);
+    const auto full = view::MapViewport::full(capture_extent, capture_extent);
+    auto overview = view::build_map_frame(universe, camera, capture_extent);
+    check_grid_contrast(
+        renderer, std::move(overview.draw), visuals, settings, full, output / "polar-grid.png"
+    );
+
+    auto inset = view::MapPresentation{}.viewport(capture_extent).value();
+    auto minimap = view::build_map_frame(universe, camera, capture_extent, {}, {}, {}, {}, &inset);
+    inset.drawable = {inset.destination.width, inset.destination.height};
+    inset.destination = {0, 0, inset.drawable.width, inset.drawable.height};
+    check_grid_contrast(
+        renderer,
+        std::move(minimap.draw),
+        visuals,
+        settings,
+        inset,
+        output / "polar-grid-minimap.png"
+    );
     return;
   }
   if (mode == Capture::zoom) {
