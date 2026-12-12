@@ -357,9 +357,8 @@ void ManeuverEditor::update(
   try {
     std::optional<app::ManeuverSite> site;
     if (neighbors.previous) {
-      if (const auto *patch = incoming ? incoming->patch_at(ut) : nullptr) {
-        if (const auto sample =
-                incoming->sample_at(ut, patch->orbit.frame_id, universe.reference_frames()))
+      if (incoming) {
+        if (const auto sample = incoming->sample_at(ut, universe.reference_frames()))
           site = app::ManeuverSite{ut, sample->native_frame_id, sample->state};
       }
     } else {

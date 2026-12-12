@@ -379,10 +379,7 @@ std::optional<ManeuverSite> verified_maneuver_site(
   const auto *craft = universe.find_craft(id);
   const auto &forecast = craft->forecast();
   if (forecast.source_seed_revision != committed->craft->seed_revision) return {};
-  const auto *patch = forecast.segments.patch_at(ut_sec);
-  if (!patch) return {};
-  const auto sample =
-      forecast.segments.sample_at(ut_sec, patch->orbit.frame_id, universe.reference_frames());
+  const auto sample = forecast.segments.sample_at(ut_sec, universe.reference_frames());
   if (!sample) return {};
   return ManeuverSite{ut_sec, sample->native_frame_id, sample->state};
 }

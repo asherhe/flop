@@ -250,3 +250,252 @@ TEST_CASE("Analytic SOI escape handles parabolic, near-parabolic and hyperbolic 
     check_escape(MU, seed, radius, -expected_ut / 2, expected_ut);
   }
 }
+
+TEST_CASE("A short close pass survives clipping and all of its extrema are found") {
+  const OrbitState subject{0, {{1, 0}, {0, 1.49999}}, PLANET};
+  const OrbitState target{0, {{-1, 0}, {0, -0.5}}, PLANET};
+  const RefFrameManager frames({
+      {"planet", 1, {}, {}, 0},
+      {"moon", 0.001, "planet", target, 2 - 1e-10},
+  });
+  const auto moon = frames.frame_id("moon");
+  const auto full = first_soi_entry(frames, subject, moon, -0.002, 0.02);
+  const auto clipped = first_soi_entry(frames, subject, moon, -0.002, 0.008);
+  const auto resumed = first_soi_entry(frames, subject, moon, 0.002, 0.02);
+  REQUIRE(full.crossing_ut);
+  CHECK(full.crossing_ut == clipped.crossing_ut);
+  CHECK(full.crossing_ut == resumed.crossing_ut);
+  CHECK(*full.crossing_ut == Approx(0.00327383).margin(1e-6));
+
+  const auto approaches = closest_approaches(frames, subject, target, -0.02, 0.02);
+  REQUIRE(approaches.encounters.size() == 2);
+  CHECK(approaches.encounters[0].ut == Approx(-0.00894488).margin(1e-7));
+  CHECK(approaches.encounters[1].ut == Approx(0.00894488).margin(1e-7));
+}
+
+TEST_CASE("Clipping a tangency keeps coverage and assigns the minimum to one interval") {
+  const OrbitState subject{0, {{1, 0}, {0, 1}}, PLANET};
+  const OrbitState target{0, {{4, 0}, {0, 0.5}}, PLANET};
+  const RefFrameManager frames({
+      {"planet", 1, {}, {}, 0},
+      {"moon", 0.001, "planet", target, 3},
+  });
+  const auto moon = frames.frame_id("moon");
+  for (double end : {-2e-8, -1e-8, 0., 0.01}) {
+    const auto entry = first_soi_entry(frames, subject, moon, -0.01, end);
+    CHECK_FALSE(entry.crossing_ut);
+    CHECK(entry.searched_through == end);
+  }
+  const auto full = closest_approaches(frames, subject, target, -0.01, 0.01);
+  const auto left = closest_approaches(frames, subject, target, -0.01, 0);
+  const auto right = closest_approaches(frames, subject, target, 0, 0.01);
+  REQUIRE(full.encounters.size() == 1);
+  REQUIRE(left.encounters.size() == 1);
+  CHECK(left.encounters.front().ut == full.encounters.front().ut);
+  CHECK(right.encounters.empty());
+}
+
+TEST_CASE("Search coverage stops when timestamps cannot resolve a relative orbit") {
+  constexpr double epoch = 0x1p53;
+  const OrbitState subject{epoch, {{1, 0}, {0, 1}}, PLANET};
+  const OrbitState target{epoch, {{-1, 0}, {0, 1}}, PLANET};
+  const RefFrameManager frames({
+      {"planet", 1, {}, {}, 0},
+      {"moon", 0.001, "planet", target, 0.3},
+  });
+  const auto entry = first_soi_entry(frames, subject, frames.frame_id("moon"), epoch, epoch + 2);
+  const auto approach = closest_approaches(frames, subject, target, epoch, epoch + 2);
+  CHECK_FALSE(entry.crossing_ut);
+  CHECK(entry.searched_through == epoch);
+  CHECK(approach.encounters.empty());
+  CHECK(approach.searched_through == epoch);
+}
+
+TEST_CASE("Radius exit rejects invalid boundaries") {
+  const OrbitState subject{0, {{1, 0}, {0.5, 1}}, PLANET};
+  for (double radius :
+       {-1.,
+        0.,
+        std::numeric_limits<double>::quiet_NaN(),
+        std::numeric_limits<double>::infinity()}) {
+    CHECK_THROWS_AS(first_radius_exit(1, subject, radius, 0, 1), std::invalid_argument);
+  }
+}
+
+TEST_CASE("An ordinary radial exit keeps the same timestamp after a continuation") {
+  const OrbitState subject{0, {{2, 0}, {0, 1.5}}, PLANET};
+  const auto whole = first_radius_exit(3, subject, 4, 0, 12);
+  REQUIRE(whole.crossing_ut);
+  for (double start : {0.5, 0.7, 2., 3.}) {
+    const auto continued = first_radius_exit(3, subject, 4, start, 12);
+    CHECK(continued.crossing_ut == whole.crossing_ut);
+  }
+  const auto clipped = first_radius_exit(3, subject, 4, 0, *whole.crossing_ut);
+  CHECK(clipped.crossing_ut == whole.crossing_ut);
+}
+
+TEST_CASE("A one-ULP escape below apoapsis has a stable outbound time") {
+  const OrbitState subject{10, {{1, 0}, {0, 1.25}}, PLANET};
+  constexpr long double axis = 16.L / 7;
+  constexpr long double eccentricity = 9.L / 16;
+  constexpr long double apoapsis = 25.L / 7;
+  const double radius = std::nextafter(static_cast<double>(apoapsis), 0);
+  const long double anomaly =
+      2 * std::atan2(std::sqrt(static_cast<long double>(radius) - 1), std::sqrt(apoapsis - radius));
+  const long double scale = axis * std::sqrt(axis);
+  const double expected =
+      static_cast<double>(subject.epoch + scale * (anomaly - eccentricity * std::sin(anomaly)));
+  const double apoapsis_ut =
+      subject.epoch + static_cast<double>(std::numbers::pi_v<long double> * scale);
+
+  const auto whole = first_radius_exit(1, subject, radius, subject.epoch, 100, 0);
+  REQUIRE(whole.crossing_ut);
+  const double crossing = *whole.crossing_ut;
+  CHECK(crossing == Approx(expected).margin(1e-9));
+  CHECK(crossing < apoapsis_ut);
+  CHECK(whole.searched_through == crossing);
+  CHECK(first_radius_exit(1, subject, radius, 11, 100, 0).crossing_ut == whole.crossing_ut);
+  CHECK(
+      first_radius_exit(1, subject, radius, subject.epoch, crossing, 0).crossing_ut ==
+      whole.crossing_ut
+  );
+  CHECK(
+      first_radius_exit(1, subject, radius, crossing, crossing, 0).crossing_ut == whole.crossing_ut
+  );
+
+  const double before = std::nextafter(crossing, subject.epoch);
+  const auto clipped = first_radius_exit(1, subject, radius, subject.epoch, before, 0);
+  CHECK_FALSE(clipped.crossing_ut);
+  CHECK(clipped.searched_through == before);
+  const auto next = first_radius_exit(1, subject, radius, apoapsis_ut + 0.01, 100, 0);
+  REQUIRE(next.crossing_ut);
+  CHECK(
+      *next.crossing_ut ==
+      Approx(crossing + static_cast<double>(2 * std::numbers::pi_v<long double> * scale))
+          .margin(1e-9)
+  );
+}
+
+TEST_CASE("An SOI just above apoapsis stays clear when propagation rounds the radius up") {
+  const OrbitState subject{0, {{1, 0}, {0, 1.3672509213489579}}, PLANET};
+  constexpr double radius = 14.311014387941736;
+  for (double begin : {0., 60., 66.544292831909928}) {
+    CAPTURE(begin);
+    const auto result = first_radius_exit(1, subject, radius, begin, 100);
+    CHECK_FALSE(result.crossing_ut);
+    CHECK(result.searched_through == 100);
+  }
+}
+
+TEST_CASE("A shallow apoapsis escape with no outbound timestamp leaves coverage unresolved") {
+  constexpr double epoch = 0x1p53;
+  const OrbitState subject{epoch, {{1, 0}, {0, 1.25}}, PLANET};
+  const double radius = std::nextafter(25. / 7, 0.);
+  const auto result = first_radius_exit(1, subject, radius, epoch, epoch + 16);
+  CHECK_FALSE(result.crossing_ut);
+  CHECK(result.searched_through == epoch);
+}
+
+TEST_CASE("Analytic escape verifies hyperbolic crossings with no sampling budget") {
+  struct Crossing {
+    double tangential_speed;
+    double radius;
+    double time;
+  };
+  constexpr Crossing cases[]{
+      {1.8923652224270193, 3.8463939523683801, 2.4782573739041616},
+      {1.4850293022593437, 3.1344575449017542, 3.101477344798425},
+      {1.5267519636100955, 2.7147718934149738, 2.4177812399248193},
+      {1.7316085271886497, 2.7577772037348667, 1.9381563022162114},
+  };
+  for (const auto &[speed, radius, time] : cases) {
+    CAPTURE(speed, radius);
+    const OrbitState subject{0, {{1, 0}, {0, speed}}, PLANET};
+    const auto whole = first_radius_exit(1, subject, radius, 0, time * 1.1, 0);
+    REQUIRE(whole.crossing_ut);
+    const double crossing = *whole.crossing_ut;
+    CHECK(crossing == Approx(time).margin(1e-12));
+    CHECK(whole.searched_through == crossing);
+    const auto continued = first_radius_exit(1, subject, radius, time / 2, time * 1.1, 0);
+    CHECK(continued.crossing_ut == whole.crossing_ut);
+
+    const auto clipped = first_radius_exit(1, subject, radius, 0, crossing, 0);
+    CHECK(clipped.crossing_ut == whole.crossing_ut);
+    const double before = std::nextafter(crossing, 0.);
+    const auto early = first_radius_exit(1, subject, radius, 0, before, 0);
+    CHECK_FALSE(early.crossing_ut);
+    CHECK(early.searched_through == before);
+    const auto state = UniversalPropagator(1, subject).state_at(crossing);
+    CHECK(state.position.length() >= radius);
+    CHECK(state.position.dot(state.velocity) > 0);
+  }
+}
+
+TEST_CASE("An old seed epoch does not shift a short conjunction at representable times") {
+  const OrbitState subject{-0x1p53, {{1, 0}, {0, 1}}, PLANET};
+  const auto start = UniversalPropagator(1, subject).state_at(0);
+  constexpr double phase = 0.08;
+  const OrbitState target{0, {start.position.rotate(phase), -start.velocity.rotate(phase)}, PLANET};
+  const RefFrameManager frames({{"planet", 1, {}, {}, 0}});
+  const auto result = closest_approaches(frames, subject, target, 0, 0.125);
+  REQUIRE(result.encounters.size() == 1);
+  CHECK(result.encounters.front().ut == Approx(phase / 2).margin(1e-12));
+  CHECK(result.searched_through == 0.125);
+}
+
+TEST_CASE("A clear radial gap within the double pruning margin needs no long scan") {
+  const auto frames = planet_and_moon(150);
+  const auto moon = frames.frame_id("moon");
+  constexpr double end = 2e6;
+  for (const double offset : {-1e-11, 1e-11}) {
+    CAPTURE(offset);
+    const double radius = MOON_ORBIT_RADIUS + 150 + offset;
+    const double speed = std::sqrt(PLANET_MU / radius);
+    const OrbitState subject{0, {{0, radius}, {-speed, 0}}, PLANET};
+    const auto result = first_soi_entry(frames, subject, moon, 0, end, 0);
+    CHECK_FALSE(result.crossing_ut);
+    CHECK(result.searched_through == (offset > 0 ? end : 0));
+  }
+}
+
+TEST_CASE("Closest approach translates a moving parent into the first orbit frame") {
+  const OrbitState moon{0, {{4, 0}, {0, 0.5}}, PLANET};
+  const RefFrameManager frames({
+      {"planet", 1, {}, {}, 0},
+      {"moon", 1, "planet", moon, 2},
+  });
+  const OrbitState subject{0, {{1, 0}, {0, 1}}, frames.frame_id("moon")};
+  const double target_speed = std::sqrt(1. / 5);
+  const OrbitState target{0, {{5, 0}, {0, target_speed}}, PLANET};
+
+  const auto result = closest_approaches_in_first_frame(frames, subject, target, -0.125, 0.125);
+  REQUIRE(result.encounters.size() == 1);
+  CHECK(result.searched_through == 0.125);
+  const auto &event = result.encounters.front();
+  CHECK(event.ut == Approx(0).margin(1e-12));
+  CHECK(event.first.position.approx({1, 0}));
+  CHECK(event.second.position.approx({1, 0}));
+  CHECK(event.second.velocity.approx({0, target_speed - 0.5}));
+  const auto stopped = closest_approaches_in_first_frame(frames, subject, target, -0.125, 0.125, 0);
+  CHECK(stopped.encounters.empty());
+  CHECK(stopped.searched_through == -0.125);
+}
+
+TEST_CASE("Closest approach cancels shared ancestors when comparing sibling frames") {
+  const RefFrameManager frames({
+      {"star", 1, {}, {}, 0},
+      {"planet", 1, "star", OrbitState{0, {{1e20, 0}, {0, 1e-10}}}, 1e10},
+      {"inner", 1, "planet", OrbitState{0, {{4, 0}, {0, 0.5}}}, 2},
+      {"outer", 1, "planet", OrbitState{0, {{6, 0}, {0, std::sqrt(1. / 6)}}}, 2},
+  });
+  const OrbitState first{0, {{1, 0}, {0, 1}}, frames.frame_id("inner")};
+  const OrbitState second{0, {{-1, 0}, {0, -1}}, frames.frame_id("outer")};
+  const auto result = closest_approaches_in_first_frame(frames, first, second, -0.125, 0.125);
+  REQUIRE(result.encounters.size() == 1);
+  CHECK(result.searched_through == 0.125);
+  const auto &event = result.encounters.front();
+  CHECK(event.ut == Approx(0).margin(1e-12));
+  CHECK(event.first.position.approx({1, 0}));
+  CHECK(event.second.position.approx({1, 0}));
+  CHECK(event.second.velocity.approx({0, std::sqrt(1. / 6) - 1.5}));
+}

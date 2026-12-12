@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "flop/orbit/prediction/patched_conics.hpp"
 #include "flop/view/frame.hpp"
 #include "flop/view/map_draw_data.hpp"
 #include "flop/view/map_viewport.hpp"
@@ -106,9 +107,16 @@ public:
   [[nodiscard]] double searched_through() const { return searched_through_; }
 
 private:
+  struct TargetForecast {
+    std::uint64_t seed_revision;
+    orbit::OrbitPatchSegments segments;
+  };
+
   std::optional<Focus> target_;
   world::CraftId craft_{};
+  std::optional<TargetForecast> target_forecast_;
   std::optional<std::uint64_t> target_revision_;
+  double resume_ut_{};
   std::vector<MapEncounter> encounters_;
   double searched_through_{-std::numeric_limits<double>::infinity()};
 };

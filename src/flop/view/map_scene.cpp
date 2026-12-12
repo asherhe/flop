@@ -446,68 +446,95 @@ std::span<const MapEncounter> MapEncounterForecast::update(
     target_ = target;
     craft_ = active;
     target_revision_.reset();
+    target_forecast_.reset();
     encounters_.clear();
   }
   if (!target || *target == Focus{active} || paths.empty()) {
+    invalidate();
     searched_through_ = -std::numeric_limits<double>::infinity();
     return {};
   }
 
+  constexpr std::size_t search_steps = 1024;
   const auto &frames = universe.reference_frames();
+  const double now = universe.ut_sec();
   std::span<const orbit::OrbitPatch> target_patches;
-  orbit::OrbitPatch body_patch;
+  std::optional<orbit::FrameId> body_frame;
   std::uint64_t revision = 0;
   double verified_end = std::numeric_limits<double>::infinity();
   if (const auto *name = std::get_if<std::string>(&*target)) {
     if (universe.find_body_id(*name)) {
-      const auto &frame = frames.frame(universe.frame_id(*name));
-      if (frame.orbit_about_parent) {
-        constexpr double infinity = std::numeric_limits<double>::infinity();
-        body_patch = {*frame.orbit_about_parent, -infinity, infinity};
-        target_patches = std::span{&body_patch, 1};
-      }
+      body_frame = universe.frame_id(*name);
     }
   } else {
     const auto craft_id = std::get<world::CraftId>(*target);
     const auto *craft = universe.find_craft(craft_id);
     const auto committed = universe.sample_live_craft(craft_id);
-    if (craft && committed &&
-        craft->forecast().source_seed_revision == committed->craft->seed_revision) {
-      const auto &forecast = craft->forecast();
-      revision = forecast.forecast_revision;
-      const auto &coverage = forecast.segments;
-      verified_end = coverage.endpoint_resolved
-                         ? coverage.searched_through
-                         : std::nextafter(coverage.searched_through, -verified_end);
-      target_patches = coverage.patches;
+    if (craft && committed && craft->seed_revision() == committed->craft->seed_revision) {
+      revision = committed->craft->seed_revision;
+      double horizon = now;
+      for (const auto &path : paths) {
+        if (path.seed && !path.samples.empty()) {
+          horizon = std::max(horizon, path.samples.back().ut_sec);
+        }
+      }
+      // Forecast the target through the visible paths, even when its live
+      // forecast contains only the last physics tick or is still empty.
+      if (target_forecast_ && (target_forecast_->seed_revision != revision ||
+                               target_forecast_->segments.searched_through < now)) {
+        target_forecast_.reset();
+      }
+      try {
+        if (target_forecast_) {
+          (void)orbit::extend_patches(frames, target_forecast_->segments, horizon, search_steps);
+        } else {
+          target_forecast_ = TargetForecast{
+              revision,
+              orbit::build_patches(frames, craft->orbit_state(), now, horizon, search_steps)
+          };
+        }
+      } catch (const std::domain_error &) {
+        // A failed search leaves any previous verified prefix usable.
+      } catch (const std::runtime_error &) {
+        // A failed search leaves any previous verified prefix usable.
+      }
+      if (target_forecast_) {
+        const auto &coverage = target_forecast_->segments;
+        verified_end = coverage.endpoint_resolved
+                           ? coverage.searched_through
+                           : std::nextafter(coverage.searched_through, -verified_end);
+        target_patches = coverage.patches;
+      }
     }
   }
-  if (target_patches.empty()) {
+  if (target_patches.empty() && !body_frame) {
     target_revision_.reset();
     searched_through_ = -std::numeric_limits<double>::infinity();
     return {};
   }
-  if (target_revision_ == revision) return encounters_;
-
-  target_revision_ = revision;
-  encounters_.clear();
-  searched_through_ = std::min(orbit_through, verified_end);
-  constexpr std::size_t search_steps = 1024;
+  std::erase_if(encounters_, [=](const MapEncounter &event) { return event.ut_sec < now; });
+  if (target_revision_ != revision) {
+    encounters_.clear();
+    resume_ut_ = now;
+  }
+  const double resume = std::max(now, resume_ut_);
+  if (resume >= verified_end) {
+    target_revision_ = revision;
+    searched_through_ = std::min(orbit_through, verified_end);
+    return encounters_;
+  }
+  std::optional<double> continuation;
+  std::vector<MapEncounter> batch;
   for (const auto &path : paths) {
-    if (!path.seed || path.samples.empty()) continue;
-    for (const auto &patch : target_patches) {
-      if (path.frame != patch.orbit.frame_id) continue;
-      const double begin =
-          std::max({universe.ut_sec(), path.samples.front().ut_sec, patch.begin_ut});
-      const double end = std::min({path.samples.back().ut_sec, patch.end_ut, verified_end});
-      if (begin >= end) continue;
-      const auto result =
-          orbit::closest_approaches(frames, *path.seed, patch.orbit, begin, end, search_steps);
-      searched_through_ = result.searched_through < end
-                              ? std::min(searched_through_, result.searched_through)
-                              : searched_through_;
+    // The path's primary is already represented by the radial apsis markers.
+    if (!path.seed || path.samples.empty() || path.frame == body_frame) continue;
+
+    const auto collect = [&](const orbit::EncounterSearchResult &result, double end) {
+      if (result.searched_through < end) {
+        continuation = std::min(continuation.value_or(end), result.searched_through);
+      }
       for (const auto &event : result.encounters) {
-        encounters_.push_back(
+        batch.push_back(
             {{active, path.frame, OrbitMarkerKind::encounter, 0, target},
              event.first.position,
              event.second.position,
@@ -515,11 +542,48 @@ std::span<const MapEncounter> MapEncounterForecast::update(
              event.ut,
              {path.samples.front().ut_sec, path.samples.back().ut_sec}}
         );
-        encounters_.back().id.maneuver_source = path.maneuver_source;
+        batch.back().id.maneuver_source = path.maneuver_source;
+      }
+    };
+
+    const double path_begin = std::max(resume, path.samples.front().ut_sec);
+    const double path_end = std::min(path.samples.back().ut_sec, verified_end);
+    if (body_frame) {
+      if (path_begin < path_end) {
+        collect(
+            orbit::closest_approaches_to_frame_origin(
+                frames, *path.seed, *body_frame, path_begin, path_end, search_steps
+            ),
+            path_end
+        );
+      }
+      continue;
+    }
+    for (const auto &patch : target_patches) {
+      const double begin = std::max(path_begin, patch.begin_ut);
+      const double end = std::min(path_end, patch.end_ut);
+      if (begin < end) {
+        collect(
+            orbit::closest_approaches_in_first_frame(
+                frames, *path.seed, patch.orbit, begin, end, search_steps
+            ),
+            end
+        );
       }
     }
   }
-  std::ranges::sort(encounters_, {}, &MapEncounter::ut_sec);
+  // Commit events through the common frontier so the next slice owns
+  // the remaining times without duplicating a comparison's later events.
+  if (continuation) {
+    std::erase_if(batch, [&](const MapEncounter &event) { return event.ut_sec > *continuation; });
+  }
+  std::ranges::sort(batch, {}, &MapEncounter::ut_sec);
+  encounters_.insert(encounters_.end(), batch.begin(), batch.end());
+  target_revision_ = revision;
+  // A target can gain coverage without reseeding. Keep the comparison
+  // frontier so later updates search only its newly available interval.
+  resume_ut_ = continuation.value_or(verified_end);
+  searched_through_ = std::min(orbit_through, resume_ut_);
   return encounters_;
 }
 

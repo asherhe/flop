@@ -101,12 +101,9 @@ TEST_CASE("A warped comoving step preserves inertial motion across its own SOI c
     StateVectors particle{{2, 3}, {4, 5}};
     for (int tick = 1; tick <= ticks; ++tick) {
       const double ut_sec = 5.0 * tick / ticks;
-      const auto *patch = trajectory.patch_at(ut_sec);
-      REQUIRE(patch);
-      const auto native = patch->orbit.frame_id;
-      const auto attached = trajectory.sample_at(ut_sec, native, frames);
+      const auto attached = trajectory.sample_at(ut_sec, frames);
       REQUIRE(attached);
-      const auto step = frame.advance(frames, {ut_sec, attached->state, native});
+      const auto step = frame.advance(frames, {ut_sec, attached->state, attached->native_frame_id});
       REQUIRE(step);
       CHECK_FALSE(step->rebase);
       particle.position += particle.velocity * step->dt_sec + step->ballistic_correction.position;

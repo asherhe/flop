@@ -92,10 +92,10 @@ TEST_CASE("Craft publishes the verified prefix of a bounded forecast") {
   CHECK(forecast.source_seed_revision == craft.seed_revision());
   REQUIRE(forecast.segments.searched_through > 0);
   REQUIRE(forecast.segments.searched_through < 10);
-  CHECK(forecast.segments.sample_at(
-      forecast.segments.searched_through, craft.frame_id(), context.reference_frames()
-  ));
-  CHECK_FALSE(forecast.segments.sample_at(10, craft.frame_id(), context.reference_frames()));
+  CHECK(
+      forecast.segments.sample_at(forecast.segments.searched_through, context.reference_frames())
+  );
+  CHECK_FALSE(forecast.segments.sample_at(10, context.reference_frames()));
 
   const auto prefix = forecast.segments;
   const auto revision = forecast.forecast_revision;

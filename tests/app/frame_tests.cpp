@@ -2728,3 +2728,131 @@ TEST_CASE("Hover marks the button without changing its size or hit bounds") {
   const auto outside = button.center + Vec2d{button.size / 2.0, 0.0};
   CHECK(hover->button_at(outside) == idle->button_at(outside));
 }
+
+TEST_CASE("Map encounter forecasts continue beyond their first bounded search") {
+  using namespace flop;
+  world::Universe world({
+      {"Root", 1, 1, 86400, {}},
+      {"Target", 0.01, 0.01, 86400, world::BodyOrbitConfig{"Root", 1, 0, 0, 0, 0}},
+  });
+  const auto root = world.frame_id("Root");
+  const orbit::OrbitState subject{0, {{100, 0}, {0, 0.1}}, root};
+  const view::TrajectoryPath path{root, {{0, {100, 0}}, {200, {100, 0}}}, false, {}, 0, 0, subject};
+  const view::Focus target{std::string("Target")};
+  view::MapEncounterForecast forecast;
+
+  const auto first = forecast.update(world, target, {&path, 1}, 200);
+  REQUIRE_FALSE(first.empty());
+  const double first_frontier = forecast.searched_through();
+  CHECK(first_frontier < 70);
+  REQUIRE_FALSE(world.tick(70).blocked);
+
+  const auto continued = forecast.update(world, target, {&path, 1}, 200);
+  REQUIRE_FALSE(continued.empty());
+  CHECK(continued.front().ut_sec > world.ut_sec());
+  CHECK(forecast.searched_through() > world.ut_sec());
+  const auto first_future_ut = continued.front().ut_sec;
+
+  const auto extended = forecast.update(world, target, {&path, 1}, 200);
+  REQUIRE_FALSE(extended.empty());
+  CHECK(extended.front().ut_sec == first_future_ut);
+  CHECK(forecast.searched_through() > 2 * first_frontier);
+  for (std::size_t i = 1; i < extended.size(); ++i) {
+    CHECK(extended[i - 1].ut_sec < extended[i].ut_sec);
+  }
+}
+
+TEST_CASE("Map forecasts show encounters with a body outside the path frame") {
+  using namespace flop;
+  world::Universe world(
+      {{"Root", 1, 1, 86400, {}},
+       {"Primary", 1, 1, 86400, world::BodyOrbitConfig{"Root", 4, 0, 0, 0, 0}},
+       {"Target", 0.01, 0.01, 86400, world::BodyOrbitConfig{"Root", 5, 0, 0, 0, 0}}},
+      -0.125
+  );
+  const auto primary = world.frame_id("Primary");
+  const orbit::OrbitState subject{0, {{1, 0}, {0, 1}}, primary};
+  const view::TrajectoryPath path{
+      primary, {{-0.125, {1, 0}}, {0.125, {1, 0}}}, false, {}, 0, 0, subject
+  };
+  view::MapEncounterForecast forecast;
+  const auto events = forecast.update(world, view::Focus{std::string("Target")}, {&path, 1}, 0.125);
+  REQUIRE(events.size() == 1);
+  CHECK(events.front().ut_sec == Catch::Approx(0).margin(1e-12));
+  CHECK(events.front().id.frame == primary);
+  CHECK(events.front().position_meters.approx({1, 0}));
+  CHECK(events.front().target_position_meters.approx({1, 0}));
+  CHECK(forecast.searched_through() == 0.125);
+}
+
+TEST_CASE("A selected target craft gets an encounter forecast from its committed seed") {
+  using namespace flop;
+  world::Universe world(
+      {{"Root", 1, 1, 86400, {}},
+       {"Primary", 1, 0.0001, 86400, world::BodyOrbitConfig{"Root", 4, 0, 0, 0, 0}}},
+      -0.125
+  );
+  const auto target = world.add_craft(
+      {"Target",
+       craft::CraftOrbitState{"Root", {{5, 0}, {0, std::sqrt(1. / 5)}}, 0},
+       {},
+       {{"Pod", "pod", "Pod", {}, 0, {}, {}}},
+       true},
+      {{"Pod", "Pod", 1, true, {}}}
+  );
+  const auto primary = world.frame_id("Primary");
+  const orbit::OrbitState subject{0, {{1, 0}, {0, 0.01}}, primary};
+  const view::TrajectoryPath path{
+      primary, {{-0.125, {1, 0}}, {0.125, {1, 0}}}, false, {}, 0, 0, subject
+  };
+  const auto &live = world.craft(target);
+  REQUIRE(live.forecast().segments.patches.empty());
+  view::MapEncounterForecast forecast;
+
+  auto prefix = path;
+  prefix.samples.back().ut_sec = -0.01;
+  CHECK(forecast.update(world, view::Focus{target}, {&prefix, 1}, -0.01).empty());
+  CHECK(forecast.searched_through() == -0.01);
+  const auto events = forecast.update(world, view::Focus{target}, {&path, 1}, 0.125);
+  REQUIRE(events.size() == 1);
+  const auto ut = events.front().ut_sec;
+  CHECK(ut == Catch::Approx(0).margin(1e-12));
+  CHECK(events.front().id.frame == primary);
+  CHECK(events.front().target_position_meters.approx({1, 0}));
+  CHECK(forecast.searched_through() == 0.125);
+  CHECK(live.forecast().segments.patches.empty());
+  CHECK(world.ut_sec() == -0.125);
+
+  REQUIRE_FALSE(world.tick(0.01).blocked);
+  const auto reused = forecast.update(world, view::Focus{target}, {&path, 1}, 0.125);
+  REQUIRE(reused.size() == 1);
+  CHECK(reused.front().ut_sec == ut);
+}
+
+TEST_CASE("Map forecasts find closest approach to the root from another frame") {
+  using namespace flop;
+  world::Universe world(
+      {{"Root", 0.1, 100, 86400, {}},
+       {"Primary", 0.1, 100, 86400, world::BodyOrbitConfig{"Root", 4, 0, 0, 0, 0}}},
+      -0.125
+  );
+  const auto primary = world.frame_id("Primary");
+  const orbit::OrbitState subject{0, {{-1, 0}, {0, -1}}, primary};
+  const view::TrajectoryPath path{
+      primary, {{-0.125, {-1, 0}}, {0.125, {-1, 0}}}, false, {}, 0, 0, subject
+  };
+  view::MapEncounterForecast forecast;
+  const auto events = forecast.update(world, view::Focus{std::string("Root")}, {&path, 1}, 0.125);
+  REQUIRE(events.size() == 1);
+  const auto &event = events.front();
+  CHECK(event.ut_sec == Catch::Approx(0).margin(1e-12));
+  CHECK(event.id.frame == primary);
+  CHECK(event.position_meters.approx({-1, 0}));
+  CHECK(event.target_position_meters.approx({-4, 0}));
+  CHECK(event.separation_meters == Catch::Approx(3));
+  CHECK(forecast.searched_through() == 0.125);
+
+  const auto primary_events =
+      forecast.update(world, view::Focus{std::string("Primary")}, {&path, 1}, 0.125);
+  CHECK(primary_events.empty());
+}

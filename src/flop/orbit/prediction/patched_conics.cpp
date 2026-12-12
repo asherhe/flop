@@ -35,7 +35,7 @@ const OrbitPatch *OrbitPatchSegments::patch_at(double ut) const {
 }
 
 std::optional<ForecastSample> OrbitPatchSegments::sample_at(
-    double ut_sec, FrameId output_frame_id, const RefFrameManager &frames
+    double ut_sec, const RefFrameManager &frames
 ) const {
   if (!std::isfinite(ut_sec)) {
     throw std::invalid_argument("Invalid forecast sample time");
@@ -47,17 +47,9 @@ std::optional<ForecastSample> OrbitPatchSegments::sample_at(
 
   const FrameId native_frame_id = patch->orbit.frame_id;
   const auto &native_frame = frames.frame(native_frame_id);
-  auto state =
+  const auto state =
       UniversalPropagator(native_frame.gravitational_parameter, patch->orbit).state_at(ut_sec);
-  if (native_frame_id != output_frame_id) {
-    const auto offset = frames.offset(native_frame_id, output_frame_id, ut_sec);
-    state.position += offset.position;
-    state.velocity += offset.velocity;
-    if (!is_finite(state.position) || !is_finite(state.velocity)) {
-      throw std::domain_error("Forecast sample exceeds the representable domain");
-    }
-  }
-  return ForecastSample{ut_sec, output_frame_id, native_frame_id, state};
+  return ForecastSample{native_frame_id, state};
 }
 
 SOITransitionSearchResult next_soi_transition(
@@ -82,17 +74,44 @@ SOITransitionSearchResult next_soi_transition(
     }
   };
 
-  // check if the body has an SOI first
+  double escape_coverage = end_ut;
   if (center.parent) {
-    consider(first_soi_escape(frames, orbit, begin_ut, end_ut, step_limit), *center.parent);
+    const auto escape = first_soi_escape(frames, orbit, begin_ut, end_ut, step_limit);
+    escape_coverage = escape.searched_through;
+    consider(escape, *center.parent);
   }
+
+  struct IncompleteChild {
+    FrameId frame;
+    double covered;
+  };
+  std::vector<IncompleteChild> incomplete;
   for (const auto &child : frames.frames()) {
     if (child.parent != center.id) {
       continue;
     }
-    consider(
-        first_soi_entry(frames, orbit, child.id, begin_ut, searched_through, step_limit), child.id
+    const double useful_through = candidate ? candidate->ut : end_ut;
+    const auto result = detail::search_child_entry(
+        frames, orbit, child.id, begin_ut, end_ut, step_limit, useful_through
     );
+    if (!result.crossing_ut && result.searched_through < useful_through) {
+      incomplete.push_back({child.id, result.searched_through});
+    }
+    consider(result, child.id);
+  }
+
+  if (candidate && candidate->ut > searched_through) {
+    // A child searched before we knew the candidate may also be ruled out
+    // by the reach bound. Give it the same opportunity in either order.
+    searched_through = std::min(candidate->ut, escape_coverage);
+    for (const auto &child : incomplete) {
+      if (child.covered < searched_through &&
+          !detail::child_stays_outside_soi(
+              frames, propagator, child.frame, begin_ut, candidate->ut
+          )) {
+        searched_through = child.covered;
+      }
+    }
   }
 
   // another search's coverage can expire before the first predicted transition
