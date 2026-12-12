@@ -23,6 +23,20 @@ const BodyConfig ROOT{"root", 10, 1, 100, {}};
 const BodyConfig CHILD{"child", 2, 1, 50, BodyOrbitConfig{"root", 4, 0, 0, 0, 100}};
 } // namespace
 
+TEST_CASE("Resonant orbits resolve siblings and reject invalid references") {
+  auto moon = CHILD;
+  moon.name = "moon";
+  moon.orbit->resonance = flop::world::OrbitResonance{"child", 2};
+  moon.tidal_locked = true;
+  const Universe universe({moon, CHILD, ROOT});
+  CHECK(universe.body("moon").config().orbit->semimajor_axis_meters == Approx(4 * std::pow(2.0, 2.0 / 3.0)));
+  CHECK(universe.body("moon").config().day_length_sec == Approx(2 * 2 * std::numbers::pi * std::sqrt(64.0 / 100.0)));
+  moon.orbit->resonance->body = "moon";
+  CHECK_THROWS_WITH(Universe({ROOT, moon}), ContainsSubstring("Cyclic"));
+  moon.orbit->resonance->body = "missing";
+  CHECK_THROWS_WITH(Universe({ROOT, moon}), ContainsSubstring("Unknown resonance"));
+}
+
 TEST_CASE("Tidally locked rotation periods are resolved from the parent orbit") {
   auto locked = CHILD;
   locked.tidal_locked = true;

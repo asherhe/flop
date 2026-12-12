@@ -20,8 +20,8 @@ orbit:
   parent: Yerf
   semimajor_axis: 4.92e4 # km
   eccentricity: 0.034
-  longitude_periapsis: 0.0 # deg
-  epoch_mean_anom: 0.0 # deg
+  longitude_periapsis: 112.0 # deg
+  epoch_mean_anom: 293.6 # deg
   epoch_time: 0.0 # s
 
 # atmospheric data, set to false if no atmosphere

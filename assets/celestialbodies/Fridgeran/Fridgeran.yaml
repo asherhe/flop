@@ -20,8 +20,8 @@ orbit:
   parent: Discus
   semimajor_axis: 4.0e5 # km
   eccentricity: 0.0011
-  longitude_periapsis: 0.0 # deg
-  epoch_mean_anom: 0.0 # deg
+  longitude_periapsis: 73.0 # deg
+  epoch_mean_anom: 116.9 # deg
   epoch_time: 0.0 # s
 
 # atmospheric data, set to false if no atmosphere

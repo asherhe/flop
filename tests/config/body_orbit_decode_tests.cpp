@@ -37,6 +37,14 @@ TEST_CASE("Body orbit decoder converts authored elements independently") {
   CHECK(orbit.epoch_sec == 17);
 }
 
+TEST_CASE("Body orbit decoder accepts rational resonance ratios") {
+  const auto orbit = decode("parent: Sun\nresonance: {body: A, period_ratio: '2/1'}\neccentricity: 0\nlongitude_periapsis: 0\nepoch_mean_anom: 0\nepoch_time: 0\n");
+  REQUIRE(orbit.resonance);
+  CHECK(orbit.resonance->body == "A");
+  CHECK(orbit.resonance->period_ratio == 2);
+  CHECK_THROWS(decode("parent: Sun\nresonance: {body: A, period_ratio: '2:0'}\neccentricity: 0\nlongitude_periapsis: 0\nepoch_mean_anom: 0\nepoch_time: 0\n"));
+}
+
 TEST_CASE("Body orbit decoder reports invalid element fields") {
   SECTION("missing parent") {
     CHECK_THROWS_WITH(decode("eccentricity: 0\n"), ContainsSubstring("[orbit.parent]"));

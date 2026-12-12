@@ -18,10 +18,11 @@ surface_material:
 # orbital info, set to false if there is no orbit (i.e. the Sun)
 orbit:
   parent: Yerf
-  semimajor_axis: 7.81e4 # km
+  # semimajor axis of ~78,100 km
+  resonance: {body: Yerb, period_ratio: "2:1"}
   eccentricity: 0.23
-  longitude_periapsis: 0.0 # deg
-  epoch_mean_anom: 0.0 # deg
+  longitude_periapsis: 328.0 # deg
+  epoch_mean_anom: 272.9 # deg
   epoch_time: 0.0 # s
 
 # atmospheric data, set to false if no atmosphere

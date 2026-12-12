@@ -5,6 +5,11 @@
 
 namespace flop::world {
 
+struct OrbitResonance {
+  std::string body;
+  double period_ratio;
+};
+
 struct BodyOrbitConfig {
   // the body this one is orbiting around
   std::string parent_name;
@@ -13,6 +18,7 @@ struct BodyOrbitConfig {
   double longitude_periapsis_rad;
   double epoch_mean_anomaly_rad;
   double epoch_sec;
+  std::optional<OrbitResonance> resonance;
 };
 
 struct BodyConfig {
