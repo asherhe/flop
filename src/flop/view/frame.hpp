@@ -43,7 +43,7 @@ struct CameraState {
   double lens_span_meters{14.4};
   double orientation_rad{};
 
-  // pan input uses logical pixels; the viewport uses drawable pixels
+  // input uses logical pixels; the viewport uses drawable pixels
   void update(
       const platform::CameraInput &input,
       int logical_width,

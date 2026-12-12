@@ -231,17 +231,23 @@ void CameraState::update(
     int pixel_width,
     int pixel_height
 ) {
+  const Viewport logical{logical_width, logical_height};
   const Viewport drawable{pixel_width, pixel_height};
-  const auto delta =
-      drawable_pixels({input.pan_x, input.pan_y}, {logical_width, logical_height}, drawable);
+  const auto delta = drawable_pixels({input.pan_x, input.pan_y}, logical, drawable);
   const auto transform = projection(drawable);
   position_meters +=
       transform.to_anchor_axes(Vec2d{-delta.x, delta.y} / transform.pixels_per_meter);
-  lens_span_meters = std::clamp(
+  const double next_span = std::clamp(
       lens_span_meters / std::exp(input.zoom * 0.15),
       LENS_REFERENCE_HEIGHT / 1e12,
       LENS_REFERENCE_HEIGHT / 1e-12
   );
+  if (input.zoom_pivot && next_span != lens_span_meters) {
+    const auto pivot = drawable_pixels(*input.zoom_pivot, logical, drawable);
+    position_meters +=
+        transform.unproject(pivot) * ((lens_span_meters - next_span) / lens_span_meters);
+  }
+  lens_span_meters = next_span;
 }
 
 OrthographicProjection CameraState::projection(Viewport drawable) const {

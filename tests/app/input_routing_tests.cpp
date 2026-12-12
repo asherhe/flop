@@ -236,6 +236,71 @@ TEST_CASE("Pointer gestures follow the displayed map rectangle during a transiti
   CHECK(reversed.camera[1].view == ViewMode::map);
 }
 
+TEST_CASE("Flight wheel zoom anchors each event at its pointer on a rotated camera") {
+  InputRouter router;
+  CameraState camera;
+  camera.position_meters = {2, -3};
+  camera.orientation_rad = 0.7;
+  const std::array wheels{PointerWheel{{25, 20}, 2}, PointerWheel{{75, 45}, -1}};
+  const auto zooms = route(router, flight, {wheels[0], wheels[1]});
+  REQUIRE(zooms.camera.size() == wheels.size());
+  for (std::size_t i = 0; i < wheels.size(); ++i) {
+    const auto &gesture = zooms.camera[i];
+    CHECK(gesture.view == ViewMode::flight);
+    const auto pointer = wheels[i].pixels;
+    const auto before = camera.pick(pointer, flight.logical, flight.drawable);
+    REQUIRE(before);
+    const double span = camera.lens_span_meters;
+    camera.update(
+        gesture.input,
+        gesture.logical.width,
+        gesture.logical.height,
+        gesture.drawable.width,
+        gesture.drawable.height
+    );
+    CHECK(camera.lens_span_meters == Catch::Approx(span / std::exp(wheels[i].steps * 0.15)));
+    const auto after = camera.pick(pointer, flight.logical, flight.drawable);
+    REQUIRE(after);
+    CHECK(after->approx(*before));
+  }
+}
+
+TEST_CASE("Map wheel zoom anchors the displayed point through a fitted crop and a zoom limit") {
+  InputRouter router;
+  auto shown = presented;
+  shown.viewport.projection_scale = 0.35;
+  CameraState camera;
+  camera.lens_span_meters = 2 * (720.0 / 1e12);
+  const auto target = shown.viewport.target;
+  const auto update_projection = [&] {
+    shown.projection = camera.projection(target);
+    shown.projection.pixels_per_meter *= shown.viewport.projection_scale;
+    shown.camera_position_meters = camera.position_meters;
+  };
+  update_projection();
+  auto context = flight;
+  context.presented_map = &shown;
+  const Vec2d pointer{25, 20};
+  const auto before = shown.pick(pointer);
+  REQUIRE(before);
+  const auto zoom = route(router, context, {PointerWheel{pointer, 20}});
+  REQUIRE(zoom.camera.size() == 1);
+  const auto &gesture = zoom.camera.front();
+  CHECK(gesture.view == ViewMode::map);
+  camera.update(
+      gesture.input,
+      gesture.logical.width,
+      gesture.logical.height,
+      gesture.drawable.width,
+      gesture.drawable.height
+  );
+  CHECK(camera.lens_span_meters == 720.0 / 1e12);
+  update_projection();
+  const auto after = shown.pick(pointer);
+  REQUIRE(after);
+  CHECK(after->approx(*before));
+}
+
 TEST_CASE("Dragging a fitted map moves by the displayed number of pixels") {
   InputRouter router;
   const Viewport size{1280, 720};
