@@ -55,6 +55,33 @@ struct MapComposite {
   shader::Float4 extents;
 };
 
+struct PolarGridUniforms {
+  shader::Float4 reference;
+  shader::Float4 radial;
+  shader::Float4 spacing;
+};
+
+PolarGridUniforms polar_grid_uniforms(
+    const view::PolarGrid &grid, Vec2d reference, int texel_scale
+) {
+  const auto offset = reference - grid.center_pixels;
+  const double radius = offset.length();
+  const auto outward = radius > 0 ? offset / radius : Vec2d{1, 0};
+  const double direction = std::atan2(-outward.y, outward.x) + grid.orientation_rad;
+  const double angle_step = 2 * std::numbers::pi / grid.spoke_count;
+  return {
+      {float(reference.x), float(reference.y), float(texel_scale), 0},
+      {float(outward.x),
+       float(outward.y),
+       float(radius),
+       float(std::remainder(radius, grid.ring_spacing_pixels))},
+      {float(grid.ring_spacing_pixels),
+       float(angle_step),
+       float(std::remainder(direction, angle_step)),
+       0},
+  };
+}
+
 struct Shape {
   shader::Float4 bounds;
   std::array<float, 3> silhouette;
@@ -538,6 +565,8 @@ struct MapPass::Drawing {
   shader::TextureSlot orbits;
   shader::TextureSlot coverage;
   SDL_GPUSampler *sampler;
+  SDL_GPUGraphicsPipeline *polar_grid_pipeline;
+  shader::UniformBuffer<PolarGridUniforms> polar_grid;
   SDL_GPUTexture *solid{};
   SDL_GPUTexture *symbols_atlas{};
 
@@ -586,6 +615,7 @@ MapPass::MapPass(
   const auto &shader = shaders.find("shader:map/shape");
   const auto &trajectory = shaders.find("shader:map/trajectory");
   const auto &composite = shaders.find("shader:map/composite");
+  const auto &grid = shaders.find("shader:map/polar_grid");
   const auto camera_binding = [format](const shader::Shader &program) {
     return shader::prepare_uniform_buffer<shader::CameraUniforms>(
         program,
@@ -633,7 +663,17 @@ MapPass::MapPass(
       shader::find_texture_slot(composite, format, "world"),
       shader::find_texture_slot(composite, format, "orbits"),
       shader::find_texture_slot(composite, format, "coverage"),
-      nearest_sampler
+      nearest_sampler,
+      pipelines.get(grid, opaque, scene_format),
+      shader::prepare_uniform_buffer<PolarGridUniforms>(
+          grid,
+          format,
+          "PolarGrid",
+          {{"reference_pixel",
+            shader::uniform_source<PolarGridUniforms, &PolarGridUniforms::reference>()},
+           {"radial", shader::uniform_source<PolarGridUniforms, &PolarGridUniforms::radial>()},
+           {"spacing", shader::uniform_source<PolarGridUniforms, &PolarGridUniforms::spacing>()}}
+      )
   });
 }
 
@@ -726,6 +766,20 @@ std::vector<view::PresentedMapLabel> MapPass::record(
     const std::unique_ptr<SDL_GPURenderPass, decltype(&SDL_EndGPURenderPass)> orbits{
         orbit_pass, SDL_EndGPURenderPass
     };
+    if (map.polar_grid) {
+      const Vec2d reference{
+          viewport.source.x + viewport.source.width * 0.5,
+          viewport.source.y + viewport.source.height * 0.5,
+      };
+      SDL_BindGPUGraphicsPipeline(orbit_pass, drawing_->polar_grid_pipeline);
+      shader::push_uniforms(
+          commands,
+          drawing_->polar_grid,
+          polar_grid_uniforms(*map.polar_grid, reference, world_grid->scale),
+          drawing_->scratch
+      );
+      SDL_DrawGPUPrimitives(orbit_pass, 4, 1, 0, 0);
+    }
     if (has_trajectory) {
       SDL_BindGPUGraphicsPipeline(orbit_pass, drawing_->trajectory_pipeline);
       shader::push_uniforms(
