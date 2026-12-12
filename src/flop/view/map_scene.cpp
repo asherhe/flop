@@ -528,6 +528,50 @@ std::span<const MapEncounter> MapEncounterForecast::update(
   return future_encounters();
 }
 
+std::optional<unsigned> redundant_approach(
+    std::span<const MapApproachConnector> connectors, const MapViewport &viewport
+) {
+  if (connectors.size() != 2) return {};
+  const auto grid = map_ui_grid(viewport);
+  if (!grid) return {};
+
+  struct VisibleConnector {
+    Vec2d craft;
+    Vec2d target;
+    bool craft_clipped;
+    bool target_clipped;
+  };
+  const auto visible =
+      [&](const MapApproachConnector &connector) -> std::optional<VisibleConnector> {
+    const auto craft = viewport.to_drawable_unclipped(connector.craft_pixels);
+    const auto target = viewport.to_drawable_unclipped(connector.target_pixels);
+    if (!craft || !target) return {};
+
+    const auto start = grid->to_ui(*craft);
+    const auto end = grid->to_ui(*target);
+    const auto clip = clip_chord(start, end, grid->extent, 0);
+    if (!clip) return {};
+    const auto point_at = [&](double t) {
+      return Vec2d{std::lerp(start.x, end.x, t), std::lerp(start.y, end.y, t)};
+    };
+    return VisibleConnector{
+        point_at(clip->first), point_at(clip->last), clip->first > 0, clip->last < 1
+    };
+  };
+  const auto first = visible(connectors.front());
+  const auto second = visible(connectors.back());
+  if (!first || !second || first->craft_clipped != second->craft_clipped ||
+      first->target_clipped != second->target_clipped)
+    return {};
+
+  // The endpoint offsets bound the distance everywhere along the two connectors.
+  constexpr double overlap_texels = 6;
+  const double craft_gap = (first->craft - second->craft).length();
+  const double target_gap = (first->target - second->target).length();
+  if (std::max(craft_gap, target_gap) <= overlap_texels) return connectors.back().number;
+  return {};
+}
+
 CameraState make_map_camera(const world::Universe &universe, Viewport viewport) {
   const auto &frames = universe.reference_frames();
   const auto craft_id = universe.controls().active_craft_id();

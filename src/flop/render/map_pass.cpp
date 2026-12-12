@@ -21,6 +21,7 @@
 #include "flop/render/ui_pass.hpp"
 #include "flop/view/font7x9.hpp"
 #include "flop/view/map_draw_data.hpp"
+#include "flop/view/map_scene.hpp"
 #include "flop/view/map_viewport.hpp"
 #include "flop/view/text_format.hpp"
 #include "flop/view/trajectory_mesh.hpp"
@@ -136,6 +137,7 @@ std::vector<UiSprite> map_sprites(
     const view::MapDrawData &map,
     const view::MapViewport &viewport,
     const view::UiGrid &grid,
+    std::optional<unsigned> hidden_approach,
     SDL_GPUTexture *atlas,
     SDL_GPUTexture *font,
     std::vector<view::PresentedMapLabel> &presented,
@@ -159,6 +161,9 @@ std::vector<UiSprite> map_sprites(
   std::vector<MarkerIcon> markers;
   markers.reserve(map.orbit_markers.size());
   for (const auto &marker : map.orbit_markers) {
+    if (marker.kind == view::OrbitMarkerKind::encounter &&
+        hidden_approach == marker.encounter_number)
+      continue;
     const float alpha =
         marker.trajectory_opacity * marker.label_alpha(icon_width_pixels(viewport, grid));
     if (alpha == 0) continue;
@@ -742,9 +747,11 @@ std::vector<view::PresentedMapLabel> MapPass::record(
 ) {
   resize(map.viewport);
   std::vector<view::MapOrbitStripDraw> connectors;
+  const auto hidden_approach = view::redundant_approach(map.approach_connectors, viewport);
   const auto world_grid = view::UiGrid::make(map.viewport);
   if (world_grid) {
     for (const auto &connector : map.approach_connectors) {
+      if (hidden_approach == connector.number) continue;
       connectors.push_back(
           {dashed_line(connector.craft_pixels, connector.target_pixels, *world_grid, 5, 3, 1.25),
            connector.forecast_color.value_or(encounter_color(connector.number))}
@@ -880,8 +887,16 @@ std::vector<view::PresentedMapLabel> MapPass::record(
   if (!grid) return {};
   std::vector<view::PresentedMapLabel> labels;
   std::vector<MapText> names;
-  auto sprites =
-      map_sprites(map, viewport, *grid, drawing_->icon_atlas, drawing_->font_atlas, labels, names);
+  auto sprites = map_sprites(
+      map,
+      viewport,
+      *grid,
+      hidden_approach,
+      drawing_->icon_atlas,
+      drawing_->font_atlas,
+      labels,
+      names
+  );
   append_map_labels(
       map, viewport, *grid, drawing_->font_atlas, labels, names, sprites, drawing_->name_positions
   );

@@ -2359,6 +2359,70 @@ TEST_CASE("The map shows only the next two approaches across live and planned pa
   CHECK(distant_frame.draw.orbit_markers[2].approach_eta == "in 2d 3h");
 }
 
+TEST_CASE("Overlapping approaches are hidden only when both visible endpoints agree") {
+  using namespace flop::view;
+  const auto viewport = MapViewport::full({800, 600}, {800, 600});
+  const std::array near{
+      MapApproachConnector{{100, 300}, {650, 300}, 1},
+      MapApproachConnector{{104, 304}, {659, 304}, 2}
+  };
+  CHECK(redundant_approach(near, viewport) == 2);
+  CHECK_FALSE(redundant_approach(std::span{near}.first(1), viewport));
+
+  auto split = near;
+  split[1].target_pixels = {650, 340};
+  CHECK_FALSE(redundant_approach(split, viewport));
+  split = near;
+  split[1].craft_pixels = {100, 340};
+  CHECK_FALSE(redundant_approach(split, viewport));
+
+  // Both target endpoints are outside this crop. Their visible lines still
+  // diverge when the target side moves enough to resolve them at the edge.
+  split = near;
+  split[0].target_pixels = {2200, 300};
+  split[1].target_pixels = {2200, 320};
+  CHECK(redundant_approach(split, viewport) == 2);
+  split[1].target_pixels = {2200, 360};
+  CHECK_FALSE(redundant_approach(split, viewport));
+
+  split[0].target_pixels = {799, 300};
+  split[1].target_pixels = {805, 304};
+  CHECK_FALSE(redundant_approach(split, viewport));
+
+  // A larger presentation resolves connectors that overlap in the smaller view.
+  const auto enlarged = MapViewport::full({1600, 1200}, {800, 600});
+  CHECK_FALSE(redundant_approach(near, enlarged));
+}
+
+TEST_CASE("The starting Mozza view suppresses the overlapping approach connector") {
+  using namespace flop;
+  const auto scene = app::load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));
+  auto &world = *scene.universe;
+  REQUIRE_FALSE(scene.craft.empty());
+  world.controls().submit(world::ControlManager::SelectCraft{scene.craft.front()});
+  REQUIRE_FALSE(world.tick(0).blocked);
+  const view::Focus target{std::string{"Mozza"}};
+  view::MapTrajectory forecast;
+  const auto paths = forecast.update(world, target);
+  const auto encounters = forecast.encounters(world, target);
+  REQUIRE(encounters.size() >= 2);
+
+  constexpr view::Viewport size{1280, 720};
+  const auto viewport = view::MapViewport::full(size, size);
+  auto camera = view::make_map_camera(world, size);
+  const auto map = view::build_map_frame(world, camera, size, paths, {}, {}, encounters);
+  REQUIRE(map.draw.approach_connectors.size() == 2);
+  CHECK(view::redundant_approach(map.draw.approach_connectors, viewport) == 2);
+
+  const auto &approaches = map.draw.approach_connectors;
+  camera.position_meters += map.projection.unproject(
+      (approaches.front().target_pixels + approaches.back().target_pixels) / 2
+  );
+  const auto panned = view::build_map_frame(world, camera, size, paths, {}, {}, encounters);
+  REQUIRE(panned.draw.approach_connectors.size() == 2);
+  CHECK_FALSE(view::redundant_approach(panned.draw.approach_connectors, viewport));
+}
+
 TEST_CASE("The first map update shows an approach beyond the drawn lap") {
   using namespace flop;
   world::Universe world(

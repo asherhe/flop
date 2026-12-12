@@ -187,6 +187,11 @@ inline constexpr std::size_t map_forecast_horizon_passes = 8;
     double ut
 );
 
+// Return the later approach to hide when both visible connectors are too close to distinguish.
+[[nodiscard]] std::optional<unsigned> redundant_approach(
+    std::span<const MapApproachConnector> connectors, const MapViewport &viewport
+);
+
 [[nodiscard]] CameraState make_map_camera(const world::Universe &universe, Viewport viewport);
 // Approach spans are ordered by event time. The map displays the next two across both spans.
 [[nodiscard]] MapFrame build_map_frame(
