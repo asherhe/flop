@@ -88,6 +88,15 @@ double solve_anomaly(const KeplerEquation &equation) {
   throw std::runtime_error("Universal anomaly did not converge");
 }
 
+double reduced_phase(double elapsed, double period, double period_tail) {
+  const double phase = std::remainder(elapsed, period);
+  const double revolutions = std::round(elapsed / period);
+  if (std::abs(revolutions) < 0x1p52) {
+    return std::fma(-revolutions, period_tail, phase);
+  }
+  return phase;
+}
+
 } // namespace
 
 UniversalPropagator::UniversalPropagator(double mu, const OrbitState &orbit) :
@@ -136,13 +145,19 @@ std::optional<UniversalPropagator::PositionSample> UniversalPropagator::sample_p
     throw std::invalid_argument("Invalid propagation time");
   }
 
-  const double time_since_epoch = ut - orbit_.epoch;
+  const double epoch_offset = -orbit_.epoch;
+  const double time_since_epoch = ut + epoch_offset;
   double phase_time = time_since_epoch;
-  if (period_ > 0) {
-    phase_time = std::remainder(time_since_epoch, period_);
-    const double revolutions = std::round(time_since_epoch / period_);
-    if (std::abs(revolutions) < 0x1p52) {
-      phase_time = std::fma(-revolutions, period_tail_, phase_time);
+  if (period_ > 0 && std::isfinite(time_since_epoch)) {
+    phase_time = reduced_phase(time_since_epoch, period_, period_tail_);
+    // Recover the low part of the sum before reducing it modulo the period.
+    // A distant seed epoch can make adjacent query times have the same
+    // rounded elapsed time even though their local orbital phases differ.
+    const double tail = std::abs(ut) >= std::abs(epoch_offset)
+                            ? epoch_offset - (time_since_epoch - ut)
+                            : ut - (time_since_epoch - epoch_offset);
+    if (tail != 0) {
+      phase_time += reduced_phase(tail, period_, period_tail_);
     }
   }
   const double elapsed = phase_time / time_scale_;

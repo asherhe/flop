@@ -430,3 +430,15 @@ TEST_CASE("Analytic escape verifies hyperbolic crossings with no sampling budget
     CHECK(state.position.dot(state.velocity) > 0);
   }
 }
+
+TEST_CASE("An old seed epoch does not shift a short conjunction at representable times") {
+  const OrbitState subject{-0x1p53, {{1, 0}, {0, 1}}, PLANET};
+  const auto start = UniversalPropagator(1, subject).state_at(0);
+  constexpr double phase = 0.08;
+  const OrbitState target{0, {start.position.rotate(phase), -start.velocity.rotate(phase)}, PLANET};
+  const RefFrameManager frames({{"planet", 1, {}, {}, 0}});
+  const auto result = closest_approaches(frames, subject, target, 0, 0.125);
+  REQUIRE(result.encounters.size() == 1);
+  CHECK(result.encounters.front().ut == Approx(phase / 2).margin(1e-12));
+  CHECK(result.searched_through == 0.125);
+}
