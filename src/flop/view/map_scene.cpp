@@ -7,6 +7,7 @@
 #include <numbers>
 #include <numeric>
 #include <stdexcept>
+#include <unordered_map>
 #include <utility>
 
 #include "flop/orbit/prediction/encounter.hpp"
@@ -28,6 +29,95 @@ constexpr double parent_frame_reveal_end = 1.5;
 double smoothstep(double low, double high, double value) {
   const double t = std::clamp((value - low) / (high - low), 0.0, 1.0);
   return t * t * (3.0 - 2.0 * t);
+}
+
+struct ProjectedSoi {
+  orbit::FrameId frame;
+  std::optional<orbit::FrameId> parent;
+  Vec2d center;
+  double radius;
+};
+
+PixelRect clip_to_soi(PixelRect bounds, const ProjectedSoi &soi) {
+  if (!is_finite(soi.center) || !std::isfinite(soi.radius) || soi.radius <= 0) return {};
+  const auto left = double(bounds.x);
+  const auto top = double(bounds.y);
+  const auto right = left + bounds.width;
+  const auto bottom = top + bounds.height;
+  const Vec2d nearest{std::clamp(soi.center.x, left, right), std::clamp(soi.center.y, top, bottom)};
+  if ((nearest - soi.center).length() >= soi.radius) return {};
+  const int x = static_cast<int>(std::max(left, std::floor(soi.center.x - soi.radius)));
+  const int y = static_cast<int>(std::max(top, std::floor(soi.center.y - soi.radius)));
+  return {
+      x,
+      y,
+      static_cast<int>(std::min(right, std::ceil(soi.center.x + soi.radius))) - x,
+      static_cast<int>(std::min(bottom, std::ceil(soi.center.y + soi.radius))) - y,
+  };
+}
+
+void extract_polar_grids(
+    std::span<const ProjectedSoi> sois,
+    const OrthographicProjection &projection,
+    PixelRect crop,
+    std::vector<PolarGridRegion> &grids
+) {
+  if (crop.width <= 0 || crop.height <= 0) return;
+  std::unordered_map<orbit::FrameId, std::vector<const ProjectedSoi *>> children;
+  const ProjectedSoi *root = nullptr;
+  for (const auto &soi : sois) {
+    if (soi.parent) children[*soi.parent].push_back(&soi);
+    else root = &soi;
+  }
+  if (!root) return;
+
+  const auto append = [&](const auto &self,
+                          const ProjectedSoi &soi,
+                          PixelRect bounds,
+                          std::optional<std::size_t> parent) -> void {
+    if (parent) bounds = clip_to_soi(bounds, soi);
+    if (bounds.width <= 0 || bounds.height <= 0) return;
+    const auto found = children.find(soi.frame);
+    double radius = polar_grid_radius(soi.center, bounds);
+    if (parent) radius = std::min(radius, soi.radius);
+    if (parent || found != children.end()) {
+      constexpr int samples_per_axis = 5;
+      double sum_squared = 0;
+      int count = 0;
+      for (int y = 0; y < samples_per_axis; ++y) {
+        for (int x = 0; x < samples_per_axis; ++x) {
+          const Vec2d point{
+              bounds.x + (x + 0.5) * bounds.width / samples_per_axis,
+              bounds.y + (y + 0.5) * bounds.height / samples_per_axis,
+          };
+          const auto offset = point - soi.center;
+          if (parent && offset.length() >= soi.radius) continue;
+          auto ancestor = parent;
+          while (ancestor && grids[*ancestor].parent) {
+            const auto &region = grids[*ancestor];
+            if ((point - region.grid.center_pixels).length() >= region.soi_radius_pixels) break;
+            ancestor = region.parent;
+          }
+          if (ancestor && grids[*ancestor].parent) continue;
+          if (found != children.end() && std::ranges::any_of(found->second, [&](const auto *child) {
+                return (point - child->center).length() < child->radius;
+              }))
+            continue;
+          sum_squared += offset.dot(offset);
+          ++count;
+        }
+      }
+      if (count) radius = std::sqrt(sum_squared / count);
+    }
+    const auto index = grids.size();
+    grids.push_back(
+        {soi.frame, make_polar_grid(soi.center, projection, radius), bounds, soi.radius, parent}
+    );
+    if (found != children.end())
+      for (const auto *child : found->second)
+        self(self, *child, bounds, index);
+  };
+  append(append, *root, crop, std::nullopt);
 }
 
 void append_lookback(
@@ -551,6 +641,8 @@ MapFrame build_map_frame(
         return static_cast<float>(visibility);
       };
   result.draw.labels.reserve(result.samples.size());
+  std::vector<ProjectedSoi> projected_sois;
+  projected_sois.reserve(universe.bodies().size());
   for (const auto &sample : result.samples) {
     const auto relative = camera_relative(sample.frame, sample.state.position, sample.ut_sec);
     const auto pixels = result.projection.project(relative);
@@ -580,9 +672,10 @@ MapFrame build_map_frame(
            .sun_intensity = sunlight.color[0],
            .radius_meters = sample.radius_meters}
       );
+      const double radius =
+          sample.primary ? frames.frame(sample.frame).sphere_of_influence_radius * scale : 0.0;
+      projected_sois.push_back({sample.frame, sample.primary, pixels, radius});
       if (sample.primary) {
-        const double radius = frames.frame(sample.frame).sphere_of_influence_radius *
-                              result.projection.pixels_per_meter;
         const double visibility = soi_visibility(pixels - crop_origin, radius, crop_extent);
         if (visibility > 0.0)
           result.draw.spheres_of_influence.push_back({pixels, radius, visibility});
@@ -592,6 +685,7 @@ MapFrame build_map_frame(
       result.draw.craft_symbols.push_back({pixels, sample.heading_rad - camera.orientation_rad});
     }
   }
+  extract_polar_grids(projected_sois, projection, crop, result.draw.polar_grids);
   result.draw.trajectory_strips.reserve(trajectories.size());
   result.draw.body_orbit_strips.reserve(body_orbits.size());
   std::vector<std::vector<Vec2d>> strips;

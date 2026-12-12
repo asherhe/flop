@@ -14,6 +14,7 @@
 #include "flop/view/context_menu.hpp"
 #include "flop/view/focus.hpp"
 #include "flop/view/orthographic_projection.hpp"
+#include "flop/view/polar_grid.hpp"
 #include "flop/view/trajectory_path.hpp"
 
 namespace flop::view {
@@ -147,6 +148,7 @@ struct MapDrawData {
   bool reset_label_positions{true};
   bool show_atmosphere_sample_count{};
   std::optional<ContextMenu> context_menu{};
+  std::vector<PolarGridRegion> polar_grids{};
 };
 
 } // namespace flop::view

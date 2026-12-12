@@ -137,6 +137,199 @@ TEST_CASE("Map craft focus frames a closed orbit or the local area on an escape"
   CHECK(reach * snapshot.projection.pixels_per_meter == Catch::Approx(240.0));
 }
 
+TEST_CASE("Polar grid snaps world spacing and keeps twelve anchored sectors") {
+  using namespace flop::view;
+  const auto ring = [](double meters) {
+    return polar_ring_interval(std::round(polar_ring_level(meters)));
+  };
+  CHECK(ring(0.14) == Catch::Approx(0.1));
+  CHECK(ring(0.15) == Catch::Approx(0.2));
+  CHECK(ring(4) == 5);
+  CHECK(ring(8) == 10);
+  const OrthographicProjection projection{{800, 600}, 1};
+  CHECK(make_polar_grid({}, projection, 0).spoke_count == 12);
+  CHECK(make_polar_grid({}, projection, 150).spoke_count == 12);
+  CHECK(make_polar_grid({}, projection, 300).spoke_count == 24);
+  CHECK(make_polar_grid({}, projection, 600).spoke_count == 48);
+
+  const PixelRect crop{100, 200, 800, 600};
+  CHECK(polar_grid_radius({500, 500}, crop) == Catch::Approx(1000 / std::sqrt(12.0)));
+  CHECK(polar_grid_radius({-500, 500}, crop) == Catch::Approx(1000 * std::sqrt(13.0 / 12.0)));
+}
+
+TEST_CASE("Major polar rings follow 1-2-5 spacing with wider angular cells") {
+  using namespace flop::view;
+  for (const double interval : {1.0, 2.0, 5.0, 10.0, 20.0, 50.0}) {
+    const double scale = polar_grid_cell_pixels / interval;
+    const auto grid = make_polar_grid({}, {{800, 600}, scale}, 600);
+    CHECK(grid.ring_spacing_pixels / scale == Catch::Approx(interval));
+    CHECK(
+        grid.major_ring_spacing_pixels / scale ==
+        Catch::Approx(polar_ring_interval(std::round(polar_ring_level(interval)) + 2))
+    );
+    CHECK(
+        std::fmod(grid.major_ring_spacing_pixels, grid.ring_spacing_pixels) ==
+        Catch::Approx(0).margin(1e-9)
+    );
+  }
+
+  const OrthographicProjection projection{{800, 600}, 1};
+  CHECK(make_polar_grid({}, projection, 0).major_spoke_count == 12);
+  constexpr double radius = 1500;
+  const auto grid = make_polar_grid({}, projection, radius);
+  CHECK(grid.major_spoke_count == 24);
+  CHECK(grid.spoke_count == 96);
+  CHECK(
+      2 * std::numbers::pi * radius / grid.spoke_count / grid.ring_spacing_pixels ==
+      Catch::Approx(2.0).margin(0.1)
+  );
+  CHECK(
+      2 * std::numbers::pi * radius / grid.major_spoke_count / grid.major_ring_spacing_pixels ==
+      Catch::Approx(2.0).margin(0.1)
+  );
+}
+
+TEST_CASE("Major polar rings fade across a decade boundary") {
+  using namespace flop::view;
+  PolarGridPresentation presentation;
+  const OrthographicProjection projection{{800, 600}, 1};
+  std::array regions{PolarGridRegion{{}, make_polar_grid({}, projection, 600), {}, 0, {}}};
+  auto &grid = regions.front().grid;
+  grid.ring_level = 5.49;
+  presentation.advance(regions, 1, 0);
+  CHECK(grid.major_ring_spacing_pixels == 200);
+  CHECK(grid.next_major_ring_spacing_pixels == 200);
+
+  grid.ring_level = 5.65;
+  presentation.advance(regions, 1, 0.08);
+  CHECK(grid.ring_blend == 0.5f);
+  CHECK(grid.major_ring_spacing_pixels == 200);
+  CHECK(grid.next_major_ring_spacing_pixels == 500);
+  presentation.advance(regions, 1, 0.08);
+  CHECK(grid.major_ring_spacing_pixels == 500);
+  CHECK(grid.major_spoke_count == 12);
+}
+
+TEST_CASE("Polar grid spacing dwells near the threshold and fades both ways") {
+  using namespace flop::view;
+  PolarGridPresentation presentation;
+  const OrthographicProjection projection{{800, 600}, 1};
+  std::array regions{PolarGridRegion{{}, make_polar_grid({}, projection, 1), {}, 0, {}}};
+  auto &grid = regions.front().grid;
+  grid.ring_level = 0.49;
+  presentation.advance(regions, 1, 0);
+  CHECK(grid.ring_spacing_pixels == 1);
+  CHECK(grid.spoke_count == 12);
+
+  grid.ring_level = 0.55;
+  presentation.advance(regions, 1, 1);
+  CHECK(grid.ring_blend == 0);
+  CHECK(grid.spoke_blend == 0);
+
+  grid.ring_level = 0.65;
+  presentation.advance(regions, 1, 0.08);
+  CHECK(grid.ring_blend == 0.5f);
+  CHECK(grid.next_ring_spacing_pixels == 2);
+  presentation.advance(regions, 1, 0.08);
+  CHECK(grid.ring_spacing_pixels == 2);
+
+  grid.ring_level = 0.45;
+  presentation.advance(regions, 1, 1);
+  CHECK(grid.ring_spacing_pixels == 2);
+  grid.ring_level = 0.35;
+  presentation.advance(regions, 1, 0.08);
+  CHECK(grid.ring_blend == 0.5f);
+}
+
+TEST_CASE("Panning fades newly visible polar spoke subdivisions") {
+  using namespace flop::view;
+  PolarGridPresentation presentation;
+  const OrthographicProjection projection{{800, 600}, 1};
+  std::array regions{PolarGridRegion{{}, make_polar_grid({}, projection, 1), {}, 0, {}}};
+  auto &grid = regions.front().grid;
+  const auto pan_to = [&](double level, double elapsed) {
+    grid.representative_radius_pixels =
+        12 * std::exp2(level) * 50 * polar_grid_arc_to_ring_ratio / (2 * std::numbers::pi);
+    presentation.advance(regions, 1, elapsed);
+  };
+  pan_to(0.49, 0);
+  CHECK(grid.spoke_count == 12);
+  pan_to(0.55, 1);
+  CHECK(grid.spoke_blend == 0);
+  pan_to(0.65, 0.08);
+  CHECK(grid.spoke_blend == 0.5f);
+  CHECK(grid.next_spoke_count == 24);
+  pan_to(0.65, 0.08);
+  CHECK(grid.spoke_count == 24);
+  pan_to(0.45, 1);
+  CHECK(grid.spoke_count == 24);
+  pan_to(0.35, 0.08);
+  CHECK(grid.spoke_blend == 0.5f);
+}
+
+TEST_CASE("Grid and body centers stay aligned when following a body or craft") {
+  using namespace flop;
+  world::Universe world(
+      {{"Root", 1e5, 9.8, 86400, {}},
+       {"Planet", 1000, 100, 86400, world::BodyOrbitConfig{"Root", 2e8, 0, 0, 0, 0}}}
+  );
+  const auto craft = world.add_craft(
+      {"Test",
+       craft::CraftOrbitState{"Planet", {{10000, 0}, {0, 50}}, 0},
+       {},
+       {{"Pod", "a", "A", {}, 0, {}, {}}},
+       true},
+      {{"Pod", "Pod", 1, true, {}}}
+  );
+  for (const view::Focus focus : {view::Focus{std::string{"Planet"}}, view::Focus{craft}}) {
+    view::CameraState camera{focus};
+    camera.lens_span_meters = 1e5;
+    camera.orientation_rad = 0.3;
+    const auto map = view::build_map_frame(world, camera, {800, 600});
+    const auto body = std::ranges::find(map.draw.bodies, "Planet", &view::MapDiscDraw::name);
+    REQUIRE(body != map.draw.bodies.end());
+    const auto region = std::ranges::find_if(map.draw.polar_grids, [&](const auto &entry) {
+      return entry.parent && entry.grid.center_pixels.approx(body->center_pixels);
+    });
+    REQUIRE(region != map.draw.polar_grids.end());
+    CHECK(region->grid.orientation_rad == camera.orientation_rad);
+  }
+}
+
+TEST_CASE("Polar grids retain nested SOI boundaries independently of the fills") {
+  using namespace flop;
+  world::Universe world(
+      {{"Root", 3e6, 9.8, 86400, {}},
+       {"Planet", 1000, 100, 86400, world::BodyOrbitConfig{"Root", 2e8, 0, 0, 0, 0}},
+       {"Moon", 20, 10, 86400, world::BodyOrbitConfig{"Planet", 2e4, 0, 0, 0, 0}}}
+  );
+  const auto planet = world.frame_id("Planet");
+  const auto moon = world.frame_id("Moon");
+  const double planet_soi = world.reference_frames().frame(planet).sphere_of_influence_radius;
+  const double moon_soi = world.reference_frames().frame(moon).sphere_of_influence_radius;
+  view::CameraState camera{std::string{"Planet"}};
+  const view::Viewport viewport{800, 600};
+  camera.lens_span_meters *= planet_soi * camera.projection(viewport).pixels_per_meter / 700.0;
+
+  const auto close = view::build_map_frame(world, camera, viewport);
+  CHECK(close.draw.spheres_of_influence.size() == 1);
+  REQUIRE(close.draw.polar_grids.size() == 3);
+  CHECK_FALSE(close.draw.polar_grids[0].parent);
+  CHECK(close.draw.polar_grids[1].parent == 0u);
+  CHECK(close.draw.polar_grids[1].soi_radius_pixels == Catch::Approx(700));
+  CHECK(close.draw.polar_grids[2].parent == 1u);
+  CHECK(
+      close.draw.polar_grids[2].soi_radius_pixels ==
+      Catch::Approx(moon_soi * close.projection.pixels_per_meter)
+  );
+
+  camera.position_meters.x = 850.0 / close.projection.pixels_per_meter;
+  const auto edge = view::build_map_frame(world, camera, viewport);
+  REQUIRE(edge.draw.polar_grids.size() == 2);
+  CHECK(edge.draw.polar_grids[1].grid.center_pixels.x < 0);
+  CHECK(edge.draw.polar_grids[1].bounds.width > 0);
+}
+
 TEST_CASE("Map hover reveals more world on all four sides at the same scale") {
   using namespace flop;
   view::MapPresentation presentation;

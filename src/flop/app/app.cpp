@@ -453,6 +453,9 @@ bool present_frame(
     );
     map.selection.update_names(snapshot.draw);
     map.name_fades.update(snapshot.draw, real_elapsed);
+    map.polar_grid.advance(
+        snapshot.draw.polar_grids, snapshot.projection.pixels_per_meter, real_elapsed
+    );
     snapshot.draw.label_elapsed_sec = real_elapsed;
     // The sweep runs on real time, so pause and time warp leave its speed alone.
     map.sweep_elapsed_sec =
