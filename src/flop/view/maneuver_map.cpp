@@ -102,9 +102,7 @@ std::optional<app::ManeuverSite> pick_live_site(
 std::optional<app::ManeuverSite> sample_site(
     const orbit::OrbitPatchSegments &coverage, double ut, const orbit::RefFrameManager &frames
 ) {
-  const auto *patch = coverage.patch_at(ut);
-  if (!patch) return {};
-  const auto sample = coverage.sample_at(ut, patch->orbit.frame_id, frames);
+  const auto sample = coverage.sample_at(ut, frames);
   if (!sample) return {};
   return app::ManeuverSite{ut, sample->native_frame_id, sample->state};
 }

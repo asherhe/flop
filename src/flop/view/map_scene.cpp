@@ -425,7 +425,7 @@ std::span<const MapEncounter> MapEncounterForecast::update(
     encounters_.clear();
     resume_ut_ = now;
   }
-  const double resume = std::max(now, resume_ut_.value_or(now));
+  const double resume = std::max(now, resume_ut_);
   if (resume >= verified_end) {
     target_revision_ = revision;
     searched_through_ = std::min(orbit_through, verified_end);
@@ -491,7 +491,7 @@ std::span<const MapEncounter> MapEncounterForecast::update(
   // A target can gain coverage without reseeding. Keep the comparison
   // frontier so later updates search only its newly available interval.
   resume_ut_ = continuation.value_or(verified_end);
-  searched_through_ = std::min(orbit_through, *resume_ut_);
+  searched_through_ = std::min(orbit_through, resume_ut_);
   return encounters_;
 }
 

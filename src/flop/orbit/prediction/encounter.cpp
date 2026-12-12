@@ -89,14 +89,14 @@ public:
   }
 
   [[nodiscard]] detail::RangeRate range_rate(
-      const SampleType &left, const SampleType &right, std::optional<double> boundary = {}
+      const SampleType &left, const SampleType &right, std::optional<double> = {}
   ) const {
     if (!left.bounded || right.ut - left.ut > 2 * left.step ||
         !std::isfinite(left.position_scale) || !std::isfinite(left.velocity_scale)) {
       return detail::RangeRate::unresolved;
     }
     return detail::classify_range_rate(
-        left, right, left.motion, left.position_scale, left.velocity_scale, boundary
+        left, right, left.motion, left.position_scale, left.velocity_scale, {}
     );
   }
 
