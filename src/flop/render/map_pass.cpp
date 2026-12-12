@@ -189,7 +189,9 @@ std::vector<UiSprite> map_sprites(
     case view::OrbitMarkerKind::apoapsis: {
       const float top = y - icon_tile_size;
       const float tile_x = marker.kind == view::OrbitMarkerKind::periapsis ? 16.0f : 32.0f;
-      auto color = shader::Float4{orbit_color.r, orbit_color.g, orbit_color.b, alpha};
+      const auto apsis_color =
+          marker.id.preview ? orbit_color : view::craft_trajectory_color.srgb_to_linear();
+      const auto color = shader::Float4{apsis_color.r, apsis_color.g, apsis_color.b, alpha};
 
       add_icon(left, top, 0.0f, 32, color);
       add_icon(left, top, tile_x, 32, {1, 1, 1, alpha});
