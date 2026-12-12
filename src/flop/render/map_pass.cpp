@@ -177,17 +177,14 @@ std::vector<UiSprite> map_sprites(
     const float left = static_cast<float>(texel.x) - icon_tile_size * 0.5f;
     const float y = static_cast<float>(texel.y);
     shader::Float4 text_tint{1, 1, 1, alpha};
+    const auto orbit_color =
+        marker.id.preview ? view::preview_trajectory_color : view::craft_trajectory_color;
     switch (marker.kind) {
     case view::OrbitMarkerKind::periapsis:
     case view::OrbitMarkerKind::apoapsis: {
       const float top = y - icon_tile_size;
       const float tile_x = marker.kind == view::OrbitMarkerKind::periapsis ? 16.0f : 32.0f;
-      auto color = shader::Float4{
-          view::craft_trajectory_color.r,
-          view::craft_trajectory_color.g,
-          view::craft_trajectory_color.b,
-          alpha
-      };
+      auto color = shader::Float4{orbit_color.r, orbit_color.g, orbit_color.b, alpha};
 
       add_icon(left, top, 0.0f, 32, color);
       add_icon(left, top, tile_x, 32, {1, 1, 1, alpha});
@@ -199,10 +196,7 @@ std::vector<UiSprite> map_sprites(
           y - icon_tile_size * 0.5f,
           48.0f,
           32,
-          {view::craft_trajectory_color.r,
-           view::craft_trajectory_color.g,
-           view::craft_trajectory_color.b,
-           alpha}
+          {orbit_color.r, orbit_color.g, orbit_color.b, alpha}
       );
       break;
     case view::OrbitMarkerKind::soi_escape:
@@ -211,14 +205,11 @@ std::vector<UiSprite> map_sprites(
           y - icon_tile_size * 0.5f,
           64.0f,
           32,
-          {view::craft_trajectory_color.r,
-           view::craft_trajectory_color.g,
-           view::craft_trajectory_color.b,
-           alpha}
+          {orbit_color.r, orbit_color.g, orbit_color.b, alpha}
       );
       break;
     case view::OrbitMarkerKind::encounter: {
-      const auto color = encounter_color(marker.encounter_number);
+      const auto color = marker.id.preview ? orbit_color : encounter_color(marker.encounter_number);
       text_tint = {color.r, color.g, color.b, alpha};
       add_icon(left, y - icon_tile_size, 0, 32, text_tint);
       break;
@@ -691,7 +682,7 @@ std::vector<view::PresentedMapLabel> MapPass::record(
     for (const auto &connector : map.approach_connectors) {
       connectors.push_back(
           {dashed_line(connector.craft_pixels, connector.target_pixels, *world_grid, 5, 3, 1.25),
-           encounter_color(connector.number)}
+           connector.preview ? view::preview_trajectory_color : encounter_color(connector.number)}
       );
     }
   }
@@ -862,23 +853,6 @@ std::vector<view::PresentedMapLabel> MapPass::record(
           static_cast<float>(direction.x)}}
     );
   };
-  constexpr Color preview_color{1.0f, 0.81f, 0.40f, 0.85f};
-  constexpr double dot_spacing = 8;
-  for (const auto &path : map.maneuver_preview) {
-    double next_dot = 0;
-    for (std::size_t i = 1; i < path.size(); ++i) {
-      const auto &start = path[i - 1];
-      const auto &end = path[i];
-      const double length = (end - start).length();
-      if (length <= 0) continue;
-      for (; next_dot < length; next_dot += dot_spacing) {
-        const auto point = start + (end - start) * (next_dot / length);
-        if (const auto pixels = viewport.to_drawable(point))
-          primitive(*pixels, *pixels, 3, preview_color);
-      }
-      next_dot -= length;
-    }
-  }
   for (const auto &shape : map.maneuver_shapes)
     primitive(shape.start, shape.end, shape.width, shape.color);
   if (editor) {

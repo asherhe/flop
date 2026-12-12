@@ -14,7 +14,6 @@
 namespace flop::view {
 namespace {
 
-constexpr Color maneuver_color{1.0f, 0.81f, 0.40f, 1.0f};
 // UI tint uniforms blend in linear RGB before the swapchain encodes sRGB.
 const Color node_color = Color{0.94f, 0.61f, 0.10f}.srgb_to_linear();
 const Color prograde_color = Color{0.19f, 0.70f, 0.12f}.srgb_to_linear();
@@ -439,25 +438,17 @@ void ManeuverMap::draw(
       }
     }
   }
-  const auto predicted = preview_encounters_.update(
+}
+
+std::span<const MapEncounter> ManeuverMap::preview_encounters(
+    const world::Universe &universe, const std::optional<Focus> &target
+) {
+  return preview_encounters_.update(
       universe,
       target,
       preview_paths_,
-      preview_paths_.empty() ? frame.ut_sec : preview_paths_.back().samples.back().ut_sec
+      preview_paths_.empty() ? universe.ut_sec() : preview_paths_.back().samples.back().ut_sec
   );
-  for (const auto &event : predicted) {
-    if (event.ut_sec < frame.ut_sec) continue;
-    const auto origin = frames.offset(event.id.frame, anchor->frame, frame.ut_sec).position -
-                        anchor->state.position - camera.position_meters;
-    const auto from =
-        viewport.to_drawable(frame.projection.project(origin + event.position_meters));
-    const auto to =
-        viewport.to_drawable(frame.projection.project(origin + event.target_position_meters));
-    if (!from || !to) continue;
-    frame.draw.maneuver_shapes.push_back({*from, *to, 1.0, maneuver_color});
-    frame.draw.maneuver_shapes.push_back({*from, *from, 5, maneuver_color});
-    frame.draw.maneuver_shapes.push_back({*to, *to, 5, maneuver_color});
-  }
 }
 
 } // namespace flop::view

@@ -6,6 +6,7 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "flop/utils/color.hpp"
@@ -15,6 +16,7 @@
 
 namespace flop::view {
 
+inline constexpr Color preview_trajectory_color{1.0f, 0.81f, 0.40f, 0.85f};
 inline constexpr Color craft_trajectory_color{0.33f, 0.68f, 0.88f, 1.0f};
 
 struct MapDiscDraw {
@@ -107,6 +109,7 @@ struct MapApproachConnector {
   Vec2d craft_pixels;
   Vec2d target_pixels;
   unsigned number;
+  bool preview{};
 };
 
 struct MapManeuverShape {
@@ -128,7 +131,6 @@ struct MapDrawData {
   std::vector<MapSoiDraw> spheres_of_influence{};
   std::vector<MapLabelDraw> labels{};
   std::vector<MapManeuverShape> maneuver_shapes{};
-  std::vector<std::vector<Vec2d>> maneuver_preview{};
   MapSweep sweep{};
   double label_elapsed_sec{};
   bool reset_label_positions{true};

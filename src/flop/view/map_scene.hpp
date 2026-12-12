@@ -158,7 +158,8 @@ private:
     std::span<const config::BodyVisualConfig> visuals = {},
     std::span<const MapEncounter> encounters = {},
     const MapViewport *layout = nullptr,
-    std::span<const TrajectoryPath> maneuver_preview = {}
+    std::span<const TrajectoryPath> maneuver_preview = {},
+    std::span<const MapEncounter> preview_encounters = {}
 );
 
 } // namespace flop::view

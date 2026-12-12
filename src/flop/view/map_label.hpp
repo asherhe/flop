@@ -34,6 +34,7 @@ struct OrbitMarkerId {
   std::uint64_t event_serial{};
   bool target_endpoint{};
   std::optional<SoiCrossing> crossing{};
+  bool preview{};
 
   friend bool operator==(const OrbitMarkerId &, const OrbitMarkerId &) = default;
 };
@@ -45,6 +46,7 @@ struct OrbitMarkerId {
   return (first.kind == OrbitMarkerKind::soi_capture ||
           first.kind == OrbitMarkerKind::soi_escape) &&
          first.kind == second.kind && first.craft == second.craft &&
+         first.preview == second.preview &&
          (first.event_serial || second.event_serial
               ? first.event_serial == second.event_serial
               : first.epoch == second.epoch && first.crossing == second.crossing) &&

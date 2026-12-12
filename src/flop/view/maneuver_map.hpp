@@ -41,6 +41,9 @@ public:
       bool show_editor = false
   );
 
+  std::span<const MapEncounter> preview_encounters(
+      const world::Universe &universe, const std::optional<Focus> &target
+  );
   void advance_drag(double real_dt_sec);
   void cancel_drag() { drag_.reset(); }
   void clear_hover() { pointer_.reset(); }

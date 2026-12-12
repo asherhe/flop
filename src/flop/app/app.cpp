@@ -361,6 +361,8 @@ bool present_frame(
     const auto paths = map.trajectory.update(universe);
     const auto encounters = map.trajectory.encounters(universe, map.selection.target);
     const auto preview = state.maneuver_map.update_preview(state.maneuvers, universe);
+    const auto preview_encounters =
+        state.maneuver_map.preview_encounters(universe, map.selection.target);
     auto snapshot = view::build_map_frame(
         universe,
         map.camera,
@@ -370,7 +372,8 @@ bool present_frame(
         state.scene.body_visuals,
         encounters,
         &*viewport,
-        preview
+        preview,
+        preview_encounters
     );
     const auto retired = map.marker_tracker.update(
         snapshot.draw.orbit_markers,
@@ -389,7 +392,7 @@ bool present_frame(
     });
     snapshot.maneuver.logical = logical;
     for (const auto &marker : snapshot.draw.orbit_markers) {
-      if (marker.id.craft != universe.controls().active_craft_id()) continue;
+      if (marker.id.preview || marker.id.craft != universe.controls().active_craft_id()) continue;
       const auto interval = marker.forecast_interval;
       const auto period = marker.recurring && snapshot.ut_sec >= interval.begin_ut &&
                                   snapshot.ut_sec < interval.end_ut
