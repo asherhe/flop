@@ -67,6 +67,49 @@ TEST_CASE("Orthographic projection round trips at multiple zooms") {
   }
 }
 
+TEST_CASE("Polar grid snaps world spacing and keeps twelve anchored sectors") {
+  using namespace flop::view;
+  CHECK(polar_ring_spacing(0.14) == Catch::Approx(0.1));
+  CHECK(polar_ring_spacing(0.15) == Catch::Approx(0.2));
+  CHECK(polar_ring_spacing(4) == 5);
+  CHECK(polar_ring_spacing(8) == 10);
+  CHECK(polar_spoke_count(0) == 12);
+  CHECK(polar_spoke_count(150) == 24);
+  CHECK(polar_spoke_count(300) == 48);
+  CHECK(polar_spoke_count(600) == 96);
+
+  const PixelRect crop{100, 200, 800, 600};
+  CHECK(polar_grid_radius({500, 500}, crop) == Catch::Approx(1000 / std::sqrt(12.0)));
+  CHECK(polar_grid_radius({-500, 500}, crop) == Catch::Approx(1000 * std::sqrt(13.0 / 12.0)));
+}
+
+TEST_CASE("The polar grid follows a body or the tracked craft's live primary") {
+  using namespace flop;
+  world::Universe world(
+      {{"Root", 1e5, 9.8, 86400, {}},
+       {"Planet", 1000, 100, 86400, world::BodyOrbitConfig{"Root", 2e8, 0, 0, 0, 0}}}
+  );
+  const auto craft = world.add_craft(
+      {"Test",
+       craft::CraftOrbitState{"Planet", {{10000, 0}, {0, 50}}, 0},
+       {},
+       {{"Pod", "a", "A", {}, 0, {}, {}}},
+       true},
+      {{"Pod", "Pod", 1, true, {}}}
+  );
+  for (const view::Focus focus : {view::Focus{std::string{"Planet"}}, view::Focus{craft}}) {
+    view::CameraState camera{focus};
+    camera.lens_span_meters = 1e5;
+    camera.orientation_rad = 0.3;
+    const auto map = view::build_map_frame(world, camera, {800, 600});
+    REQUIRE(map.draw.polar_grid);
+    const auto body = std::ranges::find(map.draw.bodies, "Planet", &view::MapDiscDraw::name);
+    REQUIRE(body != map.draw.bodies.end());
+    CHECK(map.draw.polar_grid->center_pixels.approx(body->center_pixels));
+    CHECK(map.draw.polar_grid->orientation_rad == camera.orientation_rad);
+  }
+}
+
 TEST_CASE("Map hover reveals more world on all four sides at the same scale") {
   using namespace flop;
   view::MapPresentation presentation;

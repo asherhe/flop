@@ -508,6 +508,12 @@ MapFrame build_map_frame(
     const auto offset = frames.offset(frame, anchor->frame, sample_ut).position;
     return (offset - anchor->state.position) + position - camera.position_meters;
   };
+  const auto grid_frame = std::holds_alternative<world::CraftId>(anchor->id)
+                              ? anchor->primary.value_or(anchor->frame)
+                              : anchor->frame;
+  const auto grid_center = projection.project(camera_relative(grid_frame, {}, ut));
+  result.draw.polar_grid =
+      make_polar_grid(grid_center, projection, polar_grid_radius(grid_center, crop));
   const auto active = std::ranges::find(
       result.samples, Focus{universe.controls().active_craft_id()}, &MapSample::id
   );
