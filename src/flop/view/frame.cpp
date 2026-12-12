@@ -96,7 +96,8 @@ std::optional<AutoSteerDraw> auto_steer_draw(
     const world::LiveOrbitSample &sample,
     double camera_orientation_rad,
     Vec2d center,
-    AutoSteerPlacement placement
+    AutoSteerPlacement placement,
+    std::optional<Vec2d> maneuver_direction = {}
 ) {
   const auto *command = craft.find_auto_steer_command();
   if (!command || !sample.craft) return std::nullopt;
@@ -117,6 +118,7 @@ std::optional<AutoSteerDraw> auto_steer_draw(
       to_screen(directions.prograde),
       to_screen(directions.radial_out),
       placement,
+      maneuver_direction ? std::optional{to_screen(*maneuver_direction)} : std::nullopt,
   };
 }
 
@@ -199,14 +201,23 @@ float PostProcessSettings::effective_exposure_stops() const {
   return std::clamp(stops, -16.0f, 16.0f);
 }
 
-HudDrawData build_map_hud(const world::Universe &world, double camera_orientation_rad) {
+HudDrawData build_map_hud(
+    const world::Universe &world,
+    double camera_orientation_rad,
+    std::optional<Vec2d> maneuver_direction
+) {
   HudDrawData hud;
   const auto id = world.controls().active_craft_id();
   const auto *craft = world.find_craft(id);
   const auto sample = world.sample_live_craft(id);
   if (craft && sample) {
     hud.auto_steer = auto_steer_draw(
-        *craft, *sample, camera_orientation_rad, {}, AutoSteerPlacement::bottom_right
+        *craft,
+        *sample,
+        camera_orientation_rad,
+        {},
+        AutoSteerPlacement::bottom_right,
+        maneuver_direction
     );
     append_auto_steer_status(hud, HudAnchor::bottom_right, {-8, -8});
   }
@@ -303,7 +314,8 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
           sample,
           orientation_rad,
           projection.project(center),
-          AutoSteerPlacement::craft_center
+          AutoSteerPlacement::craft_center,
+          context.maneuver_direction
       );
     }
     // assume position within craft has negligible effect

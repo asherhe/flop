@@ -338,6 +338,20 @@ TEST_CASE("Bitmap text measures glyph advances and preserves space and fallback"
   CHECK(layout.glyphs[2].atlas_x == 167);
   CHECK(layout.glyphs[2].atlas_y == 15);
   CHECK(layout.glyphs[3].position == Vec2d{0, 14});
+
+  const auto units = view::font7x9::layout(
+      std::string(view::font7x9::delta_v) + "1" + std::string(view::font7x9::meters_per_second)
+  );
+  REQUIRE(units.glyphs.size() == 3);
+  CHECK(units.extent == Vec2d{40, 14});
+  CHECK(units.glyphs[0].from_symbols);
+  CHECK(units.glyphs[0].atlas_x == 0);
+  CHECK(units.glyphs[0].atlas_y == 66);
+  CHECK_FALSE(units.glyphs[1].from_symbols);
+  CHECK(units.glyphs[1].position == Vec2d{16, 0});
+  CHECK(units.glyphs[2].from_symbols);
+  CHECK(units.glyphs[2].atlas_x == 16);
+  CHECK(units.glyphs[2].atlas_y == 66);
 }
 
 TEST_CASE("Apsis markers fade between half and one icon width") {
@@ -2351,6 +2365,12 @@ TEST_CASE("Flight autosteer directions use the committed native orbit and camera
   const auto layout = view::layout_auto_steer(*map_hud.auto_steer, {1.0}, drawable, grid);
   REQUIRE(layout);
   CHECK(layout->center == Vec2d{552, 244});
+  CHECK(layout->buttons.back().size == 0);
+  CHECK_FALSE(hud.maneuver);
+  const auto burn_frame = camera.build_frame({world, visuals, nullptr, drawable, Vec2d{1, 0}});
+  REQUIRE(burn_frame.hud.auto_steer);
+  REQUIRE(burn_frame.hud.auto_steer->maneuver);
+  CHECK(burn_frame.hud.auto_steer->maneuver->approx({0, 1}));
 
   const view::Viewport larger{1480, 840};
   const auto larger_grid = view::UiGrid::make(larger).value();

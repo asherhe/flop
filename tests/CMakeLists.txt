@@ -37,6 +37,7 @@ add_executable(flop_app_tests
     app/game_scene_tests.cpp
     app/frame_tests.cpp
     app/input_routing_tests.cpp
+    app/maneuver_planner_tests.cpp
     app/particle_tests.cpp
     app/tick_scheduler_tests.cpp
     app/trajectory_mesh_tests.cpp

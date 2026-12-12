@@ -15,6 +15,7 @@ struct BodyVisualConfig;
 namespace flop::view {
 struct MapDrawData;
 struct MapViewport;
+struct ManeuverEditorLayout;
 struct PresentedMapLabel;
 } // namespace flop::view
 
@@ -48,7 +49,8 @@ public:
       const view::MapDrawData &map,
       const view::MapViewport &viewport,
       const view::PostProcessSettings &settings,
-      UiPass &ui
+      UiPass &ui,
+      const view::ManeuverEditorLayout *editor = nullptr
   );
 
 private:

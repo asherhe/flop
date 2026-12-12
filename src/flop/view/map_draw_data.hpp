@@ -1,11 +1,13 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "flop/utils/color.hpp"
@@ -16,6 +18,14 @@
 namespace flop::view {
 
 inline constexpr Color craft_trajectory_color{0.33f, 0.68f, 0.88f, 1.0f};
+// sRGB swatches at the live blue's OKLCH lightness (0.715) and chroma (0.113).
+// The live route uses slot zero. Dashed routes retain their existing opacity.
+inline constexpr std::array maneuver_trajectory_palette{
+    Color{craft_trajectory_color.r, craft_trajectory_color.g, craft_trajectory_color.b, 0.85f},
+    Color{0.45519f, 0.71288f, 0.46347f, 0.85f}, // Green, 145 degrees
+    Color{0.84190f, 0.56964f, 0.33702f, 0.85f}, // Orange, 60 degrees
+    Color{0.72446f, 0.55936f, 0.84703f, 0.85f}  // Purple, 310 degrees
+};
 
 struct MapDiscDraw {
   Vec2d center_pixels;
@@ -58,6 +68,8 @@ struct MapOrbitMarkerDraw {
 
   // Steady visibility of the attached arc for the UI marker fade.
   float trajectory_opacity{1.0f};
+  std::optional<double> periodic_epoch{};
+  std::optional<Color> forecast_color{};
 
   [[nodiscard]] float label_alpha(double icon_width_pixels) const {
     if (kind != OrbitMarkerKind::periapsis && kind != OrbitMarkerKind::apoapsis) return 1.0f;
@@ -107,6 +119,14 @@ struct MapApproachConnector {
   Vec2d craft_pixels;
   Vec2d target_pixels;
   unsigned number;
+  std::optional<Color> forecast_color{};
+};
+
+struct MapManeuverShape {
+  Vec2d start;
+  Vec2d end;
+  double width;
+  Color color;
 };
 
 struct MapDrawData {
@@ -120,6 +140,7 @@ struct MapDrawData {
   std::vector<MapOrbitStripDraw> body_orbit_strips{};
   std::vector<MapSoiDraw> spheres_of_influence{};
   std::vector<MapLabelDraw> labels{};
+  std::vector<MapManeuverShape> maneuver_shapes{};
   MapSweep sweep{};
   double label_elapsed_sec{};
   bool reset_label_positions{true};

@@ -182,17 +182,15 @@ std::vector<UiSprite> map_sprites(
     const float left = static_cast<float>(texel.x) - icon_tile_size * 0.5f;
     const float y = static_cast<float>(texel.y);
     shader::Float4 text_tint{1, 1, 1, alpha};
+    const auto orbit_color = marker.forecast_color.value_or(view::craft_trajectory_color);
     switch (marker.kind) {
     case view::OrbitMarkerKind::periapsis:
     case view::OrbitMarkerKind::apoapsis: {
       const float top = y - icon_tile_size;
       const float tile_x = marker.kind == view::OrbitMarkerKind::periapsis ? 16.0f : 32.0f;
-      auto color = shader::Float4{
-          view::craft_trajectory_color.r,
-          view::craft_trajectory_color.g,
-          view::craft_trajectory_color.b,
-          alpha
-      };
+      const auto apsis_color =
+          marker.forecast_color.value_or(view::craft_trajectory_color.srgb_to_linear());
+      const auto color = shader::Float4{apsis_color.r, apsis_color.g, apsis_color.b, alpha};
 
       add_icon(left, top, 0.0f, 32, color);
       add_icon(left, top, tile_x, 32, {1, 1, 1, alpha});
@@ -204,10 +202,7 @@ std::vector<UiSprite> map_sprites(
           y - icon_tile_size * 0.5f,
           48.0f,
           32,
-          {view::craft_trajectory_color.r,
-           view::craft_trajectory_color.g,
-           view::craft_trajectory_color.b,
-           alpha}
+          {orbit_color.r, orbit_color.g, orbit_color.b, alpha}
       );
       break;
     case view::OrbitMarkerKind::soi_escape:
@@ -216,14 +211,11 @@ std::vector<UiSprite> map_sprites(
           y - icon_tile_size * 0.5f,
           64.0f,
           32,
-          {view::craft_trajectory_color.r,
-           view::craft_trajectory_color.g,
-           view::craft_trajectory_color.b,
-           alpha}
+          {orbit_color.r, orbit_color.g, orbit_color.b, alpha}
       );
       break;
     case view::OrbitMarkerKind::encounter: {
-      const auto color = encounter_color(marker.encounter_number);
+      const auto color = marker.forecast_color.value_or(encounter_color(marker.encounter_number));
       text_tint = {color.r, color.g, color.b, alpha};
       add_icon(left, y - icon_tile_size, 0, 32, text_tint);
       break;
@@ -537,6 +529,8 @@ struct MapPass::Drawing {
   shader::TextureSlot orbits;
   shader::TextureSlot coverage;
   SDL_GPUSampler *sampler;
+  SDL_GPUTexture *solid{};
+  SDL_GPUTexture *symbols_atlas{};
 
   void draw(
       SDL_GPUCommandBuffer *commands,
@@ -646,11 +640,14 @@ void MapPass::prepare(
     std::span<const config::BodyVisualConfig> visuals
 ) {
   post_process_.prepare(textures);
+  if (!drawing_->solid) drawing_->solid = textures.get_solid({1, 1, 1, 1}, ColorSpace::linear);
   planets_->prepare(textures, map, visuals);
   if (!drawing_->icon_atlas)
     drawing_->icon_atlas = textures.get("assets/shared/ui/icons.png", ColorSpace::srgb);
   if (!drawing_->font_atlas)
     drawing_->font_atlas = textures.get("assets/shared/ui/font7x9.png", ColorSpace::srgb);
+  if (!drawing_->symbols_atlas)
+    drawing_->symbols_atlas = textures.get("assets/shared/ui/symbols.png", ColorSpace::srgb);
 }
 
 void MapPass::resize(view::Viewport viewport) {
@@ -692,7 +689,8 @@ std::vector<view::PresentedMapLabel> MapPass::record(
     const view::MapDrawData &map,
     const view::MapViewport &viewport,
     const view::PostProcessSettings &settings,
-    UiPass &ui
+    UiPass &ui,
+    const view::ManeuverEditorLayout *editor
 ) {
   resize(map.viewport);
   std::vector<view::MapOrbitStripDraw> connectors;
@@ -701,7 +699,7 @@ std::vector<view::PresentedMapLabel> MapPass::record(
     for (const auto &connector : map.approach_connectors) {
       connectors.push_back(
           {dashed_line(connector.craft_pixels, connector.target_pixels, *world_grid, 5, 3, 1.25),
-           encounter_color(connector.number)}
+           connector.forecast_color.value_or(encounter_color(connector.number))}
       );
     }
   }
@@ -841,6 +839,89 @@ std::vector<view::PresentedMapLabel> MapPass::record(
   append_map_labels(
       map, viewport, *grid, drawing_->font_atlas, labels, names, sprites, drawing_->name_positions
   );
+  const auto primitive = [&](Vec2d first, Vec2d last, double width, Color color) {
+    first = grid->to_ui(first);
+    last = grid->to_ui(last);
+    const auto center = (first + last) / 2.0;
+    const auto delta = last - first;
+    const double length = delta.length();
+    const auto direction = length > 0 ? delta / length : Vec2d{1, 0};
+    const float height = static_cast<float>(width / grid->scale);
+    const float span = length > 0 ? static_cast<float>(length) : height;
+    sprites.push_back(
+        {drawing_->solid,
+         {static_cast<float>(center.x) - span / 2,
+          static_cast<float>(center.y) - height / 2,
+          span,
+          height},
+         {0, 0, 1, 1},
+         {color.r, color.g, color.b, color.a},
+         {static_cast<float>(direction.x),
+          static_cast<float>(direction.y),
+          static_cast<float>(-direction.y),
+          static_cast<float>(direction.x)}}
+    );
+  };
+  for (const auto &shape : map.maneuver_shapes)
+    primitive(shape.start, shape.end, shape.width, shape.color);
+  if (editor) {
+    const auto rectangle = [&](view::PixelRect rect, shader::Float4 tint) {
+      const auto origin = grid->to_ui({double(rect.x), double(rect.y)});
+      sprites.push_back(
+          {drawing_->solid,
+           {static_cast<float>(origin.x),
+            static_cast<float>(origin.y),
+            static_cast<float>(rect.width) / grid->scale,
+            static_cast<float>(rect.height) / grid->scale},
+           {0, 0, 1, 1},
+           tint}
+      );
+    };
+    rectangle(editor->panel, {0.012f, 0.018f, 0.027f, 0.96f});
+    if (editor->progress_panel) rectangle(*editor->progress_panel, {0.012f, 0.018f, 0.027f, 0.96f});
+    for (const auto &label : editor->labels) {
+      append_text_sprites(
+          sprites,
+          drawing_->font_atlas,
+          view::font7x9::layout(label.text),
+          grid->to_ui(label.origin + Vec2d{0, 2}),
+          grid->extent,
+          {0.78f, 0.83f, 0.90f, 1},
+          drawing_->symbols_atlas
+      );
+    }
+    for (const auto &control : editor->controls) {
+      const auto rect = control.rect;
+      const auto color = control.caret ? shader::Float4{0.15f, 0.25f, 0.40f, 1}
+                                       : shader::Float4{0.033f, 0.046f, 0.067f, 1};
+      if (control.emphasized) rectangle(rect, {0.24f, 0.095f, 0.035f, 1});
+      else rectangle(rect, color);
+      const auto run = view::font7x9::layout(control.text);
+      const bool value = control.step == 0 && control.field != view::ManeuverField::erase &&
+                         control.field != view::ManeuverField::done;
+      const auto left = grid->to_ui({double(rect.x), double(rect.y)});
+      const double offset = value ? 3.0 : (double(rect.width) / grid->scale - run.extent.x) * 0.5;
+      const auto origin = left + Vec2d{offset, 1};
+      const float brightness = control.enabled ? 0.94f : 0.30f;
+      append_text_sprites(
+          sprites,
+          drawing_->font_atlas,
+          run,
+          origin,
+          grid->extent,
+          {brightness, brightness, brightness, 1},
+          drawing_->symbols_atlas
+      );
+      if (control.caret) {
+        const auto cursor =
+            grid->to_drawable(origin + Vec2d{double(*control.caret * view::font7x9::advance), 1});
+        rectangle(
+            {static_cast<int>(cursor.x), static_cast<int>(cursor.y), grid->scale, 20},
+            {0.94f, 0.94f, 0.94f, 1}
+        );
+      }
+    }
+  }
   if (sprites.empty()) return labels;
 
   ui.rasterize(commands, *grid, viewport.drawable, sprites);

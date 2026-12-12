@@ -39,21 +39,29 @@ void append_text_sprites(
     const view::font7x9::Layout &layout,
     Vec2d origin,
     view::Viewport extent,
-    shader::Float4 tint
+    shader::Float4 tint,
+    SDL_GPUTexture *symbols
 ) {
   using namespace view::font7x9;
   for (const auto &glyph : layout.glyphs) {
     const auto corner = origin + glyph.position;
-    if (corner.x + glyph_width <= 0 || corner.x >= extent.width || corner.y + glyph_height <= 0 ||
-        corner.y >= extent.height)
+    const auto width = glyph.from_symbols ? symbol_width : glyph_width;
+    const auto texture_width = glyph.from_symbols ? symbols_atlas_size : atlas_width;
+    const auto texture_height = glyph.from_symbols ? symbols_atlas_size : atlas_height;
+    auto *texture = glyph.from_symbols ? symbols : font;
+    if (!texture || corner.x + width <= 0 || corner.x >= extent.width ||
+        corner.y + glyph_height <= 0 || corner.y >= extent.height)
       continue;
     sprites.push_back(
-        {font,
-         {static_cast<float>(corner.x), static_cast<float>(corner.y), glyph_width, glyph_height},
-         {static_cast<float>(glyph.atlas_x) / atlas_width,
-          static_cast<float>(glyph.atlas_y) / atlas_height,
-          static_cast<float>(glyph_width) / atlas_width,
-          static_cast<float>(glyph_height) / atlas_height},
+        {texture,
+         {static_cast<float>(corner.x),
+          static_cast<float>(corner.y),
+          static_cast<float>(width),
+          glyph_height},
+         {static_cast<float>(glyph.atlas_x) / texture_width,
+          static_cast<float>(glyph.atlas_y) / texture_height,
+          static_cast<float>(width) / texture_width,
+          static_cast<float>(glyph_height) / texture_height},
          tint}
     );
   }

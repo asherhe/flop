@@ -10,6 +10,7 @@
 
 #include "flop/view/frame.hpp"
 #include "flop/view/map_draw_data.hpp"
+#include "flop/view/map_viewport.hpp"
 #include "flop/view/trajectory_path.hpp"
 
 namespace flop::view {
@@ -37,6 +38,14 @@ struct VisibleTrajectory {
   std::vector<TrajectoryInterval> intervals;
 };
 
+struct ManeuverPathPlacement {
+  orbit::FrameId frame;
+  orbit::FrameId attachment;
+  double epoch;
+  TrajectoryInterval interval;
+  std::optional<ManeuverTrajectorySource> maneuver_source{};
+};
+
 struct MapFrame {
   double ut_sec;
   OrthographicProjection projection;
@@ -44,6 +53,8 @@ struct MapFrame {
   std::vector<MapSample> samples;
   MapDrawData draw;
   std::vector<VisibleTrajectory> visible_trajectories{};
+  MapManeuverPresentation maneuver{};
+  std::vector<ManeuverPathPlacement> maneuver_placements{};
 };
 
 struct MapEncounter {
@@ -83,6 +94,25 @@ private:
   std::uint64_t next_id_{};
 };
 
+class MapEncounterForecast {
+public:
+  void invalidate() { target_revision_.reset(); }
+  [[nodiscard]] std::span<const MapEncounter> update(
+      const world::Universe &universe,
+      const std::optional<Focus> &target,
+      std::span<const TrajectoryPath> paths,
+      double orbit_through
+  );
+  [[nodiscard]] double searched_through() const { return searched_through_; }
+
+private:
+  std::optional<Focus> target_;
+  world::CraftId craft_{};
+  std::optional<std::uint64_t> target_revision_;
+  std::vector<MapEncounter> encounters_;
+  double searched_through_{-std::numeric_limits<double>::infinity()};
+};
+
 class MapTrajectory {
 public:
   // Request a bounded amount of forecast work per visible frame and retain sampled geometry.
@@ -107,12 +137,17 @@ private:
   std::optional<Request> request_;
   std::optional<std::uint64_t> sampled_revision_;
   std::vector<TrajectoryPath> paths_;
-  std::optional<Focus> encounter_target_;
-  world::CraftId encounter_craft_{};
-  std::optional<std::uint64_t> encounter_target_revision_;
   MapForecastCoverage coverage_;
-  std::vector<MapEncounter> encounters_;
+  MapEncounterForecast encounters_;
 };
+
+// End open trajectories at the primary's SOI or at the solar display limit.
+[[nodiscard]] double open_orbit_end(
+    const orbit::RefFrameManager &frames,
+    const orbit::OrbitState &seed,
+    const orbit::StateVectors &live,
+    double ut
+);
 
 [[nodiscard]] CameraState make_map_camera(const world::Universe &universe, Viewport viewport);
 [[nodiscard]] MapFrame build_map_frame(
@@ -123,7 +158,10 @@ private:
     std::span<const BodyOrbitPath> body_orbits = {},
     std::span<const config::BodyVisualConfig> visuals = {},
     std::span<const MapEncounter> encounters = {},
-    const MapViewport *layout = nullptr
+    const MapViewport *layout = nullptr,
+    std::span<const TrajectoryPath> maneuver_preview = {},
+    std::span<const MapEncounter> preview_encounters = {},
+    std::span<const TrajectoryPath> time_edit_paths = {}
 );
 
 } // namespace flop::view

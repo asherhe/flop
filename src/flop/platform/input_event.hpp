@@ -17,6 +17,7 @@ enum class InputKey : std::uint8_t {
   f,
   g,
   m,
+  n,
   o,
   s,
   t,

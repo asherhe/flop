@@ -5,7 +5,7 @@
 
 namespace flop::craft {
 
-enum class AutoSteerMode { manual, prograde, retrograde, radial_out, radial_in };
+enum class AutoSteerMode { manual, prograde, retrograde, radial_out, radial_in, maneuver };
 
 struct AutoSteerDirections {
   Vec2d prograde;
