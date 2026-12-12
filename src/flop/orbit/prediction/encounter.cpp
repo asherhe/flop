@@ -7,6 +7,170 @@
 
 namespace flop::orbit {
 
+namespace {
+
+struct TranslatedSample : detail::Sample {
+  detail::AccelerationBounds motion{};
+  double step{std::numeric_limits<double>::infinity()};
+  double position_scale{};
+  double velocity_scale{};
+  bool bounded{true};
+};
+
+class TranslatedEncounterSearch {
+public:
+  using SampleType = TranslatedSample;
+
+  TranslatedEncounterSearch(
+      const RefFrameManager &frames, const OrbitState &first, const OrbitState &second
+  ) :
+      first_mu_(frames.frame(first.frame_id).gravitational_parameter),
+      second_mu_(frames.frame(second.frame_id).gravitational_parameter), first_(first_mu_, first),
+      second_(second_mu_, second) {
+    const auto ancestors = [&](FrameId frame) {
+      std::vector<FrameId> path;
+      for (std::optional<FrameId> current = frame; current;
+           current = frames.frame(*current).parent) {
+        path.push_back(*current);
+      }
+      return path;
+    };
+    auto from = ancestors(second.frame_id);
+    auto to = ancestors(first.frame_id);
+    // Cancel shared ancestors before evaluating any ephemerides. A large
+    // shared displacement should never enter the relative state or its bounds.
+    while (!from.empty() && !to.empty() && from.back() == to.back()) {
+      from.pop_back();
+      to.pop_back();
+    }
+    double step = std::min(
+        detail::local_time_scale(first.state, first_mu_),
+        detail::local_time_scale(second.state, second_mu_)
+    );
+    const auto append = [&](const std::vector<FrameId> &path, double sign) {
+      for (const auto id : path) {
+        const auto &frame = frames.frame(id);
+        const double mu = frames.frame(*frame.parent).gravitational_parameter;
+        offsets_.push_back({&frames.propagator_about_parent(id), mu, sign});
+        step = std::min(step, detail::local_time_scale(frame.orbit_about_parent->state, mu));
+      }
+    };
+    append(from, 1);
+    append(to, -1);
+    refinement_cell_ = detail::aligned_cell_width(step);
+  }
+
+  [[nodiscard]] double refinement_cell() const { return refinement_cell_; }
+
+  [[nodiscard]] SampleType at(double ut) const {
+    SampleType sample;
+    sample.ut = ut;
+    sample.first = first_.state_at(ut);
+    sample.second = second_.state_at(ut);
+    add_motion(sample, sample.first, first_mu_, 1);
+    add_motion(sample, sample.second, second_mu_, -1);
+    for (const auto &arc : offsets_) {
+      const auto state = arc.propagator->state_at(ut);
+      sample.second.position += arc.sign * state.position;
+      sample.second.velocity += arc.sign * state.velocity;
+      add_motion(sample, state, arc.mu, -arc.sign);
+    }
+    return sample;
+  }
+
+  [[nodiscard]] SampleType next(const SampleType &sample, double end_ut) const {
+    const double next_ut = std::max(sample.ut + sample.step, std::nextafter(sample.ut, end_ut));
+    return at(std::min(next_ut, end_ut));
+  }
+
+  [[nodiscard]] detail::RangeRate range_rate(
+      const SampleType &left, const SampleType &right, std::optional<double> boundary = {}
+  ) const {
+    if (!left.bounded || right.ut - left.ut > 2 * left.step ||
+        !std::isfinite(left.position_scale) || !std::isfinite(left.velocity_scale)) {
+      return detail::RangeRate::unresolved;
+    }
+    return detail::classify_range_rate(
+        left, right, left.motion, left.position_scale, left.velocity_scale, boundary
+    );
+  }
+
+private:
+  struct Arc {
+    const UniversalPropagator *propagator;
+    double mu;
+    double sign;
+  };
+
+  static void add_motion(SampleType &sample, const StateVectors &state, double mu, double sign) {
+    const double step = detail::local_time_scale(state, mu);
+    sample.step = std::min(sample.step, step);
+    sample.position_scale += state.position.length();
+    sample.velocity_scale += state.velocity.length();
+    // Cover twice the local step to accommodate rounding at the next UT.
+    // The sum of the arc bounds also bounds their signed combination.
+    const auto bounds = detail::acceleration_bounds(state, mu, 2 * step);
+    if (!bounds) {
+      sample.bounded = false;
+      return;
+    }
+    sample.motion.acceleration += sign * bounds->acceleration;
+    sample.motion.jerk += sign * bounds->jerk;
+    sample.motion.max_acceleration += bounds->max_acceleration;
+    sample.motion.max_jerk += bounds->max_jerk;
+    sample.motion.max_snap += bounds->max_snap;
+  }
+
+  double first_mu_;
+  double second_mu_;
+  UniversalPropagator first_;
+  UniversalPropagator second_;
+  std::vector<Arc> offsets_;
+  double refinement_cell_;
+};
+
+template <class SearchType>
+EncounterSearchResult find_approaches(
+    const SearchType &search, double begin_ut, double end_ut, std::size_t step_limit
+) {
+  EncounterSearchResult result{{}, begin_ut};
+  auto previous = search.at(begin_ut);
+
+  // Use (begin, end] so a minimum exactly on a shared boundary belongs to
+  // the preceding query. A certified increasing range rate classifies it
+  // even when the only sample available at that endpoint has zero rate.
+  auto visit = [&](const auto &left, const auto &right, detail::RangeRate trend) {
+    if (trend == detail::RangeRate::increasing && left.rate() < 0 && right.rate() >= 0) {
+      const auto approach = detail::stable_crossing(
+          search,
+          left,
+          right,
+          [](const detail::Sample &point) { return point.rate(); },
+          [&](const auto &lower, const auto &upper) {
+            return search.range_rate(lower, upper) == detail::RangeRate::increasing;
+          }
+      );
+      if (approach.ut > begin_ut && approach.ut <= right.ut) {
+        result.encounters.push_back({approach.ut, approach.first, approach.second});
+      }
+    }
+    return true;
+  };
+  for (std::size_t step = 0; step < step_limit && previous.ut < end_ut; ++step) {
+    const auto next = search.next(previous, end_ut);
+    std::size_t remaining = detail::SPAN_REFINEMENT_LIMIT;
+    if (!detail::visit_spans(
+            search, previous, next, {}, remaining, result.searched_through, visit
+        )) {
+      break;
+    }
+    previous = next;
+  }
+  return result;
+}
+
+} // namespace
+
 EncounterSearchResult closest_approaches(
     const RefFrameManager &frames,
     const OrbitState &first,
@@ -23,44 +187,26 @@ EncounterSearchResult closest_approaches(
   const UniversalPropagator first_propagator(mu, first);
   const UniversalPropagator second_propagator(mu, second);
   const detail::Search search(mu, first_propagator, &second_propagator, first, &second);
-  EncounterSearchResult result{{}, begin_ut};
-  auto previous = search.at(begin_ut);
   if (search.fixed_separation()) {
     return {{}, end_ut};
   }
+  return find_approaches(search, begin_ut, end_ut, step_limit);
+}
 
-  // Use (begin, end] so a minimum exactly on a shared boundary belongs to
-  // the preceding query. A certified increasing range rate classifies it
-  // even when the only sample available at that endpoint has zero rate.
-  auto visit =
-      [&](const detail::Sample &left, const detail::Sample &right, detail::RangeRate trend) {
-        if (trend == detail::RangeRate::increasing && left.rate() < 0 && right.rate() >= 0) {
-          const auto approach = detail::stable_crossing(
-              search,
-              left,
-              right,
-              [](const detail::Sample &point) { return point.rate(); },
-              [&](const detail::Sample &lower, const detail::Sample &upper) {
-                return search.range_rate(lower, upper) == detail::RangeRate::increasing;
-              }
-          );
-          if (approach.ut > begin_ut && approach.ut <= right.ut) {
-            result.encounters.push_back({approach.ut, approach.first, approach.second});
-          }
-        }
-        return true;
-      };
-  for (std::size_t step = 0; step < step_limit && previous.ut < end_ut; ++step) {
-    const auto next = search.next(previous, end_ut);
-    std::size_t remaining = detail::SPAN_REFINEMENT_LIMIT;
-    if (!detail::visit_spans(
-            search, previous, next, {}, remaining, result.searched_through, visit
-        )) {
-      break;
-    }
-    previous = next;
+EncounterSearchResult closest_approaches_in_first_frame(
+    const RefFrameManager &frames,
+    const OrbitState &first,
+    const OrbitState &second,
+    double begin_ut,
+    double end_ut,
+    std::size_t step_limit
+) {
+  if (first.frame_id == second.frame_id) {
+    return closest_approaches(frames, first, second, begin_ut, end_ut, step_limit);
   }
-  return result;
+  detail::validate_interval(begin_ut, end_ut);
+  const TranslatedEncounterSearch search(frames, first, second);
+  return find_approaches(search, begin_ut, end_ut, step_limit);
 }
 
 } // namespace flop::orbit

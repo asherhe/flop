@@ -365,11 +365,13 @@ std::span<const MapEncounter> MapEncounterForecast::update(
   const auto &frames = universe.reference_frames();
   std::span<const orbit::OrbitPatch> target_patches;
   orbit::OrbitPatch body_patch;
+  std::optional<orbit::FrameId> body_frame;
   std::uint64_t revision = 0;
   double verified_end = std::numeric_limits<double>::infinity();
   if (const auto *name = std::get_if<std::string>(&*target)) {
     if (universe.find_body_id(*name)) {
       const auto &frame = frames.frame(universe.frame_id(*name));
+      body_frame = frame.id;
       if (frame.orbit_about_parent) {
         constexpr double infinity = std::numeric_limits<double>::infinity();
         body_patch = {*frame.orbit_about_parent, -infinity, infinity};
@@ -413,12 +415,15 @@ std::span<const MapEncounter> MapEncounterForecast::update(
   for (const auto &path : paths) {
     if (!path.seed || path.samples.empty()) continue;
     for (const auto &patch : target_patches) {
-      if (path.frame != patch.orbit.frame_id) continue;
+      // The primary is the center of this path, so its apses already mark
+      // the radial extrema. Encounters compare the path to moving targets.
+      if (path.frame == body_frame) continue;
       const double begin = std::max({resume, path.samples.front().ut_sec, patch.begin_ut});
       const double end = std::min({path.samples.back().ut_sec, patch.end_ut, verified_end});
       if (begin >= end) continue;
-      const auto result =
-          orbit::closest_approaches(frames, *path.seed, patch.orbit, begin, end, search_steps);
+      const auto result = orbit::closest_approaches_in_first_frame(
+          frames, *path.seed, patch.orbit, begin, end, search_steps
+      );
       if (result.searched_through < end) {
         continuation = std::min(continuation.value_or(end), result.searched_through);
       }

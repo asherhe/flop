@@ -457,3 +457,45 @@ TEST_CASE("A clear radial gap within the double pruning margin needs no long sca
     CHECK(result.searched_through == (offset > 0 ? end : 0));
   }
 }
+
+TEST_CASE("Closest approach translates a moving parent into the first orbit frame") {
+  const OrbitState moon{0, {{4, 0}, {0, 0.5}}, PLANET};
+  const RefFrameManager frames({
+      {"planet", 1, {}, {}, 0},
+      {"moon", 1, "planet", moon, 2},
+  });
+  const OrbitState subject{0, {{1, 0}, {0, 1}}, frames.frame_id("moon")};
+  const double target_speed = std::sqrt(1. / 5);
+  const OrbitState target{0, {{5, 0}, {0, target_speed}}, PLANET};
+
+  const auto result = closest_approaches_in_first_frame(frames, subject, target, -0.125, 0.125);
+  REQUIRE(result.encounters.size() == 1);
+  CHECK(result.searched_through == 0.125);
+  const auto &event = result.encounters.front();
+  CHECK(event.ut == Approx(0).margin(1e-12));
+  CHECK(event.first.position.approx({1, 0}));
+  CHECK(event.second.position.approx({1, 0}));
+  CHECK(event.second.velocity.approx({0, target_speed - 0.5}));
+  const auto stopped = closest_approaches_in_first_frame(frames, subject, target, -0.125, 0.125, 0);
+  CHECK(stopped.encounters.empty());
+  CHECK(stopped.searched_through == -0.125);
+}
+
+TEST_CASE("Closest approach cancels shared ancestors when comparing sibling frames") {
+  const RefFrameManager frames({
+      {"star", 1, {}, {}, 0},
+      {"planet", 1, "star", OrbitState{0, {{1e20, 0}, {0, 1e-10}}}, 1e10},
+      {"inner", 1, "planet", OrbitState{0, {{4, 0}, {0, 0.5}}}, 2},
+      {"outer", 1, "planet", OrbitState{0, {{6, 0}, {0, std::sqrt(1. / 6)}}}, 2},
+  });
+  const OrbitState first{0, {{1, 0}, {0, 1}}, frames.frame_id("inner")};
+  const OrbitState second{0, {{-1, 0}, {0, -1}}, frames.frame_id("outer")};
+  const auto result = closest_approaches_in_first_frame(frames, first, second, -0.125, 0.125);
+  REQUIRE(result.encounters.size() == 1);
+  CHECK(result.searched_through == 0.125);
+  const auto &event = result.encounters.front();
+  CHECK(event.ut == Approx(0).margin(1e-12));
+  CHECK(event.first.position.approx({1, 0}));
+  CHECK(event.second.position.approx({1, 0}));
+  CHECK(event.second.velocity.approx({0, std::sqrt(1. / 6) - 1.5}));
+}

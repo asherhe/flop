@@ -48,6 +48,17 @@ inline constexpr std::size_t DEFAULT_ENCOUNTER_STEP_LIMIT = 250000;
     std::size_t step_limit = DEFAULT_ENCOUNTER_STEP_LIMIT
 );
 
+// Propagate each orbit in its own frame and report both states in the
+// first orbit's frame. Frame origins are evaluated at each query time.
+[[nodiscard]] EncounterSearchResult closest_approaches_in_first_frame(
+    const RefFrameManager &frames,
+    const OrbitState &first,
+    const OrbitState &second,
+    double begin_ut,
+    double end_ut,
+    std::size_t step_limit = DEFAULT_ENCOUNTER_STEP_LIMIT
+);
+
 // detects an intercept with a celestial body at the first inward crossing of its SOI.
 // the target must be a child of the subject's frame. both orbits use the shared
 // parent frame's gravity, and the SOI radius comes from the target frame.

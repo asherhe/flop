@@ -147,8 +147,75 @@ inline std::optional<AccelerationBounds> acceleration_bounds(
   };
 }
 
+inline RangeRate classify_range_rate(
+    const Sample &left,
+    const Sample &right,
+    const AccelerationBounds &motion,
+    double position_scale,
+    double velocity_scale,
+    std::optional<double> boundary
+) {
+  const double duration = right.ut - left.ut;
+  const Vec2d position = left.first.position - left.second.position;
+  const Vec2d velocity = left.first.velocity - left.second.velocity;
+  const Vec2d acceleration = motion.acceleration;
+  const Vec2d jerk = motion.jerk;
+  const double max_snap = motion.max_snap;
+  const double max_jerk = std::min(motion.max_jerk, jerk.length() + max_snap * duration);
+  const double max_acceleration =
+      std::min(motion.max_acceleration, acceleration.length() + max_jerk * duration);
+  const double max_speed = velocity.length() + max_acceleration * duration;
+  const double max_distance = position.length() + max_speed * duration;
+
+  if (boundary) {
+    // The relative trajectory stays within this travel distance of the
+    // left endpoint. If neither side of the sphere is reachable, its trend
+    // cannot affect the crossing search.
+    const double distance = position.length();
+    const double error = left.separation_error(*boundary) + right.separation_error(*boundary);
+    if (std::abs(distance - *boundary) > max_speed * duration + error) {
+      return RangeRate::stationary;
+    }
+  }
+
+  // For g = relative position dot relative velocity, enclose g and g'
+  // over the interval using the bounds on relative acceleration and jerk.
+  const double rate = position.dot(velocity);
+  const double rate_error =
+      ROUNDING_MARGIN * (max_distance * velocity_scale + max_speed * position_scale);
+  const double variation = duration * (max_speed * max_speed + max_distance * max_acceleration);
+  if (rate < -variation - rate_error) return RangeRate::inward;
+  if (rate > variation + rate_error) return RangeRate::outward;
+
+  const double slope = velocity.dot(velocity) + position.dot(acceleration);
+  const double curvature = 3 * velocity.dot(acceleration) + position.dot(jerk);
+  const double max_slope_curvature =
+      3 * max_acceleration * max_acceleration + 4 * max_speed * max_jerk + max_distance * max_snap;
+  const double slope_error = ROUNDING_MARGIN * (velocity.length() * velocity.length() +
+                                                position.length() * (motion.max_acceleration));
+  const double slope_variation =
+      duration * (std::abs(curvature) + 0.5 * duration * max_slope_curvature);
+  const double tight_variation =
+      duration * (std::abs(slope) +
+                  0.5 * duration * (std::abs(curvature) + duration * max_slope_curvature / 3));
+  if (rate < -tight_variation - rate_error) return RangeRate::inward;
+  if (rate > tight_variation + rate_error) return RangeRate::outward;
+  if (slope > slope_variation + slope_error) return RangeRate::increasing;
+  if (slope < -slope_variation - slope_error) return RangeRate::decreasing;
+  if (!boundary && std::abs(rate) + variation <= rate_error) return RangeRate::stationary;
+  return RangeRate::unresolved;
+}
+
+inline double aligned_cell_width(double step) {
+  int exponent{};
+  std::frexp(step, &exponent);
+  return std::ldexp(1.0, exponent - 7);
+}
+
 class Search {
 public:
+  using SampleType = Sample;
+
   Search(
       double mu,
       const UniversalPropagator &first,
@@ -157,11 +224,8 @@ public:
       const OrbitState *second_seed = nullptr
   ) :
       mu_(mu), first_(first), second_(second),
-      fixed_separation_(second_seed && fixed_separation(mu, seed, *second_seed)) {
-    int exponent{};
-    std::frexp(local_time_scale(seed.state, mu), &exponent);
-    refinement_cell_ = std::ldexp(1.0, exponent - 7);
-  }
+      fixed_separation_(second_seed && fixed_separation(mu, seed, *second_seed)),
+      refinement_cell_(aligned_cell_width(local_time_scale(seed.state, mu))) {}
 
   [[nodiscard]] Sample at(double ut) const {
     return {ut, first_.state_at(ut), second_ ? second_->state_at(ut) : StateVectors{}};
@@ -190,61 +254,18 @@ public:
     if (!first || !second) {
       return RangeRate::unresolved;
     }
-    const Vec2d position = left.first.position - left.second.position;
-    const Vec2d velocity = left.first.velocity - left.second.velocity;
-    const Vec2d acceleration = first->acceleration - second->acceleration;
-    const Vec2d jerk = first->jerk - second->jerk;
-    const double max_snap = first->max_snap + second->max_snap;
-    const double max_jerk =
-        std::min(first->max_jerk + second->max_jerk, jerk.length() + max_snap * duration);
-    const double max_acceleration = std::min(
-        first->max_acceleration + second->max_acceleration,
-        acceleration.length() + max_jerk * duration
+    return classify_range_rate(
+        left,
+        right,
+        {first->acceleration - second->acceleration,
+         first->jerk - second->jerk,
+         first->max_acceleration + second->max_acceleration,
+         first->max_jerk + second->max_jerk,
+         first->max_snap + second->max_snap},
+        std::max(left.first.position.length(), left.second.position.length()),
+        std::max(left.first.velocity.length(), left.second.velocity.length()),
+        boundary
     );
-    const double max_speed = velocity.length() + max_acceleration * duration;
-    const double max_distance = position.length() + max_speed * duration;
-
-    if (boundary) {
-      // The relative trajectory stays within this travel distance of the
-      // left endpoint. If neither side of the sphere is reachable, its trend
-      // cannot affect the crossing search.
-      const double distance = position.length();
-      const double error = left.separation_error(*boundary) + right.separation_error(*boundary);
-      if (std::abs(distance - *boundary) > max_speed * duration + error) {
-        return RangeRate::stationary;
-      }
-    }
-
-    // For g = relative position dot relative velocity, enclose g and g'
-    // over the interval using the bounds on relative acceleration and jerk.
-    const double rate = position.dot(velocity);
-    const double rate_error =
-        ROUNDING_MARGIN *
-        (max_distance * std::max(left.first.velocity.length(), left.second.velocity.length()) +
-         max_speed * std::max(left.first.position.length(), left.second.position.length()));
-    const double variation = duration * (max_speed * max_speed + max_distance * max_acceleration);
-    if (rate < -variation - rate_error) return RangeRate::inward;
-    if (rate > variation + rate_error) return RangeRate::outward;
-
-    const double slope = velocity.dot(velocity) + position.dot(acceleration);
-    const double curvature = 3 * velocity.dot(acceleration) + position.dot(jerk);
-    const double max_slope_curvature = 3 * max_acceleration * max_acceleration +
-                                       4 * max_speed * max_jerk + max_distance * max_snap;
-    const double slope_error =
-        ROUNDING_MARGIN *
-        (velocity.length() * velocity.length() +
-         position.length() * (first->max_acceleration + second->max_acceleration));
-    const double slope_variation =
-        duration * (std::abs(curvature) + 0.5 * duration * max_slope_curvature);
-    const double tight_variation =
-        duration * (std::abs(slope) +
-                    0.5 * duration * (std::abs(curvature) + duration * max_slope_curvature / 3));
-    if (rate < -tight_variation - rate_error) return RangeRate::inward;
-    if (rate > tight_variation + rate_error) return RangeRate::outward;
-    if (slope > slope_variation + slope_error) return RangeRate::increasing;
-    if (slope < -slope_variation - slope_error) return RangeRate::decreasing;
-    if (!boundary && std::abs(rate) + variation <= rate_error) return RangeRate::stationary;
-    return RangeRate::unresolved;
   }
 
 private:
@@ -270,14 +291,14 @@ private:
 };
 
 // bracket an upward zero crossing and return its post-crossing side
-template <class Value>
-Sample crossing(const Search &search, Sample lower, Sample upper, Value value) {
+template <class SearchType, class SampleType, class Value>
+SampleType crossing(const SearchType &search, SampleType lower, SampleType upper, Value value) {
   while (true) {
     const double mid = std::midpoint(lower.ut, upper.ut);
     if (mid == lower.ut || mid == upper.ut) {
       return upper;
     }
-    const Sample sample = search.at(mid);
+    const auto sample = search.at(mid);
     if (value(sample) >= 0) {
       upper = sample;
     } else {
@@ -289,9 +310,9 @@ Sample crossing(const Search &search, Sample lower, Sample upper, Value value) {
 // Refine from an aligned, locally monotone bracket whenever possible. The
 // arithmetic inside a root bracket can round differently; using the same
 // bracket lets a clipped search and a continued search select the same UT.
-template <class Value, class Monotone>
-std::optional<Sample> aligned_crossing(
-    const Search &search, double estimate, Value value, Monotone monotone
+template <class SearchType, class Value, class Monotone>
+std::optional<typename SearchType::SampleType> aligned_crossing(
+    const SearchType &search, double estimate, Value value, Monotone monotone
 ) {
   const double width = search.refinement_cell();
   double lower_ut = std::floor(estimate / width) * width;
@@ -305,8 +326,8 @@ std::optional<Sample> aligned_crossing(
   // The aligned cell is only a refinement aid. Its endpoints can be outside
   // the requested interval, where a state may be unrepresentable.
   try {
-    const Sample lower = search.at(lower_ut);
-    const Sample upper = search.at(upper_ut);
+    const auto lower = search.at(lower_ut);
+    const auto upper = search.at(upper_ut);
     if (value(lower) < 0 && value(upper) >= 0 && monotone(lower, upper)) {
       return crossing(search, lower, upper, value);
     }
@@ -318,11 +339,15 @@ std::optional<Sample> aligned_crossing(
   return std::nullopt;
 }
 
-template <class Value, class Monotone>
-Sample stable_crossing(
-    const Search &search, const Sample &left, const Sample &right, Value value, Monotone monotone
+template <class SearchType, class SampleType, class Value, class Monotone>
+SampleType stable_crossing(
+    const SearchType &search,
+    const SampleType &left,
+    const SampleType &right,
+    Value value,
+    Monotone monotone
 ) {
-  const Sample estimate = crossing(search, left, right, value);
+  const auto estimate = crossing(search, left, right, value);
   return aligned_crossing(search, estimate.ut, value, monotone).value_or(estimate);
 }
 
@@ -338,11 +363,11 @@ inline bool moves_through(
 // Visit the parts of a step in time order. Unproven spans are split, and a
 // refinement limit or an unrepresentable midpoint leaves coverage at the
 // end of the last verified span.
-template <class Visit>
+template <class SearchType, class SampleType, class Visit>
 bool visit_spans(
-    const Search &search,
-    const Sample &left,
-    const Sample &right,
+    const SearchType &search,
+    const SampleType &left,
+    const SampleType &right,
     std::optional<double> boundary,
     std::size_t &remaining,
     double &covered,
@@ -364,7 +389,7 @@ bool visit_spans(
   if (mid == left.ut || mid == right.ut) {
     return false;
   }
-  const Sample middle = search.at(mid);
+  const auto middle = search.at(mid);
   return visit_spans(search, left, middle, boundary, remaining, covered, visit) &&
          visit_spans(search, middle, right, boundary, remaining, covered, visit);
 }

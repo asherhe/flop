@@ -2526,3 +2526,26 @@ TEST_CASE("Map encounter forecasts continue beyond their first bounded search") 
     CHECK(extended[i - 1].ut_sec < extended[i].ut_sec);
   }
 }
+
+TEST_CASE("Map forecasts show encounters with a body outside the path frame") {
+  using namespace flop;
+  world::Universe world(
+      {{"Root", 1, 1, 86400, {}},
+       {"Primary", 1, 1, 86400, world::BodyOrbitConfig{"Root", 4, 0, 0, 0, 0}},
+       {"Target", 0.01, 0.01, 86400, world::BodyOrbitConfig{"Root", 5, 0, 0, 0, 0}}},
+      -0.125
+  );
+  const auto primary = world.frame_id("Primary");
+  const orbit::OrbitState subject{0, {{1, 0}, {0, 1}}, primary};
+  const view::TrajectoryPath path{
+      primary, {{-0.125, {1, 0}}, {0.125, {1, 0}}}, false, {}, 0, 0, subject
+  };
+  view::MapEncounterForecast forecast;
+  const auto events = forecast.update(world, view::Focus{std::string("Target")}, {&path, 1}, 0.125);
+  REQUIRE(events.size() == 1);
+  CHECK(events.front().ut_sec == Catch::Approx(0).margin(1e-12));
+  CHECK(events.front().id.frame == primary);
+  CHECK(events.front().position_meters.approx({1, 0}));
+  CHECK(events.front().target_position_meters.approx({1, 0}));
+  CHECK(forecast.searched_through() == 0.125);
+}
