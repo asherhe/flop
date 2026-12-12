@@ -87,6 +87,44 @@ TEST_CASE("Polar grid snaps world spacing and keeps twelve anchored sectors") {
   CHECK(polar_grid_radius({-500, 500}, crop) == Catch::Approx(1000 * std::sqrt(13.0 / 12.0)));
 }
 
+TEST_CASE("Major polar rings use decades and major spokes refine the twelve base directions") {
+  using namespace flop::view;
+  for (const double interval : {1.0, 2.0, 5.0, 10.0, 20.0, 50.0}) {
+    const double scale = polar_grid_cell_pixels / interval;
+    const auto grid = make_polar_grid({}, {{800, 600}, scale}, 600);
+    CHECK(grid.ring_spacing_pixels / scale == Catch::Approx(interval));
+    CHECK(grid.major_ring_spacing_pixels / scale == Catch::Approx(interval < 10 ? 10 : 100));
+  }
+
+  const OrthographicProjection projection{{800, 600}, 1};
+  CHECK(make_polar_grid({}, projection, 0).major_spoke_count == 12);
+  CHECK(make_polar_grid({}, projection, 400).major_spoke_count == 24);
+  const auto grid = make_polar_grid({}, projection, 600);
+  CHECK(grid.major_spoke_count == 48);
+  CHECK(grid.spoke_count == 96);
+}
+
+TEST_CASE("Major polar rings fade across a decade boundary") {
+  using namespace flop::view;
+  PolarGridPresentation presentation;
+  const OrthographicProjection projection{{800, 600}, 1};
+  std::array regions{PolarGridRegion{{}, make_polar_grid({}, projection, 600), {}, 0, {}}};
+  auto &grid = regions.front().grid;
+  grid.ring_level = 5.49;
+  presentation.advance(regions, 1, 0);
+  CHECK(grid.major_ring_spacing_pixels == 100);
+  CHECK(grid.next_major_ring_spacing_pixels == 100);
+
+  grid.ring_level = 5.65;
+  presentation.advance(regions, 1, 0.08);
+  CHECK(grid.ring_blend == 0.5f);
+  CHECK(grid.major_ring_spacing_pixels == 100);
+  CHECK(grid.next_major_ring_spacing_pixels == 1000);
+  presentation.advance(regions, 1, 0.08);
+  CHECK(grid.major_ring_spacing_pixels == 1000);
+  CHECK(grid.major_spoke_count == 12);
+}
+
 TEST_CASE("Polar grid spacing dwells near the threshold and fades both ways") {
   using namespace flop::view;
   PolarGridPresentation presentation;

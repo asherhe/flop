@@ -16,6 +16,6 @@ VertexOutput vertex(uint id : SV_VertexID) {
 
 float4 fragment(VertexOutput input) : SV_Target0 {
   // lift the grid above the SOI fill without adding to its coverage
-  const float light = grid.SampleLevel(grid_sampler, input.uv, 0) * 0.010;
+  const float light = grid.SampleLevel(grid_sampler, input.uv, 0) * 0.016;
   return float4(light.xxx, 0);
 }

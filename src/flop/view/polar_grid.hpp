@@ -22,12 +22,18 @@ struct PolarGrid {
   double orientation_rad;
   double ring_level;
   double spoke_level;
-  double ring_spacing_pixels;
-  double spoke_count;
-  double next_ring_spacing_pixels;
-  double next_spoke_count;
+  double representative_radius_pixels;
+  double ring_spacing_pixels{};
+  double spoke_count{};
+  double next_ring_spacing_pixels{};
+  double next_spoke_count{};
+  double major_ring_spacing_pixels{};
+  double next_major_ring_spacing_pixels{};
+  double major_spoke_count{};
+  double next_major_spoke_count{};
   float ring_blend{};
   float spoke_blend{};
+  float major_spoke_blend{};
 };
 
 struct PolarGridRegion {
@@ -63,9 +69,22 @@ struct PolarGridRegion {
   return intervals[static_cast<std::size_t>(level - 3 * decade)] * std::pow(10.0, decade);
 }
 
-[[nodiscard]] inline double polar_spoke_level(double radius_pixels) {
-  const double ideal = 2 * std::numbers::pi * radius_pixels / polar_grid_cell_pixels;
+[[nodiscard]] inline double polar_major_ring_interval(double minor_level) {
+  return std::pow(10.0, std::floor(minor_level / 3) + 1);
+}
+
+[[nodiscard]] inline double polar_spoke_level(
+    double radius_pixels, double ring_spacing_pixels = polar_grid_cell_pixels
+) {
+  const double ideal = 2 * std::numbers::pi * radius_pixels / ring_spacing_pixels;
   return std::log2(std::max(1.0, ideal / polar_grid_base_spokes));
+}
+
+inline void set_polar_grid_major_spokes(PolarGrid &grid, double spoke) {
+  const double lower = std::floor(spoke);
+  grid.major_spoke_count = polar_grid_base_spokes * std::exp2(lower);
+  grid.next_major_spoke_count = polar_grid_base_spokes * std::exp2(std::ceil(spoke));
+  grid.major_spoke_blend = static_cast<float>(spoke - lower);
 }
 
 inline void set_polar_grid_spacing(
@@ -74,7 +93,10 @@ inline void set_polar_grid_spacing(
   const double ring_floor = std::floor(ring);
   const double spoke_floor = std::floor(spoke);
   grid.ring_spacing_pixels = polar_ring_interval(ring_floor) * pixels_per_meter;
-  grid.next_ring_spacing_pixels = polar_ring_interval(std::ceil(ring)) * pixels_per_meter;
+  const double ring_ceil = std::ceil(ring);
+  grid.next_ring_spacing_pixels = polar_ring_interval(ring_ceil) * pixels_per_meter;
+  grid.major_ring_spacing_pixels = polar_major_ring_interval(ring_floor) * pixels_per_meter;
+  grid.next_major_ring_spacing_pixels = polar_major_ring_interval(ring_ceil) * pixels_per_meter;
   grid.spoke_count = polar_grid_base_spokes * std::exp2(spoke_floor);
   grid.next_spoke_count = polar_grid_base_spokes * std::exp2(std::ceil(spoke));
   grid.ring_blend = static_cast<float>(ring - ring_floor);
@@ -89,13 +111,13 @@ inline void set_polar_grid_spacing(
       projection.orientation_rad,
       polar_ring_level(polar_grid_cell_pixels / projection.pixels_per_meter),
       polar_spoke_level(radius_pixels),
-      0,
-      0,
-      0,
-      0,
+      radius_pixels,
   };
   set_polar_grid_spacing(
       grid, std::round(grid.ring_level), std::round(grid.spoke_level), projection.pixels_per_meter
+  );
+  set_polar_grid_major_spokes(
+      grid, std::round(polar_spoke_level(radius_pixels, grid.major_ring_spacing_pixels))
   );
   return grid;
 }
@@ -111,6 +133,18 @@ public:
           levels.ring.advance(grid.ring_level, elapsed_sec),
           levels.spoke.advance(grid.spoke_level, elapsed_sec),
           pixels_per_meter
+      );
+      // use the visible ring transition when choosing the angular spacing
+      const double major_spacing =
+          grid.major_ring_spacing_pixels *
+          std::pow(
+              grid.next_major_ring_spacing_pixels / grid.major_ring_spacing_pixels, grid.ring_blend
+          );
+      set_polar_grid_major_spokes(
+          grid,
+          levels.major_spoke.advance(
+              polar_spoke_level(grid.representative_radius_pixels, major_spacing), elapsed_sec
+          )
       );
     }
   }
@@ -138,6 +172,7 @@ private:
   struct Levels {
     Level ring;
     Level spoke;
+    Level major_spoke;
   };
   std::unordered_map<orbit::FrameId, Levels> levels_;
 };

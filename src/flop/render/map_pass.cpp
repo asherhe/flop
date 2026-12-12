@@ -66,7 +66,9 @@ struct PolarGridUniforms {
   shader::Float4 radial;
   shader::Float4 spacing;
   shader::Float4 next_spacing;
-  std::array<float, 2> blend;
+  shader::Float4 major_rings;
+  shader::Float4 major_spokes;
+  std::array<float, 3> blend;
 };
 
 shader::Float4 radial_reference(Vec2d offset) {
@@ -89,6 +91,8 @@ PolarGridUniforms polar_grid_uniforms(
       (radius > 0 ? std::atan2(-offset.y, offset.x) : 0) + grid.orientation_rad;
   const double angle_step = 2 * std::numbers::pi / grid.spoke_count;
   const double next_angle_step = 2 * std::numbers::pi / grid.next_spoke_count;
+  const double major_angle_step = 2 * std::numbers::pi / grid.major_spoke_count;
+  const double next_major_angle_step = 2 * std::numbers::pi / grid.next_major_spoke_count;
   radial[3] = float(std::remainder(radius, grid.ring_spacing_pixels));
   return {
       {float(reference.x), float(reference.y), float(texel_scale), clip_texel_width},
@@ -101,7 +105,15 @@ PolarGridUniforms polar_grid_uniforms(
        float(std::remainder(radius, grid.next_ring_spacing_pixels)),
        float(next_angle_step),
        float(std::remainder(direction, next_angle_step))},
-      {grid.ring_blend, grid.spoke_blend},
+      {float(grid.major_ring_spacing_pixels),
+       float(std::remainder(radius, grid.major_ring_spacing_pixels)),
+       float(grid.next_major_ring_spacing_pixels),
+       float(std::remainder(radius, grid.next_major_ring_spacing_pixels))},
+      {float(major_angle_step),
+       float(std::remainder(direction, major_angle_step)),
+       float(next_major_angle_step),
+       float(std::remainder(direction, next_major_angle_step))},
+      {grid.ring_blend, grid.spoke_blend, grid.major_spoke_blend},
   };
 }
 
@@ -805,6 +817,10 @@ MapPass::MapPass(
            {"spacing", shader::uniform_source<PolarGridUniforms, &PolarGridUniforms::spacing>()},
            {"next_spacing",
             shader::uniform_source<PolarGridUniforms, &PolarGridUniforms::next_spacing>()},
+           {"major_rings",
+            shader::uniform_source<PolarGridUniforms, &PolarGridUniforms::major_rings>()},
+           {"major_spokes",
+            shader::uniform_source<PolarGridUniforms, &PolarGridUniforms::major_spokes>()},
            {"lod_blend", shader::uniform_source<PolarGridUniforms, &PolarGridUniforms::blend>()}}
       ),
       shader::find_texture_slot(grid, format, "grid_clips"),

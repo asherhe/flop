@@ -283,6 +283,24 @@ void check_map_mask(
         {}, view::make_polar_grid(center, projection, 270), bounds, radius, parent
     };
   };
+  view::MapDrawData weighted{};
+  weighted.viewport = capture_extent;
+  const Vec2d grid_center{639, 359};
+  weighted.polar_grids.push_back(
+      {{}, view::make_polar_grid(grid_center, projection, 600), bounds, 0, std::nullopt}
+  );
+  const auto weighted_image = renderer.readback_map(weighted, settings, {});
+  const int minor_ring = at(weighted_image, 669, 399)[0];
+  const int major_ring = at(weighted_image, 699, 439)[0];
+  expect(major_ring >= minor_ring + 4, "a major ring did not stand out from a minor ring");
+  const int minor_spoke = at(weighted_image, 761, 367)[0];
+  const int base_spoke = at(weighted_image, 761, 359)[0];
+  const int added_major_spoke = at(weighted_image, 761, 375)[0];
+  expect(
+      base_spoke >= minor_spoke + 4 && added_major_spoke >= minor_spoke + 4,
+      "the base and refined major spokes did not stand out"
+  );
+
   const std::array regions{
       region({575, 335}, 0, std::nullopt),
       region({620, 360}, 180, 0),
