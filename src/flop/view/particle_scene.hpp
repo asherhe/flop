@@ -5,18 +5,26 @@
 
 #include "flop/view/frame.hpp"
 #include "flop/view/particles.hpp"
+#include "flop/world/comoving_frame.hpp"
 #include "flop/world/plugin_target.hpp"
 
 namespace flop::view {
 
-// bridges world ticks and transient presentation particles
+// bridges committed world ticks and transient presentation particles
 class ParticleScene {
 public:
-  void begin_step(const world::Universe &universe, const Focus &focus);
-  void end_step(const world::Universe &universe, const Focus &focus, double dt_sec);
-  void set_focus(const Focus &focus);
+  void step(
+      const world::Universe &universe,
+      const world::ComovingFrame &frame,
+      const world::ComovingFrameStep &step
+  );
+  void clear();
   void append_draw_data(
-      FrameDrawData &frame, const OrthographicProjection &projection, Vec2d camera_position
+      FrameDrawData &frame,
+      const OrthographicProjection &projection,
+      const orbit::RefFrameManager &frames,
+      const orbit::OrbitState &focus,
+      Vec2d camera_position
   ) const;
   [[nodiscard]] const ParticleSystem &system() const { return particles_; }
 
@@ -26,8 +34,7 @@ private:
     ParticleEmitter emitter;
   };
   ParticleSystem particles_;
-  std::optional<Focus> focus_;
-  Vec2d origin_meters_{};
+  std::optional<world::LocalFrameSnapshot> frame_;
   std::vector<Entry> emitters_;
 };
 

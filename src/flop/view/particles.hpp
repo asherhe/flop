@@ -7,7 +7,7 @@
 #include <vector>
 
 #include "flop/craft/plugins/config.hpp"
-#include "flop/math/vec2.hpp"
+#include "flop/orbit/state.hpp"
 
 namespace flop::view {
 
@@ -30,13 +30,13 @@ struct Particle {
   std::shared_ptr<const craft::plugin::ParticleConfig> config;
 };
 
-// transient visual state in unrotating axes relative to the current focus
+// transient visual state in the current comoving coordinates
 class ParticleSystem {
 public:
   static constexpr std::size_t capacity = 8192;
   explicit ParticleSystem(unsigned seed = 0);
   void clear();
-  void advance(double dt_sec, Vec2d focus_displacement_meters);
+  void advance(double dt_sec, const orbit::StateVectors &correction = {});
   void emit(ParticleEmitter &emitter, double dt_sec);
   [[nodiscard]] const std::vector<Particle> &particles() const noexcept { return particles_; }
 

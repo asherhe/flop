@@ -1,68 +1,40 @@
 #include "flop/view/particle_scene.hpp"
 
 #include <algorithm>
-#include <cmath>
-#include <stdexcept>
-#include <type_traits>
+#include <iterator>
 
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/utils/color.hpp"
+#include "flop/world/universe.hpp"
 
 namespace flop::view {
-namespace {
 
-// TODO(particles): use a dedicated, recentered particle reference frame to avoid
-// subtracting large root-frame positions when locating emitters relative to the focus
-orbit::FrameId root_frame(const world::Universe &universe) {
-  const auto frames = universe.reference_frames().frames();
-  return std::ranges::find_if(frames, [](const auto &frame) { return !frame.parent; })->id;
+void ParticleScene::clear() {
+  particles_.clear();
+  frame_.reset();
+  emitters_.clear();
 }
 
-Vec2d focus_position(const world::Universe &universe, const Focus &focus, orbit::FrameId root) {
-  return std::visit(
-      [&](const auto &id) -> Vec2d {
-        using T = std::decay_t<decltype(id)>;
-        if constexpr (std::is_same_v<T, std::string>) {
-          return universe.sample_live_body(universe.body(id).id(), root).value().state.position;
-        } else {
-          const auto sample = universe.sample_live_craft(id, root);
-          if (!sample) {
-            throw std::out_of_range(
-                "Unknown craft id: " + std::to_string(static_cast<std::uint64_t>(id))
-            );
-          }
-          return sample->state.position;
-        }
-      },
-      focus
-  );
-}
-
-} // namespace
-
-void ParticleScene::set_focus(const Focus &focus) {
-  if (!focus_ || *focus_ != focus) {
-    // a physical reference frame can preserve particles across focus changes later
-    particles_.clear();
-    emitters_.clear();
-    focus_ = focus;
+void ParticleScene::step(
+    const world::Universe &universe,
+    const world::ComovingFrame &frame,
+    const world::ComovingFrameStep &step
+) {
+  auto correction = step.ballistic_correction;
+  // both changes are applied to the endpoint, before spawning into the new coordinates.
+  if (step.rebase) {
+    correction.position += step.rebase->position;
+    correction.velocity += step.rebase->velocity;
   }
-}
+  particles_.advance(step.dt_sec, correction);
+  frame_ = frame.snapshot();
 
-void ParticleScene::begin_step(const world::Universe &universe, const Focus &focus) {
-  set_focus(focus);
-  origin_meters_ = focus_position(universe, focus, root_frame(universe));
-}
-
-void ParticleScene::end_step(const world::Universe &universe, const Focus &focus, double dt_sec) {
-  set_focus(focus);
-  const auto root = root_frame(universe);
-  const auto focus_after = focus_position(universe, focus, root);
-  particles_.advance(dt_sec, focus_after - origin_meters_);
-  origin_meters_ = focus_after;
+  const auto &frames = universe.reference_frames();
   for (const auto &craft : universe.crafts()) {
     const auto id = static_cast<world::CraftId>(craft.runtime_id());
-    const auto state = universe.sample_live_craft(id, root).value().state;
+    const auto sample = universe.sample_live_craft(id).value();
+    const auto state =
+        frame_->to_local(frames, {sample.ut_sec, sample.state, sample.output_frame_id});
     const auto com = craft.mass_properties().center_of_mass_meters;
     const double angle = craft.newtonian().angle_rad();
     const double omega = craft.newtonian().angular_velocity_rad_per_s();
@@ -81,19 +53,25 @@ void ParticleScene::end_step(const world::Universe &universe, const Focus &focus
         const auto arm =
             (part.position_meters + config.line_position_meters.rotate(part.angle_rad) - com)
                 .rotate(angle);
-        entry->emitter.position_meters = state.position - focus_after + arm;
+        entry->emitter.position_meters = state.position + arm;
         entry->emitter.velocity_m_per_s = state.velocity + arm.perpendicular() * omega;
         entry->emitter.angle_rad = angle + part.angle_rad + config.line_angle_rad;
         entry->emitter.strength = particle->emission_strength();
-        particles_.emit(entry->emitter, dt_sec);
+        particles_.emit(entry->emitter, step.dt_sec);
       }
     }
   }
 }
 
 void ParticleScene::append_draw_data(
-    FrameDrawData &frame, const OrthographicProjection &projection, Vec2d camera_position
+    FrameDrawData &frame,
+    const OrthographicProjection &projection,
+    const orbit::RefFrameManager &frames,
+    const orbit::OrbitState &focus,
+    Vec2d camera_position
 ) const {
+  if (!frame_ || particles_.particles().empty()) return;
+  const auto camera_in_frame = frame_->to_local(frames, focus).position + camera_position;
   for (const auto &particle : particles_.particles()) {
     const auto &config = *particle.config;
     if (config.color.empty() || config.alpha.empty() || config.size.empty()) continue;
@@ -102,7 +80,7 @@ void ParticleScene::append_draw_data(
     const double alpha = config.alpha.evaluate(t);
     const double intensity = config.intensity.evaluate(t);
     const auto color = config.color.evaluate(t).srgb_to_linear().scale_rgb(intensity);
-    const auto [x, y] = projection.project(particle.position_meters - camera_position);
+    const auto [x, y] = projection.project(particle.position_meters - camera_in_frame);
     frame.particles.push_back(
         {{static_cast<float>(x), static_cast<float>(y)},
          static_cast<float>(size * projection.pixels_per_meter),
