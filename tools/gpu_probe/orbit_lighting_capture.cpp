@@ -62,7 +62,8 @@ void write_capture(const std::filesystem::path &path, const std::vector<std::uin
 void check_map_mask(
     render::Renderer &renderer,
     view::MapDrawData map,
-    std::span<const config::BodyVisualConfig> visuals
+    std::span<const config::BodyVisualConfig> visuals,
+    const std::filesystem::path &output
 ) {
   constexpr int line_y = 358;
   map.bodies.push_back({
@@ -184,7 +185,48 @@ void check_map_mask(
     expect(std::abs(value[0] - level * 1.35f) <= 1.5f, "trajectory contrast failed");
     for (int x : {240, 640})
       expect(at(gray, x) == at(background, x), "gray trajectory visible through body");
+    if (exposure == 2.0f) write_capture(output / "polar-grid.png", gray);
   }
+
+  const view::PixelRect bounds{0, 0, capture_extent.width, capture_extent.height};
+  const view::OrthographicProjection projection{capture_extent, 1};
+  const auto region = [&](Vec2d center, double radius, std::optional<std::size_t> parent) {
+    return view::PolarGridRegion{
+        {}, view::make_polar_grid(center, projection, 270), bounds, radius, parent
+    };
+  };
+  const std::array regions{
+      region({575, 335}, 0, std::nullopt),
+      region({620, 360}, 180, 0),
+      region({760, 360}, 110, 1),
+  };
+  view::MapDrawData nested{};
+  nested.viewport = capture_extent;
+  std::array<std::vector<std::uint8_t>, regions.size()> isolated;
+  for (std::size_t i = 0; i < regions.size(); ++i) {
+    nested.polar_grids = {regions[i]};
+    isolated[i] = renderer.readback_map(nested, settings, {});
+  }
+  nested.polar_grids.assign(regions.begin(), regions.end());
+  const auto combined = renderer.readback_map(nested, settings, {});
+  std::array<int, regions.size()> visibly_owned{};
+  for (int y = 201; y < 520; y += 4) {
+    for (int x = 351; x < 900; x += 4) {
+      const Vec2d texel{double(x), double(y)};
+      const double parent_radius =
+          (texel - regions[1].grid.center_pixels).length() - regions[1].soi_radius_pixels;
+      const double moon_radius =
+          (texel - regions[2].grid.center_pixels).length() - regions[2].soi_radius_pixels;
+      if (std::abs(parent_radius) < 2 || std::abs(moon_radius) < 2) continue;
+      const std::size_t owner = parent_radius > 0 ? 0 : (moon_radius > 0 ? 1 : 2);
+      const auto actual = at(combined, x, y);
+      expect(actual == at(isolated[owner], x, y), "polar grid escaped its SOI or exposed a parent");
+      if (actual != at(isolated[(owner + 1) % regions.size()], x, y)) ++visibly_owned[owner];
+    }
+  }
+  for (int samples : visibly_owned)
+    expect(samples > 0, "polar grid owner was visually untested");
+  write_capture(output / "polar-grid-nested.png", combined);
   std::cout << "Map mask readback passed\n";
 }
 
@@ -218,12 +260,13 @@ void capture_atmosphere(
     // Center the close-up on a diagonal stretch of the sunlit horizon.
     camera.position_meters =
         close ? Vec2d{-radius, 0}.rotate(camera.orientation_rad - 0.5) : Vec2d{};
-    const auto map = view::build_map_frame(universe, camera, capture_extent);
+    auto map = view::build_map_frame(universe, camera, capture_extent);
     const auto body = std::ranges::find(map.draw.bodies, name, &view::MapDiscDraw::name);
     if (body == map.draw.bodies.end()) throw std::runtime_error("missing map body");
     view::MapDrawData isolated{};
     isolated.viewport = capture_extent;
     isolated.bodies.push_back(*body);
+    if (mode == Capture::mask) isolated.polar_grids = std::move(map.draw.polar_grids);
     isolated.show_atmosphere_sample_count = mode == Capture::sample_count;
     if (mode == Capture::background) {
       isolated.trajectory_strips.push_back(
@@ -245,7 +288,7 @@ void capture_atmosphere(
   };
 
   if (mode == Capture::mask) {
-    check_map_mask(renderer, scene(300), visuals);
+    check_map_mask(renderer, scene(300), visuals, output);
     return;
   }
   if (mode == Capture::zoom) {

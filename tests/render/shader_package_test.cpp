@@ -133,7 +133,7 @@ TEST_CASE("The map trajectory shader uses the shared camera binding") {
   }
 }
 
-TEST_CASE("The map composite binds the processed world, orbit layer and coverage") {
+TEST_CASE("The map composite binds the processed world and its masked overlays") {
   const auto manifest = embedded_manifest();
   for (const std::string_view format : {"spirv", "dxil"}) {
     CAPTURE(format);
@@ -145,9 +145,9 @@ TEST_CASE("The map composite binds the processed world, orbit layer and coverage
     REQUIRE((fragment != manifest.end()) == expected);
     if (!expected) continue;
 
-    constexpr UniformMember members[] = {{"source_rect"}, {"extents"}};
+    constexpr UniformMember members[] = {{"source_rect"}, {"extents"}, {"gray_trajectories", 1}};
     CHECK(check_buffer(*fragment, "MapComposite", members) == 0);
-    constexpr std::string_view names[] = {"world", "orbits", "coverage"};
+    constexpr std::string_view names[] = {"world", "orbits", "coverage", "trajectory_mask"};
     const auto textures = fragment->reflection.textures;
     REQUIRE(fragment->samplers == std::size(names));
     REQUIRE(textures.size() == std::size(names));

@@ -914,7 +914,7 @@ std::vector<view::PresentedMapLabel> MapPass::record(
     const auto projection = camera_uniforms(world_grid->drawable_extent());
     auto *orbit_pass = SDL_BeginGPURenderPass(commands, &target, 1, nullptr);
     if (!orbit_pass) throw failure("begin map orbit pass");
-    const std::unique_ptr<SDL_GPURenderPass, decltype(&SDL_EndGPURenderPass)> orbits{
+    std::unique_ptr<SDL_GPURenderPass, decltype(&SDL_EndGPURenderPass)> orbits{
         orbit_pass, SDL_EndGPURenderPass
     };
     if (!map.polar_grids.empty()) {
