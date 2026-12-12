@@ -15,6 +15,9 @@
 namespace flop::view {
 namespace {
 constexpr double LENS_REFERENCE_HEIGHT = 720.0;
+constexpr double MIN_LENS_SPAN_METERS = LENS_REFERENCE_HEIGHT / 1e12;
+constexpr double MAX_LENS_SPAN_METERS = LENS_REFERENCE_HEIGHT / 1e-12;
+constexpr double FOCUS_TWEEN_SEC = 0.25;
 
 Vec2d drawable_pixels(Vec2d pixels, Viewport logical, Viewport drawable) {
   const double sx = logical.width > 0 ? static_cast<double>(drawable.width) / logical.width : 1.0;
@@ -224,6 +227,69 @@ HudDrawData build_map_hud(
   return hud;
 }
 
+bool CameraState::frame_focus(
+    const Focus &object, const world::Universe &universe, Viewport viewport
+) {
+  const auto &frames = universe.reference_frames();
+  FramePosition target;
+  double radius_meters;
+  if (const auto *body = std::get_if<std::string>(&object)) {
+    if (!universe.find_body_id(*body)) return false;
+    target = {universe.frame_id(*body), {}};
+    radius_meters = universe.body(*body).config().radius_meters;
+  } else {
+    const auto craft = universe.sample_live_craft(std::get<world::CraftId>(object));
+    if (!craft) return false;
+    target = {craft->output_frame_id, craft->state.position};
+    const auto &primary = frames.frame(target.frame);
+    radius_meters = universe.body(primary.name).config().radius_meters + target.position.length();
+    const auto shape = orbit::geometry(
+        primary.gravitational_parameter, {craft->ut_sec, craft->state, target.frame}
+    );
+    if (std::isfinite(shape.apoapsis) && shape.apoapsis <= primary.sphere_of_influence_radius) {
+      // The camera follows the craft, so allow for two opposite points on the orbit.
+      radius_meters = std::max(radius_meters, 2.0 * shape.apoapsis);
+    }
+  }
+
+  if (object != anchor_) {
+    const auto current = focus_position(universe, anchor_);
+    const auto offset = frames.offset(current.frame, target.frame, universe.ut_sec()).position;
+    position_meters += offset + (current.position - target.position);
+    anchor_ = object;
+  }
+
+  const int short_side = std::min(viewport.width, viewport.height);
+  const double pixels = short_side > 0 ? short_side : LENS_REFERENCE_HEIGHT;
+  const double span = LENS_REFERENCE_HEIGHT * (2.5 * radius_meters / pixels);
+  focus_tween_ = {
+      position_meters,
+      lens_span_meters,
+      std::clamp(span, MIN_LENS_SPAN_METERS, MAX_LENS_SPAN_METERS)
+  };
+  return true;
+}
+
+void CameraState::advance_focus(double real_elapsed) {
+  if (!focus_tween_) return;
+  auto &tween = *focus_tween_;
+  tween.elapsed_sec += std::max(0.0, real_elapsed);
+  if (tween.elapsed_sec >= FOCUS_TWEEN_SEC) {
+    position_meters = {};
+    lens_span_meters = tween.target_span_meters;
+    focus_tween_.reset();
+    return;
+  }
+
+  const double t = tween.elapsed_sec / FOCUS_TWEEN_SEC;
+  const double progress = t * t * (3.0 - 2.0 * t);
+  lens_span_meters = tween.start_span_meters *
+                     std::pow(tween.target_span_meters / tween.start_span_meters, progress);
+  // As we zoom in, bring the target closer in screen space as well as world space.
+  const double scale = std::min(1.0, lens_span_meters / tween.start_span_meters);
+  position_meters = tween.start_position_meters * ((1.0 - progress) * scale);
+}
+
 void CameraState::update(
     const platform::CameraInput &input,
     int logical_width,
@@ -231,6 +297,7 @@ void CameraState::update(
     int pixel_width,
     int pixel_height
 ) {
+  if (input.pan_x != 0.0 || input.pan_y != 0.0 || input.zoom != 0.0) focus_tween_.reset();
   const Viewport logical{logical_width, logical_height};
   const Viewport drawable{pixel_width, pixel_height};
   const auto delta = drawable_pixels({input.pan_x, input.pan_y}, logical, drawable);
@@ -238,9 +305,7 @@ void CameraState::update(
   position_meters +=
       transform.to_anchor_axes(Vec2d{-delta.x, delta.y} / transform.pixels_per_meter);
   const double next_span = std::clamp(
-      lens_span_meters / std::exp(input.zoom * 0.15),
-      LENS_REFERENCE_HEIGHT / 1e12,
-      LENS_REFERENCE_HEIGHT / 1e-12
+      lens_span_meters / std::exp(input.zoom * 0.15), MIN_LENS_SPAN_METERS, MAX_LENS_SPAN_METERS
   );
   if (input.zoom_pivot && next_span != lens_span_meters) {
     const auto pivot = drawable_pixels(*input.zoom_pivot, logical, drawable);

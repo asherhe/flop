@@ -237,13 +237,26 @@ std::optional<MapLabelId> PresentedMap::label_at(Vec2d logical_pixels) const {
   for (auto it = labels.rbegin(); it != labels.rend(); ++it)
     if (contains(it->symbol, point)) return it->id;
   // Keep a revealed name reachable across the gap beside the symbol.
-  for (const auto &[id, symbol, name, anchor] : labels) {
+  for (const auto &label : labels) {
+    const auto &symbol = label.symbol;
+    const auto &name = label.name;
     if (!symbol.width || !name.width) continue;
     const int left = std::min(symbol.x + symbol.width, name.x + name.width);
     const int right = std::max(symbol.x, name.x);
-    if (contains({left, name.y, right - left, name.height}, point)) return id;
+    if (contains({left, name.y, right - left, name.height}, point)) return label.id;
   }
   return {};
+}
+
+const Focus *PresentedMap::body_at(Vec2d logical_pixels) const {
+  const auto pixels = viewport.to_target(logical_pixels, logical);
+  if (!pixels) return nullptr;
+  for (auto it = labels.rbegin(); it != labels.rend(); ++it) {
+    const auto &disc = it->body_disc;
+    if (disc && (*pixels - disc->center_pixels).length() <= disc->radius_pixels)
+      return std::get_if<Focus>(&it->id);
+  }
+  return nullptr;
 }
 
 std::optional<Vec2d> PresentedMap::pick(Vec2d logical_pixels) const {

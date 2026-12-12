@@ -305,18 +305,21 @@ void append_map_labels(
 ) {
   using namespace view::font7x9;
   for (const auto &label : map.labels) {
+    const auto *body = label.body_index ? &map.bodies[*label.body_index] : nullptr;
+    const auto disc =
+        body ? std::optional{view::MapBodyDisc{body->center_pixels, body->radius_pixels}}
+             : std::nullopt;
     const bool menu_anchor =
         map.context_menu && map.context_menu->label == view::MapLabelId{label.id};
-    auto anchor = map_ui_anchor(viewport, grid, label.anchor_pixels);
-    if (!anchor && menu_anchor) {
-      if (const auto point = viewport.to_drawable_unclipped(label.anchor_pixels))
-        anchor = grid.to_ui(*point);
+    const auto anchor = map_ui_anchor(viewport, grid, label.anchor_pixels);
+    if (!anchor) {
+      if (menu_anchor || disc) {
+        if (const auto point = viewport.to_drawable_unclipped(label.anchor_pixels))
+          presented.push_back({label.id, {}, {}, *point, disc});
+      }
+      continue;
     }
-    if (!anchor) continue;
-    const float alpha =
-        label.body_index
-            ? map.bodies[*label.body_index].label_alpha(icon_width_pixels(viewport, grid))
-            : 1.0f;
+    const float alpha = body ? body->label_alpha(icon_width_pixels(viewport, grid)) : 1.0f;
     const Vec2d center{std::round(anchor->x), std::round(anchor->y)};
     constexpr double half_icon = icon_tile_size * 0.5;
     const auto symbol =
@@ -325,8 +328,9 @@ void append_map_labels(
             : clip_label(
                   center - Vec2d{half_icon, half_icon}, {icon_tile_size, icon_tile_size}, grid
               );
-    if (!symbol.width && !menu_anchor) continue;
-    presented.push_back({label.id, symbol, {}, grid.to_drawable(center)});
+    // A body disc can open a menu even when its icon has faded.
+    if (!symbol.width && !menu_anchor && !disc) continue;
+    presented.push_back({label.id, symbol, {}, grid.to_drawable(center), disc});
     if (!symbol.width || label.text_alpha == 0) continue;
     // Keep the craft's heading pointer clear without expanding its click area.
     const int half = std::holds_alternative<world::CraftId>(label.id) ? 16 : 8;

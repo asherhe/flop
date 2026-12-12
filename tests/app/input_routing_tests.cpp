@@ -949,6 +949,69 @@ TEST_CASE("Context menu shortcuts act on the planet picked from the presented ma
   CHECK(cleared.camera.empty());
 }
 
+TEST_CASE("The visible planet disc can be focused when its icon and center are outside the crop") {
+  const Focus planet = std::string{"Hamswell"};
+  auto frame = presented;
+  frame.viewport = {{800, 600}, {800, 600}, {460, 20, 320, 220}, {240, 190, 320, 220}};
+  frame.logical = {400, 300};
+  const MapBodyDisc disc{{220, 300}, 100};
+  const auto anchor = frame.viewport.to_drawable_unclipped(disc.center_pixels);
+  REQUIRE(anchor);
+  CHECK_FALSE(frame.viewport.to_drawable(disc.center_pixels));
+  frame.labels = {{planet, {}, {}, anchor, disc}};
+  const InputRouteContext context{ViewMode::flight, frame.logical, frame.viewport.drawable, &frame};
+  const Vec2d surface{250, 65};
+  InputRouter router;
+
+  SECTION("F uses the disc under the pointer") {
+    for (const auto outside : {Vec2d{225, 65}, Vec2d{260, 105}}) {
+      const auto missed =
+          route(router, context, {PointerMotion{outside, {}}, KeyInput{InputKey::f, true}});
+      CHECK(missed.camera.empty());
+    }
+    const auto focused =
+        route(router, context, {PointerMotion{surface, {}}, KeyInput{InputKey::f, true}});
+    REQUIRE(focused.camera.size() == 1);
+    CHECK(focused.camera.front().view == ViewMode::map);
+    CHECK(focused.camera.front().focus == planet);
+  }
+
+  SECTION("Right-click offers a single clickable Focus action") {
+    const auto opened = route(router, context, {PointerEdge{PointerButton::right, surface, true}});
+    REQUIRE(opened.context_menu);
+    REQUIRE(opened.context_menu->rows.size() == 1);
+    CHECK(opened.context_menu->rows.front().text == "[F] Focus");
+    const auto grid = map_ui_grid(frame.viewport);
+    REQUIRE(grid);
+    const auto layout = opened.context_menu->layout(*grid, frame.labels);
+    REQUIRE(layout);
+    const auto click = grid->to_drawable({layout->bounds.x + 1.0, layout->bounds.y + 1.0}) / 2;
+    const auto focused = route(
+        router,
+        context,
+        {PointerEdge{PointerButton::left, click, true},
+         PointerEdge{PointerButton::left, click, false}}
+    );
+    REQUIRE(focused.camera.size() == 1);
+    CHECK(focused.camera.front().focus == planet);
+    CHECK_FALSE(focused.context_menu);
+    CHECK(focused.picks.empty());
+  }
+
+  SECTION("A craft symbol takes priority over the disc") {
+    const Focus craft = static_cast<world::CraftId>(1);
+    frame.labels.push_back({craft, {495, 125, 10, 10}, {}});
+    const auto focused = route(
+        router,
+        context,
+        {PointerEdge{PointerButton::right, surface, true}, KeyInput{InputKey::f, true}}
+    );
+    CHECK_FALSE(focused.context_menu);
+    REQUIRE(focused.camera.size() == 1);
+    CHECK(focused.camera.front().focus == craft);
+  }
+}
+
 TEST_CASE("The minimap menu stays within its crop and lets outside input through") {
   const Focus first = std::string{"Kerbin"};
   const Focus second = std::string{"Mun"};

@@ -37,7 +37,11 @@ struct CameraState {
   void focus_on(const Focus &object) {
     anchor_ = object;
     position_meters = {};
+    focus_tween_.reset();
   }
+
+  bool frame_focus(const Focus &object, const world::Universe &universe, Viewport viewport);
+  void advance_focus(double real_elapsed);
 
   Vec2d position_meters{};
   double lens_span_meters{14.4};
@@ -61,7 +65,15 @@ struct CameraState {
   [[nodiscard]] FrameDrawData build_frame(const FrameBuildContext &context) const;
 
 private:
+  struct FocusTween {
+    Vec2d start_position_meters;
+    double start_span_meters;
+    double target_span_meters;
+    double elapsed_sec{};
+  };
+
   Focus anchor_;
+  std::optional<FocusTween> focus_tween_;
 };
 struct PointF {
   float x{}, y{};

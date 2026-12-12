@@ -325,8 +325,8 @@ bool present_frame(
       auto &camera =
           gesture.view == view::ViewMode::map ? state.views.map.camera : state.views.flight.camera;
       if (gesture.focus) {
-        camera.focus_on(*gesture.focus);
-        announced_focus = &camera.anchor();
+        if (camera.frame_focus(*gesture.focus, universe, drawable))
+          announced_focus = &camera.anchor();
         continue;
       }
       camera.update(
@@ -337,6 +337,7 @@ bool present_frame(
           gesture.drawable.height
       );
     }
+    state.views.map.camera.advance_focus(real_elapsed);
     if (view_changed) {
       const auto &camera =
           input.active == view::ViewMode::map ? state.views.map.camera : state.views.flight.camera;

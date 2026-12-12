@@ -67,6 +67,76 @@ TEST_CASE("Orthographic projection round trips at multiple zooms") {
   }
 }
 
+TEST_CASE("Map focus smoothly recenters and fits a body on the shorter viewport axis") {
+  using namespace flop;
+  world::Universe universe(
+      {{"Root", 3e6, 9.8, 86400, {}},
+       {"Child", 1e5, 1, 86400, world::BodyOrbitConfig{"Root", 1e11, 0, 0, 0, 0}}}
+  );
+  const view::Viewport viewport{800, 1000};
+  const Vec2d center{400, 500};
+  view::CameraState camera{std::string("Root")};
+  camera.lens_span_meters = 2.5e11;
+  camera.position_meters = {3e9, 2e9};
+  const auto child = [&] {
+    return view::build_map_frame(universe, camera, viewport).draw.bodies[1];
+  };
+  const auto start = child();
+
+  REQUIRE(camera.frame_focus(std::string("Child"), universe, viewport));
+  CHECK(camera.anchor() == view::Focus{std::string("Child")});
+  CHECK(child().center_pixels.approx(start.center_pixels));
+  CHECK(child().radius_pixels == Catch::Approx(start.radius_pixels));
+
+  camera.advance_focus(0.125);
+  const auto halfway = child();
+  CHECK(halfway.center_pixels.approx((start.center_pixels + center) * 0.5));
+  CHECK(halfway.radius_pixels > start.radius_pixels);
+  CHECK(halfway.radius_pixels < 320.0);
+
+  SECTION("The tween finishes with the full disk in frame") {
+    camera.advance_focus(0.125);
+    CHECK(child().center_pixels == center);
+    CHECK(child().radius_pixels == Catch::Approx(320.0));
+  }
+
+  SECTION("Manual zoom takes over from the tween") {
+    camera.update({.zoom = 1, .zoom_pivot = Vec2d{320, 120}}, 800, 1000, 800, 1000);
+    const auto manual = child();
+    camera.advance_focus(0.25);
+    CHECK(child().center_pixels == manual.center_pixels);
+    CHECK(child().radius_pixels == manual.radius_pixels);
+  }
+}
+
+TEST_CASE("Map craft focus frames a closed orbit or the local area on an escape") {
+  using namespace flop;
+  const bool bound = GENERATE(true, false);
+  world::Universe universe({{"Root", 3000, 9.8, 86400, {}}});
+  const auto root = universe.frame_id("Root");
+  const double mu = universe.reference_frames().frame(root).gravitational_parameter;
+  const double radius = 5000;
+  const Vec2d velocity{0, std::sqrt((bound ? 1.5 : 3.0) * mu / radius)};
+  const auto craft = universe.add_craft(
+      {"Test",
+       craft::CraftOrbitState{"Root", {{radius, 0}, velocity}, 0},
+       {},
+       {{"Pod", "a", "A", {}, 0, {}, {}}},
+       true},
+      {{"Pod", "Pod", 1, true, {}}}
+  );
+  const view::Viewport viewport{800, 600};
+  view::CameraState camera{std::string("Root")};
+  REQUIRE(camera.frame_focus(craft, universe, viewport));
+  camera.advance_focus(0.25);
+  CHECK(camera.anchor() == view::Focus{craft});
+  const auto snapshot = view::build_map_frame(universe, camera, viewport);
+  REQUIRE(snapshot.draw.craft_symbols.size() == 1);
+  CHECK(snapshot.draw.craft_symbols.front().center_pixels == Vec2d{400, 300});
+  const double reach = bound ? 2 * 15000 : 3000 + radius;
+  CHECK(reach * snapshot.projection.pixels_per_meter == Catch::Approx(240.0));
+}
+
 TEST_CASE("Map hover reveals more world on all four sides at the same scale") {
   using namespace flop;
   view::MapPresentation presentation;

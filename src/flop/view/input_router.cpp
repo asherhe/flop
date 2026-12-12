@@ -245,16 +245,25 @@ RoutedInput InputRouter::route(
         return;
       }
     }
-    const auto label = hovered();
-    const auto *object = label ? std::get_if<Focus>(&*label) : nullptr;
+    auto label = hovered();
+    const bool hit_disc = !label;
+    if (hit_disc) {
+      const auto *body = map->body_at(pointer);
+      if (!body) return;
+      label = *body;
+    }
+    const auto *object = std::get_if<Focus>(&*label);
     if (!object || !std::holds_alternative<std::string>(*object)) return;
     const auto anchor = context_menu_label_anchor(map->labels, *label);
     if (!anchor) return;
+    ContextMenu menu{drawable_point - *anchor, {{"[F] Focus", InputKey::f}}, *label};
+    if (!hit_disc) {
+      menu.rows.push_back(
+          {result.selection.target == *object ? "[T] Clear target" : "[T] Target", InputKey::t}
+      );
+    }
     open_menu(
-        {{drawable_point - *anchor,
-          {{"[F] Focus", InputKey::f},
-           {result.selection.target == *object ? "[T] Clear target" : "[T] Target", InputKey::t}},
-          *label},
+        {std::move(menu),
          [planet = *object](InputKey key, const InputRouteContext &route, RoutedInput &input) {
            apply_map_action(key, planet, route, input);
            return true;
@@ -386,7 +395,10 @@ RoutedInput InputRouter::route(
             map && (map->viewport.covers_drawable() || pointer_over_map())) {
           const auto label = hovered();
           const Focus *object = label ? std::get_if<Focus>(&*label) : nullptr;
-          if (!label) {
+          if (!label && key->key == InputKey::f && pointer_over_map() &&
+              (!capture_ || !capture_->dragging))
+            object = map->body_at(*pointer_);
+          if (!label && !object) {
             for (auto it = result.selection.pinned.rbegin(); it != result.selection.pinned.rend();
                  ++it) {
               object = std::get_if<Focus>(&*it);
