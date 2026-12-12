@@ -20,12 +20,18 @@ template <> struct ConfigDecoder<world::BodyConfig> {
     }
     const auto radius = document.required("radius");
     const auto day_length = document.required("day_length");
+    const bool tidal_locked = day_length.type() == YAML::NodeType::Scalar &&
+                              day_length.as<std::string>() == "tidal_locked";
+    if (tidal_locked && !orbit) {
+      day_length.fail(day_length.mark(), "A tidally locked body must have an orbit");
+    }
     return {
         document.required("name").nonempty_string(),
         radius.checked_finite(radius.positive_double() * 1000),
         document.required("surface_gravity").positive_double(),
-        day_length.checked_finite(day_length.positive_double() * 3600),
+        tidal_locked ? 0.0 : day_length.checked_finite(day_length.positive_double() * 3600),
         std::move(orbit),
+        tidal_locked,
     };
   }
 };

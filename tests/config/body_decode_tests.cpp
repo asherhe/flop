@@ -53,6 +53,12 @@ TEST_CASE("Body config decoding converts authored units into owning SI values") 
 }
 
 TEST_CASE("Body config errors identify invalid authored fields") {
+  SECTION("root cannot be tidally locked") {
+    CHECK_THROWS_WITH(
+        decode("name: A\nradius: 1\nsurface_gravity: 1\nday_length: tidal_locked\norbit: false\n"),
+        ContainsSubstring("[day_length]")
+    );
+  }
   SECTION("empty name") {
     CHECK_THROWS_WITH(
         decode("name: ''\nradius: 1\nsurface_gravity: 1\nday_length: 1\norbit: false\n"),
@@ -101,6 +107,11 @@ TEST_CASE("Shipped Sun and Hamswell body configs decode through the asset resolv
       load_config<BodyConfig>(resolver, AssetPath("assets/celestialbodies/Sun/Sun.yaml"));
   const auto hamswell =
       load_config<BodyConfig>(resolver, AssetPath("assets/celestialbodies/Hamswell/Hamswell.yaml"));
+  const auto mozza =
+      load_config<BodyConfig>(resolver, AssetPath("assets/celestialbodies/Mozza/Mozza.yaml"));
+  CHECK(mozza.tidal_locked);
+  REQUIRE(mozza.orbit.has_value());
+  CHECK(mozza.orbit->parent_name == "Hamswell");
   CHECK(sun.name == "Sun");
   CHECK(sun.radius_meters == 6e8);
   CHECK_FALSE(sun.orbit.has_value());

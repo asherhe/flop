@@ -6,7 +6,7 @@ color: "#f0bd72"
 # planetary info
 radius: 1700.0 # km
 surface_gravity: 5.6 # m/s^2
-day_length: 82.35 # hours
+day_length: tidal_locked
 
 surface_material:
   path: assets/shared/materials/surfaceblank.mat

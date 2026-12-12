@@ -23,6 +23,20 @@ const BodyConfig ROOT{"root", 10, 1, 100, {}};
 const BodyConfig CHILD{"child", 2, 1, 50, BodyOrbitConfig{"root", 4, 0, 0, 0, 100}};
 } // namespace
 
+TEST_CASE("Tidally locked rotation periods are resolved from the parent orbit") {
+  auto locked = CHILD;
+  locked.tidal_locked = true;
+  locked.day_length_sec = 0;
+  const Universe universe({locked, ROOT});
+  CHECK(universe.body("child").config().day_length_sec == Approx(2 * std::numbers::pi * std::sqrt(64.0 / 100.0)));
+  CHECK(universe.body("root").config().day_length_sec == 100);
+  auto root = ROOT;
+  root.tidal_locked = true;
+  CHECK_THROWS_WITH(Universe({root}), ContainsSubstring("must have an orbit"));
+  locked.orbit->parent_name = "missing";
+  CHECK_THROWS_WITH(Universe({ROOT, locked}), ContainsSubstring("Unknown parent"));
+}
+
 TEST_CASE("Universe owns finite UT, gravity, and a nonempty body hierarchy") {
   const Universe universe({ROOT});
   CHECK(universe.ut_sec() == 0);

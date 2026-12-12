@@ -23,6 +23,7 @@ struct BodyConfig {
   double day_length_sec;
   // not given for root body
   std::optional<BodyOrbitConfig> orbit;
+  bool tidal_locked = false;
 };
 
 } // namespace flop::world

@@ -4,7 +4,7 @@ name: Fridgeran
 color: "#82cae7"
 
 # planetary info
-radius: 249.0 # km
+radius: 240.0 # km
 surface_gravity: 0.6 # m/s^2
 day_length: 10.0 # hours
 
