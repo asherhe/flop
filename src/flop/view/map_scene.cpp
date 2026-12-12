@@ -635,46 +635,56 @@ MapFrame build_map_frame(
                : 1.0f;
   };
   std::vector<std::vector<double>> strip_times;
-  const auto dot_trajectory_strip = [&](MapOrbitStripDraw &strip,
-                                        const TrajectoryPath &path,
-                                        const std::vector<double> &times,
-                                        const auto &opacity) {
-    constexpr double spacing = 8;
-    constexpr double radius = 1.5;
-    std::vector<Vec2d> dots;
-    std::vector<float> alphas;
-    double next = 0;
-    for (std::size_t i = 3; i < strip.vertices.size(); i += 2) {
-      const auto first = (strip.vertices[i - 3] + strip.vertices[i - 2]) / 2;
-      const auto last = (strip.vertices[i - 1] + strip.vertices[i]) / 2;
-      const auto length = (last - first).length();
-      if (!(length > 0)) continue;
-      for (; next < length; next += spacing) {
-        const auto fraction = next / length;
-        const auto center = first + (last - first) * fraction;
-        const float alpha = opacity(path, std::lerp(times[i - 2], times[i], fraction));
-        const auto top_left = center - Vec2d{radius, radius};
-        if (!dots.empty()) {
-          dots.push_back(dots.back());
-          dots.push_back(top_left);
-          alphas.push_back(alphas.back());
-          alphas.push_back(alpha);
+  const auto dash_trajectory_strip =
+      [&](MapOrbitStripDraw &strip, const TrajectoryPath &path, const std::vector<double> &times) {
+        constexpr double dash_length = 12;
+        constexpr double gap_length = 6;
+        std::vector<Vec2d> vertices;
+        std::vector<float> alphas;
+        double remaining = dash_length;
+        bool in_dash = true;
+        bool starts_dash = true;
+        for (std::size_t i = 2; i < strip.vertices.size(); i += 2) {
+          const auto first = (strip.vertices[i - 2] + strip.vertices[i - 1]) / 2;
+          const auto last = (strip.vertices[i] + strip.vertices[i + 1]) / 2;
+          const auto length = (last - first).length();
+          if (!(length > 0)) continue;
+          const auto append_pair = [&](double distance, bool restart) {
+            const double fraction = distance / length;
+            const auto left =
+                strip.vertices[i - 2] + (strip.vertices[i] - strip.vertices[i - 2]) * fraction;
+            const auto right =
+                strip.vertices[i - 1] + (strip.vertices[i + 1] - strip.vertices[i - 1]) * fraction;
+            const auto alpha = lap_opacity(path, std::lerp(times[i - 2], times[i], fraction));
+            if (restart && !vertices.empty()) {
+              vertices.push_back(vertices.back());
+              vertices.push_back(left);
+              alphas.push_back(alphas.back());
+              alphas.push_back(alpha);
+            }
+            vertices.insert(vertices.end(), {left, right});
+            alphas.insert(alphas.end(), 2, alpha);
+          };
+          double distance = 0;
+          while (distance < length) {
+            const double step = std::min(remaining, length - distance);
+            if (in_dash) {
+              append_pair(distance, starts_dash);
+              append_pair(distance + step, false);
+              starts_dash = false;
+            }
+            distance += step;
+            remaining -= step;
+            if (remaining <= 0) {
+              in_dash = !in_dash;
+              remaining = in_dash ? dash_length : gap_length;
+              starts_dash = in_dash;
+            }
+          }
         }
-        dots.insert(
-            dots.end(),
-            {top_left,
-             center + Vec2d{-radius, radius},
-             center + Vec2d{radius, -radius},
-             center + Vec2d{radius, radius}}
-        );
-        alphas.insert(alphas.end(), 4, alpha);
-      }
-      next -= length;
-    }
-    strip.vertices = std::move(dots);
-    strip.vertex_opacity = std::move(alphas);
-  };
-
+        strip.vertices = std::move(vertices);
+        strip.vertex_opacity = std::move(alphas);
+      };
   // Sweep inputs: one patch per path, and the UT of every route strip vertex.
   std::vector<SweepPatch> sweep_patches(trajectories.size(), SweepPatch{0, 0});
   std::vector<std::vector<double>> route_times;
@@ -737,9 +747,7 @@ MapFrame build_map_frame(
           auto &times = strip_times[j];
           const auto &vertices = result.draw.trajectory_strips[first_strip + j].vertices;
           if (preview) {
-            dot_trajectory_strip(
-                result.draw.trajectory_strips[first_strip + j], path, times, lap_opacity
-            );
+            dash_trajectory_strip(result.draw.trajectory_strips[first_strip + j], path, times);
             continue;
           }
           auto &pick = result.maneuver.arcs.emplace_back(

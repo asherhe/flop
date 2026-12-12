@@ -387,7 +387,10 @@ TEST_CASE("A hyperbolic maneuver preview reaches the SOI beyond one hour") {
   const auto frame = build_map_frame(universe, camera, viewport, {}, {}, {}, {}, nullptr, paths);
   CHECK(frame.maneuver.arcs.empty());
   CHECK(std::ranges::any_of(frame.draw.trajectory_strips, [](const auto &strip) {
-    return strip.color.r == preview_trajectory_color.r && !strip.vertex_opacity.empty();
+    if (strip.color.r != preview_trajectory_color.r || strip.vertex_opacity.empty()) return false;
+    CHECK(strip.vertices.size() >= 4);
+    CHECK(strip.vertex_opacity.size() == strip.vertices.size());
+    return true;
   }));
   CHECK(std::ranges::any_of(frame.draw.orbit_markers, [](const auto &marker) {
     return marker.id.preview && marker.kind == OrbitMarkerKind::soi_capture;
