@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <format>
 #include <functional>
@@ -61,24 +62,33 @@ struct PolarGridUniforms {
   shader::Float4 spacing;
 };
 
+shader::Float4 radial_reference(Vec2d offset) {
+  const double radius = offset.length();
+  const auto outward = radius > 0 ? offset / radius : Vec2d{1, 0};
+  return {float(outward.x), float(outward.y), float(radius), 0};
+}
+
 PolarGridUniforms polar_grid_uniforms(
-    const view::PolarGrid &grid, Vec2d reference, int texel_scale
+    const view::PolarGrid &grid,
+    Vec2d reference,
+    int texel_scale,
+    float clip_texel_width,
+    std::size_t clip_index
 ) {
   const auto offset = reference - grid.center_pixels;
   const double radius = offset.length();
-  const auto outward = radius > 0 ? offset / radius : Vec2d{1, 0};
-  const double direction = std::atan2(-outward.y, outward.x) + grid.orientation_rad;
+  auto radial = radial_reference(offset);
+  const double direction =
+      (radius > 0 ? std::atan2(-offset.y, offset.x) : 0) + grid.orientation_rad;
   const double angle_step = 2 * std::numbers::pi / grid.spoke_count;
+  radial[3] = float(std::remainder(radius, grid.ring_spacing_pixels));
   return {
-      {float(reference.x), float(reference.y), float(texel_scale), 0},
-      {float(outward.x),
-       float(outward.y),
-       float(radius),
-       float(std::remainder(radius, grid.ring_spacing_pixels))},
+      {float(reference.x), float(reference.y), float(texel_scale), clip_texel_width},
+      radial,
       {float(grid.ring_spacing_pixels),
        float(angle_step),
        float(std::remainder(direction, angle_step)),
-       0},
+       float(clip_index)},
   };
 }
 
@@ -91,6 +101,74 @@ struct Shape {
 std::runtime_error failure(const char *operation) {
   return std::runtime_error(std::string(operation) + ": " + SDL_GetError());
 }
+
+struct GridClipTexture {
+  explicit GridClipTexture(SDL_GPUDevice *device) : device(device) {}
+  GridClipTexture(const GridClipTexture &) = delete;
+  GridClipTexture &operator=(const GridClipTexture &) = delete;
+  ~GridClipTexture() {
+    if (texture) SDL_ReleaseGPUTexture(device, texture);
+    if (transfer) SDL_ReleaseGPUTransferBuffer(device, transfer);
+  }
+
+  void reserve(Uint32 texels) {
+    if (width >= texels) return;
+    GridClipTexture replacement(device);
+    // a full row of four-float texels keeps the D3D12 upload pitch aligned
+    replacement.width = std::bit_ceil(std::max(16u, texels));
+    SDL_GPUTextureCreateInfo info{};
+    info.type = SDL_GPU_TEXTURETYPE_2D;
+    info.format = SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT;
+    info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    info.width = replacement.width;
+    info.height = info.layer_count_or_depth = info.num_levels = 1;
+    info.sample_count = SDL_GPU_SAMPLECOUNT_1;
+    replacement.texture = SDL_CreateGPUTexture(device, &info);
+    if (!replacement.texture) throw failure("create map grid clip texture");
+    const SDL_GPUTransferBufferCreateInfo upload{
+        SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
+        static_cast<Uint32>(replacement.width * sizeof(shader::Float4)),
+        0,
+    };
+    replacement.transfer = SDL_CreateGPUTransferBuffer(device, &upload);
+    if (!replacement.transfer) throw failure("create map grid clip transfer buffer");
+    std::swap(texture, replacement.texture);
+    std::swap(transfer, replacement.transfer);
+    std::swap(width, replacement.width);
+  }
+
+  void upload(
+      SDL_GPUCommandBuffer *commands, std::span<const view::PolarGridRegion> grids, Vec2d reference
+  ) {
+    const auto texels = static_cast<Uint32>(2 * grids.size());
+    reserve(texels);
+    auto *out = static_cast<shader::Float4 *>(SDL_MapGPUTransferBuffer(device, transfer, true));
+    if (!out) throw failure("map grid clip transfer buffer");
+    for (const auto &region : grids) {
+      const auto offset = reference - region.grid.center_pixels;
+      auto circle = radial_reference(offset);
+      circle[3] = float(offset.length() - region.soi_radius_pixels);
+      *out++ = circle;
+      *out++ = {float(region.parent.value_or(0)), 0, 0, 0};
+    }
+    SDL_UnmapGPUTransferBuffer(device, transfer);
+
+    auto *copy = SDL_BeginGPUCopyPass(commands);
+    if (!copy) throw failure("begin map grid clip upload");
+    const SDL_GPUTextureTransferInfo source{transfer, 0, width, 1};
+    SDL_GPUTextureRegion destination{};
+    destination.texture = texture;
+    destination.w = texels;
+    destination.h = destination.d = 1;
+    SDL_UploadToGPUTexture(copy, &source, &destination, true);
+    SDL_EndGPUCopyPass(copy);
+  }
+
+  SDL_GPUDevice *device;
+  SDL_GPUTexture *texture{};
+  SDL_GPUTransferBuffer *transfer{};
+  Uint32 width{};
+};
 
 shader::CameraUniforms camera_uniforms(view::Viewport pixels) {
   return {
@@ -567,6 +645,8 @@ struct MapPass::Drawing {
   SDL_GPUSampler *sampler;
   SDL_GPUGraphicsPipeline *polar_grid_pipeline;
   shader::UniformBuffer<PolarGridUniforms> polar_grid;
+  shader::TextureSlot polar_grid_clip_slot;
+  std::unique_ptr<GridClipTexture> polar_grid_clips;
   SDL_GPUTexture *solid{};
   SDL_GPUTexture *symbols_atlas{};
 
@@ -673,7 +753,9 @@ MapPass::MapPass(
             shader::uniform_source<PolarGridUniforms, &PolarGridUniforms::reference>()},
            {"radial", shader::uniform_source<PolarGridUniforms, &PolarGridUniforms::radial>()},
            {"spacing", shader::uniform_source<PolarGridUniforms, &PolarGridUniforms::spacing>()}}
-      )
+      ),
+      shader::find_texture_slot(grid, format, "grid_clips"),
+      std::make_unique<GridClipTexture>(device)
   });
 }
 
@@ -754,6 +836,12 @@ std::vector<view::PresentedMapLabel> MapPass::record(
   }
   const std::array<OrbitStrips, 3> layers{map.body_orbit_strips, map.trajectory_strips, connectors};
   const bool has_trajectory = world_grid && drawing_->trajectory->upload(commands, layers);
+  const Vec2d grid_reference{
+      viewport.source.x + viewport.source.width * 0.5,
+      viewport.source.y + viewport.source.height * 0.5,
+  };
+  if (world_grid && !map.polar_grids.empty())
+    drawing_->polar_grid_clips->upload(commands, map.polar_grids, grid_reference);
 
   SDL_GPUColorTargetInfo target{};
   target.load_op = SDL_GPU_LOADOP_CLEAR;
@@ -766,19 +854,38 @@ std::vector<view::PresentedMapLabel> MapPass::record(
     const std::unique_ptr<SDL_GPURenderPass, decltype(&SDL_EndGPURenderPass)> orbits{
         orbit_pass, SDL_EndGPURenderPass
     };
-    if (map.polar_grid) {
-      const Vec2d reference{
-          viewport.source.x + viewport.source.width * 0.5,
-          viewport.source.y + viewport.source.height * 0.5,
-      };
+    if (!map.polar_grids.empty()) {
+      const auto &clips = *drawing_->polar_grid_clips;
       SDL_BindGPUGraphicsPipeline(orbit_pass, drawing_->polar_grid_pipeline);
-      shader::push_uniforms(
-          commands,
-          drawing_->polar_grid,
-          polar_grid_uniforms(*map.polar_grid, reference, world_grid->scale),
-          drawing_->scratch
+      shader::bind_texture(
+          orbit_pass, drawing_->polar_grid_clip_slot, clips.texture, drawing_->sampler
       );
-      SDL_DrawGPUPrimitives(orbit_pass, 4, 1, 0, 0);
+      for (std::size_t index = 0; index < map.polar_grids.size(); ++index) {
+        const auto &region = map.polar_grids[index];
+        const auto [x, y, width, height] = region.bounds;
+        const int scale = world_grid->scale;
+        const int right = std::min(world_grid->extent.width, (x + width + scale - 1) / scale);
+        const int bottom = std::min(world_grid->extent.height, (y + height + scale - 1) / scale);
+        const SDL_Rect scissor{
+            x / scale,
+            y / scale,
+            right - x / scale,
+            bottom - y / scale,
+        };
+        if (scissor.w <= 0 || scissor.h <= 0) continue;
+        SDL_SetGPUScissor(orbit_pass, &scissor);
+        shader::push_uniforms(
+            commands,
+            drawing_->polar_grid,
+            polar_grid_uniforms(
+                region.grid, grid_reference, scale, 1.0f / float(clips.width), index
+            ),
+            drawing_->scratch
+        );
+        SDL_DrawGPUPrimitives(orbit_pass, 4, 1, 0, 0);
+      }
+      const SDL_Rect full{0, 0, world_grid->extent.width, world_grid->extent.height};
+      SDL_SetGPUScissor(orbit_pass, &full);
     }
     if (has_trajectory) {
       SDL_BindGPUGraphicsPipeline(orbit_pass, drawing_->trajectory_pipeline);

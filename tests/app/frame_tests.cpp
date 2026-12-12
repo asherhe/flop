@@ -83,7 +83,7 @@ TEST_CASE("Polar grid snaps world spacing and keeps twelve anchored sectors") {
   CHECK(polar_grid_radius({-500, 500}, crop) == Catch::Approx(1000 * std::sqrt(13.0 / 12.0)));
 }
 
-TEST_CASE("The polar grid follows a body or the tracked craft's live primary") {
+TEST_CASE("Grid and body centers stay aligned when following a body or craft") {
   using namespace flop;
   world::Universe world(
       {{"Root", 1e5, 9.8, 86400, {}},
@@ -102,12 +102,48 @@ TEST_CASE("The polar grid follows a body or the tracked craft's live primary") {
     camera.lens_span_meters = 1e5;
     camera.orientation_rad = 0.3;
     const auto map = view::build_map_frame(world, camera, {800, 600});
-    REQUIRE(map.draw.polar_grid);
     const auto body = std::ranges::find(map.draw.bodies, "Planet", &view::MapDiscDraw::name);
     REQUIRE(body != map.draw.bodies.end());
-    CHECK(map.draw.polar_grid->center_pixels.approx(body->center_pixels));
-    CHECK(map.draw.polar_grid->orientation_rad == camera.orientation_rad);
+    const auto region = std::ranges::find_if(map.draw.polar_grids, [&](const auto &entry) {
+      return entry.parent && entry.grid.center_pixels.approx(body->center_pixels);
+    });
+    REQUIRE(region != map.draw.polar_grids.end());
+    CHECK(region->grid.orientation_rad == camera.orientation_rad);
   }
+}
+
+TEST_CASE("Polar grids retain nested SOI boundaries independently of the fills") {
+  using namespace flop;
+  world::Universe world(
+      {{"Root", 3e6, 9.8, 86400, {}},
+       {"Planet", 1000, 100, 86400, world::BodyOrbitConfig{"Root", 2e8, 0, 0, 0, 0}},
+       {"Moon", 20, 10, 86400, world::BodyOrbitConfig{"Planet", 2e4, 0, 0, 0, 0}}}
+  );
+  const auto planet = world.frame_id("Planet");
+  const auto moon = world.frame_id("Moon");
+  const double planet_soi = world.reference_frames().frame(planet).sphere_of_influence_radius;
+  const double moon_soi = world.reference_frames().frame(moon).sphere_of_influence_radius;
+  view::CameraState camera{std::string{"Planet"}};
+  const view::Viewport viewport{800, 600};
+  camera.lens_span_meters *= planet_soi * camera.projection(viewport).pixels_per_meter / 700.0;
+
+  const auto close = view::build_map_frame(world, camera, viewport);
+  CHECK(close.draw.spheres_of_influence.size() == 1);
+  REQUIRE(close.draw.polar_grids.size() == 3);
+  CHECK_FALSE(close.draw.polar_grids[0].parent);
+  CHECK(close.draw.polar_grids[1].parent == 0u);
+  CHECK(close.draw.polar_grids[1].soi_radius_pixels == Catch::Approx(700));
+  CHECK(close.draw.polar_grids[2].parent == 1u);
+  CHECK(
+      close.draw.polar_grids[2].soi_radius_pixels ==
+      Catch::Approx(moon_soi * close.projection.pixels_per_meter)
+  );
+
+  camera.position_meters.x = 850.0 / close.projection.pixels_per_meter;
+  const auto edge = view::build_map_frame(world, camera, viewport);
+  REQUIRE(edge.draw.polar_grids.size() == 2);
+  CHECK(edge.draw.polar_grids[1].grid.center_pixels.x < 0);
+  CHECK(edge.draw.polar_grids[1].bounds.width > 0);
 }
 
 TEST_CASE("Map hover reveals more world on all four sides at the same scale") {

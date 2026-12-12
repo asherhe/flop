@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <numbers>
+#include <optional>
 
 #include "flop/view/map_viewport.hpp"
 
@@ -16,6 +18,13 @@ struct PolarGrid {
   double ring_spacing_pixels;
   double spoke_count;
   double orientation_rad;
+};
+
+struct PolarGridRegion {
+  PolarGrid grid;
+  PixelRect bounds;
+  double soi_radius_pixels;
+  std::optional<std::size_t> parent;
 };
 
 [[nodiscard]] inline double polar_grid_radius(Vec2d center, PixelRect crop) {

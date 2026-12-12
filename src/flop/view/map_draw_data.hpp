@@ -148,7 +148,7 @@ struct MapDrawData {
   bool reset_label_positions{true};
   bool show_atmosphere_sample_count{};
   std::optional<ContextMenu> context_menu{};
-  std::optional<PolarGrid> polar_grid{};
+  std::vector<PolarGridRegion> polar_grids{};
 };
 
 } // namespace flop::view
