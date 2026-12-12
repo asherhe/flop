@@ -494,16 +494,6 @@ TEST_CASE("An open solar pass is clipped to twice the largest planetary apoapsis
   CHECK(path.samples.back().ut_sec < 800);
   CHECK(path.samples.front().position_meters.length() == Catch::Approx(30000));
   CHECK(path.samples.back().position_meters.length() == Catch::Approx(30000));
-  REQUIRE(path.open_end_distances.size() == path.samples.size());
-  CHECK(path.open_end_distances.back() == 0);
-  for (std::size_t i = 1; i < path.samples.size(); ++i) {
-    const double chord =
-        (path.samples[i].position_meters - path.samples[i - 1].position_meters).length();
-    CHECK(path.open_end_distances[i - 1] - path.open_end_distances[i] == Catch::Approx(chord));
-  }
-  const auto without_fade = sample_trajectory_paths(coverage, frames, -800, 800, false);
-  REQUIRE(without_fade.paths.size() == 1);
-  CHECK(without_fade.paths.front().open_end_distances.empty());
   REQUIRE(path.markers.size() == 1);
   CHECK(path.markers.front().kind == OrbitMarkerKind::periapsis);
 

@@ -880,18 +880,6 @@ MapFrame build_map_frame(
     append_strips(result.draw.body_orbit_strips, color);
   }
   const auto end_opacity = [](const TrajectoryPath &path, double ut) {
-    if (!path.open_end_distances.empty()) {
-      const auto next = std::ranges::lower_bound(path.samples, ut, {}, &TrajectorySample::ut_sec);
-      if (next == path.samples.begin()) return 1.0f;
-      if (next == path.samples.end()) return 0.0f;
-      const auto previous = std::prev(next);
-      const auto index = static_cast<std::size_t>(next - path.samples.begin());
-      const double fraction = (ut - previous->ut_sec) / (next->ut_sec - previous->ut_sec);
-      const auto &remaining = path.open_end_distances;
-      constexpr double open_fade_fraction = 0.2;
-      const double distance = std::lerp(remaining[index - 1], remaining[index], fraction);
-      return static_cast<float>(smoothstep(0, remaining.front() * open_fade_fraction, distance));
-    }
     return path.fade_out_begin_ut
                ? static_cast<float>(
                      1 - smoothstep(*path.fade_out_begin_ut, path.samples.back().ut_sec, ut)
@@ -1037,7 +1025,7 @@ MapFrame build_map_frame(
             dash_trajectory_strip(result.draw.trajectory_strips[first_strip + j], path, times);
             continue;
           }
-          if (path.fade_out_begin_ut || !path.open_end_distances.empty()) {
+          if (path.fade_out_begin_ut) {
             auto &opacities = result.draw.trajectory_strips[first_strip + j].vertex_opacity;
             opacities.reserve(times.size());
             for (const double time : times) {

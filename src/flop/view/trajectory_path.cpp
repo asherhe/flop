@@ -344,8 +344,7 @@ SampledTrajectories sample_trajectory_paths(
     const orbit::OrbitPatchSegments &coverage,
     const orbit::RefFrameManager &frames,
     double begin_ut,
-    double end_ut,
-    bool fade_open_end
+    double end_ut
 ) {
   if (!std::isfinite(begin_ut) || !std::isfinite(coverage.searched_through)) return {};
   const double verified_end =
@@ -441,20 +440,6 @@ SampledTrajectories sample_trajectory_paths(
            coverage.patches[from + 1].begin_ut == last.ut_sec;
            ++from)
         append_crossing(from, last);
-    }
-    const bool complete_end = coverage.endpoint_resolved &&
-                              end == std::min(coverage.searched_through, end_ut) &&
-                              (!std::isfinite(end_ut) || coverage.searched_through >= end_ut);
-    if (fade_open_end && !std::isfinite(geometry.period) && !verified_crossing &&
-        (complete_end || result.reached_solar_limit)) {
-      auto &remaining = path.open_end_distances;
-      remaining.resize(path.samples.size());
-      for (std::size_t k = remaining.size() - 1; k > 0; --k) {
-        remaining[k - 1] =
-            remaining[k] +
-            (path.samples[k].position_meters - path.samples[k - 1].position_meters).length();
-      }
-      if (!(remaining.front() > 0) || !std::isfinite(remaining.front())) remaining.clear();
     }
     paths.push_back(std::move(path));
     if (result.reached_solar_limit || paths.size() == max_displayed_patches) break;
