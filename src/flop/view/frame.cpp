@@ -11,6 +11,7 @@
 #include "flop/craft/plugins/resource.hpp"
 #include "flop/view/particle_scene.hpp"
 #include "flop/view/text_format.hpp"
+#include "flop/world/local_frame.hpp"
 
 namespace flop::view {
 namespace {
@@ -31,6 +32,7 @@ Vec2d drawable_pixels(Vec2d pixels, Viewport logical, Viewport drawable) {
 struct FramePosition {
   orbit::FrameId frame;
   Vec2d position;
+  Vec2d velocity{};
 };
 FramePosition focus_position(const world::Universe &world, const Focus &focus) {
   return std::visit(
@@ -45,7 +47,7 @@ FramePosition focus_position(const world::Universe &world, const Focus &focus) {
                 "Unknown craft id: " + std::to_string(static_cast<std::uint64_t>(id))
             );
           }
-          return {sample->output_frame_id, sample->state.position};
+          return {sample->output_frame_id, sample->state.position, sample->state.velocity};
         }
       },
       focus
@@ -352,6 +354,10 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
     return body.name() == "Sun";
   });
   const FramePosition focus = focus_position(universe, anchor_);
+  const world::LocalFrameSnapshot view_frame{
+      .origin = {result.ut_sec, {focus.position, focus.velocity}, focus.frame},
+      .origin_offset_meters = camera.position_meters,
+  };
 
   for (const auto &body : universe.bodies()) {
     const auto visual =
@@ -375,11 +381,9 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
     const auto sample = universe.sample_live_craft(id).value();
     const auto primary = sample.output_frame_id;
     const Vec2d craft_position = sample.state.position;
-    const auto offset = universe.reference_frames().offset(primary, focus.frame, sample.ut_sec);
-    // subtract the focus before adding the local craft position to preserve small offsets
-    const Vec2d center =
-        (offset.position - focus.position) + craft_position - camera.position_meters;
+    const orbit::OrbitState craft_center{sample.ut_sec, sample.state, primary};
     if (id == universe.controls().active_craft_id()) {
+      const Vec2d center = view_frame.to_local(universe.reference_frames(), craft_center).position;
       result.hud.auto_steer = auto_steer_draw(
           craft,
           sample,
@@ -427,21 +431,22 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
         shine_rgb = {color.r, color.g, color.b};
       }
     }
-    const Vec2d com = craft.mass_properties().center_of_mass_meters;
-    const double angle = craft.newtonian().angle_rad();
-
-    for (const auto &part : craft.parts()) {
+    const auto states = craft.sample_parts(craft_center, view_frame);
+    const auto parts = craft.parts();
+    for (std::size_t index = 0; index < parts.size(); ++index) {
+      const auto &part = parts[index];
+      const auto &state = states[index];
+      const Vec2d part_position = state.position_meters;
       for (const auto &plugin : part.installed_plugins()) {
         if (!plugin->enabled()) continue;
         if (const auto *sprite = dynamic_cast<const craft::plugin::SpritePlugin *>(plugin.get())) {
-          const Vec2d pos = center + (part.position_meters - com).rotate(angle);
-          const double sprite_angle = angle + part.angle_rad;
+          const double sprite_angle = state.angle_rad;
           result.sprites.push_back({
               id,
               part.part_id(),
               plugin->id(),
-              pos,
-              project(pos),
+              part_position,
+              project(part_position),
               sprite_angle - orientation_rad,
               sprite->visual(),
           });
@@ -474,7 +479,7 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
           }};
           for (std::size_t i = 0; i < corners.size(); ++i)
             result.sprites.back().corners_pixels[i] =
-                project(pos + corners[i].rotate(sprite_angle));
+                project(part_position + corners[i].rotate(sprite_angle));
         } else if (
             const auto *light = dynamic_cast<const craft::plugin::LightPlugin *>(plugin.get())
         ) {
@@ -484,9 +489,7 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
               !std::isfinite(pixels_per_meter))
             continue;
 
-          const Vec2d local =
-              part.position_meters + visual.light_position_meters.rotate(part.angle_rad);
-          const Vec2d pos = center + (local - com).rotate(angle);
+          const Vec2d pos = part_position + visual.light_position_meters.rotate(state.angle_rad);
           const auto [x, y] = projection.project(pos);
           const double radius = visual.outer_radius_meters * pixels_per_meter;
           const double closest_x = std::clamp(x, 0.0, static_cast<double>(result.viewport.width));

@@ -37,7 +37,10 @@ orbit::StateVectors LocalFrameSnapshot::to_local(
   const auto velocity =
       relative_vector(state.state.velocity, origin.state.velocity, offset.velocity)
           .rotate(-orientation_rad);
-  return {position, velocity - position.perpendicular() * angular_velocity_rad_per_s};
+  return {
+      position - origin_offset_meters,
+      velocity - position.perpendicular() * angular_velocity_rad_per_s,
+  };
 }
 
 orbit::OrbitState LocalFrameSnapshot::from_local(
@@ -46,11 +49,11 @@ orbit::OrbitState LocalFrameSnapshot::from_local(
     orbit::FrameId output_frame_id
 ) const {
   const auto offset = frames.offset(origin.frame_id, output_frame_id, origin.epoch);
-  const auto velocity =
-      state.velocity + state.position.perpendicular() * angular_velocity_rad_per_s;
+  const auto position = state.position + origin_offset_meters;
+  const auto velocity = state.velocity + position.perpendicular() * angular_velocity_rad_per_s;
   return {
       origin.epoch,
-      {(origin.state.position + offset.position) + state.position.rotate(orientation_rad),
+      {(origin.state.position + offset.position) + position.rotate(orientation_rad),
        (origin.state.velocity + offset.velocity) + velocity.rotate(orientation_rad)},
       output_frame_id,
   };

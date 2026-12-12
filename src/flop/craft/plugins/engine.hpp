@@ -1,6 +1,5 @@
 #pragma once
 
-#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -44,10 +43,6 @@ private:
   std::vector<Propellant> propellants_;
   // total propellant mass consumed if the configured ratios are burned once
   double mixture_mass_kg_{};
-  // thrust direction in craft space, rotated from the part-space configuration
-  // by the owning part's mounting angle. resolved on the first tick, once the
-  // owning part is reachable through the context.
-  std::optional<Vec2d> craft_thrust_direction_;
 };
 
 } // namespace flop::craft::plugin

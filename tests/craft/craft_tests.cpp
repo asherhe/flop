@@ -1,4 +1,5 @@
 #include <limits>
+#include <numbers>
 #include <stdexcept>
 #include <variant>
 
@@ -10,6 +11,7 @@
 #include "flop/craft/plugins/part_plugin.hpp"
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/craft/plugins/resource.hpp"
+#include "flop/world/local_frame.hpp"
 
 #include "support/stub_universe_context.hpp"
 
@@ -35,6 +37,50 @@ std::vector<flop::craft::PartTypeConfig> basic_types() {
 }
 
 } // namespace
+
+TEST_CASE("Craft samples part origins and spin in a moving frame before and after a rebase") {
+  using std::numbers::pi;
+  auto config = basic_config();
+  config.orbit->state.position = {0x1p55, 0};
+  config.initial_attitude = {pi / 2, 12800};
+  config.parts.front().position_meters = {-2, 0};
+  config.parts.front().angle_rad = pi / 4;
+  config.parts.push_back({"Pod", "pod_2", "Second pod", {2, 0}, 0, {}});
+
+  const flop::testing::StubUniverseContext context(frames());
+  const flop::craft::Craft craft(config, context, basic_types());
+  const auto center = craft.orbit_state();
+  const flop::world::LocalFrameSnapshot frame{center, pi / 2, 0.5};
+  const auto parts = craft.sample_parts(center, frame);
+  REQUIRE(parts.size() == 2);
+  CHECK(parts[0].position_meters == flop::Vec2d{-2, 0});
+  CHECK(parts[1].position_meters == flop::Vec2d{2, 0});
+  CHECK(parts[0].velocity_m_per_s == flop::Vec2d{0, -3});
+  CHECK(parts[1].velocity_m_per_s == flop::Vec2d{0, 3});
+  CHECK(parts[0].angle_rad == pi / 4);
+  CHECK(parts[0].angular_velocity_rad_per_s == 1.5);
+
+  auto rebased_frame = frame;
+  rebased_frame.origin.state.position += {16, -8};
+  rebased_frame.origin.state.velocity += {3, -2};
+  const auto rebased_parts = craft.sample_parts(center, rebased_frame);
+  for (std::size_t index = 0; index < parts.size(); ++index) {
+    CHECK(
+        rebased_parts[index].position_meters.approx(
+            parts[index].position_meters + flop::Vec2d{8, 16}
+        )
+    );
+    CHECK(
+        rebased_parts[index].velocity_m_per_s.approx(
+            parts[index].velocity_m_per_s + flop::Vec2d{10, -1}
+        )
+    );
+    CHECK(rebased_parts[index].angle_rad == parts[index].angle_rad);
+    CHECK(
+        rebased_parts[index].angular_velocity_rad_per_s == parts[index].angular_velocity_rad_per_s
+    );
+  }
+}
 
 TEST_CASE("Craft owns its resolved orbital state and publishes verified forecasts") {
   auto config = basic_config();

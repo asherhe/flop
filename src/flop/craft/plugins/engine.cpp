@@ -57,9 +57,6 @@ void EnginePlugin::tick(CraftContext &ctx, const StepState &step) {
   }
 
   Part &part = ctx.mutable_parts()[part_index()];
-  if (!craft_thrust_direction_.has_value()) {
-    craft_thrust_direction_ = config_.thrust_direction.rotate(part.angle_rad);
-  }
 
   double thrust_newtons = config_.thrust_newtons * throttle;
   const double propellant_mass_kg =
@@ -108,7 +105,7 @@ void EnginePlugin::tick(CraftContext &ctx, const StepState &step) {
     const double units = mixture_scale * propellant.ratio;
     ctx.resources().drain(ctx, part_index(), propellant.resource_id, units);
   }
-  ctx.newtonian().apply_force(thrust_newtons * *craft_thrust_direction_, part.position_meters);
+  ctx.newtonian().apply_force_at_part(part_index(), {}, thrust_newtons * config_.thrust_direction);
 }
 
 } // namespace flop::craft::plugin

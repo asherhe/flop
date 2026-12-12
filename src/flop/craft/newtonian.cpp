@@ -1,6 +1,9 @@
 #include "flop/craft/newtonian.hpp"
 
+#include <stdexcept>
+
 #include "flop/craft/config.hpp"
+#include "flop/craft/parts/part.hpp"
 #include "flop/math/utils.hpp"
 
 namespace flop::craft {
@@ -9,12 +12,14 @@ CraftNewtonian::CraftNewtonian(const CraftAttitudeConfig &attitude) :
     angle_rad_(wrap_angle(attitude.angle_rad)),
     angular_momentum_kg_m2_per_s_(attitude.angular_momentum_kg_m2_per_s) {}
 
-void CraftNewtonian::apply_force(Vec2d force_newtons, Vec2d craft_position_meters) {
-  accumulated_forces_.push_back({force_newtons, craft_position_meters});
+void CraftNewtonian::apply_force_at_part(
+    std::size_t part_index, Vec2d point_in_part_meters, Vec2d force_in_part_newtons
+) {
+  accumulated_loads_.push_back({part_index, point_in_part_meters, force_in_part_newtons, 0.0});
 }
 
-void CraftNewtonian::apply_torque(double torque_newton_meters) {
-  accumulated_torque_newton_meters_ += torque_newton_meters;
+void CraftNewtonian::apply_torque_at_part(std::size_t part_index, double torque_newton_meters) {
+  accumulated_loads_.push_back({part_index, {}, {}, torque_newton_meters});
 }
 
 void CraftNewtonian::coast(double moment_of_inertia_kg_m2, double dt_sec) noexcept {
@@ -23,13 +28,19 @@ void CraftNewtonian::coast(double moment_of_inertia_kg_m2, double dt_sec) noexce
   angle_rad_ = wrap_angle(angle_rad_ + angular_velocity_rad_per_s_ * dt_sec);
 }
 
-Vec2d CraftNewtonian::apply_impulse(const MassProperties &mass, Vec2d &velocity, double dt_sec) {
+Vec2d CraftNewtonian::apply_impulse(
+    std::span<const Part> parts, const MassProperties &mass, Vec2d &velocity, double dt_sec
+) {
   Vec2d net_force_N{};
-  double net_torque_N_m = accumulated_torque_newton_meters_;
-  for (const auto &applied : accumulated_forces_) {
-    net_force_N += applied.force_newtons;
-    const Vec2d arm = applied.craft_position_meters - mass.center_of_mass_meters;
-    net_torque_N_m += arm.cross(applied.force_newtons);
+  double net_torque_N_m{};
+  for (const auto &load : accumulated_loads_) {
+    if (load.part_index >= parts.size()) throw std::out_of_range("Invalid part load index");
+    const Part &part = parts[load.part_index];
+    const Vec2d force_newtons = load.force_in_part_newtons.rotate(part.angle_rad);
+    const Vec2d arm = (part.position_meters - mass.center_of_mass_meters) +
+                      load.point_in_part_meters.rotate(part.angle_rad);
+    net_force_N += force_newtons;
+    net_torque_N_m += load.torque_newton_meters + arm.cross(force_newtons);
   }
 
   if (mass.moment_of_inertia_kg_m2 > 0.0) {
@@ -44,8 +55,7 @@ Vec2d CraftNewtonian::apply_impulse(const MassProperties &mass, Vec2d &velocity,
     velocity += net_force_N.rotate(angle_rad_) / mass.total_mass_kg * dt_sec;
   }
 
-  accumulated_forces_.clear();
-  accumulated_torque_newton_meters_ = 0.0;
+  accumulated_loads_.clear();
   return velocity - before;
 }
 

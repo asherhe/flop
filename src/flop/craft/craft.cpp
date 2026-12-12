@@ -10,6 +10,7 @@
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/math/utils.hpp"
 #include "flop/orbit/propagators/universal.hpp"
+#include "flop/world/local_frame.hpp"
 
 namespace flop::craft {
 Craft::Craft(
@@ -155,6 +156,30 @@ const orbit::UniversalPropagator &Craft::propagator() const {
   return *propagator_;
 }
 
+std::vector<PartState> Craft::sample_parts(
+    const orbit::OrbitState &center_of_mass, const world::LocalFrameSnapshot &frame
+) const {
+  const auto center = frame.to_local(context_->reference_frames(), center_of_mass);
+  const auto mass = mass_properties();
+  const double inertia = mass.moment_of_inertia_kg_m2;
+  const double spin = inertia > 0.0 ? newtonian_.angular_momentum_kg_m2_per_s() / inertia : 0.0;
+  const double angle = newtonian_.angle_rad() - frame.orientation_rad;
+  const double angular_velocity = spin - frame.angular_velocity_rad_per_s;
+
+  std::vector<PartState> states;
+  states.reserve(parts_.size());
+  for (const auto &part : parts_) {
+    const Vec2d arm = (part.position_meters - mass.center_of_mass_meters).rotate(angle);
+    states.push_back({
+        center.position + arm,
+        center.velocity + arm.perpendicular() * angular_velocity,
+        angle + part.angle_rad,
+        angular_velocity,
+    });
+  }
+  return states;
+}
+
 orbit::StateVectors Craft::state_at(double ut_sec) const {
   if (native_orbit_sample_ && native_orbit_sample_->ut_sec == ut_sec &&
       native_orbit_sample_->seed_revision == seed_revision_) {
@@ -211,7 +236,8 @@ Vec2d Craft::step(const plugin::StepState &step) {
   }
 
   auto state = step.state;
-  const Vec2d delta_v = newtonian_.apply_impulse(mass_properties(), state.velocity, step.dt_sec);
+  const Vec2d delta_v =
+      newtonian_.apply_impulse(parts_, mass_properties(), state.velocity, step.dt_sec);
   if (delta_v != Vec2d{}) {
     install_orbit_seed({step.ut_sec, state, step.frame_id});
   }

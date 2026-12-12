@@ -10,6 +10,8 @@ struct LocalFrameSnapshot {
   orbit::OrbitState origin;
   double orientation_rad{};
   double angular_velocity_rad_per_s{};
+  // a fixed displacement in local axes, kept separate from the orbital position
+  Vec2d origin_offset_meters{};
 
   [[nodiscard]] orbit::StateVectors to_local(
       const orbit::RefFrameManager &frames, const orbit::OrbitState &state

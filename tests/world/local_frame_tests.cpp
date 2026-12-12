@@ -22,6 +22,13 @@ TEST_CASE("A local frame transforms velocity relative to its moving and rotating
   CHECK(local.velocity.approx(Vec2d{1, 1.75}));
   CHECK(frame.from_local(frames, local, root).state.approx(state.state, 0, 1e-8));
   CHECK_THROWS_AS(frame.to_local(frames, OrbitState{13, state.state, root}), std::invalid_argument);
+
+  auto displaced_frame = frame;
+  displaced_frame.origin_offset_meters = {0.25, 0};
+  const auto displaced = displaced_frame.to_local(frames, state);
+  CHECK(displaced.position.approx(Vec2d{-0.125, 0}));
+  CHECK(displaced.velocity.approx(local.velocity));
+  CHECK(displaced_frame.from_local(frames, displaced, root).state.approx(state.state, 0, 1e-8));
 }
 
 TEST_CASE("A local frame resolves a shared orbital offset before adding local detail") {

@@ -20,6 +20,7 @@
 #include "flop/world/universe_context.hpp"
 
 namespace flop::world {
+struct LocalFrameSnapshot;
 class Universe;
 } // namespace flop::world
 
@@ -80,6 +81,11 @@ public:
 
   // sample in the current orbit's frame, reusing the last evaluation when possible
   [[nodiscard]] orbit::StateVectors state_at(double ut_sec) const;
+
+  // sample the parts in installation order using the committed craft COM at the frame's UT
+  [[nodiscard]] std::vector<PartState> sample_parts(
+      const orbit::OrbitState &center_of_mass, const world::LocalFrameSnapshot &frame
+  ) const;
 
   // frame the craft's orbit is currently expressed in
   [[nodiscard]] orbit::FrameId frame_id() const noexcept { return orbit_state_.frame_id; }
