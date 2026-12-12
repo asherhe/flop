@@ -37,6 +37,7 @@ add_library(flop_core STATIC
     flop/view/trajectory_path.cpp
     flop/world/control_manager.cpp
     flop/world/celestial_body.cpp
+    flop/world/local_frame.cpp
     flop/world/universe.cpp
 )
 target_include_directories(flop_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
