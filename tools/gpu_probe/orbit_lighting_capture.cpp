@@ -129,8 +129,11 @@ void check_live_trajectory(
     const auto background = capture(backdrop);
     const auto count_contrast = [&](const auto &pixels, int steps) {
       std::size_t count = 0;
-      for (std::size_t channel = 0; channel < pixels.size(); channel += 4)
-        if (int(pixels[channel]) - int(background[channel]) >= steps) ++count;
+      for (std::size_t channel = 0; channel < pixels.size(); channel += 4) {
+        const int blue = pixels[channel + 2];
+        if (blue - int(background[channel + 2]) >= steps && blue - int(pixels[channel]) >= steps)
+          ++count;
+      }
       return count;
     };
     frame.draw.sweep.active = false;
@@ -176,7 +179,7 @@ void check_map_mask(
     if (!condition) throw std::runtime_error(message);
   };
   view::PostProcessSettings settings{.exposure_stops = -2.0f};
-  map.gray_trajectories = false;
+  map.spheres_of_influence.push_back({{64, line_y + 4}, 56, 1});
   const auto low_world = renderer.readback_map(map, settings, visuals);
   settings.exposure_stops = 2.0f;
   const auto high_world = renderer.readback_map(map, settings, visuals);
@@ -188,6 +191,10 @@ void check_map_mask(
       {{{8, line_y + 4}, {8, line_y + 6}, {128, line_y + 4}, {128, line_y + 6}},
        {color.r, color.g, color.b, 0.5f}}
   );
+  const auto forecast = view::maneuver_trajectory_palette[1].srgb_to_linear();
+  map.trajectory_strips.push_back(
+      {{{8, line_y + 8}, {8, line_y + 10}, {128, line_y + 8}, {128, line_y + 10}}, forecast}
+  );
   const auto high = renderer.readback_map(map, settings, visuals);
   settings.exposure_stops = -2.0f;
   const auto low = renderer.readback_map(map, settings, visuals);
@@ -197,6 +204,11 @@ void check_map_mask(
   const std::array wanted{authored.r, authored.g, authored.b};
   for (std::size_t i = 0; i < wanted.size(); ++i)
     expect(std::abs(encoded[i] - wanted[i] * 255.0f) <= 1.0f, "orbit color changed");
+  const auto forecast_pixel = at(low, 32, line_y + 8);
+  expect(
+      forecast_pixel[1] > forecast_pixel[0] + 35 && forecast_pixel[1] > forecast_pixel[2] + 35,
+      "forecast lost its authored color"
+  );
   expect(encoded == at(high, 32), "orbit color depends on exposure");
   for (const auto *image : {&low, &high}) {
     const auto &background = image == &low ? low_world : high_world;
@@ -263,27 +275,7 @@ void check_map_mask(
       }
     }
   }
-  map.gray_trajectories = true;
   settings.tonemapping = false;
-  for (float exposure : {2.0f, 4.0f}) {
-    settings.exposure_stops = exposure;
-    auto background_map = map;
-    background_map.trajectory_strips.clear();
-    const auto background = renderer.readback_map(background_map, settings, visuals);
-    const auto gray = renderer.readback_map(map, settings, visuals);
-    const auto reference = at(background, 32);
-    const auto value = at(gray, 32);
-    const auto level = std::max({reference[0], reference[1], reference[2]});
-    expect(value[0] == value[1] && value[1] == value[2], "trajectory did not render gray");
-    expect(
-        std::abs(value[0] - std::max(level * 1.35f, level + 48.0f)) <= 1.5f,
-        "trajectory contrast failed"
-    );
-    for (int x : {240, 640})
-      expect(at(gray, x) == at(background, x), "gray trajectory visible through body");
-    if (exposure == 2.0f) write_capture(output / "polar-grid-trajectories.png", gray);
-  }
-
   const view::PixelRect bounds{0, 0, capture_extent.width, capture_extent.height};
   const view::OrthographicProjection projection{capture_extent, 1};
   const auto region = [&](Vec2d center, double radius, std::optional<std::size_t> parent) {
@@ -323,6 +315,17 @@ void check_map_mask(
   for (int samples : visibly_owned)
     expect(samples > 0, "polar grid owner was visually untested");
   write_capture(output / "polar-grid-nested.png", combined);
+
+  // stack the faint fills so that drawing them above the grid would measurably dim it
+  nested.spheres_of_influence.assign(40, {{640, 360}, 700, 1});
+  nested.polar_grids = {region({639, 359}, 0, std::nullopt)};
+  const auto grid_over_fill = renderer.readback_map(nested, settings, {});
+  nested.polar_grids.clear();
+  const auto fill_only = renderer.readback_map(nested, settings, {});
+  expect(
+      at(grid_over_fill, 300, 359)[0] >= at(fill_only, 300, 359)[0] + 2,
+      "SOI fills dimmed the polar grid"
+  );
   std::cout << "Map mask readback passed\n";
 }
 

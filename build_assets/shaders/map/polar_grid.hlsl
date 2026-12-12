@@ -33,7 +33,7 @@ float radius_change(float2 offset, float4 anchor, float radius) {
   return dot(2 * anchor.xy * anchor.z + offset, offset) / max(radius + anchor.z, 1e-6);
 }
 
-float4 fragment(float4 position : SV_Position) : SV_Target0 {
+float fragment(float4 position : SV_Position) : SV_Target0 {
   const float2 offset = position.xy * reference_pixel.z - reference_pixel.xy;
   int region = int(spacing.w);
   // the root is unbounded, so clip only to the circles below it
@@ -67,7 +67,5 @@ float4 fragment(float4 position : SV_Position) : SV_Target0 {
     spoke = lerp(spoke, next_spoke, lod_blend.y);
   }
 
-  // add light in the orbit layer so the grid stays visible as space exposure changes
-  const float light = max(ring, spoke) * 0.010;
-  return float4(light.xxx, 0);
+  return max(ring, spoke);
 }
