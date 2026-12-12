@@ -33,6 +33,20 @@ TEST_CASE("The comoving frame follows gravity and returns the local gravity diff
             .approx(seed.state.position + seed.state.velocity * step->dt_sec, 0, 1e-10));
 }
 
+TEST_CASE("Local gravity resolves tiny separations on a large orbit") {
+  constexpr double mu = 1e20;
+  constexpr double radius_meters = 1e12;
+  constexpr double separation_meters = 1e-6;
+  const RefFrameManager frames({{"Root", mu, {}, {}, 0}});
+  const auto root = frames.frame_id("Root");
+  const ComovingFrame frame({0, {{radius_meters, 0}, {0, 1e4}}, root}, {1, 1});
+
+  const auto tide = frame.local_gravity_at(frames, {separation_meters, 0});
+  const double expected =
+      2 * mu / radius_meters / radius_meters / radius_meters * separation_meters;
+  CHECK(tide.approx(Vec2d{expected, 0}, 1e-12, 0));
+}
+
 TEST_CASE("Position and velocity drift independently trigger a comoving rebase") {
   constexpr double mu = 1e12;
   const RefFrameManager frames({{"Root", mu, {}, {}, 0}});

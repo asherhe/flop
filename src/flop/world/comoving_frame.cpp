@@ -39,7 +39,7 @@ ComovingFrame::ComovingFrame(
 
 std::optional<ComovingFrameStep> ComovingFrame::advance(
     const orbit::RefFrameManager &frames, const orbit::OrbitState &attached_state
-) {
+) try {
   const double begin_ut_sec = snapshot_.origin.epoch;
   const double end_ut_sec = attached_state.epoch;
   const double dt_sec = end_ut_sec - begin_ut_sec;
@@ -90,6 +90,10 @@ std::optional<ComovingFrameStep> ComovingFrame::advance(
   }
   snapshot_ = next;
   return step;
+} catch (const std::domain_error &) {
+  return std::nullopt;
+} catch (const std::runtime_error &) {
+  return std::nullopt;
 }
 
 Vec2d ComovingFrame::local_gravity_at(
@@ -97,8 +101,18 @@ Vec2d ComovingFrame::local_gravity_at(
 ) const {
   const auto &origin = snapshot_.origin;
   const auto mu = frames.frame(origin.frame_id).gravitational_parameter;
-  return central_gravity(mu, origin.state.position + local_position_meters) -
-         central_gravity(mu, origin.state.position);
+  const auto radius_meters = origin.state.position.length();
+  const auto origin_gravity = central_gravity(mu, origin.state.position);
+  if (local_position_meters.length() > 0.5 * radius_meters) {
+    return central_gravity(mu, origin.state.position + local_position_meters) - origin_gravity;
+  }
+
+  // compute the difference before adding the local offset to the large primary-relative orbit.
+  const auto radial = origin.state.position / radius_meters;
+  const auto offset = local_position_meters / radius_meters;
+  const double squared_radius_change = offset.dot(2 * radial + offset);
+  const double inverse_cube_change = std::expm1(-1.5 * std::log1p(squared_radius_change));
+  return (offset + (radial + offset) * inverse_cube_change) * (-mu / radius_meters / radius_meters);
 }
 
 } // namespace flop::world

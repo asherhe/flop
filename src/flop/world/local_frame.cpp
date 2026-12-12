@@ -5,6 +5,24 @@
 #include "flop/orbit/ref_frame.hpp"
 
 namespace flop::world {
+namespace {
+
+// retain the rounding error of the first subtraction when the offset cancels it.
+double relative_component(double value, double origin, double offset) {
+  const double difference = value - origin;
+  const double recovered_origin = difference - value;
+  const double error = (value - (difference - recovered_origin)) - (origin + recovered_origin);
+  return (difference + offset) + error;
+}
+
+Vec2d relative_vector(Vec2d value, Vec2d origin, Vec2d offset) {
+  return {
+      relative_component(value.x, origin.x, offset.x),
+      relative_component(value.y, origin.y, offset.y)
+  };
+}
+
+} // namespace
 
 orbit::StateVectors LocalFrameSnapshot::to_local(
     const orbit::RefFrameManager &frames, const orbit::OrbitState &state
@@ -14,9 +32,11 @@ orbit::StateVectors LocalFrameSnapshot::to_local(
   }
   const auto offset = frames.offset(state.frame_id, origin.frame_id, origin.epoch);
   const auto position =
-      ((state.state.position - origin.state.position) + offset.position).rotate(-orientation_rad);
+      relative_vector(state.state.position, origin.state.position, offset.position)
+          .rotate(-orientation_rad);
   const auto velocity =
-      ((state.state.velocity - origin.state.velocity) + offset.velocity).rotate(-orientation_rad);
+      relative_vector(state.state.velocity, origin.state.velocity, offset.velocity)
+          .rotate(-orientation_rad);
   return {position, velocity - position.perpendicular() * angular_velocity_rad_per_s};
 }
 

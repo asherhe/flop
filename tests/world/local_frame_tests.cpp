@@ -1,4 +1,5 @@
 #include <numbers>
+#include <stdexcept>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -39,4 +40,10 @@ TEST_CASE("A local frame resolves a shared orbital offset before adding local de
   const auto center_in_root = frame.from_local(frames, {}, root);
   CHECK(frame.to_local(frames, center_in_root).position == Vec2d{});
   CHECK(frame.to_local(frames, center_in_root).velocity == Vec2d{});
+
+  const LocalFrameSnapshot at_moon_in_root{{0, {{1e12, 0}, {0, 10}}, root}};
+  const OrbitState nearby{0, {{1e-6, 0}, {0, 1e-6}}, moon};
+  const auto near_local = at_moon_in_root.to_local(frames, nearby);
+  CHECK(near_local.position.approx(nearby.state.position));
+  CHECK(near_local.velocity.approx(nearby.state.velocity));
 }
