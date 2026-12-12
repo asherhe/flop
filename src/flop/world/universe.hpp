@@ -49,6 +49,10 @@ struct AppliedDeltaV {
   CraftId craft_id;
   double ut_sec;
   Vec2d global_delta_v_m_per_s;
+  // Native state immediately before and after the kick, in the frame reached by the coast.
+  orbit::FrameId frame;
+  orbit::StateVectors before;
+  orbit::StateVectors after;
 };
 
 using TickFact = std::variant<AppliedSOICrossing, AppliedDeltaV>;

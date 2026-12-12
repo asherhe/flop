@@ -31,6 +31,7 @@ public:
   void set_auto_steer_mode(AutoSteerMode mode) noexcept;
   void select_auto_steer_hold(AutoSteerMode mode, double angle_rad) noexcept;
   void advance_auto_steer(double real_dt_sec) noexcept;
+  void track_maneuver_direction(std::optional<Vec2d> global_direction) noexcept;
   [[nodiscard]] double auto_steer_target_rad() const noexcept { return auto_steer_target_rad_; }
 
   // Targets use the same attitude convention as CraftNewtonian::angle_rad().

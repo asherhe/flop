@@ -360,7 +360,16 @@ TickResult Universe::tick(double dt_sec) {
     auto &craft = *craft_.at(step.id).craft;
     const auto delta_v = craft.step(step.endpoint);
     if (delta_v != Vec2d{}) {
-      result.facts.emplace_back(AppliedDeltaV{step.id, next_ut_sec, delta_v});
+      result.facts.emplace_back(
+          AppliedDeltaV{
+              step.id,
+              next_ut_sec,
+              delta_v,
+              step.endpoint.frame_id,
+              step.endpoint.state,
+              craft.orbit_state().state
+          }
+      );
     }
   }
   for (auto &step : steps) {

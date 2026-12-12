@@ -23,6 +23,7 @@ struct AutoSteerDraw {
   Vec2d prograde;
   Vec2d radial_out;
   AutoSteerPlacement placement{AutoSteerPlacement::craft_center};
+  std::optional<Vec2d> maneuver{};
 };
 
 inline constexpr std::array auto_steer_controls{
@@ -31,6 +32,12 @@ inline constexpr std::array auto_steer_controls{
     craft::AutoSteerMode::retrograde,
     craft::AutoSteerMode::radial_out,
     craft::AutoSteerMode::radial_in,
+    craft::AutoSteerMode::maneuver,
+};
+
+// Match hit priority to paint order when markers share a bearing.
+inline constexpr std::array<std::size_t, auto_steer_controls.size()> auto_steer_front_to_back{
+    0, 5, 1, 2, 3, 4
 };
 
 struct AutoSteerAppearance {

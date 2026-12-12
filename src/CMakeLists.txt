@@ -1,5 +1,6 @@
 add_library(flop_core STATIC
     flop/app/game_scene.cpp
+    flop/app/maneuver_planner.cpp
     flop/app/tick_scheduler.cpp
     flop/craft/craft.cpp
     flop/craft/newtonian.cpp
@@ -25,6 +26,8 @@ add_library(flop_core STATIC
     flop/view/frame.cpp
     flop/view/input_router.cpp
     flop/view/lighting.cpp
+    flop/view/maneuver_editor.cpp
+    flop/view/maneuver_map.cpp
     flop/view/map_scene.cpp
     flop/view/map_sweep.cpp
     flop/view/map_viewport.cpp

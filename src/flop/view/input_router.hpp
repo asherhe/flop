@@ -9,6 +9,7 @@
 #include "flop/app/tick_scheduler.hpp"
 #include "flop/input/pilot_control.hpp"
 #include "flop/platform/frame_input.hpp"
+#include "flop/view/maneuver_map.hpp"
 #include "flop/view/view_state.hpp"
 #include "flop/world/control_manager.hpp"
 
@@ -23,6 +24,9 @@ struct InputRouteContext {
   MapSelection selection{};
   bool tonemap_preview{};
   const PresentedAutoSteer *presented_auto_steer{};
+  ManeuverMap *maneuver_map{};
+  app::ManeuverPlanner *maneuvers{};
+  world::Universe *universe{};
 };
 
 struct CameraGesture {

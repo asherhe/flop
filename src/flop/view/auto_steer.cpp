@@ -40,9 +40,9 @@ AutoSteerAppearance AutoSteerPresentation::advance(
 }
 
 std::optional<std::size_t> AutoSteerLayout::button_at(Vec2d texels) const {
-  // The handle is in front of the hold buttons.
-  for (std::size_t i = 0; i < buttons.size(); ++i) {
+  for (const auto i : auto_steer_front_to_back) {
     const auto &button = buttons[i];
+    if (button.size <= 0) continue;
     const Vec2d offset = texels - button.center;
     const double half = button.size * 0.5;
     if (offset.x >= -half && offset.x < half && offset.y >= -half && offset.y < half) return i;
@@ -93,6 +93,7 @@ std::optional<AutoSteerLayout> layout_auto_steer(
       -draw.prograde,
       draw.radial_out,
       -draw.radial_out,
+      draw.maneuver.value_or(Vec2d{}),
   };
   AutoSteerLayout result{
       draw.craft,
@@ -105,7 +106,10 @@ std::optional<AutoSteerLayout> layout_auto_steer(
       {},
   };
   for (std::size_t i = 0; i < auto_steer_controls.size(); ++i) {
-    const bool handle = i == 0;
+    const auto mode = auto_steer_controls[i];
+    const bool handle = mode == craft::AutoSteerMode::manual;
+    const bool maneuver = mode == craft::AutoSteerMode::maneuver;
+    if (maneuver && !draw.maneuver) continue;
     const double radius = handle ? handle_radius : hold_radius;
     const auto button_center = center + directions[i] * (radius * appearance.scale);
     result.buttons[i] = {

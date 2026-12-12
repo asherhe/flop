@@ -110,6 +110,11 @@ RoutedInput InputRouter::route(
     map = nullptr;
     result.invalidate_map = true;
   }
+  if (!map && context.maneuver_map) {
+    context.maneuver_map->cancel_drag();
+    context.maneuver_map->clear_hover();
+    context.maneuver_map->cancel_editor_input();
+  }
   if (field_focused_ != context.field_focused) {
     held_ = {};
     capture_.reset();
@@ -138,6 +143,11 @@ RoutedInput InputRouter::route(
     context_menu_.reset();
     menu_captured_left_ = false;
     result.invalidate_map = true;
+    if (context.maneuver_map) {
+      context.maneuver_map->cancel_drag();
+      context.maneuver_map->clear_hover();
+      context.maneuver_map->cancel_editor_input();
+    }
   };
   const auto view_at = [&](Vec2d pixels) -> std::optional<ViewMode> {
     if (!usable_window || result.invalidate_map || !pointer_inside_ ||
@@ -150,6 +160,7 @@ RoutedInput InputRouter::route(
   const auto widget_button = [&](Vec2d pixels) -> const AutoSteerButton * {
     if (!widget || result.active != context.active || view_at(pixels) != context.active)
       return nullptr;
+    if (map && result.active == ViewMode::map && map->over_maneuver_editor(pixels)) return nullptr;
     const auto texels = widget->to_ui(pixels);
     const auto extent = widget->layout.grid.extent;
     if (!in_window(texels, extent)) return nullptr;
@@ -168,7 +179,8 @@ RoutedInput InputRouter::route(
   };
   const auto pointer_over_map = [&] {
     return window_focused_ && pointer_ && !auto_steer_capture_ && !widget_button(*pointer_) &&
-           view_at(*pointer_) == ViewMode::map;
+           view_at(*pointer_) == ViewMode::map &&
+           !(result.active == ViewMode::map && map->over_maneuver_editor(*pointer_));
   };
   const auto hovered = [&]() -> std::optional<MapLabelId> {
     if (!pointer_over_map() || (capture_ && capture_->dragging)) return {};
@@ -214,6 +226,7 @@ RoutedInput InputRouter::route(
       case WindowInput::mouse_leave:
         pointer_inside_ = false;
         pointer_.reset();
+        if (context.maneuver_map) context.maneuver_map->clear_hover();
         break;
       case WindowInput::focus_gained: window_focused_ = true; break;
       case WindowInput::focus_lost:
@@ -227,6 +240,29 @@ RoutedInput InputRouter::route(
       continue;
     }
     if (!window_focused_) continue;
+
+    if (context.maneuver_map && context.maneuvers && context.universe && !field_focused_ &&
+        !capture_ && !auto_steer_capture_) {
+      if (const auto *motion = std::get_if<PointerMotion>(&event);
+          motion && is_finite(motion->pixels))
+        pointer_ = motion->pixels;
+      if (const auto *edge = std::get_if<PointerEdge>(&event)) pointer_ = edge->pixels;
+      if (const auto *wheel = std::get_if<PointerWheel>(&event)) pointer_ = wheel->pixels;
+      const bool over_maneuver_map = pointer_over_map();
+      const bool accessible = map && (map->viewport.covers_drawable() || over_maneuver_map);
+      if (context.maneuver_map->route(
+              event,
+              map,
+              over_maneuver_map ? pointer_ : std::nullopt,
+              accessible,
+              *context.maneuvers,
+              *context.universe,
+              map && result.active == ViewMode::map && map->viewport.covers_drawable()
+          )) {
+        if (context.maneuver_map->typing()) held_ = {};
+        continue;
+      }
+    }
 
     if (const auto *key = std::get_if<KeyInput>(&event)) {
       if (field_focused_) {
@@ -269,6 +305,10 @@ RoutedInput InputRouter::route(
         if (result.active != context.active) {
           widget = nullptr;
           auto_steer_capture_.reset();
+          if (context.maneuver_map) {
+            context.maneuver_map->cancel_drag();
+            context.maneuver_map->cancel_editor_input();
+          }
         }
       }
     } else if (const auto *text = std::get_if<TextInput>(&event)) {
@@ -399,7 +439,10 @@ RoutedInput InputRouter::route(
   result.selection.hovered = hovered();
   if (result.active == ViewMode::map || !map) {
     inset_hovered_ = false;
-  } else if (context_menu_ || (capture_ && capture_->view == ViewMode::map)) {
+  } else if (
+      context_menu_ || (capture_ && capture_->view == ViewMode::map) ||
+      (context.maneuver_map && context.maneuver_map->dragging())
+  ) {
     inset_hovered_ = true;
   } else if (!pointer_over_map()) {
     inset_hovered_ = false;

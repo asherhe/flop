@@ -35,7 +35,8 @@ void append_text_sprites(
     const view::font7x9::Layout &layout,
     Vec2d origin,
     view::Viewport extent,
-    shader::Float4 tint = {1, 1, 1, 1}
+    shader::Float4 tint = {1, 1, 1, 1},
+    SDL_GPUTexture *symbols = nullptr
 );
 
 void append_announcement_sprites(

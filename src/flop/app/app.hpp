@@ -5,6 +5,7 @@
 #include <optional>
 
 #include "flop/app/game_scene.hpp"
+#include "flop/app/maneuver_planner.hpp"
 #include "flop/app/tick_scheduler.hpp"
 #include "flop/input/pilot_control.hpp"
 #include "flop/platform/input_mapper.hpp"
@@ -32,6 +33,8 @@ struct AppState {
   // loop-local state, each owned by exactly one frame phase
   platform::InputMapper input;
   view::InputRouter input_router;
+  ManeuverPlanner maneuvers;
+  view::ManeuverMap maneuver_map;
   TickScheduler scheduler;
   input::PilotControl pilot_control;
   view::ViewState views;
