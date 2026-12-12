@@ -112,7 +112,7 @@ SOISearchResult escape_near_apoapsis(
   return {candidate, candidate};
 }
 
-SOISearchResult refine_escape_time(
+std::optional<SOISearchResult> bracket_escape_time(
     const detail::Search &search, double estimate, double radius, double begin_ut, double end_ut
 ) {
   // Continuation can shift an angle-based estimate by a few representable
@@ -129,7 +129,7 @@ SOISearchResult refine_escape_time(
     return crossing->ut <= end_ut ? SOISearchResult{crossing->ut, crossing->ut}
                                   : SOISearchResult{std::nullopt, end_ut};
   }
-  return {estimate, estimate};
+  return std::nullopt;
 }
 
 // an empty outer result requests the sampled fallback
@@ -227,6 +227,7 @@ std::optional<SOISearchResult> analytic_escape(
   if (candidate - end_ut > time_margin) {
     return SOISearchResult{std::nullopt, end_ut};
   }
+  const double estimate = candidate;
   candidate = std::clamp(candidate, std::nextafter(start.ut, end_ut), end_ut);
   // verify this is the outbound passage. correct small residuals in time while
   // keeping the reported sample on the post-crossing side of the boundary.
@@ -245,7 +246,8 @@ std::optional<SOISearchResult> analytic_escape(
           (residual <=
                outward_speed * (candidate - previous_ut) + detail::ROUNDING_MARGIN * radius &&
            search.at(previous_ut).separation() < radius)) {
-        return refine_escape_time(search, candidate, radius, start.ut, end_ut);
+        return bracket_escape_time(search, candidate, radius, start.ut, end_ut)
+            .value_or(SOISearchResult{candidate, candidate});
       }
     }
     const double corrected = candidate - residual / outward_speed;
@@ -260,7 +262,11 @@ std::optional<SOISearchResult> analytic_escape(
     }
     candidate = next;
   }
-  return std::nullopt;
+  // Near a representable crossing the rounded radius can alternate across
+  // the boundary, so local corrections may never land on the outbound side.
+  // Try the certified outward bracket around the original conic estimate
+  // before handing off to the sampled scan.
+  return bracket_escape_time(search, estimate, radius, start.ut, end_ut);
 }
 
 } // namespace

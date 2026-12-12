@@ -395,3 +395,38 @@ TEST_CASE("A shallow apoapsis escape with no outbound timestamp leaves coverage 
   CHECK_FALSE(result.crossing_ut);
   CHECK(result.searched_through == epoch);
 }
+
+TEST_CASE("Analytic escape verifies hyperbolic crossings with no sampling budget") {
+  struct Crossing {
+    double tangential_speed;
+    double radius;
+    double time;
+  };
+  constexpr Crossing cases[]{
+      {1.8923652224270193, 3.8463939523683801, 2.4782573739041616},
+      {1.4850293022593437, 3.1344575449017542, 3.101477344798425},
+      {1.5267519636100955, 2.7147718934149738, 2.4177812399248193},
+      {1.7316085271886497, 2.7577772037348667, 1.9381563022162114},
+  };
+  for (const auto &[speed, radius, time] : cases) {
+    CAPTURE(speed, radius);
+    const OrbitState subject{0, {{1, 0}, {0, speed}}, PLANET};
+    const auto whole = first_radius_exit(1, subject, radius, 0, time * 1.1, 0);
+    REQUIRE(whole.crossing_ut);
+    const double crossing = *whole.crossing_ut;
+    CHECK(crossing == Approx(time).margin(1e-12));
+    CHECK(whole.searched_through == crossing);
+    const auto continued = first_radius_exit(1, subject, radius, time / 2, time * 1.1, 0);
+    CHECK(continued.crossing_ut == whole.crossing_ut);
+
+    const auto clipped = first_radius_exit(1, subject, radius, 0, crossing, 0);
+    CHECK(clipped.crossing_ut == whole.crossing_ut);
+    const double before = std::nextafter(crossing, 0.);
+    const auto early = first_radius_exit(1, subject, radius, 0, before, 0);
+    CHECK_FALSE(early.crossing_ut);
+    CHECK(early.searched_through == before);
+    const auto state = UniversalPropagator(1, subject).state_at(crossing);
+    CHECK(state.position.length() >= radius);
+    CHECK(state.position.dot(state.velocity) > 0);
+  }
+}
