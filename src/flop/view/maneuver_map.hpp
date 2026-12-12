@@ -2,6 +2,7 @@
 
 #include <optional>
 #include <span>
+#include <variant>
 
 #include "flop/app/maneuver_planner.hpp"
 #include "flop/platform/input_event.hpp"
@@ -15,6 +16,19 @@ struct MapFrame;
 struct MapViewport;
 struct PresentedMap;
 
+struct ManeuverPlacement {
+  world::CraftId craft;
+  double ut;
+  orbit::FrameId frame;
+  std::optional<double> periodic_epoch{};
+  std::optional<ManeuverTrajectorySource> source{};
+};
+
+struct ManeuverContextPick {
+  Vec2d target_pixels;
+  std::variant<app::ManeuverId, ManeuverPlacement> action;
+};
+
 class ManeuverMap {
 public:
   bool route(
@@ -25,6 +39,21 @@ public:
       app::ManeuverPlanner &planner,
       world::Universe &universe,
       bool editor_available = true
+  );
+
+  [[nodiscard]] std::optional<ManeuverContextPick> context_pick(
+      const PresentedMap &map,
+      Vec2d pointer,
+      const app::ManeuverPlanner &planner,
+      const world::Universe &universe
+  ) const;
+  [[nodiscard]] bool context_action_available(
+      const ManeuverContextPick &pick,
+      const app::ManeuverPlanner &planner,
+      world::Universe &universe
+  ) const;
+  bool invoke_context_action(
+      const ManeuverContextPick &pick, app::ManeuverPlanner &planner, world::Universe &universe
   );
 
   [[nodiscard]] std::span<const TrajectoryPath> update_preview(
@@ -58,6 +87,13 @@ public:
   [[nodiscard]] const app::ManeuverNode *draft() const { return drag_ ? &drag_->draft : nullptr; }
 
 private:
+  [[nodiscard]] std::optional<std::variant<app::ManeuverId, app::ManeuverSite>>
+  resolve_context_action(
+      const ManeuverContextPick &pick,
+      const app::ManeuverPlanner &planner,
+      world::Universe &universe
+  ) const;
+
   [[nodiscard]] std::optional<app::ManeuverSite> placement_site(
       const app::ManeuverPlanner &planner,
       world::Universe &universe,

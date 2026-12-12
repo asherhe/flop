@@ -96,7 +96,8 @@ private:
 
   struct OpenContextMenu {
     ContextMenu menu;
-    std::function<void(platform::InputKey, const InputRouteContext &, RoutedInput &)> invoke;
+    std::function<bool(platform::InputKey, const InputRouteContext &, RoutedInput &)> invoke;
+    std::function<bool(platform::InputKey, const InputRouteContext &)> available{};
     std::optional<std::size_t> pressed_row{};
   };
 

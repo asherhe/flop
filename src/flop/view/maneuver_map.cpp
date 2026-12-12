@@ -119,7 +119,8 @@ std::vector<ArcPick> arc_candidates(
     std::optional<orbit::FrameId> primary = {},
     std::optional<orbit::FrameId> attachment = {},
     std::optional<double> near_ut = {},
-    std::optional<double> epoch = {}
+    std::optional<double> epoch = {},
+    bool include_past = false
 ) {
   std::vector<ArcPick> candidates;
   for (const auto &arc : arcs) {
@@ -130,12 +131,14 @@ std::vector<ArcPick> arc_candidates(
     for (std::size_t i = 1; i < arc.points.size(); ++i) {
       const auto &first = arc.points[i - 1];
       const auto &last = arc.points[i];
-      if (last.ut <= first.ut || (!arc.period && last.ut < earliest)) continue;
+      if (last.ut <= first.ut || (!include_past && !arc.period && last.ut < earliest)) continue;
       const auto segment = last.target - first.target;
       const double length_squared = segment.dot(segment);
       if (!(length_squared > 0)) continue;
       const double first_fraction =
-          arc.period ? 0.0 : std::max(0.0, (earliest - first.ut) / (last.ut - first.ut));
+          (include_past || arc.period)
+              ? 0.0
+              : std::max(0.0, (earliest - first.ut) / (last.ut - first.ut));
       const double fraction =
           std::clamp((point - first.target).dot(segment) / length_squared, first_fraction, 1.0);
       const auto target = first.target + fraction * segment;
@@ -190,6 +193,24 @@ std::vector<ArcPick> nearby_arcs(
   });
 }
 
+std::optional<ManeuverPlacement> marker_placement(
+    const PresentedMap &map, Vec2d pointer, world::CraftId craft, double now
+) {
+  const auto id = map.label_at(pointer);
+  const auto *marker_id = id ? std::get_if<OrbitMarkerId>(&*id) : nullptr;
+  if (!marker_id || marker_id->craft != craft) return {};
+  const auto marker = std::ranges::find(map.maneuver.labels, *id, &MapManeuverLabel::id);
+  if (marker == map.maneuver.labels.end()) return {};
+  return ManeuverPlacement{
+      craft,
+      marker->period ? next_pass_ut(marker->ut, now, *marker->period) : marker->ut,
+      marker_id->frame,
+      marker->period ? std::optional{marker->periodic_epoch.value_or(marker_id->epoch)}
+                     : std::nullopt,
+      marker_id->maneuver_source
+  };
+}
+
 double preview_horizon(const orbit::RefFrameManager &frames, const orbit::OrbitState &seed) {
   const auto mu = frames.frame(seed.frame_id).gravitational_parameter;
   const auto period = orbit::geometry(mu, seed).period;
@@ -239,6 +260,107 @@ std::optional<orbit::OrbitState> ManeuverMap::source_orbit(
   if (const auto *patch = coverage ? coverage->patch_at(node.site.ut_sec) : nullptr)
     return patch->orbit;
   return {};
+}
+
+std::optional<ManeuverContextPick> ManeuverMap::context_pick(
+    const PresentedMap &map,
+    Vec2d pointer,
+    const app::ManeuverPlanner &planner,
+    const world::Universe &universe
+) const {
+  if (drag_) return {};
+  const auto target = map.viewport.to_target(pointer, map.logical);
+  if (!target) return {};
+  const auto craft = universe.controls().active_craft_id();
+  if (const auto *grip = grip_at(map, pointer)) {
+    if (const auto *node = planner.find(grip->node); node && node->craft == craft) {
+      const auto drawable = map.viewport.drawable;
+      const Vec2d center{
+          grip->drawable.x * map.logical.width / drawable.width,
+          grip->drawable.y * map.logical.height / drawable.height
+      };
+      return ManeuverContextPick{
+          map.viewport.to_target(center, map.logical).value_or(*target), node->id
+      };
+    }
+  }
+  if (const auto label = map.label_at(pointer); label && std::holds_alternative<Focus>(*label))
+    return {};
+  const double now = universe.ut_sec();
+  if (const auto placement = marker_placement(map, pointer, craft, now))
+    return ManeuverContextPick{*target, *placement};
+
+  const double radius = 18.0 * map.viewport.source.width / map.viewport.destination.width;
+  const auto displayed = arc_candidates(
+      map.maneuver.arcs,
+      *target,
+      now,
+      radius,
+      [](const auto &, double) { return true; },
+      {},
+      {},
+      {},
+      {},
+      true
+  );
+  if (displayed.empty()) return {};
+  const auto eligible = nearby_arcs(map.viewport, map.maneuver.arcs, *target, now, planner, craft);
+  const auto index = pointer_ && (*pointer_ - pointer).length() <= 2 ? candidate_index_ : 0;
+  // Preserve the highlighted choice on overlapping arcs. A nearer unavailable point
+  // still gets its own disabled action instead of silently snapping to a different point.
+  const bool use_eligible =
+      !eligible.empty() &&
+      (index != 0 || eligible.front().distance <= displayed.front().distance + 1e-5);
+  const auto &picked = use_eligible ? eligible[index % eligible.size()] : displayed.front();
+  return ManeuverContextPick{
+      picked.target,
+      ManeuverPlacement{craft, picked.ut, picked.frame, picked.periodic_epoch, picked.source}
+  };
+}
+
+std::optional<std::variant<app::ManeuverId, app::ManeuverSite>> ManeuverMap::resolve_context_action(
+    const ManeuverContextPick &pick, const app::ManeuverPlanner &planner, world::Universe &universe
+) const {
+  const auto craft = universe.controls().active_craft_id();
+  if (const auto *id = std::get_if<app::ManeuverId>(&pick.action)) {
+    if (const auto *node = planner.find(*id); node && node->craft == craft) return *id;
+    return {};
+  }
+  const auto &placement = std::get<ManeuverPlacement>(pick.action);
+  if (placement.craft != craft) return {};
+  if (const auto site = placement_site(
+          planner,
+          universe,
+          craft,
+          placement.ut,
+          placement.frame,
+          placement.periodic_epoch,
+          placement.source
+      ))
+    return *site;
+  return {};
+}
+
+bool ManeuverMap::context_action_available(
+    const ManeuverContextPick &pick, const app::ManeuverPlanner &planner, world::Universe &universe
+) const {
+  return resolve_context_action(pick, planner, universe).has_value();
+}
+
+bool ManeuverMap::invoke_context_action(
+    const ManeuverContextPick &pick, app::ManeuverPlanner &planner, world::Universe &universe
+) {
+  const auto action = resolve_context_action(pick, planner, universe);
+  if (!action) return false;
+  if (const auto *id = std::get_if<app::ManeuverId>(&*action)) focus_ = *id;
+  else
+    focus_ =
+        planner.add(universe.controls().active_craft_id(), std::get<app::ManeuverSite>(*action));
+  drag_.reset();
+  editor_.select(focus_);
+  editor_.cancel_input();
+  editor_.clear_time_request();
+  return true;
 }
 
 bool ManeuverMap::route(
@@ -308,30 +430,18 @@ bool ManeuverMap::route(
           focus_ = grip->node;
           return true;
         }
-        if (const auto id = map->label_at(*pointer_)) {
-          const auto marker = std::ranges::find(map->maneuver.labels, *id, &MapManeuverLabel::id);
-          if (marker != map->maneuver.labels.end()) {
-            const auto *orbit_marker = std::get_if<OrbitMarkerId>(&marker->id);
-            if (orbit_marker && orbit_marker->craft == craft) {
-              const double ut = marker->period
-                                    ? next_pass_ut(marker->ut, universe.ut_sec(), *marker->period)
-                                    : marker->ut;
-              const auto epoch = marker->period
-                                     ? marker->periodic_epoch.value_or(orbit_marker->epoch)
-                                     : std::optional<double>{};
-              if (const auto site = placement_site(
-                      planner,
-                      universe,
-                      craft,
-                      ut,
-                      orbit_marker->frame,
-                      epoch,
-                      orbit_marker->maneuver_source
-                  )) {
-                focus_ = planner.add(craft, *site);
-                return true;
-              }
-            }
+        if (const auto point = marker_placement(*map, *pointer_, craft, universe.ut_sec())) {
+          if (const auto site = placement_site(
+                  planner,
+                  universe,
+                  craft,
+                  point->ut,
+                  point->frame,
+                  point->periodic_epoch,
+                  point->source
+              )) {
+            focus_ = planner.add(craft, *site);
+            return true;
           }
         }
         const auto picks = nearby_arcs(

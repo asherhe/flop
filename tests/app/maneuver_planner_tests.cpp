@@ -1016,3 +1016,105 @@ TEST_CASE("Three maneuver forecasts seed each burn from its predecessor") {
   CHECK_FALSE(planner.find(ids[2])->site.state.approx(old_third_site));
   CHECK(planner.find(ids[2])->planned_delta_v == third_delta_v);
 }
+TEST_CASE("Maneuver context menus use the captured trajectory point or node") {
+  using namespace flop::platform;
+  using namespace flop::view;
+
+  auto scene = load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));
+  auto &universe = *scene.universe;
+  REQUIRE_FALSE(scene.craft.empty());
+  const auto craft = scene.craft.front();
+  universe.controls().submit(world::ControlManager::SelectCraft{craft});
+  REQUIRE_FALSE(universe.tick(0).blocked);
+  const auto now = universe.ut_sec();
+  REQUIRE(request_maneuver_coverage(universe, craft, now + 100));
+  const auto early = verified_maneuver_site(universe, craft, now + 20);
+  REQUIRE(early);
+
+  constexpr Viewport size{640, 400};
+  PresentedMap map{MapViewport::full(size, size), size, {size, 1}, {}};
+  map.maneuver.arcs = {
+      {early->frame, early->frame, {{{100, 120}, now + 30}, {{140, 120}, now + 50}}}
+  };
+  ManeuverPlanner planner;
+  ManeuverMap editor;
+  InputRouter router;
+  const InputRouteContext context{
+      .active = ViewMode::map,
+      .logical = size,
+      .drawable = size,
+      .presented_map = &map,
+      .maneuver_map = &editor,
+      .maneuvers = &planner,
+      .universe = &universe
+  };
+  const auto input = [&](std::initializer_list<InputEvent> events) {
+    return router.route({events.begin(), events.size()}, context);
+  };
+  const PointerEdge open{PointerButton::right, {120, 120}, true};
+  const KeyInput select{InputKey::n, true};
+
+  SECTION("Keyboard activation uses the picked UT even after the pointer moves") {
+    const auto menu = input({open});
+    REQUIRE(menu.context_menu);
+    CHECK(menu.context_menu->rows.front().text == "[N] Add maneuver");
+    CHECK(menu.context_menu->rows.front().enabled);
+    CHECK_FALSE(input({PointerMotion{{420, 300}, {}}, select}).context_menu);
+    REQUIRE(planner.nodes().size() == 1);
+    CHECK(planner.nodes().front().site.ut_sec == now + 40);
+  }
+
+  SECTION("A click edits the exact existing node without adding another") {
+    const auto other = planner.add(craft, *early);
+    const auto later = verified_maneuver_site(universe, craft, now + 60);
+    REQUIRE(later);
+    const auto wanted = planner.add(craft, *later);
+    map.maneuver.grips = {
+        {other, early->frame, {420, 100}, {}, 0, 5}, {wanted, later->frame, {120, 120}, {}, 0, 5}
+    };
+    const auto menu = input({open});
+    REQUIRE(menu.context_menu);
+    CHECK(menu.context_menu->rows.front().text == "[N] Edit maneuver");
+    CHECK(menu.context_menu->rows.front().enabled);
+    const auto edited = input(
+        {PointerEdge{PointerButton::left, {130, 130}, true},
+         PointerEdge{PointerButton::left, {130, 130}, false}}
+    );
+    CHECK_FALSE(edited.context_menu);
+    REQUIRE(planner.nodes().size() == 2);
+    view::CameraState camera{craft};
+    auto frame = build_map_frame(universe, camera, size);
+    editor.draw(frame, map.viewport, camera, planner, universe, {}, true);
+    REQUIRE(frame.maneuver.editor);
+    CHECK(frame.maneuver.editor->node == wanted);
+  }
+
+  SECTION("A route invalidated while the menu is open disables both activation paths") {
+    const auto menu = input({open});
+    REQUIRE(menu.context_menu);
+    REQUIRE(menu.context_menu->rows.front().enabled);
+    planner.add(craft, *early);
+
+    const auto keyed = input({select});
+    REQUIRE(keyed.context_menu);
+    CHECK_FALSE(keyed.context_menu->rows.front().enabled);
+    const auto clicked = input(
+        {PointerEdge{PointerButton::left, {130, 130}, true},
+         PointerEdge{PointerButton::left, {130, 130}, false}}
+    );
+    REQUIRE(clicked.context_menu);
+    CHECK_FALSE(clicked.context_menu->rows.front().enabled);
+    CHECK(clicked.picks.empty());
+    CHECK(planner.nodes().size() == 1);
+  }
+
+  SECTION("A past point opens a disabled action instead of snapping to a nearby future point") {
+    auto &points = map.maneuver.arcs.front().points;
+    points = {{{100, 120}, now - 20}, {{140, 120}, now + 20}};
+    const auto menu = input({PointerEdge{PointerButton::right, {112, 120}, true}});
+    REQUIRE(menu.context_menu);
+    CHECK(menu.context_menu->rows.front().text == "[N] Add maneuver");
+    CHECK_FALSE(menu.context_menu->rows.front().enabled);
+    CHECK(planner.nodes().empty());
+  }
+}

@@ -186,21 +186,80 @@ RoutedInput InputRouter::route(
     if (!pointer_over_map() || (capture_ && capture_->dragging)) return {};
     return map->label_at(*pointer_);
   };
-  const auto drawable_point = [&](Vec2d pixels) {
-    return Vec2d{
-        pixels.x * context.drawable.width / context.logical.width,
-        pixels.y * context.drawable.height / context.logical.height
-    };
-  };
   const auto menu_grid = map ? map_ui_grid(map->viewport) : std::nullopt;
+  const auto menu_layout = [&](const ContextMenu &menu) -> std::optional<ContextMenuLayout> {
+    if (!menu_grid || !map) return {};
+    return menu.projected(map->viewport, map->projection, map->camera_position_meters)
+        .layout(*menu_grid, map->labels);
+  };
   const auto menu_row_at = [&](Vec2d pixels) -> std::optional<std::size_t> {
-    if (!context_menu_ || !menu_grid || !map) return {};
-    const auto layout = context_menu_->menu.layout(*menu_grid, map->labels);
-    return layout ? layout->row_at(menu_grid->to_ui(drawable_point(pixels))) : std::nullopt;
+    if (!context_menu_) return {};
+    const auto layout = menu_layout(context_menu_->menu);
+    return layout ? layout->row_at(menu_grid->to_ui(map->to_drawable(pixels))) : std::nullopt;
+  };
+  const auto refresh_menu = [&] {
+    if (context_menu_ && context_menu_->available) {
+      for (auto &row : context_menu_->menu.rows)
+        row.enabled = context_menu_->available(row.shortcut, context);
+    }
   };
   const auto choose_menu_row = [&](std::size_t row) {
-    context_menu_->invoke(context_menu_->menu.rows[row].shortcut, context, result);
-    context_menu_.reset();
+    auto &entry = context_menu_->menu.rows[row];
+    if (!entry.enabled) return;
+    if (context_menu_->invoke(entry.shortcut, context, result)) context_menu_.reset();
+    else refresh_menu();
+  };
+  const auto open_menu = [&](OpenContextMenu menu) {
+    if (!menu_layout(menu.menu)) return;
+    context_menu_ = std::move(menu);
+    refresh_menu();
+  };
+  const auto open_at = [&](Vec2d pointer) {
+    if (field_focused_ || capture_ || !pointer_over_map()) return;
+    const auto drawable_point = map->to_drawable(pointer);
+    if (context.maneuver_map && context.maneuvers && context.universe) {
+      if (const auto pick = context.maneuver_map->context_pick(
+              *map, pointer, *context.maneuvers, *context.universe
+          )) {
+        const bool edit = std::holds_alternative<app::ManeuverId>(pick->action);
+        const auto anchor = map->viewport.to_drawable_unclipped(pick->target_pixels);
+        if (!anchor) return;
+        open_menu(
+            {{drawable_point - *anchor,
+              {{edit ? "[N] Edit maneuver" : "[N] Add maneuver", InputKey::n}},
+              {},
+              map->camera_position_meters + map->projection.unproject(pick->target_pixels)},
+             [pick = *pick](InputKey, const InputRouteContext &route, RoutedInput &) {
+               return route.maneuver_map && route.maneuvers && route.universe &&
+                      route.maneuver_map->invoke_context_action(
+                          pick, *route.maneuvers, *route.universe
+                      );
+             },
+             [pick = *pick](InputKey, const InputRouteContext &route) {
+               return route.maneuver_map && route.maneuvers && route.universe &&
+                      route.maneuver_map->context_action_available(
+                          pick, *route.maneuvers, *route.universe
+                      );
+             }}
+        );
+        return;
+      }
+    }
+    const auto label = hovered();
+    const auto *object = label ? std::get_if<Focus>(&*label) : nullptr;
+    if (!object || !std::holds_alternative<std::string>(*object)) return;
+    const auto anchor = context_menu_label_anchor(map->labels, *label);
+    if (!anchor) return;
+    open_menu(
+        {{drawable_point - *anchor,
+          {{"[F] Focus", InputKey::f},
+           {result.selection.target == *object ? "[T] Clear target" : "[T] Target", InputKey::t}},
+          *label},
+         [planet = *object](InputKey key, const InputRouteContext &route, RoutedInput &input) {
+           apply_map_action(key, planet, route, input);
+           return true;
+         }}
+    );
   };
   const auto camera = [&](ViewMode view, Vec2d delta, double zoom) {
     if (view == ViewMode::flight) {
@@ -219,6 +278,7 @@ RoutedInput InputRouter::route(
     }
   };
 
+  refresh_menu();
   for (const auto &event : events) {
     if (const auto *window = std::get_if<WindowInput>(&event)) {
       switch (*window) {
@@ -240,6 +300,50 @@ RoutedInput InputRouter::route(
       continue;
     }
     if (!window_focused_) continue;
+
+    if (const auto *key = std::get_if<KeyInput>(&event)) {
+      if (context_menu_ && key->pressed && !key->repeat) {
+        if (key->key == InputKey::escape) {
+          context_menu_.reset();
+          continue;
+        }
+        const auto &rows = context_menu_->menu.rows;
+        const auto row = std::ranges::find(rows, key->key, &ContextMenuRow::shortcut);
+        if (row != rows.end()) {
+          choose_menu_row(static_cast<std::size_t>(row - rows.begin()));
+          continue;
+        }
+      }
+    }
+    if (const auto *edge = std::get_if<PointerEdge>(&event)) {
+      pointer_ = edge->pixels;
+      const bool left = edge->button == PointerButton::left;
+      const auto row = menu_row_at(edge->pixels);
+      if (left && !edge->pressed && menu_captured_left_) {
+        menu_captured_left_ = false;
+        if (context_menu_ && row && row == context_menu_->pressed_row) choose_menu_row(*row);
+        if (context_menu_) context_menu_->pressed_row.reset();
+        continue;
+      }
+      if (edge->pressed && row) {
+        if (left) {
+          context_menu_->pressed_row = row;
+          menu_captured_left_ = true;
+        }
+        continue;
+      }
+      if (edge->pressed && !left) {
+        context_menu_.reset();
+        if (edge->button == PointerButton::right) {
+          open_at(edge->pixels);
+          if (context_menu_) continue;
+        }
+      }
+      if (left && !edge->pressed &&
+          (!capture_ || (!capture_->dragging &&
+                         (edge->pixels - capture_->start).length() < drag_threshold_pixels)))
+        context_menu_.reset();
+    }
 
     if (context.maneuver_map && context.maneuvers && context.universe && !field_focused_ &&
         !capture_ && !auto_steer_capture_) {
@@ -268,18 +372,6 @@ RoutedInput InputRouter::route(
       if (field_focused_) {
         result.field.emplace_back(*key);
       } else {
-        if (context_menu_ && key->pressed && !key->repeat) {
-          if (key->key == InputKey::escape) {
-            context_menu_.reset();
-            continue;
-          }
-          const auto &rows = context_menu_->menu.rows;
-          const auto row = std::ranges::find(rows, key->key, &ContextMenuRow::shortcut);
-          if (row != rows.end()) {
-            choose_menu_row(static_cast<std::size_t>(row - rows.begin()));
-            continue;
-          }
-        }
         if (context.tonemap_preview && key->pressed && !key->repeat) {
           if (const auto action = tonemap_action(key->key)) {
             result.tonemap.push_back({result.active, *action});
@@ -321,49 +413,7 @@ RoutedInput InputRouter::route(
         camera(*view, {}, wheel->steps);
     } else if (const auto *edge = std::get_if<PointerEdge>(&event)) {
       pointer_ = edge->pixels;
-      const auto row = menu_row_at(edge->pixels);
-      if (edge->button == PointerButton::left && !edge->pressed && menu_captured_left_) {
-        menu_captured_left_ = false;
-        if (context_menu_ && row && row == context_menu_->pressed_row) choose_menu_row(*row);
-        if (context_menu_) context_menu_->pressed_row.reset();
-        continue;
-      }
-      if (edge->pressed && context_menu_) {
-        if (row) {
-          if (edge->button == PointerButton::left) {
-            context_menu_->pressed_row = row;
-            menu_captured_left_ = true;
-          }
-          continue;
-        }
-        if (edge->button != PointerButton::left) context_menu_.reset();
-      }
-      if (edge->button == PointerButton::right && edge->pressed && !field_focused_ && !capture_) {
-        const auto label = hovered();
-        const auto *object = label ? std::get_if<Focus>(&*label) : nullptr;
-        if (object && std::holds_alternative<std::string>(*object)) {
-          const auto anchor = context_menu_label_anchor(map->labels, *label);
-          if (!anchor) continue;
-          ContextMenu menu{
-              drawable_point(edge->pixels) - *anchor,
-              {{"[F] Focus", InputKey::f},
-               {result.selection.target == *object ? "[T] Clear target" : "[T] Target",
-                InputKey::t}},
-              *label
-          };
-          if (menu_grid && menu.layout(*menu_grid, map->labels)) {
-            auto invoke = [planet = *object](
-                              InputKey key, const InputRouteContext &route, RoutedInput &input
-                          ) { apply_map_action(key, planet, route, input); };
-            context_menu_ = OpenContextMenu{std::move(menu), std::move(invoke)};
-          }
-        }
-      }
       if (edge->button != PointerButton::left) continue;
-      if (!edge->pressed &&
-          (!capture_ || (!capture_->dragging &&
-                         (edge->pixels - capture_->start).length() < drag_threshold_pixels)))
-        context_menu_.reset();
       if (edge->pressed) {
         if (const auto *button = widget_button(edge->pixels)) {
           capture_.reset();

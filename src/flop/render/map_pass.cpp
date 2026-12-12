@@ -942,8 +942,17 @@ std::vector<view::PresentedMapLabel> MapPass::record(
           double(x + view::ContextMenuLayout::padding_x),
           double(y + view::ContextMenuLayout::padding_y)
       };
-      for (const auto &run : menu->rows) {
-        append_text_sprites(sprites, drawing_->font_atlas, run, origin, grid->extent);
+      for (std::size_t i = 0; i < menu->rows.size(); ++i) {
+        const auto &run = menu->rows[i];
+        const float brightness = map.context_menu->rows[i].enabled ? 1.0f : 0.30f;
+        append_text_sprites(
+            sprites,
+            drawing_->font_atlas,
+            run,
+            origin,
+            grid->extent,
+            {brightness, brightness, brightness, 1}
+        );
         origin.y += run.extent.y + 2 * view::ContextMenuLayout::padding_y;
       }
     }

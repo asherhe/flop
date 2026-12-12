@@ -25,6 +25,7 @@ namespace flop::view {
 struct ContextMenuRow {
   std::string text;
   platform::InputKey shortcut;
+  bool enabled{true};
 };
 
 struct ContextMenuLayout {
@@ -58,6 +59,22 @@ struct ContextMenu {
   Vec2d drawable_offset;
   std::vector<ContextMenuRow> rows;
   std::optional<MapLabelId> label{};
+  std::optional<Vec2d> map_position_meters{};
+
+  [[nodiscard]] ContextMenu projected(
+      const MapViewport &viewport, const OrthographicProjection &projection, Vec2d camera_position
+  ) const {
+    auto menu = *this;
+    if (map_position_meters) {
+      const auto anchor = viewport.to_drawable_unclipped(
+          projection.project(*map_position_meters - camera_position)
+      );
+      if (anchor) menu.drawable_offset += *anchor;
+      else menu.rows.clear();
+      menu.map_position_meters.reset();
+    }
+    return menu;
+  }
 
   [[nodiscard]] std::optional<ContextMenuLayout> layout(
       const UiGrid &grid, std::span<const PresentedMapLabel> labels = {}
