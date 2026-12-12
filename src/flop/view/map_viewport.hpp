@@ -49,12 +49,19 @@ private:
     PixelRect symbol, Viewport text, PixelRect bounds, std::span<const PixelRect> occupied
 );
 
+struct MapBodyDisc {
+  // Geometry in map target pixels, before cropping and display scaling.
+  Vec2d center_pixels;
+  double radius_pixels;
+};
+
 struct PresentedMapLabel {
   MapLabelId id;
   // Clipped drawable-pixel rectangles. Empty rectangles have zero width and height.
   PixelRect symbol;
   PixelRect name;
   std::optional<Vec2d> drawable_anchor{};
+  std::optional<MapBodyDisc> body_disc{};
 };
 
 struct MapTimedPoint {
@@ -136,6 +143,7 @@ struct PresentedMap {
   [[nodiscard]] Vec2d clamp_to_map(Vec2d logical_pixels) const;
   [[nodiscard]] bool over_maneuver_editor(Vec2d logical_pixels) const;
   [[nodiscard]] std::optional<MapLabelId> label_at(Vec2d logical_pixels) const;
+  [[nodiscard]] const Focus *body_at(Vec2d logical_pixels) const;
 
   // return anchor-relative metres for a logical pixel in the displayed map
   [[nodiscard]] std::optional<Vec2d> pick(Vec2d logical_pixels) const;

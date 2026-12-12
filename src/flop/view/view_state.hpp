@@ -102,6 +102,7 @@ struct MapViewState {
   std::vector<BodyOrbitPath> body_orbits;
   MapSelection selection;
   MapNameFades name_fades;
+  PolarGridPresentation polar_grid;
   // Real time into the current sweep pass.
   double sweep_elapsed_sec{};
   std::optional<PresentedMap> presented;

@@ -44,25 +44,122 @@ enum class Capture {
 };
 constexpr std::array destinations{"Pyrov", "Hamswell", "Gus", "Discus"};
 
-void write_capture(const std::filesystem::path &path, const std::vector<std::uint8_t> &pixels) {
+void write_capture(
+    const std::filesystem::path &path,
+    const std::vector<std::uint8_t> &pixels,
+    view::Viewport extent = capture_extent
+) {
   constexpr int channels = 4;
-  if (pixels.size() != std::size_t(capture_extent.width) * capture_extent.height * channels)
+  if (pixels.size() != std::size_t(extent.width) * extent.height * channels)
     throw std::runtime_error("incomplete screenshot buffer");
   if (!stbi_write_png(
           path.string().c_str(),
-          capture_extent.width,
-          capture_extent.height,
+          extent.width,
+          extent.height,
           channels,
           pixels.data(),
-          capture_extent.width * channels
+          extent.width * channels
       ))
     throw std::runtime_error("could not write " + path.string());
+}
+
+void check_grid_contrast(
+    render::Renderer &renderer,
+    view::MapDrawData map,
+    std::span<const config::BodyVisualConfig> visuals,
+    const view::PostProcessSettings &settings,
+    const view::MapViewport &viewport,
+    const std::filesystem::path &output
+) {
+  const auto grid = renderer.readback_map(map, settings, visuals, viewport);
+  map.polar_grids.clear();
+  const auto space = renderer.readback_map(map, settings, visuals, viewport);
+  std::size_t visible_pixels = 0;
+  for (std::size_t channel = 0; channel < grid.size(); channel += 4) {
+    if (int(grid[channel]) - int(space[channel]) >= 8) ++visible_pixels;
+  }
+  if (visible_pixels < grid.size() / 4 / 100)
+    throw std::runtime_error(
+        "polar grid has insufficient contrast in " + output.filename().string()
+    );
+  std::cout << output.filename()
+            << " grid pixels with at least 8 steps of contrast: " << visible_pixels << '\n';
+  write_capture(output, grid, viewport.drawable);
+}
+
+void check_live_trajectory(
+    render::Renderer &renderer,
+    const config::AssetResolver &resolver,
+    const std::filesystem::path &output
+) {
+  auto scene = app::load_game_scene(resolver);
+  auto &universe = *scene.universe;
+  universe.controls().submit(world::ControlManager::SelectCraft{scene.craft.at(0)});
+  universe.tick(0.0);
+
+  view::MapViewState map;
+  map.camera = view::make_map_camera(universe, capture_extent);
+  map.post_process.solar_exposure_stops =
+      map.solar_exposure.update(map.camera.offset_to_sun(universe), universe.ut_sec());
+  map.body_orbits = view::sample_body_orbits(universe.reference_frames());
+  const auto paths = map.trajectory.update(universe);
+  for (bool fullscreen : {true, false}) {
+    map.presentation.advance(1, fullscreen);
+    auto viewport = map.presentation.viewport(capture_extent).value();
+    auto frame = view::build_map_frame(
+        universe,
+        map.camera,
+        capture_extent,
+        paths,
+        map.body_orbits,
+        scene.body_visuals,
+        {},
+        &viewport
+    );
+    if (frame.draw.trajectory_strips.empty() || !frame.draw.sweep.active)
+      throw std::runtime_error("the startup orbit did not generate a swept trajectory");
+    const auto name = fullscreen ? "live-orbit.png" : "live-orbit-minimap.png";
+    viewport.drawable = {viewport.destination.width, viewport.destination.height};
+    viewport.destination = {0, 0, viewport.drawable.width, viewport.drawable.height};
+    const auto capture = [&](const view::MapDrawData &draw) {
+      return renderer.readback_map(draw, map.post_process, scene.body_visuals, viewport);
+    };
+    auto backdrop = frame.draw;
+    backdrop.trajectory_strips.clear();
+    const auto background = capture(backdrop);
+    const auto count_contrast = [&](const auto &pixels, int steps) {
+      std::size_t count = 0;
+      for (std::size_t channel = 0; channel < pixels.size(); channel += 4) {
+        const int blue = pixels[channel + 2];
+        if (blue - int(background[channel + 2]) >= steps && blue - int(pixels[channel]) >= steps)
+          ++count;
+      }
+      return count;
+    };
+    frame.draw.sweep.active = false;
+    const auto route_pixels = count_contrast(capture(frame.draw), 8);
+    if (route_pixels < 100)
+      throw std::runtime_error("the startup orbit has too few visible pixels");
+    frame.draw.sweep.active = true;
+    std::size_t least_readable = route_pixels;
+    for (float phase : {0.0f, 0.25f, 0.5f, 0.75f}) {
+      frame.draw.sweep.phase = phase;
+      const auto pixels = capture(frame.draw);
+      least_readable = std::min(least_readable, count_contrast(pixels, 24));
+      if (phase == 0.5f) write_capture(output / name, pixels, viewport.drawable);
+    }
+    std::cout << name << " trajectory pixels with at least 24 steps of contrast: " << least_readable
+              << '/' << route_pixels << '\n';
+    if (least_readable * 5 < route_pixels * 4)
+      throw std::runtime_error("the startup orbit loses contrast during the sweep");
+  }
 }
 
 void check_map_mask(
     render::Renderer &renderer,
     view::MapDrawData map,
-    std::span<const config::BodyVisualConfig> visuals
+    std::span<const config::BodyVisualConfig> visuals,
+    const std::filesystem::path &output
 ) {
   constexpr int line_y = 358;
   map.bodies.push_back({
@@ -82,6 +179,7 @@ void check_map_mask(
     if (!condition) throw std::runtime_error(message);
   };
   view::PostProcessSettings settings{.exposure_stops = -2.0f};
+  map.spheres_of_influence.push_back({{64, line_y + 4}, 56, 1});
   const auto low_world = renderer.readback_map(map, settings, visuals);
   settings.exposure_stops = 2.0f;
   const auto high_world = renderer.readback_map(map, settings, visuals);
@@ -93,6 +191,10 @@ void check_map_mask(
       {{{8, line_y + 4}, {8, line_y + 6}, {128, line_y + 4}, {128, line_y + 6}},
        {color.r, color.g, color.b, 0.5f}}
   );
+  const auto forecast = view::maneuver_trajectory_palette[1].srgb_to_linear();
+  map.trajectory_strips.push_back(
+      {{{8, line_y + 8}, {8, line_y + 10}, {128, line_y + 8}, {128, line_y + 10}}, forecast}
+  );
   const auto high = renderer.readback_map(map, settings, visuals);
   settings.exposure_stops = -2.0f;
   const auto low = renderer.readback_map(map, settings, visuals);
@@ -102,6 +204,11 @@ void check_map_mask(
   const std::array wanted{authored.r, authored.g, authored.b};
   for (std::size_t i = 0; i < wanted.size(); ++i)
     expect(std::abs(encoded[i] - wanted[i] * 255.0f) <= 1.0f, "orbit color changed");
+  const auto forecast_pixel = at(low, 32, line_y + 8);
+  expect(
+      forecast_pixel[1] > forecast_pixel[0] + 35 && forecast_pixel[1] > forecast_pixel[2] + 35,
+      "forecast lost its authored color"
+  );
   expect(encoded == at(high, 32), "orbit color depends on exposure");
   for (const auto *image : {&low, &high}) {
     const auto &background = image == &low ? low_world : high_world;
@@ -168,6 +275,83 @@ void check_map_mask(
       }
     }
   }
+  settings.tonemapping = false;
+  const view::PixelRect bounds{0, 0, capture_extent.width, capture_extent.height};
+  const view::OrthographicProjection projection{capture_extent, 1};
+  const auto region = [&](Vec2d center, double radius, std::optional<std::size_t> parent) {
+    return view::PolarGridRegion{
+        {}, view::make_polar_grid(center, projection, 270), bounds, radius, parent
+    };
+  };
+  view::MapDrawData weighted{};
+  weighted.viewport = capture_extent;
+  const Vec2d grid_center{639, 359};
+  weighted.polar_grids.push_back(
+      {{}, view::make_polar_grid(grid_center, projection, 1500), bounds, 0, std::nullopt}
+  );
+  const auto weighted_image = renderer.readback_map(weighted, settings, {});
+  // sample both rings on the same ray between spokes
+  const int minor_ring = at(weighted_image, 681, 503)[0];
+  const int major_ring = at(weighted_image, 695, 551)[0];
+  const int minor_spoke = at(weighted_image, 761, 367)[0];
+  const int base_spoke = at(weighted_image, 761, 359)[0];
+  const int added_major_spoke = at(weighted_image, 751, 389)[0];
+  std::cout << "Grid brightness (8-bit sRGB), minor/major ring " << minor_ring << '/' << major_ring
+            << ", minor/base/refined spoke " << minor_spoke << '/' << base_spoke << '/'
+            << added_major_spoke << '\n';
+  constexpr int major_contrast = 24;
+  expect(
+      major_ring >= minor_ring + major_contrast, "a major ring did not stand out from a minor ring"
+  );
+  expect(
+      base_spoke >= minor_spoke + major_contrast &&
+          added_major_spoke >= minor_spoke + major_contrast,
+      "the base and refined major spokes did not stand out"
+  );
+
+  const std::array regions{
+      region({575, 335}, 0, std::nullopt),
+      region({620, 360}, 180, 0),
+      region({760, 360}, 110, 1),
+  };
+  view::MapDrawData nested{};
+  nested.viewport = capture_extent;
+  std::array<std::vector<std::uint8_t>, regions.size()> isolated;
+  for (std::size_t i = 0; i < regions.size(); ++i) {
+    nested.polar_grids = {regions[i]};
+    isolated[i] = renderer.readback_map(nested, settings, {});
+  }
+  nested.polar_grids.assign(regions.begin(), regions.end());
+  const auto combined = renderer.readback_map(nested, settings, {});
+  std::array<int, regions.size()> visibly_owned{};
+  for (int y = 201; y < 520; y += 4) {
+    for (int x = 351; x < 900; x += 4) {
+      const Vec2d texel{double(x), double(y)};
+      const double parent_radius =
+          (texel - regions[1].grid.center_pixels).length() - regions[1].soi_radius_pixels;
+      const double moon_radius =
+          (texel - regions[2].grid.center_pixels).length() - regions[2].soi_radius_pixels;
+      if (std::abs(parent_radius) < 2 || std::abs(moon_radius) < 2) continue;
+      const std::size_t owner = parent_radius > 0 ? 0 : (moon_radius > 0 ? 1 : 2);
+      const auto actual = at(combined, x, y);
+      expect(actual == at(isolated[owner], x, y), "polar grid escaped its SOI or exposed a parent");
+      if (actual != at(isolated[(owner + 1) % regions.size()], x, y)) ++visibly_owned[owner];
+    }
+  }
+  for (int samples : visibly_owned)
+    expect(samples > 0, "polar grid owner was visually untested");
+  write_capture(output / "polar-grid-nested.png", combined);
+
+  // stack the faint fills so that drawing them above the grid would measurably dim it
+  nested.spheres_of_influence.assign(40, {{640, 360}, 700, 1});
+  nested.polar_grids = {region({639, 359}, 0, std::nullopt)};
+  const auto grid_over_fill = renderer.readback_map(nested, settings, {});
+  nested.polar_grids.clear();
+  const auto fill_only = renderer.readback_map(nested, settings, {});
+  expect(
+      at(grid_over_fill, 300, 359)[0] >= at(fill_only, 300, 359)[0] + 5,
+      "SOI fills dimmed the polar grid"
+  );
   std::cout << "Map mask readback passed\n";
 }
 
@@ -201,12 +385,13 @@ void capture_atmosphere(
     // Center the close-up on a diagonal stretch of the sunlit horizon.
     camera.position_meters =
         close ? Vec2d{-radius, 0}.rotate(camera.orientation_rad - 0.5) : Vec2d{};
-    const auto map = view::build_map_frame(universe, camera, capture_extent);
+    auto map = view::build_map_frame(universe, camera, capture_extent);
     const auto body = std::ranges::find(map.draw.bodies, name, &view::MapDiscDraw::name);
     if (body == map.draw.bodies.end()) throw std::runtime_error("missing map body");
     view::MapDrawData isolated{};
     isolated.viewport = capture_extent;
     isolated.bodies.push_back(*body);
+    if (mode == Capture::mask) isolated.polar_grids = std::move(map.draw.polar_grids);
     isolated.show_atmosphere_sample_count = mode == Capture::sample_count;
     if (mode == Capture::background) {
       isolated.trajectory_strips.push_back(
@@ -228,7 +413,25 @@ void capture_atmosphere(
   };
 
   if (mode == Capture::mask) {
-    check_map_mask(renderer, scene(300), visuals);
+    check_map_mask(renderer, scene(300), visuals, output);
+    const auto full = view::MapViewport::full(capture_extent, capture_extent);
+    auto overview = view::build_map_frame(universe, camera, capture_extent);
+    check_grid_contrast(
+        renderer, std::move(overview.draw), visuals, settings, full, output / "polar-grid.png"
+    );
+
+    auto inset = view::MapPresentation{}.viewport(capture_extent).value();
+    auto minimap = view::build_map_frame(universe, camera, capture_extent, {}, {}, {}, {}, &inset);
+    inset.drawable = {inset.destination.width, inset.destination.height};
+    inset.destination = {0, 0, inset.drawable.width, inset.drawable.height};
+    check_grid_contrast(
+        renderer,
+        std::move(minimap.draw),
+        visuals,
+        settings,
+        inset,
+        output / "polar-grid-minimap.png"
+    );
     return;
   }
   if (mode == Capture::zoom) {
@@ -325,6 +528,7 @@ void capture_orbits(
     capture_atmosphere(
         renderer, world::Universe(bodies, resources), visuals, output, mode, map_body
     );
+    if (mode == Capture::mask) check_live_trajectory(renderer, resolver, output);
     return;
   }
 

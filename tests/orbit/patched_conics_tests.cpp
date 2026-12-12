@@ -2,6 +2,8 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <utility>
+#include <vector>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -123,12 +125,10 @@ TEST_CASE("Patched conics predict entry and escape with continuous state") {
     CHECK((inertial_before.position - inertial_after.position).length() < 1e-8);
     CHECK((inertial_before.velocity - inertial_after.velocity).length() < 1e-10);
 
-    const auto sample = result.sample_at(ut, planet, frames);
+    const auto sample = result.sample_at(ut, frames);
     REQUIRE(sample);
-    CHECK(sample->ut_sec == ut);
-    CHECK(sample->output_frame_id == planet);
     CHECK(sample->native_frame_id == after.orbit.frame_id);
-    CHECK(sample->state.approx(inertial_before));
+    CHECK(sample->state == after.orbit.state);
   }
 
   auto extended = build_patches(frames, initial, 1, result.patches.at(1).begin_ut + 0.5);
@@ -166,11 +166,11 @@ TEST_CASE("A candidate transition waits for other searches to reach its time") {
   CHECK(partial.searched_through < *escape.crossing_ut);
   CHECK(partial.patches.front().end_ut == partial.searched_through);
   CHECK(partial.patch_at(*escape.crossing_ut) == nullptr);
-  const auto sample = partial.sample_at(partial.searched_through, planet, frames);
+  const auto sample = partial.sample_at(partial.searched_through, frames);
   REQUIRE(sample);
   const auto expected = UniversalPropagator(3, initial).state_at(partial.searched_through);
   CHECK(sample->state.approx(expected));
-  CHECK_FALSE(partial.sample_at(*escape.crossing_ut, planet, frames));
+  CHECK_FALSE(partial.sample_at(*escape.crossing_ut, frames));
 
   const auto resumed = next_soi_transition(frames, initial, partial.searched_through, 10);
   REQUIRE(resumed.transition.has_value());
@@ -234,10 +234,10 @@ TEST_CASE("Patch prediction follows a chain of SOI transitions at the same UT") 
     CHECK(result.patches.back().orbit.state.velocity.x == -0.5);
     CHECK(result.patches.back().orbit.state.velocity.y == 0);
 
-    const auto sample = result.sample_at(0, star, frames);
+    const auto sample = result.sample_at(0, frames);
     REQUIRE(sample);
     CHECK(sample->native_frame_id == moon);
-    CHECK(sample->state.approx(initial.state));
+    CHECK(sample->state == result.patches.back().orbit.state);
   }
 
   auto extended = build_patches(frames, initial, 0, 0);
@@ -250,16 +250,14 @@ TEST_CASE("Forecast sampling respects gaps and unresolved endpoints") {
   const auto planet = frames.frame_id("planet");
   const OrbitState initial{0, APPROACH, planet};
   const OrbitPatchSegments forecast{{{initial, 1, 2}, {initial, 3, 4}}, 4, false};
-  CHECK_FALSE(forecast.sample_at(0, planet, frames));
-  CHECK(forecast.sample_at(2, planet, frames).has_value());
-  CHECK_FALSE(forecast.sample_at(2.5, planet, frames));
-  CHECK(forecast.sample_at(3, planet, frames).has_value());
-  CHECK_FALSE(forecast.sample_at(4, planet, frames));
-  CHECK_FALSE(forecast.sample_at(5, planet, frames));
-  CHECK_THROWS_AS(forecast.sample_at(2, FrameId{}, frames), std::invalid_argument);
+  CHECK_FALSE(forecast.sample_at(0, frames));
+  CHECK(forecast.sample_at(2, frames).has_value());
+  CHECK_FALSE(forecast.sample_at(2.5, frames));
+  CHECK(forecast.sample_at(3, frames).has_value());
+  CHECK_FALSE(forecast.sample_at(4, frames));
+  CHECK_FALSE(forecast.sample_at(5, frames));
   CHECK_THROWS_AS(
-      forecast.sample_at(std::numeric_limits<double>::infinity(), planet, frames),
-      std::invalid_argument
+      forecast.sample_at(std::numeric_limits<double>::infinity(), frames), std::invalid_argument
   );
   auto unchanged = forecast;
   CHECK_FALSE(extend_patches(frames, unchanged, 5));
@@ -279,4 +277,87 @@ TEST_CASE("Patch prediction validates inputs and retains the seed over a singlet
   CHECK_THROWS_AS(
       build_patches(frames, OrbitState{0, {}, initial.frame_id}, 0, 10), std::invalid_argument
   );
+}
+
+TEST_CASE("Sibling ordering cannot change the first non-simultaneous entry") {
+  const OrbitState subject{0, {{1, 0}, {0, 1.49999}}, FrameId{1}};
+  const OrbitState grazing{0, {{-1, 0}, {0, -0.5}}, FrameId{1}};
+  const OrbitState competing{0, {{1, 0.05}, {0, 1}}, FrameId{1}};
+  std::vector<RefFrameDefinition> definitions{
+      {"root", 1, {}, {}, 0},
+      {"grazing", 0.001, "root", grazing, 2 - 1e-10},
+      {"competing", 0.001, "root", competing, 0.0465},
+  };
+  const RefFrameManager original(definitions);
+  std::swap(definitions[1], definitions[2]);
+  const RefFrameManager reordered(definitions);
+  const auto a = next_soi_transition(original, subject, -0.002, 0.02);
+  const auto b = next_soi_transition(reordered, subject, -0.002, 0.02);
+  REQUIRE(a.transition);
+  REQUIRE(b.transition);
+  CHECK(a.transition->next_orbit.frame_id == original.frame_id("grazing"));
+  CHECK(b.transition->next_orbit.frame_id == reordered.frame_id("grazing"));
+  CHECK(a.transition->next_orbit.epoch == b.transition->next_orbit.epoch);
+}
+
+TEST_CASE("An early SOI candidate prunes only children beyond its conservative reach") {
+  const OrbitState subject{0, {{2, 0}, {1, 1}}, FrameId{2}};
+  const auto system = [&](StateVectors child) {
+    return RefFrameManager({
+        {"star", 1, {}, {}, 0},
+        {"planet", 3, "star", OrbitState{0, {{1, 0}, {0, 1}}}, 2.0001},
+        {"moon", 0.001, "planet", OrbitState{0, child}, 0.1},
+    });
+  };
+  const auto distant = system({{-2, 0}, {0, -1}});
+  const auto escape = first_soi_escape(distant, subject, 0, 10, 0);
+  REQUIRE(escape.crossing_ut);
+  const auto early = next_soi_transition(distant, subject, 0, 10, 0);
+  REQUIRE(early.transition);
+  CHECK(early.transition->next_orbit.frame_id == distant.frame_id("star"));
+  CHECK(early.transition->next_orbit.epoch == *escape.crossing_ut);
+
+  const auto nearby = system({{2.1, 0}, {0, 1}});
+  const auto budget_limited = next_soi_transition(nearby, subject, 0, 10, 0);
+  CHECK_FALSE(budget_limited.transition);
+  CHECK(budget_limited.searched_through == 0);
+  const auto verified = next_soi_transition(nearby, subject, 0, 10);
+  REQUIRE(verified.transition);
+  CHECK(verified.transition->next_orbit.frame_id == nearby.frame_id("moon"));
+  CHECK(verified.transition->next_orbit.epoch < *escape.crossing_ut);
+}
+
+TEST_CASE("An early candidate provides the same reach bound with either sibling order") {
+  const OrbitState subject{0, {{1, 0}, {0, 1}}, FrameId{1}};
+  constexpr double phase = 0.09;
+  const OrbitState early{0, {Vec2d{1, 0}.rotate(phase), Vec2d{0, -1}.rotate(phase)}, FrameId{1}};
+  const OrbitState distant{0, {{-0.25, 0}, {0, -2}}, FrameId{1}};
+  std::vector<RefFrameDefinition> definitions{
+      {"root", 1, {}, {}, 0},
+      {"early", 0.001, "root", early, 0.02},
+      {"distant", 0.001, "root", distant, 0.76},
+  };
+  const RefFrameManager original(definitions);
+  std::swap(definitions[1], definitions[2]);
+  const RefFrameManager reordered(definitions);
+  const auto a = next_soi_transition(original, subject, 0, 1, 1);
+  const auto b = next_soi_transition(reordered, subject, 0, 1, 1);
+  REQUIRE(a.transition);
+  REQUIRE(b.transition);
+  CHECK(a.transition->next_orbit.frame_id == original.frame_id("early"));
+  CHECK(b.transition->next_orbit.frame_id == reordered.frame_id("early"));
+  CHECK(a.transition->next_orbit.epoch == b.transition->next_orbit.epoch);
+}
+
+TEST_CASE("Extending a forecast over a tangent touch preserves the original patch") {
+  const OrbitState initial{0, {{1, 0}, {0, 1}}, FrameId{1}};
+  const RefFrameManager frames({
+      {"planet", 1, {}, {}, 0},
+      {"moon", 0.001, "planet", OrbitState{0, {{4, 0}, {0, 0.5}}}, 3},
+  });
+  const auto whole = build_patches(frames, initial, -0.01, 0.01);
+  auto split = build_patches(frames, initial, -0.01, -1e-8);
+  REQUIRE(whole.patches.size() == 1);
+  REQUIRE(extend_patches(frames, split, 0.01));
+  CHECK(split == whole);
 }

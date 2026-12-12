@@ -3,6 +3,7 @@
 #include <cmath>
 #include <iterator>
 #include <limits>
+#include <numbers>
 #include <stdexcept>
 #include <vector>
 
@@ -646,11 +647,12 @@ TEST_CASE("Incomplete coverage for one craft blocks all coast and actuation") {
   ready.orbit->state = {{2000, 0}, {0, std::sqrt(1e8 / 2000)}};
   const auto ready_id = universe.add_craft(ready, craft_types());
 
-  // Match the Moon's radius at a different phase, so the radial-range check
-  // cannot reject the encounter and the fine bounded scan exhausts its budget.
+  // Keep the radial ranges within the Moon's reach, but with nearly
+  // matching periods and a phase gap that persists through the search.
   auto distant = approaching_craft(10000);
   distant.initial_attitude = {0.5, 500};
-  distant.orbit->state = {{0, 10000}, {-100, 0}};
+  constexpr double radius = 10000.01;
+  distant.orbit->state = {{0, radius}, {-std::sqrt(1e8 / radius), 0}};
   const auto distant_id = universe.add_craft(distant, craft_types());
 
   const auto &ready_craft = universe.craft(ready_id);
@@ -697,4 +699,56 @@ TEST_CASE("Incomplete coverage for one craft blocks all coast and actuation") {
   CHECK_FALSE(universe.controls().has_pending());
   CHECK(ready_craft.control().throttle() == 0.5);
   CHECK(distant_craft.control().throttle() == 0.75);
+}
+
+TEST_CASE("A grazing flyby commits the same crossing with split ticks and a warmed forecast") {
+  constexpr double begin = -0x1p-9;
+  constexpr double split = 0x1p-7;
+  constexpr double end = 0x1p-5;
+  constexpr double axis = 4.0 / 7;
+  const double target_gravity = std::pow((2 - 1e-10) / axis, 2.5);
+  const std::vector<BodyConfig> bodies{
+      {"Root", 1, 1, 86400, {}},
+      {"Target",
+       1,
+       target_gravity,
+       86400,
+       BodyOrbitConfig{"Root", axis, 0.75, 0, std::numbers::pi, 0}},
+  };
+  auto config = burn_craft();
+  config.orbit = CraftOrbitState{"Root", {{1, 0}, {0, 1.49999}}, 0};
+  const auto run = [&](bool split_tick, bool warm_forecast) {
+    Universe universe(bodies, resource_types(), begin);
+    const auto id = universe.add_craft(config, craft_types());
+    if (warm_forecast) {
+      auto crafts = universe.crafts();
+      REQUIRE((*crafts.begin()).predict_patches(begin, end).segments.searched_through == end);
+    }
+
+    std::vector<double> crossings;
+    const auto step_to = [&](double time) {
+      const auto tick = universe.tick(time - universe.ut_sec());
+      REQUIRE_FALSE(tick.blocked);
+      for (const auto &fact : tick.facts) {
+        if (const auto *crossing = std::get_if<AppliedSOICrossing>(&fact)) {
+          CHECK(crossing->from == universe.frame_id("Root"));
+          CHECK(crossing->to == universe.frame_id("Target"));
+          crossings.push_back(crossing->ut_sec);
+        }
+      }
+    };
+    if (split_tick) {
+      step_to(split);
+    }
+    step_to(end);
+    const auto committed = universe.sample_live_craft(id);
+    REQUIRE(committed);
+    CHECK(committed->output_frame_id == universe.frame_id("Target"));
+    return std::pair{crossings, committed->state};
+  };
+
+  const auto full = run(false, false);
+  REQUIRE(full.first.size() == 1);
+  CHECK(run(true, false) == full);
+  CHECK(run(true, true) == full);
 }

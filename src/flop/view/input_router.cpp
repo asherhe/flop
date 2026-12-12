@@ -245,36 +245,49 @@ RoutedInput InputRouter::route(
         return;
       }
     }
-    const auto label = hovered();
-    const auto *object = label ? std::get_if<Focus>(&*label) : nullptr;
+    auto label = hovered();
+    const bool hit_disc = !label;
+    if (hit_disc) {
+      const auto *body = map->body_at(pointer);
+      if (!body) return;
+      label = *body;
+    }
+    const auto *object = std::get_if<Focus>(&*label);
     if (!object || !std::holds_alternative<std::string>(*object)) return;
     const auto anchor = context_menu_label_anchor(map->labels, *label);
     if (!anchor) return;
+    ContextMenu menu{drawable_point - *anchor, {{"[F] Focus", InputKey::f}}, *label};
+    if (!hit_disc) {
+      menu.rows.push_back(
+          {result.selection.target == *object ? "[T] Clear target" : "[T] Target", InputKey::t}
+      );
+    }
     open_menu(
-        {{drawable_point - *anchor,
-          {{"[F] Focus", InputKey::f},
-           {result.selection.target == *object ? "[T] Clear target" : "[T] Target", InputKey::t}},
-          *label},
+        {std::move(menu),
          [planet = *object](InputKey key, const InputRouteContext &route, RoutedInput &input) {
            apply_map_action(key, planet, route, input);
            return true;
          }}
     );
   };
-  const auto camera = [&](ViewMode view, Vec2d delta, double zoom) {
+  const auto camera = [&](ViewMode view, CameraInput input) {
     if (view == ViewMode::flight) {
-      result.camera.push_back(
-          {ViewMode::flight, {delta.x, delta.y, zoom}, context.logical, context.drawable}
-      );
+      result.camera.push_back({view, input, context.logical, context.drawable});
     } else if (map) {
-      const auto pixels = map->viewport.delta_to_target(delta, map->logical);
+      const auto pixels = map->viewport.delta_to_target({input.pan_x, input.pan_y}, map->logical);
       if (!pixels) return;
       const auto target = map->viewport.target;
-      // CameraState pans in full-map pixels, so undo the viewport's fit scale.
-      const auto reference_delta = *pixels / map->viewport.projection_scale;
-      result.camera.push_back(
-          {ViewMode::map, {reference_delta.x, reference_delta.y, zoom}, target, target}
-      );
+      // undo the viewport's fit scale around the projection center
+      const double scale = map->viewport.projection_scale;
+      input.pan_x = pixels->x / scale;
+      input.pan_y = pixels->y / scale;
+      if (input.zoom_pivot) {
+        const auto pivot = map->viewport.to_target(*input.zoom_pivot, map->logical);
+        if (!pivot) return;
+        const Vec2d center{target.width * 0.5, target.height * 0.5};
+        input.zoom_pivot = center + (*pivot - center) / scale;
+      }
+      result.camera.push_back({view, input, target, target});
     }
   };
 
@@ -382,7 +395,10 @@ RoutedInput InputRouter::route(
             map && (map->viewport.covers_drawable() || pointer_over_map())) {
           const auto label = hovered();
           const Focus *object = label ? std::get_if<Focus>(&*label) : nullptr;
-          if (!label) {
+          if (!label && key->key == InputKey::f && pointer_over_map() &&
+              (!capture_ || !capture_->dragging))
+            object = map->body_at(*pointer_);
+          if (!label && !object) {
             for (auto it = result.selection.pinned.rbegin(); it != result.selection.pinned.rend();
                  ++it) {
               object = std::get_if<Focus>(&*it);
@@ -410,7 +426,7 @@ RoutedInput InputRouter::route(
       const auto view = view_at(wheel->pixels);
       if (view && (*view != ViewMode::map || !widget_button(wheel->pixels)) &&
           std::isfinite(wheel->steps))
-        camera(*view, {}, wheel->steps);
+        camera(*view, {.zoom = wheel->steps, .zoom_pivot = wheel->pixels});
     } else if (const auto *edge = std::get_if<PointerEdge>(&event)) {
       pointer_ = edge->pixels;
       if (edge->button != PointerButton::left) continue;
@@ -474,7 +490,8 @@ RoutedInput InputRouter::route(
         if ((motion->pixels - capture_->start).length() < drag_threshold_pixels) continue;
         capture_->dragging = true;
       }
-      camera(capture_->view, motion->pixels - capture_->last, 0);
+      const auto delta = motion->pixels - capture_->last;
+      camera(capture_->view, {.pan_x = delta.x, .pan_y = delta.y});
       capture_->last = motion->pixels;
     }
   }

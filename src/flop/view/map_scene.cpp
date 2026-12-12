@@ -7,6 +7,7 @@
 #include <numbers>
 #include <numeric>
 #include <stdexcept>
+#include <unordered_map>
 #include <utility>
 
 #include "flop/orbit/prediction/encounter.hpp"
@@ -26,7 +27,6 @@ constexpr double zoom_out_fade_end_pixels = 8.0;
 constexpr double parent_frame_reveal_start = 0.8;
 constexpr double parent_frame_reveal_end = 1.5;
 constexpr double forecast_refresh_laps = 0.125;
-constexpr std::size_t target_forecast_search_steps = 8192;
 
 enum class ApproachDisplay { separate, group, hide_later };
 
@@ -61,6 +61,97 @@ ApproachDisplay approach_display(const MapEncounter &first, const MapEncounter &
 double smoothstep(double low, double high, double value) {
   const double t = std::clamp((value - low) / (high - low), 0.0, 1.0);
   return t * t * (3.0 - 2.0 * t);
+}
+
+struct ProjectedSoi {
+  orbit::FrameId frame;
+  std::optional<orbit::FrameId> parent;
+  Vec2d center;
+  double radius;
+  double surface_radius;
+};
+
+PixelRect clip_to_soi(PixelRect bounds, const ProjectedSoi &soi) {
+  if (!is_finite(soi.center) || !std::isfinite(soi.radius) || soi.radius <= 0) return {};
+  const auto left = double(bounds.x);
+  const auto top = double(bounds.y);
+  const auto right = left + bounds.width;
+  const auto bottom = top + bounds.height;
+  const Vec2d nearest{std::clamp(soi.center.x, left, right), std::clamp(soi.center.y, top, bottom)};
+  if ((nearest - soi.center).length() >= soi.radius) return {};
+  const int x = static_cast<int>(std::max(left, std::floor(soi.center.x - soi.radius)));
+  const int y = static_cast<int>(std::max(top, std::floor(soi.center.y - soi.radius)));
+  return {
+      x,
+      y,
+      static_cast<int>(std::min(right, std::ceil(soi.center.x + soi.radius))) - x,
+      static_cast<int>(std::min(bottom, std::ceil(soi.center.y + soi.radius))) - y,
+  };
+}
+
+void extract_polar_grids(
+    std::span<const ProjectedSoi> sois,
+    const OrthographicProjection &projection,
+    PixelRect crop,
+    std::vector<PolarGridRegion> &grids
+) {
+  if (crop.width <= 0 || crop.height <= 0) return;
+  std::unordered_map<orbit::FrameId, std::vector<const ProjectedSoi *>> children;
+  const ProjectedSoi *root = nullptr;
+  for (const auto &soi : sois) {
+    if (soi.parent) children[*soi.parent].push_back(&soi);
+    else root = &soi;
+  }
+  if (!root) return;
+
+  const auto append = [&](const auto &self,
+                          const ProjectedSoi &soi,
+                          PixelRect bounds,
+                          std::optional<std::size_t> parent) -> void {
+    if (parent) bounds = clip_to_soi(bounds, soi);
+    if (bounds.width <= 0 || bounds.height <= 0) return;
+    const auto found = children.find(soi.frame);
+    double radius = polar_grid_radius(soi.center, bounds);
+    if (parent) radius = std::min(radius, soi.radius);
+    if (parent || found != children.end()) {
+      constexpr int samples_per_axis = 5;
+      double sum_squared = 0;
+      int count = 0;
+      for (int y = 0; y < samples_per_axis; ++y) {
+        for (int x = 0; x < samples_per_axis; ++x) {
+          const Vec2d point{
+              bounds.x + (x + 0.5) * bounds.width / samples_per_axis,
+              bounds.y + (y + 0.5) * bounds.height / samples_per_axis,
+          };
+          const auto offset = point - soi.center;
+          if (parent && offset.length() >= soi.radius) continue;
+          auto ancestor = parent;
+          while (ancestor && grids[*ancestor].parent) {
+            const auto &region = grids[*ancestor];
+            if ((point - region.grid.center_pixels).length() >= region.soi_radius_pixels) break;
+            ancestor = region.parent;
+          }
+          if (ancestor && grids[*ancestor].parent) continue;
+          if (found != children.end() && std::ranges::any_of(found->second, [&](const auto *child) {
+                return (point - child->center).length() < child->radius;
+              }))
+            continue;
+          sum_squared += offset.dot(offset);
+          ++count;
+        }
+      }
+      if (count) radius = std::sqrt(sum_squared / count);
+    }
+    const auto index = grids.size();
+    grids.push_back(
+        {soi.frame, make_polar_grid(soi.center, projection, radius), bounds, soi.radius, parent}
+    );
+    grids.back().grid.surface_radius_pixels = soi.surface_radius;
+    if (found != children.end())
+      for (const auto *child : found->second)
+        self(self, *child, bounds, index);
+  };
+  append(append, *root, crop, std::nullopt);
 }
 
 void append_lookback(
@@ -414,7 +505,7 @@ std::span<const MapEncounter> MapTrajectory::encounters(
 }
 
 std::span<const MapEncounter> MapEncounterForecast::update(
-    world::Universe &universe,
+    const world::Universe &universe,
     const std::optional<Focus> &target,
     std::span<const TrajectoryPath> paths,
     double orbit_through,
@@ -424,7 +515,9 @@ std::span<const MapEncounter> MapEncounterForecast::update(
   if (target_ != target || craft_ != active) {
     target_ = target;
     craft_ = active;
-    invalidate();
+    target_revision_.reset();
+    target_forecast_.reset();
+    encounters_.clear();
   }
   if (!target || *target == Focus{active} || paths.empty()) {
     invalidate();
@@ -433,124 +526,152 @@ std::span<const MapEncounter> MapEncounterForecast::update(
   }
 
   const auto &frames = universe.reference_frames();
+  const double now = universe.ut_sec();
   std::span<const orbit::OrbitPatch> target_patches;
-  std::optional<orbit::FrameId> target_body;
+  std::optional<orbit::FrameId> body_frame;
   std::uint64_t revision = 0;
   double verified_end = std::numeric_limits<double>::infinity();
   if (const auto *name = std::get_if<std::string>(&*target)) {
-    if (universe.find_body_id(*name)) target_body = universe.frame_id(*name);
+    if (universe.find_body_id(*name)) {
+      body_frame = universe.frame_id(*name);
+    }
   } else {
     const auto craft_id = std::get<world::CraftId>(*target);
-    auto crafts = universe.crafts();
-    const auto craft = std::ranges::find(crafts, craft_id, [](const craft::Craft &candidate) {
-      return static_cast<world::CraftId>(candidate.runtime_id());
-    });
+    const auto *craft = universe.find_craft(craft_id);
     const auto committed = universe.sample_live_craft(craft_id);
-    if (craft != crafts.end() && committed &&
-        committed->craft->seed_revision == (*craft).seed_revision() &&
-        orbit_through > committed->ut_sec && std::isfinite(orbit_through)) {
-      const auto &forecast =
-          (*craft).predict_patches(committed->ut_sec, orbit_through, target_forecast_search_steps);
-      revision = forecast.forecast_revision;
-      const auto &coverage = forecast.segments;
-      verified_end = coverage.endpoint_resolved
-                         ? coverage.searched_through
-                         : std::nextafter(coverage.searched_through, -verified_end);
-      target_patches = coverage.patches;
+    if (craft && committed && craft->seed_revision() == committed->craft->seed_revision) {
+      revision = committed->craft->seed_revision;
+      double horizon = now;
+      for (const auto &path : paths) {
+        if (path.seed && !path.samples.empty()) {
+          horizon = std::max({horizon, path.samples.back().ut_sec, path.verified_end_ut});
+        }
+      }
+      // Forecast the target through the visible paths, even when its live
+      // forecast contains only the last physics tick or is still empty.
+      if (target_forecast_ && (target_forecast_->seed_revision != revision ||
+                               target_forecast_->segments.searched_through < now)) {
+        target_forecast_.reset();
+      }
+      try {
+        if (target_forecast_) {
+          (void)orbit::extend_patches(frames, target_forecast_->segments, horizon, search_steps);
+        } else {
+          target_forecast_ = TargetForecast{
+              revision,
+              orbit::build_patches(frames, craft->orbit_state(), now, horizon, search_steps)
+          };
+        }
+      } catch (const std::domain_error &) {
+        // A failed search leaves any previous verified prefix usable.
+      } catch (const std::runtime_error &) {
+        // A failed search leaves any previous verified prefix usable.
+      }
+      if (target_forecast_) {
+        const auto &coverage = target_forecast_->segments;
+        verified_end = coverage.endpoint_resolved
+                           ? coverage.searched_through
+                           : std::nextafter(coverage.searched_through, -verified_end);
+        target_patches = coverage.patches;
+      }
     }
   }
-  if (!target_body && target_patches.empty()) {
+  if (target_patches.empty() && !body_frame) {
     target_revision_.reset();
     searched_through_ = -std::numeric_limits<double>::infinity();
     return {};
   }
-  const auto future_encounters = [&] {
-    const auto first =
-        std::ranges::lower_bound(encounters_, universe.ut_sec(), {}, &MapEncounter::ut_sec);
-    return std::span<const MapEncounter>{first, encounters_.end()};
-  };
+  std::erase_if(encounters_, [=](const MapEncounter &event) { return event.ut_sec < now; });
   if (target_revision_ != revision) {
-    target_revision_ = revision;
     encounters_.clear();
-    pending_.clear();
-    for (std::size_t index = 0; index < paths.size(); ++index) {
-      const auto &path = paths[index];
-      if (!path.seed || path.samples.empty()) continue;
-      const double path_begin = std::max(universe.ut_sec(), path.samples.front().ut_sec);
-      const double path_end = path.verified_end_ut;
-      // In the selected body's own patch the periapsis already marks its approach.
-      if (target_body && *target_body != path.frame && path_begin < path_end)
-        pending_.push_back({index, *target_body, path_begin, path_end});
+    resume_ut_ = now;
+  }
+  const double resume = std::max(now, resume_ut_);
+  if (resume >= verified_end) {
+    target_revision_ = revision;
+    searched_through_ = std::min(orbit_through, verified_end);
+    return encounters_;
+  }
+  std::optional<double> continuation;
+  std::vector<MapEncounter> batch;
+  for (const auto &path : paths) {
+    // The path's primary is already represented by the radial apsis markers.
+    if (!path.seed || path.samples.empty() || path.frame == body_frame) continue;
 
-      for (const auto &patch : target_patches) {
-        const double begin = std::max(path_begin, patch.begin_ut);
-        const double end = std::min({path_end, patch.end_ut, verified_end});
-        if (begin < end) pending_.push_back({index, patch.orbit, begin, end});
+    const auto mu = frames.frame(path.frame).gravitational_parameter;
+    const double period = orbit::geometry(mu, *path.seed).period;
+    const double verified_path_end = std::max(path.samples.back().ut_sec, path.verified_end_ut);
+    const auto collect = [&](const orbit::EncounterSearchResult &result,
+                             double end,
+                             const orbit::OrbitState *target_seed) {
+      if (result.searched_through < end) {
+        continuation = std::min(continuation.value_or(end), result.searched_through);
+      }
+      for (const auto &event : result.encounters) {
+        batch.push_back(
+            {{active, path.frame, OrbitMarkerKind::encounter, 0, target},
+             event.first.position,
+             event.second.position,
+             (event.first.position - event.second.position).length(),
+             event.ut,
+             {path.samples.front().ut_sec, verified_path_end}}
+        );
+        auto &encounter = batch.back();
+        encounter.id.maneuver_source = path.maneuver_source;
+        if (std::isfinite(period) && period > 0) encounter.craft_period = period;
+        if (target_seed) {
+          const auto position =
+              target_seed->frame_id == path.frame
+                  ? event.second.position
+                  : orbit::sample_conic(frames, *target_seed, event.ut).state.position;
+          encounter.target_orbit_point =
+              MapEncounter::TargetOrbitPoint{target_seed->frame_id, target_seed->epoch, position};
+        }
+      }
+    };
+
+    const double path_begin = std::max(resume, path.samples.front().ut_sec);
+    const double path_end = std::min(verified_path_end, verified_end);
+    if (body_frame) {
+      if (path_begin < path_end) {
+        const auto &target_orbit = frames.frame(*body_frame).orbit_about_parent;
+        collect(
+            orbit::closest_approaches_to_frame_origin(
+                frames, *path.seed, *body_frame, path_begin, path_end, search_steps
+            ),
+            path_end,
+            target_orbit ? &*target_orbit : nullptr
+        );
+      }
+      continue;
+    }
+    for (const auto &patch : target_patches) {
+      const double begin = std::max(path_begin, patch.begin_ut);
+      const double end = std::min(path_end, patch.end_ut);
+      if (begin < end) {
+        collect(
+            orbit::closest_approaches_in_first_frame(
+                frames, *path.seed, patch.orbit, begin, end, search_steps
+            ),
+            end,
+            &patch.orbit
+        );
       }
     }
   }
-
-  searched_through_ = std::min(orbit_through, verified_end);
-  if (pending_.empty()) return future_encounters();
-
-  std::erase_if(pending_, [&](PendingSearch &query) {
-    const auto &path = paths[query.path_index];
-    const auto *body = std::get_if<orbit::FrameId>(&query.target);
-    const auto result = body ? orbit::closest_approaches_to_body(
-                                   frames,
-                                   *path.seed,
-                                   *body,
-                                   query.begin_ut,
-                                   query.end_ut,
-                                   search_steps,
-                                   query.approaching_ut
-                               )
-                             : orbit::closest_approaches_across_frames(
-                                   frames,
-                                   *path.seed,
-                                   std::get<orbit::OrbitState>(query.target),
-                                   query.begin_ut,
-                                   query.end_ut,
-                                   search_steps,
-                                   query.approaching_ut
-                               );
-    const auto *target_seed = std::get_if<orbit::OrbitState>(&query.target);
-    if (body) {
-      const auto &body_orbit = frames.frame(*body).orbit_about_parent;
-      if (body_orbit) target_seed = &*body_orbit;
-    }
-    const auto mu = frames.frame(path.frame).gravitational_parameter;
-    const double period = orbit::geometry(mu, *path.seed).period;
-    for (const auto &event : result.encounters) {
-      encounters_.push_back(
-          {{active, path.frame, OrbitMarkerKind::encounter, 0, target},
-           event.first.position,
-           event.second.position,
-           (event.first.position - event.second.position).length(),
-           event.ut,
-           {path.samples.front().ut_sec, path.verified_end_ut}}
-      );
-      auto &encounter = encounters_.back();
-      encounter.id.maneuver_source = path.maneuver_source;
-      if (std::isfinite(period) && period > 0) encounter.craft_period = period;
-      if (target_seed) {
-        const auto target_position =
-            target_seed->frame_id == path.frame
-                ? event.second.position
-                : orbit::sample_conic(frames, *target_seed, event.ut).state.position;
-        encounter.target_orbit_point = MapEncounter::TargetOrbitPoint{
-            target_seed->frame_id, target_seed->epoch, target_position
-        };
-      }
-    }
-    if (result.searched_through >= query.end_ut) return true;
-    query.begin_ut = result.searched_through;
-    query.approaching_ut = result.approaching_ut;
-    searched_through_ = std::min(searched_through_, query.begin_ut);
-    return false;
-  });
-  std::ranges::sort(encounters_, {}, &MapEncounter::ut_sec);
-  return future_encounters();
+  // Commit events through the common frontier so the next slice owns
+  // the remaining times without duplicating a comparison's later events.
+  if (continuation) {
+    std::erase_if(batch, [&](const MapEncounter &event) { return event.ut_sec > *continuation; });
+  }
+  std::ranges::sort(batch, {}, &MapEncounter::ut_sec);
+  encounters_.insert(encounters_.end(), batch.begin(), batch.end());
+  target_revision_ = revision;
+  // A target can gain coverage without reseeding. Keep the comparison
+  // frontier so later updates search only its newly available interval.
+  resume_ut_ = continuation.value_or(verified_end);
+  searched_through_ = std::min(orbit_through, resume_ut_);
+  return encounters_;
 }
 
 CameraState make_map_camera(const world::Universe &universe, Viewport viewport) {
@@ -673,6 +794,8 @@ MapFrame build_map_frame(
         return static_cast<float>(visibility);
       };
   result.draw.labels.reserve(result.samples.size());
+  std::vector<ProjectedSoi> projected_sois;
+  projected_sois.reserve(universe.bodies().size());
   for (const auto &sample : result.samples) {
     const auto relative = camera_relative(sample.frame, sample.state.position, sample.ut_sec);
     const auto pixels = result.projection.project(relative);
@@ -702,9 +825,12 @@ MapFrame build_map_frame(
            .sun_intensity = sunlight.color[0],
            .radius_meters = sample.radius_meters}
       );
+      const double radius =
+          sample.primary ? frames.frame(sample.frame).sphere_of_influence_radius * scale : 0.0;
+      projected_sois.push_back(
+          {sample.frame, sample.primary, pixels, radius, sample.radius_meters * scale}
+      );
       if (sample.primary) {
-        const double radius = frames.frame(sample.frame).sphere_of_influence_radius *
-                              result.projection.pixels_per_meter;
         const double visibility = soi_visibility(pixels - crop_origin, radius, crop_extent);
         if (visibility > 0.0)
           result.draw.spheres_of_influence.push_back({pixels, radius, visibility});
@@ -714,6 +840,7 @@ MapFrame build_map_frame(
       result.draw.craft_symbols.push_back({pixels, sample.heading_rad - camera.orientation_rad});
     }
   }
+  extract_polar_grids(projected_sois, projection, crop, result.draw.polar_grids);
   result.draw.trajectory_strips.reserve(trajectories.size());
   result.draw.body_orbit_strips.reserve(body_orbits.size());
   std::vector<std::vector<Vec2d>> strips;
@@ -845,7 +972,10 @@ MapFrame build_map_frame(
         live_start = TrajectorySample{start_ut, active->state.position};
         live_patch = i;
       }
-      if (!preview) sweep_patches[i] = {start_ut, path.samples.back().ut_sec, path.closed};
+      if (!preview)
+        sweep_patches[i] = {
+            start_ut, path.samples.back().ut_sec, path.closed, {}, path.orbit_epoch
+        };
 
       // The attachment body stays at its current position. Only motion within
       // that body's frame is evaluated at the forecast time.

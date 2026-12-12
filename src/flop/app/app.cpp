@@ -231,13 +231,12 @@ FrameSchedule schedule_ticks(AppState &state, FrameActions actions, double real_
 
 // sim phase: advance the world by schedule.fixed_step_count fixed steps.
 // apply held input only at warp rates that allow piloting.
-std::vector<world::AppliedSOICrossing> run_fixed_steps(
+void run_fixed_steps(
     AppState &state, const input::PilotActions &pilot, const FrameSchedule &schedule
 ) {
   world::Universe &universe = *state.scene.universe;
   world::ControlManager &univ_controls = universe.controls();
   const auto active_id = univ_controls.active_craft_id();
-  std::vector<world::AppliedSOICrossing> crossings;
 
   // read current throttle before integrating pilot input for each fixed step
   const craft::Craft *active = universe.find_craft(active_id);
@@ -246,7 +245,7 @@ std::vector<world::AppliedSOICrossing> run_fixed_steps(
   const double sim_dt = real_dt * schedule.warp;
   auto &particles = state.views.flight.particles;
   if (state.physics_blocked) {
-    return crossings;
+    return;
   }
 
   for (int step = 0; step < schedule.fixed_step_count; ++step) {
@@ -271,12 +270,6 @@ std::vector<world::AppliedSOICrossing> run_fixed_steps(
       state.physics_blocked = true;
       break;
     }
-    for (const auto &fact : tick.facts) {
-      if (const auto *crossing = std::get_if<world::AppliedSOICrossing>(&fact);
-          crossing && crossing->craft_id == active_id) {
-        crossings.push_back(*crossing);
-      }
-    }
     state.maneuvers.record_burns(burns, universe, tick);
     state.maneuvers.update_maneuver_holds(universe);
     if (state.comoving_frame) {
@@ -293,7 +286,6 @@ std::vector<world::AppliedSOICrossing> run_fixed_steps(
       }
     }
   }
-  return crossings;
 }
 
 std::string_view focus_name(const world::Universe &universe, const view::Focus &focus) {
@@ -325,8 +317,8 @@ bool present_frame(
       auto &camera =
           gesture.view == view::ViewMode::map ? state.views.map.camera : state.views.flight.camera;
       if (gesture.focus) {
-        camera.focus_on(*gesture.focus);
-        announced_focus = &camera.anchor();
+        if (camera.frame_focus(*gesture.focus, universe, drawable))
+          announced_focus = &camera.anchor();
         continue;
       }
       camera.update(
@@ -337,6 +329,7 @@ bool present_frame(
           gesture.drawable.height
       );
     }
+    state.views.map.camera.advance_focus(real_elapsed);
     if (view_changed) {
       const auto &camera =
           input.active == view::ViewMode::map ? state.views.map.camera : state.views.flight.camera;
@@ -452,6 +445,9 @@ bool present_frame(
     );
     map.selection.update_names(snapshot.draw);
     map.name_fades.update(snapshot.draw, real_elapsed);
+    map.polar_grid.advance(
+        snapshot.draw.polar_grids, snapshot.projection.pixels_per_meter, real_elapsed
+    );
     snapshot.draw.label_elapsed_sec = real_elapsed;
     // The sweep runs on real time, so pause and time warp leave its speed alone.
     map.sweep_elapsed_sec =
@@ -552,11 +548,7 @@ bool App::loop_once(AppState &state) {
   apply_frame_commands(*state.scene.universe, input);
   state.maneuvers.update_maneuver_holds(*state.scene.universe);
   const FrameSchedule schedule = schedule_ticks(state, input.scheduler, real_elapsed);
-  const auto crossings = run_fixed_steps(state, input.pilot, schedule);
-  const auto &frames = state.scene.universe->reference_frames();
-  for (const auto &crossing : crossings) {
-    state.announcement.enqueue(std::format("Entered {}'s SOI", frames.frame(crossing.to).name));
-  }
+  run_fixed_steps(state, input.pilot, schedule);
   if (schedule.warp_limited) {
     state.announcement.show(
         std::format("Cannot warp past x{:g} while throttle is on!", POWERED_WARP_CEILING)

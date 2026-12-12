@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
+#include <numbers>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -39,6 +41,45 @@ double valid_gravitational_constant(double value) {
 std::vector<CelestialBody> make_bodies(
     std::vector<BodyConfig> configs, double gravitational_constant, const UniverseContext &context
 ) {
+  std::vector<int> state(configs.size());
+  std::function<void(std::size_t)> resolve = [&](std::size_t i) {
+    if (state[i] == 2) return;
+    if (state[i] == 1) throw std::invalid_argument("Cyclic orbital resonance: " + configs[i].name);
+    state[i] = 1;
+    auto &orbit = configs[i].orbit;
+    if (orbit && orbit->resonance) {
+      const auto &res = *orbit->resonance;
+      const auto sibling = std::ranges::find(configs, res.body, &BodyConfig::name);
+      if (sibling == configs.end()) throw std::invalid_argument("Unknown resonance body: " + res.body);
+      if (!sibling->orbit || sibling->orbit->parent_name != orbit->parent_name)
+        throw std::invalid_argument("Resonance body must orbit the same parent: " + res.body);
+      if (!positive_finite(res.period_ratio)) throw std::invalid_argument("Invalid orbital resonance ratio");
+      resolve(static_cast<std::size_t>(sibling - configs.begin()));
+      orbit->semimajor_axis_meters = sibling->orbit->semimajor_axis_meters * std::pow(res.period_ratio, 2.0 / 3.0);
+      if (!positive_finite(orbit->semimajor_axis_meters)) throw std::invalid_argument("Invalid resonance semimajor axis");
+    }
+    state[i] = 2;
+  };
+  for (std::size_t i = 0; i < configs.size(); ++i) resolve(i);
+  for (auto &config : configs) {
+    if (!config.tidal_locked) continue;
+    if (!config.orbit) {
+      throw std::invalid_argument("Tidally locked celestial body must have an orbit: " + config.name);
+    }
+    const auto parent = std::ranges::find(configs, config.orbit->parent_name, &BodyConfig::name);
+    if (parent == configs.end()) {
+      throw std::invalid_argument("Unknown parent celestial body '" + config.orbit->parent_name + "' for '" + config.name + "'");
+    }
+    const double mu = parent->surface_gravity_m_per_s2 * parent->radius_meters * parent->radius_meters;
+    const double a = config.orbit->semimajor_axis_meters;
+    if (!positive_finite(mu) || !positive_finite(a)) {
+      throw std::invalid_argument("Invalid orbit for tidally locked celestial body: " + config.name);
+    }
+    config.day_length_sec = 2 * std::numbers::pi * a * std::sqrt(a / mu);
+    if (!positive_finite(config.day_length_sec)) {
+      throw std::invalid_argument("Tidally locked period exceeds the representable domain: " + config.name);
+    }
+  }
   std::vector<CelestialBody> bodies;
   bodies.reserve(configs.size());
   for (auto &config : configs) {

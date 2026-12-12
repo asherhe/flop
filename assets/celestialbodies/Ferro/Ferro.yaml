@@ -18,10 +18,10 @@ surface_material:
 # orbital info, set to false if there is no orbit (i.e. the Sun)
 orbit:
   parent: Sun
-  semimajor_axis: 1.5e8 # km
+  semimajor_axis: 1.52e8 # km
   eccentricity: 0.007
   longitude_periapsis: 254.0 # deg
-  epoch_mean_anom: 0.0 # deg
+  epoch_mean_anom: 243.7 # deg
   epoch_time: 0.0 # s
 
 # atmospheric data, set to false if no atmosphere

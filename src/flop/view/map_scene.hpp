@@ -9,6 +9,7 @@
 #include <variant>
 #include <vector>
 
+#include "flop/orbit/prediction/patched_conics.hpp"
 #include "flop/view/frame.hpp"
 #include "flop/view/map_draw_data.hpp"
 #include "flop/view/map_viewport.hpp"
@@ -109,28 +110,26 @@ class MapEncounterForecast {
 public:
   void invalidate() { target_revision_.reset(); }
   [[nodiscard]] std::span<const MapEncounter> update(
-      world::Universe &universe,
+      const world::Universe &universe,
       const std::optional<Focus> &target,
       std::span<const TrajectoryPath> paths,
       double orbit_through,
-      std::size_t search_steps = 8192
+      std::size_t search_steps = 1024
   );
   [[nodiscard]] double searched_through() const { return searched_through_; }
 
 private:
-  struct PendingSearch {
-    std::size_t path_index;
-    std::variant<orbit::FrameId, orbit::OrbitState> target;
-    double begin_ut;
-    double end_ut;
-    std::optional<double> approaching_ut{};
+  struct TargetForecast {
+    std::uint64_t seed_revision;
+    orbit::OrbitPatchSegments segments;
   };
 
   std::optional<Focus> target_;
   world::CraftId craft_{};
+  std::optional<TargetForecast> target_forecast_;
   std::optional<std::uint64_t> target_revision_;
+  double resume_ut_{};
   std::vector<MapEncounter> encounters_;
-  std::vector<PendingSearch> pending_;
   double searched_through_{-std::numeric_limits<double>::infinity()};
 };
 

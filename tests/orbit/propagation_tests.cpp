@@ -388,3 +388,20 @@ TEST_CASE("Universal propagation rejects invalid seeds and query times") {
   CHECK_THROWS_AS(distant_epoch.position_at(LARGEST), std::domain_error);
   CHECK_THROWS_AS(distant_epoch.velocity_at(LARGEST), std::domain_error);
 }
+
+TEST_CASE("Periodic propagation preserves local phase when elapsed time rounds away the query") {
+  constexpr double gap = 0x1p53;
+  constexpr double delta = 0.25;
+  const StateVectors seed{{1, 0}, {0, 1}};
+  for (const double epoch : {-gap, gap}) {
+    CAPTURE(epoch);
+    const UniversalPropagator orbit(1, {epoch, seed});
+    const auto baseline = orbit.state_at(0);
+    for (const double time : {-delta, delta}) {
+      REQUIRE(time - epoch == -epoch);
+      const auto nearby = orbit.state_at(time);
+      CHECK(nearby.position.approx(baseline.position.rotate(time), 1e-12, 1e-12));
+      CHECK(nearby.velocity.approx(baseline.velocity.rotate(time), 1e-12, 1e-12));
+    }
+  }
+}

@@ -236,6 +236,71 @@ TEST_CASE("Pointer gestures follow the displayed map rectangle during a transiti
   CHECK(reversed.camera[1].view == ViewMode::map);
 }
 
+TEST_CASE("Flight wheel zoom anchors each event at its pointer on a rotated camera") {
+  InputRouter router;
+  CameraState camera;
+  camera.position_meters = {2, -3};
+  camera.orientation_rad = 0.7;
+  const std::array wheels{PointerWheel{{25, 20}, 2}, PointerWheel{{75, 45}, -1}};
+  const auto zooms = route(router, flight, {wheels[0], wheels[1]});
+  REQUIRE(zooms.camera.size() == wheels.size());
+  for (std::size_t i = 0; i < wheels.size(); ++i) {
+    const auto &gesture = zooms.camera[i];
+    CHECK(gesture.view == ViewMode::flight);
+    const auto pointer = wheels[i].pixels;
+    const auto before = camera.pick(pointer, flight.logical, flight.drawable);
+    REQUIRE(before);
+    const double span = camera.lens_span_meters;
+    camera.update(
+        gesture.input,
+        gesture.logical.width,
+        gesture.logical.height,
+        gesture.drawable.width,
+        gesture.drawable.height
+    );
+    CHECK(camera.lens_span_meters == Catch::Approx(span / std::exp(wheels[i].steps * 0.15)));
+    const auto after = camera.pick(pointer, flight.logical, flight.drawable);
+    REQUIRE(after);
+    CHECK(after->approx(*before));
+  }
+}
+
+TEST_CASE("Map wheel zoom anchors the displayed point through a fitted crop and a zoom limit") {
+  InputRouter router;
+  auto shown = presented;
+  shown.viewport.projection_scale = 0.35;
+  CameraState camera;
+  camera.lens_span_meters = 2 * (720.0 / 1e12);
+  const auto target = shown.viewport.target;
+  const auto update_projection = [&] {
+    shown.projection = camera.projection(target);
+    shown.projection.pixels_per_meter *= shown.viewport.projection_scale;
+    shown.camera_position_meters = camera.position_meters;
+  };
+  update_projection();
+  auto context = flight;
+  context.presented_map = &shown;
+  const Vec2d pointer{25, 20};
+  const auto before = shown.pick(pointer);
+  REQUIRE(before);
+  const auto zoom = route(router, context, {PointerWheel{pointer, 20}});
+  REQUIRE(zoom.camera.size() == 1);
+  const auto &gesture = zoom.camera.front();
+  CHECK(gesture.view == ViewMode::map);
+  camera.update(
+      gesture.input,
+      gesture.logical.width,
+      gesture.logical.height,
+      gesture.drawable.width,
+      gesture.drawable.height
+  );
+  CHECK(camera.lens_span_meters == 720.0 / 1e12);
+  update_projection();
+  const auto after = shown.pick(pointer);
+  REQUIRE(after);
+  CHECK(after->approx(*before));
+}
+
 TEST_CASE("Dragging a fitted map moves by the displayed number of pixels") {
   InputRouter router;
   const Viewport size{1280, 720};
@@ -882,6 +947,69 @@ TEST_CASE("Context menu shortcuts act on the planet picked from the presented ma
   CHECK(cleared.selection.pinned.empty());
   CHECK(cleared.picks.empty());
   CHECK(cleared.camera.empty());
+}
+
+TEST_CASE("The visible planet disc can be focused when its icon and center are outside the crop") {
+  const Focus planet = std::string{"Hamswell"};
+  auto frame = presented;
+  frame.viewport = {{800, 600}, {800, 600}, {460, 20, 320, 220}, {240, 190, 320, 220}};
+  frame.logical = {400, 300};
+  const MapBodyDisc disc{{220, 300}, 100};
+  const auto anchor = frame.viewport.to_drawable_unclipped(disc.center_pixels);
+  REQUIRE(anchor);
+  CHECK_FALSE(frame.viewport.to_drawable(disc.center_pixels));
+  frame.labels = {{planet, {}, {}, anchor, disc}};
+  const InputRouteContext context{ViewMode::flight, frame.logical, frame.viewport.drawable, &frame};
+  const Vec2d surface{250, 65};
+  InputRouter router;
+
+  SECTION("F uses the disc under the pointer") {
+    for (const auto outside : {Vec2d{225, 65}, Vec2d{260, 105}}) {
+      const auto missed =
+          route(router, context, {PointerMotion{outside, {}}, KeyInput{InputKey::f, true}});
+      CHECK(missed.camera.empty());
+    }
+    const auto focused =
+        route(router, context, {PointerMotion{surface, {}}, KeyInput{InputKey::f, true}});
+    REQUIRE(focused.camera.size() == 1);
+    CHECK(focused.camera.front().view == ViewMode::map);
+    CHECK(focused.camera.front().focus == planet);
+  }
+
+  SECTION("Right-click offers a single clickable Focus action") {
+    const auto opened = route(router, context, {PointerEdge{PointerButton::right, surface, true}});
+    REQUIRE(opened.context_menu);
+    REQUIRE(opened.context_menu->rows.size() == 1);
+    CHECK(opened.context_menu->rows.front().text == "[F] Focus");
+    const auto grid = map_ui_grid(frame.viewport);
+    REQUIRE(grid);
+    const auto layout = opened.context_menu->layout(*grid, frame.labels);
+    REQUIRE(layout);
+    const auto click = grid->to_drawable({layout->bounds.x + 1.0, layout->bounds.y + 1.0}) / 2;
+    const auto focused = route(
+        router,
+        context,
+        {PointerEdge{PointerButton::left, click, true},
+         PointerEdge{PointerButton::left, click, false}}
+    );
+    REQUIRE(focused.camera.size() == 1);
+    CHECK(focused.camera.front().focus == planet);
+    CHECK_FALSE(focused.context_menu);
+    CHECK(focused.picks.empty());
+  }
+
+  SECTION("A craft symbol takes priority over the disc") {
+    const Focus craft = static_cast<world::CraftId>(1);
+    frame.labels.push_back({craft, {495, 125, 10, 10}, {}});
+    const auto focused = route(
+        router,
+        context,
+        {PointerEdge{PointerButton::right, surface, true}, KeyInput{InputKey::f, true}}
+    );
+    CHECK_FALSE(focused.context_menu);
+    REQUIRE(focused.camera.size() == 1);
+    CHECK(focused.camera.front().focus == craft);
+  }
 }
 
 TEST_CASE("The minimap menu stays within its crop and lets outside input through") {

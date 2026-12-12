@@ -1,6 +1,7 @@
 #include "flop/view/map_sweep.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <utility>
 
@@ -114,6 +115,11 @@ SweepTimeline SweepTimeline::make(std::span<const SweepPatch> patches) {
   timeline.periodic_ = timeline.spans_.size() == 1 && patch.closed && only.offscreen_gaps.empty() &&
                        only.begin_ut <= patch.begin_ut + tolerance &&
                        only.end_ut >= patch.end_ut - tolerance;
+  if (timeline.periodic_ && patch.orbit_epoch) {
+    const double period = only.end_ut - only.begin_ut;
+    timeline.periodic_offset_ = std::fmod(only.begin_ut - *patch.orbit_epoch, period) / period;
+    if (timeline.periodic_offset_ < 0) timeline.periodic_offset_ += 1;
+  }
   return timeline;
 }
 
@@ -121,7 +127,8 @@ std::optional<double> SweepTimeline::position(std::size_t patch, double ut) cons
   const auto span = std::ranges::find(spans_, patch, &Span::patch);
   if (span == spans_.end()) return std::nullopt;
   // A repeating lap continues past its seam into the next pass.
-  if (periodic_) return (ut - span->begin_ut) / (span->end_ut - span->begin_ut);
+  if (periodic_)
+    return periodic_offset_ + (ut - span->begin_ut) / (span->end_ut - span->begin_ut);
   const auto elapsed = [&](double t) {
     return sweep_duration(span->begin_ut, t, span->offscreen_gaps);
   };

@@ -30,10 +30,113 @@ double time_from_periapsis(double chi, double periapsis, double eccentricity, do
   return periapsis * chi + eccentricity * chi_cubed_s;
 }
 
+// Round toward the outbound side of the crossing in representable UT.
+double outward_ut(long double ut) {
+  const double rounded = static_cast<double>(ut);
+  return rounded < ut ? std::nextafter(rounded, std::numeric_limits<double>::infinity()) : rounded;
+}
+
+// Close to apoapsis, a rounded propagated radius cannot distinguish an
+// outbound crossing from a touch. Resolve the boundary and the orbital clock
+// from the original seed in extended precision, independent of the query start.
+SOISearchResult escape_near_apoapsis(
+    long double mu, const OrbitState &seed, long double radius, double begin_ut, double end_ut
+) {
+  const auto [position, velocity] = seed.state;
+  const long double x = position.x;
+  const long double y = position.y;
+  const long double vx = velocity.x;
+  const long double vy = velocity.y;
+  const long double r0 = std::hypot(x, y);
+  const long double speed_squared = std::fma(vx, vx, vy * vy);
+  const long double velocity_scale = r0 / mu;
+  const long double alpha = std::fma(-speed_squared, r0, 2 * mu) / mu;
+  if (!(alpha > 0)) {
+    return {std::nullopt, begin_ut};
+  }
+
+  const long double sine_component =
+      std::fma(x, vx, y * vy) / r0 * std::sqrt(alpha * velocity_scale);
+  const long double cosine_component = 1 - alpha;
+  const long double eccentricity = std::hypot(cosine_component, sine_component);
+  const long double target = radius / r0;
+  // In units of the semimajor axis, the gap is 1 + e - R/a. Form the
+  // residual directly so a tiny positive gap survives the subtraction.
+  const long double gap = std::fma(-alpha, target, 1 + eccentricity);
+  const long double error =
+      8 * std::numeric_limits<long double>::epsilon() * std::max({1.L, eccentricity, target});
+  if (!std::isfinite(gap) || !std::isfinite(error)) {
+    return {std::nullopt, begin_ut};
+  }
+  if (gap < -error || gap == 0) {
+    return {std::nullopt, end_ut};
+  }
+  if (gap <= error || gap >= 2 * eccentricity) {
+    return {std::nullopt, begin_ut};
+  }
+
+  // Use the angular distance back from apoapsis. Directly inverting cos(E)
+  // would round a sufficiently shallow intersection back to the apsis.
+  constexpr long double pi = std::numbers::pi_v<long double>;
+  const long double delta = 2 * std::asin(std::sqrt(gap / (2 * eccentricity)));
+  const long double mean_at_seed = std::atan2(sine_component, cosine_component) - sine_component;
+  const long double axis = r0 / alpha;
+  const long double seconds_per_radian = axis * std::sqrt(axis / mu);
+  const long double period = 2 * pi * seconds_per_radian;
+  const long double first_apoapsis = (pi - mean_at_seed) * seconds_per_radian;
+  const long double lead = (delta + eccentricity * std::sin(delta)) * seconds_per_radian;
+  const long double first_exit = first_apoapsis - lead;
+  const long double begin_since_seed = static_cast<long double>(begin_ut) - seed.epoch;
+  const long double turns = std::floor((begin_since_seed - first_exit) / period);
+  if (!std::isfinite(turns) || !(turns + 1 > turns)) {
+    return {std::nullopt, begin_ut};
+  }
+
+  const long double last_apoapsis = seed.epoch + std::fma(turns, period, first_apoapsis);
+  const double last_exit = outward_ut(seed.epoch + std::fma(turns, period, first_exit));
+  if (last_exit <= begin_ut && begin_ut < last_apoapsis) {
+    return {begin_ut, begin_ut};
+  }
+  const long double next_turn = last_exit > begin_ut ? turns : turns + 1;
+  const long double next_exit = seed.epoch + std::fma(next_turn, period, first_exit);
+  if (next_exit > end_ut) {
+    return {std::nullopt, end_ut};
+  }
+
+  const double candidate = outward_ut(next_exit);
+  const long double next_apoapsis = seed.epoch + std::fma(next_turn, period, first_apoapsis);
+  if (!(candidate > begin_ut && candidate <= end_ut && candidate < next_apoapsis)) {
+    // The UT lattice may skip the entire shallow outbound passage.
+    return {std::nullopt, begin_ut};
+  }
+  return {candidate, candidate};
+}
+
+std::optional<SOISearchResult> bracket_escape_time(
+    const detail::Search &search, double estimate, double radius, double begin_ut, double end_ut
+) {
+  // Continuation can shift an angle-based estimate by a few representable
+  // times. Refine the ordinary escape from the same aligned bracket.
+  const auto crossing = detail::aligned_crossing(
+      search,
+      estimate,
+      [=](const detail::Sample &sample) { return sample.separation() - radius; },
+      [&](const detail::Sample &lower, const detail::Sample &upper) {
+        return detail::moves_through(search, lower, upper, 1);
+      }
+  );
+  if (crossing && crossing->ut > begin_ut) {
+    return crossing->ut <= end_ut ? SOISearchResult{crossing->ut, crossing->ut}
+                                  : SOISearchResult{std::nullopt, end_ut};
+  }
+  return std::nullopt;
+}
+
 // an empty outer result requests the sampled fallback
 std::optional<SOISearchResult> analytic_escape(
     double mu,
-    const UniversalPropagator &propagator,
+    const detail::Search &search,
+    const OrbitState &seed,
     const detail::Sample &start,
     double radius,
     double end_ut
@@ -41,10 +144,6 @@ std::optional<SOISearchResult> analytic_escape(
   const auto [position, velocity] = start.first;
   const double start_radius = position.length();
   const double start_rate = start.rate();
-  if (start_radius >= radius && start_rate > 0) {
-    return SOISearchResult{start.ut, start.ut};
-  }
-
   // normalize by the initial radius and local circular speed before computing
   // the conic. outbound and inbound passages have opposite times from periapsis.
   const double speed_scale = detail::circular_speed(mu, start_radius);
@@ -64,6 +163,17 @@ std::optional<SOISearchResult> analytic_escape(
   const double target = radius / start_radius;
   const double apoapsis =
       alpha > 0 ? (1 + eccentricity) / alpha : std::numeric_limits<double>::infinity();
+  if (alpha > 0 && std::isfinite(target) && target >= 1 / alpha &&
+      std::abs(std::fma(-alpha, target, 1 + eccentricity)) <=
+          4 * detail::ROUNDING_MARGIN * std::max(1., target)) {
+    return escape_near_apoapsis(mu, seed, radius, start.ut, end_ut);
+  }
+  if (start_radius >= radius && start_rate > 0) {
+    return SOISearchResult{start.ut, start.ut};
+  }
+  if (start.ut == end_ut) {
+    return SOISearchResult{std::nullopt, end_ut};
+  }
   // check whether the orbit will cross the SOI. touching it at an apsis
   // does not take the orbit across the boundary.
   if (target <= periapsis || target >= apoapsis) {
@@ -117,11 +227,12 @@ std::optional<SOISearchResult> analytic_escape(
   if (candidate - end_ut > time_margin) {
     return SOISearchResult{std::nullopt, end_ut};
   }
+  const double estimate = candidate;
   candidate = std::clamp(candidate, std::nextafter(start.ut, end_ut), end_ut);
   // verify this is the outbound passage. correct small residuals in time while
   // keeping the reported sample on the post-crossing side of the boundary.
   for (int refinement = 0; refinement < 4; ++refinement) {
-    const auto state = propagator.state_at(candidate);
+    const auto state = search.at(candidate).first;
     const double distance = state.position.length();
     const double outward_speed = (state.position / distance).dot(state.velocity);
     if (!(outward_speed > 0)) {
@@ -134,8 +245,9 @@ std::optional<SOISearchResult> analytic_escape(
       if (residual <= detail::ROUNDING_MARGIN * radius ||
           (residual <=
                outward_speed * (candidate - previous_ut) + detail::ROUNDING_MARGIN * radius &&
-           propagator.position_at(previous_ut).length() < radius)) {
-        return SOISearchResult{candidate, candidate};
+           search.at(previous_ut).separation() < radius)) {
+        return bracket_escape_time(search, candidate, radius, start.ut, end_ut)
+            .value_or(SOISearchResult{candidate, candidate});
       }
     }
     const double corrected = candidate - residual / outward_speed;
@@ -150,7 +262,11 @@ std::optional<SOISearchResult> analytic_escape(
     }
     candidate = next;
   }
-  return std::nullopt;
+  // Near a representable crossing the rounded radius can alternate across
+  // the boundary, so local corrections may never land on the outbound side.
+  // Try the certified outward bracket around the original conic estimate
+  // before handing off to the sampled scan.
+  return bracket_escape_time(search, estimate, radius, start.ut, end_ut);
 }
 
 } // namespace
@@ -186,13 +302,13 @@ SOISearchResult first_radius_exit(
     std::size_t step_limit
 ) {
   detail::validate_interval(begin_ut, end_ut);
-  const UniversalPropagator propagator(mu, subject);
-  const detail::Search search(mu, propagator, nullptr);
-  const detail::Sample start = search.at(begin_ut);
-  if (begin_ut == end_ut) {
-    return detail::search_sphere_crossing(search, start, radius_meters, 1, end_ut, 0);
+  if (!(radius_meters > 0) || !std::isfinite(radius_meters)) {
+    throw std::invalid_argument("Invalid exit radius");
   }
-  if (const auto result = analytic_escape(mu, propagator, start, radius_meters, end_ut)) {
+  const UniversalPropagator propagator(mu, subject);
+  const detail::Search search(mu, propagator, nullptr, subject);
+  const detail::Sample start = search.at(begin_ut);
+  if (const auto result = analytic_escape(mu, search, subject, start, radius_meters, end_ut)) {
     return *result;
   }
   return detail::search_sphere_crossing(search, start, radius_meters, 1, end_ut, step_limit);

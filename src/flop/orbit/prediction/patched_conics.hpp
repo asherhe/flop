@@ -33,8 +33,6 @@ struct SOITransitionSearchResult {
 };
 
 struct ForecastSample {
-  double ut_sec;
-  FrameId output_frame_id;
   FrameId native_frame_id;
   StateVectors state;
 };
@@ -53,9 +51,9 @@ struct OrbitPatchSegments {
   // the final patch includes its end UT if the endpoint is resolved.
   [[nodiscard]] const OrbitPatch *patch_at(double ut) const;
 
-  // sample existing coverage with the catalog that supplied the patch frames
+  // sample existing coverage in the selected patch¡¯s native frame
   [[nodiscard]] std::optional<ForecastSample> sample_at(
-      double ut_sec, FrameId output_frame_id, const RefFrameManager &frames
+      double ut_sec, const RefFrameManager &frames
   ) const;
 };
 

@@ -63,6 +63,7 @@ private:
   PostProcessor post_process_;
   SDL_GPUTexture *scene_{};
   SDL_GPUTexture *orbits_{};
+  SDL_GPUTexture *polar_grid_{};
   SDL_GPUTexture *display_{};
   view::Viewport extent_{};
 };

@@ -6,7 +6,7 @@ color: "#c7a3ca"
 # planetary info
 radius: 1300.0 # km
 surface_gravity: 3.4 # m/s^2
-day_length: 61.76 # hours
+day_length: tidal_locked
 
 surface_material:
   path: assets/shared/materials/surfaceblank.mat
@@ -20,8 +20,8 @@ orbit:
   parent: Discus
   semimajor_axis: 1.43e5 # km
   eccentricity: 0.003
-  longitude_periapsis: 0.0 # deg
-  epoch_mean_anom: 0.0 # deg
+  longitude_periapsis: 141.0 # deg
+  epoch_mean_anom: 189.1 # deg
   epoch_time: 0.0 # s
 
 # atmospheric data, set to false if no atmosphere

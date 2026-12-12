@@ -48,7 +48,7 @@ struct TrajectoryPath {
   std::optional<double> fade_out_begin_ut{};
   std::optional<ManeuverTrajectorySource> maneuver_source{};
   // A recurring conic is drawn once even when more laps have been verified.
-  double verified_end_ut{};
+  double verified_end_ut{-std::numeric_limits<double>::infinity()};
   // Remaining native-frame distance for each sample of a terminal open arc.
   std::vector<double> open_end_distances{};
 };

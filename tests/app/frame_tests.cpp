@@ -67,6 +67,290 @@ TEST_CASE("Orthographic projection round trips at multiple zooms") {
   }
 }
 
+TEST_CASE("Map focus smoothly recenters and fits a body on the shorter viewport axis") {
+  using namespace flop;
+  world::Universe universe(
+      {{"Root", 3e6, 9.8, 86400, {}},
+       {"Child", 1e5, 1, 86400, world::BodyOrbitConfig{"Root", 1e11, 0, 0, 0, 0}}}
+  );
+  const view::Viewport viewport{800, 1000};
+  const Vec2d center{400, 500};
+  view::CameraState camera{std::string("Root")};
+  camera.lens_span_meters = 2.5e11;
+  camera.position_meters = {3e9, 2e9};
+  const auto child = [&] {
+    return view::build_map_frame(universe, camera, viewport).draw.bodies[1];
+  };
+  const auto start = child();
+
+  REQUIRE(camera.frame_focus(std::string("Child"), universe, viewport));
+  CHECK(camera.anchor() == view::Focus{std::string("Child")});
+  CHECK(child().center_pixels.approx(start.center_pixels));
+  CHECK(child().radius_pixels == Catch::Approx(start.radius_pixels));
+
+  camera.advance_focus(0.125);
+  const auto halfway = child();
+  CHECK(halfway.center_pixels.approx((start.center_pixels + center) * 0.5));
+  CHECK(halfway.radius_pixels > start.radius_pixels);
+  CHECK(halfway.radius_pixels < 320.0);
+
+  SECTION("The tween finishes with the full disk in frame") {
+    camera.advance_focus(0.125);
+    CHECK(child().center_pixels == center);
+    CHECK(child().radius_pixels == Catch::Approx(320.0));
+  }
+
+  SECTION("Manual zoom takes over from the tween") {
+    camera.update({.zoom = 1, .zoom_pivot = Vec2d{320, 120}}, 800, 1000, 800, 1000);
+    const auto manual = child();
+    camera.advance_focus(0.25);
+    CHECK(child().center_pixels == manual.center_pixels);
+    CHECK(child().radius_pixels == manual.radius_pixels);
+  }
+}
+
+TEST_CASE("Map craft focus frames a closed orbit or the local area on an escape") {
+  using namespace flop;
+  const bool bound = GENERATE(true, false);
+  world::Universe universe({{"Root", 3000, 9.8, 86400, {}}});
+  const auto root = universe.frame_id("Root");
+  const double mu = universe.reference_frames().frame(root).gravitational_parameter;
+  const double radius = 5000;
+  const Vec2d velocity{0, std::sqrt((bound ? 1.5 : 3.0) * mu / radius)};
+  const auto craft = universe.add_craft(
+      {"Test",
+       craft::CraftOrbitState{"Root", {{radius, 0}, velocity}, 0},
+       {},
+       {{"Pod", "a", "A", {}, 0, {}, {}}},
+       true},
+      {{"Pod", "Pod", 1, true, {}}}
+  );
+  const view::Viewport viewport{800, 600};
+  view::CameraState camera{std::string("Root")};
+  REQUIRE(camera.frame_focus(craft, universe, viewport));
+  camera.advance_focus(0.25);
+  CHECK(camera.anchor() == view::Focus{craft});
+  const auto snapshot = view::build_map_frame(universe, camera, viewport);
+  REQUIRE(snapshot.draw.craft_symbols.size() == 1);
+  CHECK(snapshot.draw.craft_symbols.front().center_pixels == Vec2d{400, 300});
+  const double reach = bound ? 2 * 15000 : 3000 + radius;
+  CHECK(reach * snapshot.projection.pixels_per_meter == Catch::Approx(240.0));
+}
+
+TEST_CASE("Polar grid snaps world spacing and keeps twelve anchored sectors") {
+  using namespace flop::view;
+  const auto ring = [](double meters) {
+    return polar_ring_interval(std::round(polar_ring_level(meters)));
+  };
+  CHECK(ring(0.14) == Catch::Approx(0.1));
+  CHECK(ring(0.15) == Catch::Approx(0.2));
+  CHECK(ring(4) == 5);
+  CHECK(ring(8) == 10);
+  const OrthographicProjection projection{{800, 600}, 1};
+  CHECK(make_polar_grid({}, projection, 0).spoke_count == 12);
+  CHECK(make_polar_grid({}, projection, 150).spoke_count == 12);
+  CHECK(make_polar_grid({}, projection, 300).spoke_count == 24);
+  CHECK(make_polar_grid({}, projection, 600).spoke_count == 48);
+
+  const PixelRect crop{100, 200, 800, 600};
+  CHECK(polar_grid_radius({500, 500}, crop) == Catch::Approx(1000 / std::sqrt(12.0)));
+  CHECK(polar_grid_radius({-500, 500}, crop) == Catch::Approx(1000 * std::sqrt(13.0 / 12.0)));
+}
+
+TEST_CASE("Major polar rings follow 1-2-5 spacing with wider angular cells") {
+  using namespace flop::view;
+  for (const double interval : {1.0, 2.0, 5.0, 10.0, 20.0, 50.0}) {
+    const double scale = polar_grid_cell_pixels / interval;
+    const auto grid = make_polar_grid({}, {{800, 600}, scale}, 600);
+    CHECK(grid.ring_spacing_pixels / scale == Catch::Approx(interval));
+    CHECK(
+        grid.major_ring_spacing_pixels / scale ==
+        Catch::Approx(polar_ring_interval(std::round(polar_ring_level(interval)) + 2))
+    );
+    CHECK(
+        std::fmod(grid.major_ring_spacing_pixels, grid.ring_spacing_pixels) ==
+        Catch::Approx(0).margin(1e-9)
+    );
+  }
+
+  const OrthographicProjection projection{{800, 600}, 1};
+  CHECK(make_polar_grid({}, projection, 0).major_spoke_count == 12);
+  constexpr double radius = 1500;
+  const auto grid = make_polar_grid({}, projection, radius);
+  CHECK(grid.major_spoke_count == 24);
+  CHECK(grid.spoke_count == 96);
+  CHECK(
+      2 * std::numbers::pi * radius / grid.spoke_count / grid.ring_spacing_pixels ==
+      Catch::Approx(2.0).margin(0.1)
+  );
+  CHECK(
+      2 * std::numbers::pi * radius / grid.major_spoke_count / grid.major_ring_spacing_pixels ==
+      Catch::Approx(2.0).margin(0.1)
+  );
+}
+
+TEST_CASE("Polar rings measure distance from the surface") {
+  using namespace flop::view;
+  for (const double spacing : {20.0, 50.0, 100.0, 200.0}) {
+    CHECK(polar_ring_phase(137.0, 137.0, spacing) == Catch::Approx(0));
+    CHECK(polar_ring_phase(137.0 + 3 * spacing, 137.0, spacing) == Catch::Approx(0));
+    CHECK(polar_ring_phase(137.0 + spacing / 4, 137.0, spacing) == Catch::Approx(spacing / 4));
+  }
+}
+
+TEST_CASE("Major polar rings fade across a decade boundary") {
+  using namespace flop::view;
+  PolarGridPresentation presentation;
+  const OrthographicProjection projection{{800, 600}, 1};
+  std::array regions{PolarGridRegion{{}, make_polar_grid({}, projection, 600), {}, 0, {}}};
+  auto &grid = regions.front().grid;
+  grid.ring_level = 5.49;
+  presentation.advance(regions, 1, 0);
+  CHECK(grid.major_ring_spacing_pixels == 200);
+  CHECK(grid.next_major_ring_spacing_pixels == 200);
+
+  grid.ring_level = 5.65;
+  presentation.advance(regions, 1, 0.08);
+  CHECK(grid.ring_blend == 0.5f);
+  CHECK(grid.major_ring_spacing_pixels == 200);
+  CHECK(grid.next_major_ring_spacing_pixels == 500);
+  presentation.advance(regions, 1, 0.08);
+  CHECK(grid.major_ring_spacing_pixels == 500);
+  CHECK(grid.major_spoke_count == 12);
+}
+
+TEST_CASE("Polar grid spacing dwells near the threshold and fades both ways") {
+  using namespace flop::view;
+  PolarGridPresentation presentation;
+  const OrthographicProjection projection{{800, 600}, 1};
+  std::array regions{PolarGridRegion{{}, make_polar_grid({}, projection, 1), {}, 0, {}}};
+  auto &grid = regions.front().grid;
+  grid.ring_level = 0.49;
+  presentation.advance(regions, 1, 0);
+  CHECK(grid.ring_spacing_pixels == 1);
+  CHECK(grid.spoke_count == 12);
+
+  grid.ring_level = 0.55;
+  presentation.advance(regions, 1, 1);
+  CHECK(grid.ring_blend == 0);
+  CHECK(grid.spoke_blend == 0);
+
+  grid.ring_level = 0.65;
+  presentation.advance(regions, 1, 0.08);
+  CHECK(grid.ring_blend == 0.5f);
+  CHECK(grid.next_ring_spacing_pixels == 2);
+  presentation.advance(regions, 1, 0.08);
+  CHECK(grid.ring_spacing_pixels == 2);
+
+  grid.ring_level = 0.45;
+  presentation.advance(regions, 1, 1);
+  CHECK(grid.ring_spacing_pixels == 2);
+  grid.ring_level = 0.35;
+  presentation.advance(regions, 1, 0.08);
+  CHECK(grid.ring_blend == 0.5f);
+}
+
+TEST_CASE("Panning fades newly visible polar spoke subdivisions") {
+  using namespace flop::view;
+  PolarGridPresentation presentation;
+  const OrthographicProjection projection{{800, 600}, 1};
+  std::array regions{PolarGridRegion{{}, make_polar_grid({}, projection, 1), {}, 0, {}}};
+  auto &grid = regions.front().grid;
+  const auto pan_to = [&](double level, double elapsed) {
+    grid.representative_radius_pixels =
+        12 * std::exp2(level) * 50 * polar_grid_arc_to_ring_ratio / (2 * std::numbers::pi);
+    presentation.advance(regions, 1, elapsed);
+  };
+  pan_to(0.49, 0);
+  CHECK(grid.spoke_count == 12);
+  pan_to(0.55, 1);
+  CHECK(grid.spoke_blend == 0);
+  pan_to(0.65, 0.08);
+  CHECK(grid.spoke_blend == 0.5f);
+  CHECK(grid.next_spoke_count == 24);
+  pan_to(0.65, 0.08);
+  CHECK(grid.spoke_count == 24);
+  pan_to(0.45, 1);
+  CHECK(grid.spoke_count == 24);
+  pan_to(0.35, 0.08);
+  CHECK(grid.spoke_blend == 0.5f);
+}
+
+TEST_CASE("Grid and body centers stay aligned when following a body or craft") {
+  using namespace flop;
+  world::Universe world(
+      {{"Root", 1e5, 9.8, 86400, {}},
+       {"Planet", 1000, 100, 86400, world::BodyOrbitConfig{"Root", 2e8, 0, 0, 0, 0}}}
+  );
+  const auto craft = world.add_craft(
+      {"Test",
+       craft::CraftOrbitState{"Planet", {{10000, 0}, {0, 50}}, 0},
+       {},
+       {{"Pod", "a", "A", {}, 0, {}, {}}},
+       true},
+      {{"Pod", "Pod", 1, true, {}}}
+  );
+  for (const view::Focus focus : {view::Focus{std::string{"Planet"}}, view::Focus{craft}}) {
+    view::CameraState camera{focus};
+    camera.lens_span_meters = 1e5;
+    camera.orientation_rad = 0.3;
+    const auto map = view::build_map_frame(world, camera, {800, 600});
+    const auto body = std::ranges::find(map.draw.bodies, "Planet", &view::MapDiscDraw::name);
+    REQUIRE(body != map.draw.bodies.end());
+    const auto region = std::ranges::find_if(map.draw.polar_grids, [&](const auto &entry) {
+      return entry.parent && entry.grid.center_pixels.approx(body->center_pixels);
+    });
+    REQUIRE(region != map.draw.polar_grids.end());
+    CHECK(region->grid.orientation_rad == camera.orientation_rad);
+  }
+}
+
+TEST_CASE("Polar grids retain nested SOI boundaries independently of the fills") {
+  using namespace flop;
+  world::Universe world(
+      {{"Root", 3e6, 9.8, 86400, {}},
+       {"Planet", 1000, 100, 86400, world::BodyOrbitConfig{"Root", 2e8, 0, 0, 0, 0}},
+       {"Moon", 20, 10, 86400, world::BodyOrbitConfig{"Planet", 2e4, 0, 0, 0, 0}}}
+  );
+  const auto planet = world.frame_id("Planet");
+  const auto moon = world.frame_id("Moon");
+  const double planet_soi = world.reference_frames().frame(planet).sphere_of_influence_radius;
+  const double moon_soi = world.reference_frames().frame(moon).sphere_of_influence_radius;
+  view::CameraState camera{std::string{"Planet"}};
+  const view::Viewport viewport{800, 600};
+  camera.lens_span_meters *= planet_soi * camera.projection(viewport).pixels_per_meter / 700.0;
+
+  const auto close = view::build_map_frame(world, camera, viewport);
+  CHECK(close.draw.spheres_of_influence.size() == 1);
+  REQUIRE(close.draw.polar_grids.size() == 3);
+  CHECK_FALSE(close.draw.polar_grids[0].parent);
+  CHECK(close.draw.polar_grids[1].parent == 0u);
+  CHECK(close.draw.polar_grids[1].soi_radius_pixels == Catch::Approx(700));
+  CHECK(close.draw.polar_grids[2].parent == 1u);
+  CHECK(
+      close.draw.polar_grids[0].grid.surface_radius_pixels ==
+      Catch::Approx(3e6 * close.projection.pixels_per_meter)
+  );
+  CHECK(
+      close.draw.polar_grids[1].grid.surface_radius_pixels ==
+      Catch::Approx(1000 * close.projection.pixels_per_meter)
+  );
+  CHECK(
+      close.draw.polar_grids[2].grid.surface_radius_pixels ==
+      Catch::Approx(20 * close.projection.pixels_per_meter)
+  );
+  CHECK(
+      close.draw.polar_grids[2].soi_radius_pixels ==
+      Catch::Approx(moon_soi * close.projection.pixels_per_meter)
+  );
+
+  camera.position_meters.x = 850.0 / close.projection.pixels_per_meter;
+  const auto edge = view::build_map_frame(world, camera, viewport);
+  REQUIRE(edge.draw.polar_grids.size() == 2);
+  CHECK(edge.draw.polar_grids[1].grid.center_pixels.x < 0);
+  CHECK(edge.draw.polar_grids[1].bounds.width > 0);
+}
+
 TEST_CASE("Map hover reveals more world on all four sides at the same scale") {
   using namespace flop;
   view::MapPresentation presentation;
@@ -1634,6 +1918,28 @@ TEST_CASE("A complete visible lap sweeps without a seam") {
   CHECK(*chord.position(0, 181) == 1);
 }
 
+TEST_CASE("A refreshed orbit keeps its sweep anchored to the same position") {
+  using flop::view::SweepPatch;
+  using flop::view::SweepTimeline;
+  const auto before = SweepTimeline::make(
+      std::vector<SweepPatch>{
+          {100, 200, true, {{100, 200}}, 20},
+      }
+  );
+  const auto after = SweepTimeline::make(
+      std::vector<SweepPatch>{
+          {150, 250, true, {{150, 250}}, 20},
+      }
+  );
+  REQUIRE(before.periodic());
+  REQUIRE(after.periodic());
+  // The shader wraps positions modulo one, even across the refreshed seam.
+  CHECK(
+      std::fmod(*before.position(0, 175), 1.0) ==
+      Catch::Approx(std::fmod(*after.position(0, 175), 1.0))
+  );
+}
+
 TEST_CASE("A clipped solar arrival spends its sweep time on the visible arcs") {
   using flop::view::SweepPatch;
   using flop::view::SweepTimeline;
@@ -1712,8 +2018,7 @@ TEST_CASE("A clipped return ellipse never interpolates the sweep backward at its
   REQUIRE(whole.sweep.size() == whole.vertices.size());
   REQUIRE(whole.sweep.size() >= 4);
   CHECK(whole.vertices.front() == whole.vertices[whole.vertices.size() - 2]);
-  CHECK(whole.sweep.front() == 0);
-  CHECK(whole.sweep.back() == 1);
+  CHECK(whole.sweep.back() - whole.sweep.front() == Catch::Approx(1));
   CHECK(std::ranges::is_sorted(whole.sweep));
 }
 
@@ -2710,4 +3015,132 @@ TEST_CASE("Hover marks the button without changing its size or hit bounds") {
   CHECK(button.size == idle->buttons.front().size);
   const auto outside = button.center + Vec2d{button.size / 2.0, 0.0};
   CHECK(hover->button_at(outside) == idle->button_at(outside));
+}
+
+TEST_CASE("Map encounter forecasts continue beyond their first bounded search") {
+  using namespace flop;
+  world::Universe world({
+      {"Root", 1, 1, 86400, {}},
+      {"Target", 0.01, 0.01, 86400, world::BodyOrbitConfig{"Root", 1, 0, 0, 0, 0}},
+  });
+  const auto root = world.frame_id("Root");
+  const orbit::OrbitState subject{0, {{100, 0}, {0, 0.1}}, root};
+  const view::TrajectoryPath path{root, {{0, {100, 0}}, {200, {100, 0}}}, false, {}, 0, 0, subject};
+  const view::Focus target{std::string("Target")};
+  view::MapEncounterForecast forecast;
+
+  const auto first = forecast.update(world, target, {&path, 1}, 200);
+  REQUIRE_FALSE(first.empty());
+  const double first_frontier = forecast.searched_through();
+  CHECK(first_frontier < 70);
+  REQUIRE_FALSE(world.tick(70).blocked);
+
+  const auto continued = forecast.update(world, target, {&path, 1}, 200);
+  REQUIRE_FALSE(continued.empty());
+  CHECK(continued.front().ut_sec > world.ut_sec());
+  CHECK(forecast.searched_through() > world.ut_sec());
+  const auto first_future_ut = continued.front().ut_sec;
+
+  const auto extended = forecast.update(world, target, {&path, 1}, 200);
+  REQUIRE_FALSE(extended.empty());
+  CHECK(extended.front().ut_sec == first_future_ut);
+  CHECK(forecast.searched_through() > 2 * first_frontier);
+  for (std::size_t i = 1; i < extended.size(); ++i) {
+    CHECK(extended[i - 1].ut_sec < extended[i].ut_sec);
+  }
+}
+
+TEST_CASE("Map forecasts show encounters with a body outside the path frame") {
+  using namespace flop;
+  world::Universe world(
+      {{"Root", 1, 1, 86400, {}},
+       {"Primary", 1, 1, 86400, world::BodyOrbitConfig{"Root", 4, 0, 0, 0, 0}},
+       {"Target", 0.01, 0.01, 86400, world::BodyOrbitConfig{"Root", 5, 0, 0, 0, 0}}},
+      -0.125
+  );
+  const auto primary = world.frame_id("Primary");
+  const orbit::OrbitState subject{0, {{1, 0}, {0, 1}}, primary};
+  const view::TrajectoryPath path{
+      primary, {{-0.125, {1, 0}}, {0.125, {1, 0}}}, false, {}, 0, 0, subject
+  };
+  view::MapEncounterForecast forecast;
+  const auto events = forecast.update(world, view::Focus{std::string("Target")}, {&path, 1}, 0.125);
+  REQUIRE(events.size() == 1);
+  CHECK(events.front().ut_sec == Catch::Approx(0).margin(1e-12));
+  CHECK(events.front().id.frame == primary);
+  CHECK(events.front().position_meters.approx({1, 0}));
+  CHECK(events.front().target_position_meters.approx({1, 0}));
+  CHECK(forecast.searched_through() == 0.125);
+}
+
+TEST_CASE("A selected target craft gets an encounter forecast from its committed seed") {
+  using namespace flop;
+  world::Universe world(
+      {{"Root", 1, 1, 86400, {}},
+       {"Primary", 1, 0.0001, 86400, world::BodyOrbitConfig{"Root", 4, 0, 0, 0, 0}}},
+      -0.125
+  );
+  const auto target = world.add_craft(
+      {"Target",
+       craft::CraftOrbitState{"Root", {{5, 0}, {0, std::sqrt(1. / 5)}}, 0},
+       {},
+       {{"Pod", "pod", "Pod", {}, 0, {}, {}}},
+       true},
+      {{"Pod", "Pod", 1, true, {}}}
+  );
+  const auto primary = world.frame_id("Primary");
+  const orbit::OrbitState subject{0, {{1, 0}, {0, 0.01}}, primary};
+  const view::TrajectoryPath path{
+      primary, {{-0.125, {1, 0}}, {0.125, {1, 0}}}, false, {}, 0, 0, subject
+  };
+  const auto &live = world.craft(target);
+  REQUIRE(live.forecast().segments.patches.empty());
+  view::MapEncounterForecast forecast;
+
+  auto prefix = path;
+  prefix.samples.back().ut_sec = -0.01;
+  CHECK(forecast.update(world, view::Focus{target}, {&prefix, 1}, -0.01).empty());
+  CHECK(forecast.searched_through() == -0.01);
+  const auto events = forecast.update(world, view::Focus{target}, {&path, 1}, 0.125);
+  REQUIRE(events.size() == 1);
+  const auto ut = events.front().ut_sec;
+  CHECK(ut == Catch::Approx(0).margin(1e-12));
+  CHECK(events.front().id.frame == primary);
+  CHECK(events.front().target_position_meters.approx({1, 0}));
+  CHECK(forecast.searched_through() == 0.125);
+  CHECK(live.forecast().segments.patches.empty());
+  CHECK(world.ut_sec() == -0.125);
+
+  REQUIRE_FALSE(world.tick(0.01).blocked);
+  const auto reused = forecast.update(world, view::Focus{target}, {&path, 1}, 0.125);
+  REQUIRE(reused.size() == 1);
+  CHECK(reused.front().ut_sec == ut);
+}
+
+TEST_CASE("Map forecasts find closest approach to the root from another frame") {
+  using namespace flop;
+  world::Universe world(
+      {{"Root", 0.1, 100, 86400, {}},
+       {"Primary", 0.1, 100, 86400, world::BodyOrbitConfig{"Root", 4, 0, 0, 0, 0}}},
+      -0.125
+  );
+  const auto primary = world.frame_id("Primary");
+  const orbit::OrbitState subject{0, {{-1, 0}, {0, -1}}, primary};
+  const view::TrajectoryPath path{
+      primary, {{-0.125, {-1, 0}}, {0.125, {-1, 0}}}, false, {}, 0, 0, subject
+  };
+  view::MapEncounterForecast forecast;
+  const auto events = forecast.update(world, view::Focus{std::string("Root")}, {&path, 1}, 0.125);
+  REQUIRE(events.size() == 1);
+  const auto &event = events.front();
+  CHECK(event.ut_sec == Catch::Approx(0).margin(1e-12));
+  CHECK(event.id.frame == primary);
+  CHECK(event.position_meters.approx({-1, 0}));
+  CHECK(event.target_position_meters.approx({-4, 0}));
+  CHECK(event.separation_meters == Catch::Approx(3));
+  CHECK(forecast.searched_through() == 0.125);
+
+  const auto primary_events =
+      forecast.update(world, view::Focus{std::string("Primary")}, {&path, 1}, 0.125);
+  CHECK(primary_events.empty());
 }
