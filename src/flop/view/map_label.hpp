@@ -11,6 +11,14 @@
 
 namespace flop::view {
 
+// Each forecast identifies the burn that produced it and the revision that was drawn.
+struct ManeuverTrajectorySource {
+  std::uint64_t node;
+  std::uint64_t revision;
+  friend bool operator==(const ManeuverTrajectorySource &, const ManeuverTrajectorySource &) =
+      default;
+};
+
 enum class OrbitMarkerKind : std::uint8_t {
   periapsis,
   apoapsis,

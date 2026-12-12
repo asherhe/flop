@@ -810,7 +810,7 @@ MapFrame build_map_frame(
       };
 
       // A crossing has one event time but an endpoint on each attached conic.
-      if (i > 0) {
+      if (i > 0 && paths[i - 1].maneuver_source == path.maneuver_source) {
         if (const auto *crossing = crossing_at_end(paths[i - 1], start_ut))
           add_marker(*crossing, path.samples.front());
       }

@@ -239,7 +239,6 @@ bool ManeuverMap::route(
     if (const auto *grip = grip_at(*map, edge->pixels)) {
       if (const auto *node = planner.find(grip->node)) {
         auto draft = *node;
-        draft.refresh_site(universe);
         focus_ = node->id;
         editor_.select(focus_);
         editor_.cancel_input();
@@ -307,55 +306,96 @@ void ManeuverMap::advance_drag(double real_dt_sec) {
 std::span<const TrajectoryPath> ManeuverMap::update_preview(
     app::ManeuverPlanner &planner, world::Universe &universe
 ) {
-  planner.refresh_sites(universe);
-  if (drag_) drag_->draft.refresh_site(universe);
   const auto craft = universe.controls().active_craft_id();
   const auto *focused = focus_ ? planner.find(*focus_) : nullptr;
   editor_.select(focused && focused->craft == craft ? focus_ : std::nullopt);
   editor_.update(planner, universe);
-  const auto *node = drag_
-                         ? &drag_->draft
-                         : (focused && focused->craft == craft ? focused : planner.earliest(craft));
-  std::optional<orbit::OrbitState> seed;
-  if (node && node->remaining_delta_v() != Vec2d{})
-    seed = app::maneuver_preview_seed(universe, *node);
-  if (!seed) {
-    if (preview_) {
-      preview_.reset();
-      preview_paths_.clear();
-      preview_encounters_.invalidate();
-    }
-    return {};
+
+  std::vector<app::ManeuverNode *> nodes;
+  for (const auto &node : planner.nodes()) {
+    if (node.craft != craft) continue;
+    nodes.push_back(drag_ && drag_->draft.id == node.id ? &drag_->draft : planner.find(node.id));
   }
+  std::ranges::sort(nodes, {}, [](const auto *node) {
+    return std::pair{node->site.ut_sec, node->id};
+  });
 
   constexpr std::size_t search_steps = 1024;
   const auto &frames = universe.reference_frames();
-  if (!preview_ || preview_->seed != *seed) {
-    preview_.reset();
-    preview_paths_.clear();
-    preview_encounters_.invalidate();
-    const auto end = preview_horizon(frames, *seed);
-    if (!std::isfinite(end) || end <= seed->epoch) return {};
-    preview_ = PreviewForecast{
-        *seed, orbit::build_patches(frames, *seed, seed->epoch, end, search_steps), end
-    };
-  } else if (preview_->complete) {
-    return preview_paths_;
-  } else if (!orbit::extend_patches(frames, preview_->coverage, preview_->end_ut, search_steps)) {
-    preview_->complete = true;
-    return preview_paths_;
-  }
+  bool changed = false;
+  std::size_t resolved = 0;
+  for (std::size_t i = 0; i < nodes.size(); ++i) {
+    auto &node = *nodes[i];
+    if (i == 0) {
+      if (node.site.ut_sec > universe.ut_sec()) {
+        const auto site = app::verified_maneuver_site(universe, craft, node.site.ut_sec);
+        if (!site) break;
+        node.site = *site;
+      }
+    } else {
+      const auto &incoming = previews_[i - 1].coverage;
+      const auto *patch = incoming.patch_at(node.site.ut_sec);
+      if (!patch) break;
+      const auto sample = incoming.sample_at(node.site.ut_sec, patch->orbit.frame_id, frames);
+      if (!sample) break;
+      node.site = {node.site.ut_sec, sample->native_frame_id, sample->state};
+    }
 
-  auto &preview = *preview_;
-  const auto &coverage = preview.coverage;
-  if (coverage.endpoint_resolved && coverage.searched_through >= preview.end_ut &&
-      std::exchange(preview.may_extend_arrival, false) && coverage.patches.size() > 1) {
-    const auto end = preview_horizon(frames, coverage.patches.back().orbit);
-    if (std::isfinite(end)) preview.end_ut = std::max(preview.end_ut, end);
+    auto state = node.site.state;
+    state.velocity += node.remaining_delta_v();
+    if (!is_finite(state.velocity)) break;
+    const orbit::OrbitState seed{node.site.ut_sec, state, node.site.frame};
+    const auto cutoff =
+        i + 1 < nodes.size() ? std::optional{nodes[i + 1]->site.ut_sec} : std::nullopt;
+
+    const bool replace = i >= previews_.size() || previews_[i].source.node != node.id ||
+                         previews_[i].seed != seed || previews_[i].cutoff != cutoff;
+    if (replace) {
+      const auto end = cutoff ? *cutoff : preview_horizon(frames, seed);
+      if (!std::isfinite(end) || end < seed.epoch) break;
+      if (i < previews_.size()) previews_.resize(i);
+      previews_.push_back(
+          {{node.id, 0},
+           seed,
+           orbit::build_patches(frames, seed, seed.epoch, end, search_steps),
+           end,
+           cutoff,
+           {}}
+      );
+    }
+    auto &preview = previews_[i];
+    ++resolved;
+    if (!replace) {
+      if (preview.complete) continue;
+      if (!orbit::extend_patches(frames, preview.coverage, preview.end_ut, search_steps)) {
+        preview.complete = true;
+        continue;
+      }
+    }
+
+    const auto &coverage = preview.coverage;
+    if (!cutoff && coverage.endpoint_resolved && coverage.searched_through >= preview.end_ut &&
+        std::exchange(preview.may_extend_arrival, false) && coverage.patches.size() > 1) {
+      const auto arrival_end = preview_horizon(frames, coverage.patches.back().orbit);
+      if (std::isfinite(arrival_end)) preview.end_ut = std::max(preview.end_ut, arrival_end);
+    }
+    preview.complete = !coverage.endpoint_resolved || coverage.searched_through >= preview.end_ut;
+    preview.source.revision = ++next_preview_revision_;
+    preview.paths = sample_trajectory_paths(coverage, frames, seed.epoch).paths;
+    for (auto &path : preview.paths)
+      path.maneuver_source = preview.source;
+    changed = true;
   }
-  preview.complete = !coverage.endpoint_resolved || coverage.searched_through >= preview.end_ut;
-  preview_paths_ = sample_trajectory_paths(coverage, frames, seed->epoch).paths;
-  preview_encounters_.invalidate();
+  if (previews_.size() != resolved) {
+    previews_.resize(resolved);
+    changed = true;
+  }
+  if (changed) {
+    preview_paths_.clear();
+    for (const auto &preview : previews_)
+      preview_paths_.insert(preview_paths_.end(), preview.paths.begin(), preview.paths.end());
+    preview_encounters_.invalidate();
+  }
   return preview_paths_;
 }
 

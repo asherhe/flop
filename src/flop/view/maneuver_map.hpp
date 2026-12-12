@@ -69,14 +69,18 @@ private:
   std::optional<Vec2d> pointer_;
   std::size_t candidate_index_{};
   struct PreviewForecast {
+    ManeuverTrajectorySource source;
     orbit::OrbitState seed;
     orbit::OrbitPatchSegments coverage;
     double end_ut;
+    std::optional<double> cutoff;
+    std::vector<TrajectoryPath> paths;
     bool may_extend_arrival{true};
     bool complete{};
   };
 
-  std::optional<PreviewForecast> preview_;
+  std::vector<PreviewForecast> previews_;
+  std::uint64_t next_preview_revision_{};
   std::vector<TrajectoryPath> preview_paths_;
   MapEncounterForecast preview_encounters_;
 };

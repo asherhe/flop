@@ -46,6 +46,7 @@ struct TrajectoryPath {
   std::vector<TrajectoryDisplacement> displacements{};
   // Optional start of the opacity falloff toward the last sample.
   std::optional<double> fade_out_begin_ut{};
+  std::optional<ManeuverTrajectorySource> maneuver_source{};
 };
 
 struct SampledTrajectories {

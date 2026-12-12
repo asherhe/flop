@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 #include <catch2/catch_test_macros.hpp>
@@ -402,4 +403,53 @@ TEST_CASE("A hyperbolic maneuver preview reaches the SOI beyond one hour") {
   CHECK(std::ranges::any_of(frame.draw.orbit_markers, [](const auto &marker) {
     return marker.id.preview && marker.kind == OrbitMarkerKind::periapsis;
   }));
+}
+
+TEST_CASE("Three maneuver forecasts seed each burn from its predecessor") {
+  using namespace flop::view;
+  auto scene = load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));
+  auto &world = *scene.universe;
+  REQUIRE_FALSE(scene.craft.empty());
+  const auto craft = scene.craft.front();
+  world.controls().submit(world::ControlManager::SelectCraft{craft});
+  REQUIRE_FALSE(world.tick(0).blocked);
+  MapTrajectory live;
+  (void)live.update(world);
+
+  ManeuverPlanner planner;
+  std::array<ManeuverId, 3> ids;
+  for (std::size_t i = 0; i < ids.size(); ++i) {
+    const auto site = verified_maneuver_site(world, craft, world.ut_sec() + 60 * (i + 1));
+    REQUIRE(site);
+    ids[i] = planner.add(craft, *site);
+    REQUIRE(planner.find(ids[i])->set_components({100, 10}));
+  }
+
+  ManeuverMap map;
+  auto paths = map.update_preview(planner, world);
+  const auto &frames = world.reference_frames();
+  for (std::size_t i = 0; i < ids.size(); ++i) {
+    const auto *node = planner.find(ids[i]);
+    const auto path = std::ranges::find_if(paths, [&](const auto &path) {
+      return path.maneuver_source && path.maneuver_source->node == node->id;
+    });
+    REQUIRE(path != paths.end());
+    REQUIRE(path->seed);
+    CHECK(path->seed->state.velocity.approx(node->site.state.velocity + node->planned_delta_v));
+    if (i + 1 < ids.size()) {
+      const auto *next = planner.find(ids[i + 1]);
+      CHECK(path->samples.back().ut_sec == next->site.ut_sec);
+      CHECK(
+          orbit::sample_conic(frames, *path->seed, next->site.ut_sec).state.approx(next->site.state)
+      );
+    }
+  }
+  const auto old_second_site = planner.find(ids[1])->site.state;
+  const auto old_third_site = planner.find(ids[2])->site.state;
+  const auto third_delta_v = planner.find(ids[2])->planned_delta_v;
+  REQUIRE(planner.find(ids[0])->set_components({200, 0}));
+  (void)map.update_preview(planner, world);
+  CHECK_FALSE(planner.find(ids[1])->site.state.approx(old_second_site));
+  CHECK_FALSE(planner.find(ids[2])->site.state.approx(old_third_site));
+  CHECK(planner.find(ids[2])->planned_delta_v == third_delta_v);
 }
