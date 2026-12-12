@@ -442,3 +442,18 @@ TEST_CASE("An old seed epoch does not shift a short conjunction at representable
   CHECK(result.encounters.front().ut == Approx(phase / 2).margin(1e-12));
   CHECK(result.searched_through == 0.125);
 }
+
+TEST_CASE("A clear radial gap within the double pruning margin needs no long scan") {
+  const auto frames = planet_and_moon(150);
+  const auto moon = frames.frame_id("moon");
+  constexpr double end = 2e6;
+  for (const double offset : {-1e-11, 1e-11}) {
+    CAPTURE(offset);
+    const double radius = MOON_ORBIT_RADIUS + 150 + offset;
+    const double speed = std::sqrt(PLANET_MU / radius);
+    const OrbitState subject{0, {{0, radius}, {-speed, 0}}, PLANET};
+    const auto result = first_soi_entry(frames, subject, moon, 0, end, 0);
+    CHECK_FALSE(result.crossing_ut);
+    CHECK(result.searched_through == (offset > 0 ? end : 0));
+  }
+}

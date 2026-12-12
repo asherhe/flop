@@ -1,3 +1,6 @@
+#include <algorithm>
+#include <cmath>
+#include <limits>
 #include <stdexcept>
 
 #include "flop/orbit/prediction/encounter.hpp"
@@ -13,12 +16,63 @@ bool radial_gap_exceeds(double periapsis, double apoapsis, double radius) {
   return periapsis - apoapsis - radius > detail::ROUNDING_MARGIN * periapsis;
 }
 
+struct RadialBounds {
+  long double periapsis_lower;
+  long double apoapsis_upper;
+};
+
+RadialBounds refined_radial_bounds(long double mu, const OrbitState &orbit) {
+  const auto [position, velocity] = orbit.state;
+  const long double x = position.x;
+  const long double y = position.y;
+  const long double vx = velocity.x;
+  const long double vy = velocity.y;
+  const long double r = std::hypot(x, y);
+  const long double speed_scale = std::sqrt(mu / r);
+  const long double radial_speed = std::fma(x, vx, y * vy) / r / speed_scale;
+  const long double transverse_speed = std::fma(x, vy, -y * vx) / r / speed_scale;
+  const long double transverse_squared = transverse_speed * transverse_speed;
+  const long double alpha = std::fma(-std::fma(vx, vx, vy * vy), r, 2 * mu) / mu;
+  const long double eccentricity =
+      alpha > 0 ? std::hypot(1 - alpha, std::sqrt(alpha) * radial_speed)
+                : std::hypot(transverse_squared - 1, transverse_speed * radial_speed);
+  const long double periapsis = r * transverse_squared / (1 + eccentricity);
+  constexpr long double error = 32 * std::numeric_limits<long double>::epsilon();
+  // Near zero binding energy the reciprocal in the apoapsis amplifies
+  // energy error. Bound that denominator from below before rejecting entry.
+  const long double apoapsis_upper =
+      alpha > error ? r * (1 + eccentricity + error) * (1 + error) / (alpha - error)
+                    : std::numeric_limits<long double>::infinity();
+  if (!std::isfinite(periapsis)) {
+    return {0, std::numeric_limits<long double>::infinity()};
+  }
+  return {periapsis - error * std::max(r, periapsis), apoapsis_upper};
+}
+
+bool near_radial_clearance(double periapsis, double apoapsis, double radius) {
+  return std::isfinite(apoapsis) &&
+         std::abs(periapsis - apoapsis - radius) <=
+             4 * detail::ROUNDING_MARGIN * std::max({periapsis, apoapsis, radius});
+}
+
 bool cannot_enter(double mu, const OrbitState &subject, const OrbitState &center, double radius) {
   try {
     const auto subject_bounds = geometry(mu, subject);
     const auto center_bounds = geometry(mu, center);
-    return radial_gap_exceeds(subject_bounds.periapsis, center_bounds.apoapsis, radius) ||
-           radial_gap_exceeds(center_bounds.periapsis, subject_bounds.apoapsis, radius);
+    if (radial_gap_exceeds(subject_bounds.periapsis, center_bounds.apoapsis, radius) ||
+        radial_gap_exceeds(center_bounds.periapsis, subject_bounds.apoapsis, radius)) {
+      return true;
+    }
+    if (near_radial_clearance(subject_bounds.periapsis, center_bounds.apoapsis, radius) ||
+        near_radial_clearance(center_bounds.periapsis, subject_bounds.apoapsis, radius)) {
+      // A narrow but provably clear radial gap is common to every revolution.
+      // Refine the bounds once instead of scanning an entire high-warp interval.
+      const auto first = refined_radial_bounds(mu, subject);
+      const auto second = refined_radial_bounds(mu, center);
+      return first.periapsis_lower - second.apoapsis_upper > radius ||
+             second.periapsis_lower - first.apoapsis_upper > radius;
+    }
+    return false;
   } catch (const std::domain_error &) {
     // propagation can still work when a dimensional geometry result overflows
     return false;

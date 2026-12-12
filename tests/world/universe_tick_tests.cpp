@@ -646,13 +646,11 @@ TEST_CASE("Incomplete coverage for one craft blocks all coast and actuation") {
   ready.orbit->state = {{2000, 0}, {0, std::sqrt(1e8 / 2000)}};
   const auto ready_id = universe.add_craft(ready, craft_types());
 
-  // Stay outside the Moon's reach by less than the radial pruning margin,
-  // so the crossing search has to spend its bounded sampling budget.
+  // Keep the radial ranges within the Moon's reach, but with nearly
+  // matching periods and a phase gap that persists through the search.
   auto distant = approaching_craft(10000);
   distant.initial_attitude = {0.5, 500};
-  const double soi =
-      universe.reference_frames().frame(universe.frame_id("Moon")).sphere_of_influence_radius;
-  const double radius = 10000 + soi + 1e-11;
+  constexpr double radius = 10000.01;
   distant.orbit->state = {{0, radius}, {-std::sqrt(1e8 / radius), 0}};
   const auto distant_id = universe.add_craft(distant, craft_types());
 
