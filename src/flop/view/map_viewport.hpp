@@ -1,7 +1,9 @@
 #pragma once
 
+#include <cstddef>
 #include <optional>
 #include <span>
+#include <string>
 #include <vector>
 
 #include "flop/app/maneuver_planner.hpp"
@@ -83,11 +85,36 @@ struct MapManeuverLabel {
   std::optional<double> period{};
 };
 
+enum class ManeuverField { time, prograde, radial, time_step, delta_v_step, orbit, erase };
+
+struct ManeuverEditorControl {
+  ManeuverField field;
+  int step;
+  PixelRect rect;
+  std::string text;
+  bool enabled{true};
+  std::optional<std::size_t> caret{};
+  bool emphasized{};
+};
+
+struct ManeuverEditorLabel {
+  Vec2d origin;
+  std::string text;
+};
+
+struct ManeuverEditorLayout {
+  app::ManeuverId node;
+  PixelRect panel;
+  std::vector<ManeuverEditorControl> controls{};
+  std::vector<ManeuverEditorLabel> labels{};
+};
+
 struct MapManeuverPresentation {
   Viewport logical{};
   std::vector<MapArcPick> arcs;
   std::vector<MapManeuverGrip> grips;
   std::vector<MapManeuverLabel> labels;
+  std::optional<ManeuverEditorLayout> editor{};
 };
 
 struct PresentedMap {
@@ -100,6 +127,7 @@ struct PresentedMap {
 
   [[nodiscard]] Vec2d to_drawable(Vec2d logical_pixels) const;
   [[nodiscard]] Vec2d clamp_to_map(Vec2d logical_pixels) const;
+  [[nodiscard]] bool over_maneuver_editor(Vec2d logical_pixels) const;
   [[nodiscard]] std::optional<MapLabelId> label_at(Vec2d logical_pixels) const;
 
   // return anchor-relative metres for a logical pixel in the displayed map

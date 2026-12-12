@@ -5,6 +5,7 @@
 
 #include "flop/app/maneuver_planner.hpp"
 #include "flop/platform/input_event.hpp"
+#include "flop/view/maneuver_editor.hpp"
 #include "flop/view/map_scene.hpp"
 
 namespace flop::view {
@@ -22,11 +23,12 @@ public:
       std::optional<Vec2d> pointer,
       bool map_accessible,
       app::ManeuverPlanner &planner,
-      world::Universe &universe
+      world::Universe &universe,
+      bool editor_available = true
   );
 
   [[nodiscard]] std::span<const TrajectoryPath> update_preview(
-      app::ManeuverPlanner &planner, const world::Universe &universe
+      app::ManeuverPlanner &planner, world::Universe &universe
   );
 
   void draw(
@@ -35,12 +37,15 @@ public:
       const CameraState &camera,
       const app::ManeuverPlanner &planner,
       const world::Universe &universe,
-      const std::optional<Focus> &target
+      const std::optional<Focus> &target,
+      bool show_editor = false
   );
 
   void advance_drag(double real_dt_sec);
   void cancel_drag() { drag_.reset(); }
   void clear_hover() { pointer_.reset(); }
+  void cancel_editor_input() { editor_.cancel_input(); }
+  [[nodiscard]] bool typing() const { return editor_.typing(); }
   [[nodiscard]] bool dragging() const { return drag_.has_value(); }
 
 private:
@@ -55,10 +60,19 @@ private:
   };
 
   std::optional<app::ManeuverId> focus_;
+  ManeuverEditor editor_;
   std::optional<Drag> drag_;
   std::optional<Vec2d> pointer_;
   std::size_t candidate_index_{};
-  std::optional<orbit::OrbitState> preview_seed_;
+  struct PreviewForecast {
+    orbit::OrbitState seed;
+    orbit::OrbitPatchSegments coverage;
+    double end_ut;
+    bool may_extend_arrival{true};
+    bool complete{};
+  };
+
+  std::optional<PreviewForecast> preview_;
   std::vector<TrajectoryPath> preview_paths_;
   MapEncounterForecast preview_encounters_;
 };

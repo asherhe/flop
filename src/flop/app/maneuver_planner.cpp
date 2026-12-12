@@ -73,6 +73,22 @@ ManeuverId ManeuverPlanner::add(world::CraftId craft, ManeuverSite site) {
   return id;
 }
 
+void ManeuverPlanner::erase(ManeuverId id) {
+  std::erase_if(nodes_, [id](const ManeuverNode &node) { return node.id == id; });
+}
+
+const orbit::OrbitForecast *request_maneuver_coverage(
+    world::Universe &universe, world::CraftId id, double ut_sec
+) {
+  if (!std::isfinite(ut_sec) || ut_sec < universe.ut_sec()) return nullptr;
+  auto crafts = universe.crafts();
+  const auto craft = std::ranges::find_if(crafts, [id](const auto &value) {
+    return static_cast<world::CraftId>(value.runtime_id()) == id;
+  });
+  if (craft == crafts.end()) return nullptr;
+  return &(*craft).predict_patches(universe.ut_sec(), ut_sec, 1024);
+}
+
 void ManeuverPlanner::refresh_sites(const world::Universe &universe) {
   for (auto &node : nodes_)
     node.refresh_site(universe);

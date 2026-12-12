@@ -1,9 +1,11 @@
+#include <algorithm>
 #include <cmath>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include "flop/app/game_scene.hpp"
 #include "flop/app/maneuver_planner.hpp"
+#include "flop/view/input_router.hpp"
 #include "flop/view/maneuver_map.hpp"
 #include "flop/view/map_scene.hpp"
 
@@ -170,7 +172,8 @@ TEST_CASE("A focused maneuver keeps full-size grips when the orbit is too small 
   editor.draw(snapshot, viewport, camera, planner, universe, {});
   CHECK(snapshot.maneuver.grips.size() == 5);
   REQUIRE_FALSE(snapshot.draw.maneuver_shapes.empty());
-  CHECK(snapshot.draw.maneuver_shapes.front().width == 16);
+  CHECK(snapshot.draw.maneuver_shapes.front().width == 12);
+  CHECK(std::ranges::count(snapshot.draw.maneuver_shapes, 12.0, &MapManeuverShape::width) == 5);
 }
 
 TEST_CASE("Periodic hover and labels pick a verified UT on the next pass") {
@@ -224,4 +227,158 @@ TEST_CASE("Periodic hover and labels pick a verified UT on the next pass") {
   REQUIRE(press({15, 15}));
   REQUIRE(planner.nodes().size() == 2);
   CHECK(planner.nodes()[1].site.ut_sec == now + period);
+}
+
+TEST_CASE("The map maneuver editor captures numeric fields and wheel steps") {
+  using namespace flop::platform;
+  using namespace flop::view;
+  using enum ManeuverField;
+
+  auto scene = load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));
+  auto &universe = *scene.universe;
+  REQUIRE_FALSE(scene.craft.empty());
+  const auto craft = scene.craft.front();
+  universe.controls().submit(world::ControlManager::SelectCraft{craft});
+  REQUIRE_FALSE(universe.tick(0).blocked);
+  MapTrajectory trajectory;
+  (void)trajectory.update(universe);
+
+  ManeuverPlanner planner;
+  const auto site = verified_maneuver_site(universe, craft, universe.ut_sec() + 120);
+  REQUIRE(site);
+  const auto node = planner.add(craft, *site);
+  ManeuverMap editor;
+  InputRouter router;
+  constexpr Viewport drawable{800, 600};
+  const auto viewport = MapViewport::full(drawable, drawable);
+  const auto camera = make_map_camera(universe, drawable);
+  PresentedMap map{viewport, drawable, {drawable, 1}, {}};
+
+  const auto route = [&](std::initializer_list<InputEvent> events) {
+    return router.route(
+        {events.begin(), events.size()},
+        {.active = ViewMode::map,
+         .logical = drawable,
+         .drawable = drawable,
+         .presented_map = &map,
+         .maneuver_map = &editor,
+         .maneuvers = &planner,
+         .universe = &universe}
+    );
+  };
+  const auto publish_editor = [&](bool show = true) {
+    (void)editor.update_preview(planner, universe);
+    auto snapshot = build_map_frame(universe, camera, drawable);
+    editor.draw(snapshot, viewport, camera, planner, universe, {}, show);
+    map.maneuver = std::move(snapshot.maneuver);
+  };
+  const auto control_at = [&](ManeuverField field, int step) {
+    REQUIRE(map.maneuver.editor);
+    const auto &controls = map.maneuver.editor->controls;
+    const auto match = std::ranges::find_if(controls, [&](const auto &control) {
+      return control.field == field && control.step == step;
+    });
+    REQUIRE(match != controls.end());
+    const auto &rect = match->rect;
+    return Vec2d{rect.x + rect.width * 0.5, rect.y + rect.height * 0.5};
+  };
+  const auto click = [&](ManeuverField field, int step) {
+    const auto point = control_at(field, step);
+    const auto input = route(
+        {PointerEdge{PointerButton::left, point, true},
+         PointerEdge{PointerButton::left, point, false}}
+    );
+    CHECK(input.picks.empty());
+  };
+
+  (void)route({KeyInput{InputKey::n, true}});
+  publish_editor();
+  REQUIRE(map.maneuver.editor);
+  click(prograde, 0);
+  const auto typing = route(
+      {TextInput{"-"},
+       KeyInput{InputKey::enter, true},
+       KeyInput{InputKey::n, true},
+       KeyInput{InputKey::z, true}}
+  );
+  CHECK(typing.commands.empty());
+  CHECK(editor.typing());
+  CHECK(planner.find(node)->components() == Vec2d{});
+  (void)route({TextInput{"12.501"}, KeyInput{InputKey::enter, true}});
+  CHECK_FALSE(editor.typing());
+  CHECK(planner.find(node)->components().approx({-12.51, 0}));
+
+  click(delta_v_step, 1);
+  const auto cursor = control_at(prograde, 0);
+  const auto scroll = route({PointerWheel{cursor, 0.5}, PointerWheel{cursor, 0.5}});
+  CHECK(scroll.camera.empty());
+  CHECK(planner.find(node)->components().approx({-7.51, 0}));
+  publish_editor();
+  REQUIRE(map.maneuver.editor);
+  const auto &controls = map.maneuver.editor->controls;
+  const auto radial_value = std::ranges::find_if(controls, [](const auto &control) {
+    return control.field == radial && control.step == 0;
+  });
+  REQUIRE(radial_value != controls.end());
+  CHECK(radial_value->text == "+0.00");
+  CHECK(planner.find(node)->site.ut_sec == site->ut_sec);
+
+  planner.find(node)->delivered_delta_v = {2, 3};
+  click(time, 1);
+  publish_editor();
+  CHECK(planner.find(node)->site.ut_sec == site->ut_sec + 10);
+  CHECK(planner.find(node)->delivered_delta_v == Vec2d{});
+  CHECK(planner.find(node)->components().approx({-7.51, 0}));
+
+  click(time, 0);
+  (void)route({TextInput{"-10"}, KeyInput{InputKey::enter, true}});
+  REQUIRE(editor.typing());
+  const auto escape = route({KeyInput{InputKey::escape, true}});
+  CHECK_FALSE(escape.scheduler.toggle_pause);
+  CHECK_FALSE(editor.typing());
+  CHECK(planner.find(node)->site.ut_sec == site->ut_sec + 10);
+
+  publish_editor(false);
+  CHECK_FALSE(map.maneuver.editor);
+  publish_editor();
+  click(erase, 0);
+  CHECK(planner.nodes().empty());
+  publish_editor();
+  CHECK_FALSE(map.maneuver.editor);
+}
+
+TEST_CASE("A hyperbolic maneuver preview reaches the SOI beyond one hour") {
+  using namespace flop::view;
+  auto scene = load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));
+  auto &universe = *scene.universe;
+  REQUIRE_FALSE(scene.craft.empty());
+  const auto craft = scene.craft.front();
+  universe.controls().submit(world::ControlManager::SelectCraft{craft});
+  REQUIRE_FALSE(universe.tick(0).blocked);
+  const auto site = verified_maneuver_site(universe, craft, universe.ut_sec());
+  REQUIRE(site);
+
+  ManeuverPlanner planner;
+  ManeuverMap editor;
+  const auto id = planner.add(craft, *site);
+  REQUIRE(planner.find(id)->set_components({4000, 0}));
+  const auto paths = editor.update_preview(planner, universe);
+  REQUIRE_FALSE(paths.empty());
+  const auto &departure = paths.front();
+  REQUIRE(departure.frame == site->frame);
+  CHECK_FALSE(departure.closed);
+  const auto capture =
+      std::ranges::find(departure.markers, OrbitMarkerKind::soi_capture, &TrajectoryMarker::kind);
+  REQUIRE(capture != departure.markers.end());
+  CHECK(capture->sample.ut_sec == departure.samples.back().ut_sec);
+  CHECK(capture->sample.ut_sec > site->ut_sec + 3600);
+
+  const auto escape = std::ranges::find_if(paths, [&](const auto &path) {
+    return path.frame == site->frame &&
+           std::ranges::find(path.markers, OrbitMarkerKind::soi_escape, &TrajectoryMarker::kind) !=
+               path.markers.end();
+  });
+  REQUIRE(escape != paths.end());
+  const auto radius = universe.reference_frames().frame(site->frame).sphere_of_influence_radius;
+  CHECK(std::abs(escape->samples.back().position_meters.length() - radius) < 1.0);
 }

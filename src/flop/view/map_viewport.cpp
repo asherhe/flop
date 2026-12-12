@@ -215,6 +215,10 @@ Vec2d PresentedMap::clamp_to_map(Vec2d logical_pixels) const {
   );
 }
 
+bool PresentedMap::over_maneuver_editor(Vec2d logical_pixels) const {
+  return maneuver.editor && contains(maneuver.editor->panel, to_drawable(logical_pixels));
+}
+
 std::optional<MapLabelId> PresentedMap::label_at(Vec2d logical_pixels) const {
   if (logical.width <= 0 || logical.height <= 0) return {};
   const auto point = to_drawable(logical_pixels);

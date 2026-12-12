@@ -44,12 +44,17 @@ public:
   [[nodiscard]] ManeuverNode *find(ManeuverId id);
   [[nodiscard]] const ManeuverNode *earliest(world::CraftId craft) const;
   ManeuverId add(world::CraftId craft, ManeuverSite site);
+  void erase(ManeuverId id);
   void refresh_sites(const world::Universe &universe);
 
 private:
   std::vector<ManeuverNode> nodes_;
   ManeuverId next_id_{1};
 };
+
+[[nodiscard]] const orbit::OrbitForecast *request_maneuver_coverage(
+    world::Universe &universe, world::CraftId craft, double ut_sec
+);
 
 [[nodiscard]] std::optional<ManeuverSite> verified_maneuver_site(
     const world::Universe &universe, world::CraftId craft, double ut_sec

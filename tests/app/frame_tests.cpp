@@ -319,6 +319,20 @@ TEST_CASE("Bitmap text measures glyph advances and preserves space and fallback"
   CHECK(layout.glyphs[2].atlas_x == 167);
   CHECK(layout.glyphs[2].atlas_y == 15);
   CHECK(layout.glyphs[3].position == Vec2d{0, 14});
+
+  const auto units = view::font7x9::layout(
+      std::string(view::font7x9::delta_v) + "1" + std::string(view::font7x9::meters_per_second)
+  );
+  REQUIRE(units.glyphs.size() == 3);
+  CHECK(units.extent == Vec2d{40, 14});
+  CHECK(units.glyphs[0].from_symbols);
+  CHECK(units.glyphs[0].atlas_x == 0);
+  CHECK(units.glyphs[0].atlas_y == 66);
+  CHECK_FALSE(units.glyphs[1].from_symbols);
+  CHECK(units.glyphs[1].position == Vec2d{16, 0});
+  CHECK(units.glyphs[2].from_symbols);
+  CHECK(units.glyphs[2].atlas_x == 16);
+  CHECK(units.glyphs[2].atlas_y == 66);
 }
 
 TEST_CASE("Apsis markers fade between half and one icon width") {

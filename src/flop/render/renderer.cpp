@@ -879,7 +879,16 @@ std::optional<view::PresentedMap> Renderer::present_map(
   std::optional<view::AutoSteerLayout> auto_steer;
   if (flight)
     auto_steer = record_flight(frame.commands, frame.output, drawable, *flight, announcement);
-  auto labels = map_pass_->record(frame.commands, frame.output, map, viewport, settings, ui_pass());
+  const auto &editor = frame_data.maneuver.editor;
+  auto labels = map_pass_->record(
+      frame.commands,
+      frame.output,
+      map,
+      viewport,
+      settings,
+      ui_pass(),
+      editor && viewport.covers_drawable() ? &*editor : nullptr
+  );
   // The inset shares the map scene and its labels, but only the full map owns a HUD.
   if (viewport.covers_drawable())
     auto_steer = record_hud(frame.commands, frame.output, drawable, map_hud, announcement);

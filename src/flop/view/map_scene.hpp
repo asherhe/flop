@@ -140,6 +140,14 @@ private:
   MapEncounterForecast encounters_;
 };
 
+// End open trajectories at the primary's SOI or at the solar display limit.
+[[nodiscard]] double open_orbit_end(
+    const orbit::RefFrameManager &frames,
+    const orbit::OrbitState &seed,
+    const orbit::StateVectors &live,
+    double ut
+);
+
 [[nodiscard]] CameraState make_map_camera(const world::Universe &universe, Viewport viewport);
 [[nodiscard]] MapFrame build_map_frame(
     const world::Universe &universe,

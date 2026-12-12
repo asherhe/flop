@@ -117,25 +117,6 @@ double open_orbit_window(double mu, const orbit::StateVectors &state) {
   return radius / speed;
 }
 
-double open_orbit_end(
-    const orbit::RefFrameManager &frames,
-    const orbit::OrbitState &seed,
-    const orbit::StateVectors &live,
-    double ut
-) {
-  const auto &primary = frames.frame(seed.frame_id);
-  const double mu = primary.gravitational_parameter;
-  const double radius =
-      primary.parent ? primary.sphere_of_influence_radius : solar_display_radius(frames, primary);
-  if (std::isfinite(radius) && radius > 0) {
-    // pick the request horizon analytically. the patch forecast still verifies all SOI crossings.
-    const auto exit =
-        orbit::first_radius_exit(mu, seed, radius, ut, std::numeric_limits<double>::max(), 0);
-    if (exit.crossing_ut && *exit.crossing_ut > ut) return *exit.crossing_ut;
-  }
-  return ut + open_orbit_window(mu, live);
-}
-
 const TrajectoryMarker *crossing_at_end(const TrajectoryPath &path, double ut) {
   if (path.samples.empty() || path.samples.back().ut_sec != ut) return nullptr;
   for (const auto &marker : path.markers) {
@@ -164,6 +145,25 @@ double soi_visibility(Vec2d center, double radius, Viewport viewport) {
 }
 
 } // namespace
+
+double open_orbit_end(
+    const orbit::RefFrameManager &frames,
+    const orbit::OrbitState &seed,
+    const orbit::StateVectors &live,
+    double ut
+) {
+  const auto &primary = frames.frame(seed.frame_id);
+  const double mu = primary.gravitational_parameter;
+  const double radius =
+      primary.parent ? primary.sphere_of_influence_radius : solar_display_radius(frames, primary);
+  if (std::isfinite(radius) && radius > 0) {
+    // pick the request horizon analytically. the patch forecast still verifies all SOI crossings.
+    const auto exit =
+        orbit::first_radius_exit(mu, seed, radius, ut, std::numeric_limits<double>::max(), 0);
+    if (exit.crossing_ut && *exit.crossing_ut > ut) return *exit.crossing_ut;
+  }
+  return ut + open_orbit_window(mu, live);
+}
 
 std::span<const std::uint64_t> MapMarkerTracker::update(
     std::span<MapOrbitMarkerDraw> markers,

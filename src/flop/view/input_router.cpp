@@ -100,6 +100,7 @@ RoutedInput InputRouter::route(
   if (!map && context.maneuver_map) {
     context.maneuver_map->cancel_drag();
     context.maneuver_map->clear_hover();
+    context.maneuver_map->cancel_editor_input();
   }
   if (field_focused_ != context.field_focused) {
     held_ = {};
@@ -128,6 +129,7 @@ RoutedInput InputRouter::route(
     if (context.maneuver_map) {
       context.maneuver_map->cancel_drag();
       context.maneuver_map->clear_hover();
+      context.maneuver_map->cancel_editor_input();
     }
   };
   const auto view_at = [&](Vec2d pixels) -> std::optional<ViewMode> {
@@ -141,6 +143,7 @@ RoutedInput InputRouter::route(
   const auto widget_button = [&](Vec2d pixels) -> const AutoSteerButton * {
     if (!widget || result.active != context.active || view_at(pixels) != context.active)
       return nullptr;
+    if (map && result.active == ViewMode::map && map->over_maneuver_editor(pixels)) return nullptr;
     const auto texels = widget->to_ui(pixels);
     const auto extent = widget->layout.grid.extent;
     if (!in_window(texels, extent)) return nullptr;
@@ -159,7 +162,8 @@ RoutedInput InputRouter::route(
   };
   const auto pointer_over_map = [&] {
     return window_focused_ && pointer_ && !auto_steer_capture_ && !widget_button(*pointer_) &&
-           view_at(*pointer_) == ViewMode::map;
+           view_at(*pointer_) == ViewMode::map &&
+           !(result.active == ViewMode::map && map->over_maneuver_editor(*pointer_));
   };
   const auto hovered = [&]() -> std::optional<MapLabelId> {
     if (!pointer_over_map() || (capture_ && capture_->dragging)) return {};
@@ -219,9 +223,12 @@ RoutedInput InputRouter::route(
               over_maneuver_map ? pointer_ : std::nullopt,
               accessible,
               *context.maneuvers,
-              *context.universe
-          ))
+              *context.universe,
+              map && result.active == ViewMode::map && map->viewport.covers_drawable()
+          )) {
+        if (context.maneuver_map->typing()) held_ = {};
         continue;
+      }
     }
 
     if (const auto *key = std::get_if<KeyInput>(&event)) {
@@ -259,7 +266,10 @@ RoutedInput InputRouter::route(
         if (result.active != context.active) {
           widget = nullptr;
           auto_steer_capture_.reset();
-          if (context.maneuver_map) context.maneuver_map->cancel_drag();
+          if (context.maneuver_map) {
+            context.maneuver_map->cancel_drag();
+            context.maneuver_map->cancel_editor_input();
+          }
         }
       }
     } else if (const auto *text = std::get_if<TextInput>(&event)) {

@@ -398,7 +398,13 @@ bool present_frame(
       snapshot.maneuver.labels.push_back({view::MapLabelId{marker.id}, marker.ut_sec, period});
     }
     state.maneuver_map.draw(
-        snapshot, *viewport, map.camera, state.maneuvers, universe, map.selection.target
+        snapshot,
+        *viewport,
+        map.camera,
+        state.maneuvers,
+        universe,
+        map.selection.target,
+        input.active == view::ViewMode::map && viewport->covers_drawable()
     );
     map.selection.update_names(snapshot.draw);
     map.name_fades.update(snapshot.draw, real_elapsed);
@@ -467,6 +473,12 @@ bool App::loop_once(AppState &state) {
        .maneuvers = &state.maneuvers,
        .universe = state.scene.universe.get()}
   );
+  const bool typing = state.maneuver_map.typing();
+  auto *window = state.platform->window();
+  if (typing != SDL_TextInputActive(window)) {
+    if (typing) SDL_StartTextInput(window);
+    else SDL_StopTextInput(window);
+  }
   for (const auto &gesture : input.tonemap)
     gesture.apply(state.views);
   state.announcement.advance(real_elapsed);
