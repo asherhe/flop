@@ -6,6 +6,7 @@
 #include <iostream>
 #include <memory>
 #include <numbers>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -31,7 +32,16 @@ namespace {
 
 using namespace flop;
 constexpr view::Viewport capture_extent{1280, 720};
-enum class Capture { flight, atmosphere, scattering, zoom, benchmark, sample_count, background };
+enum class Capture {
+  flight,
+  atmosphere,
+  scattering,
+  zoom,
+  benchmark,
+  sample_count,
+  background,
+  mask
+};
 constexpr std::array destinations{"Pyrov", "Hamswell", "Gus", "Discus"};
 
 void write_capture(const std::filesystem::path &path, const std::vector<std::uint8_t> &pixels) {
@@ -47,6 +57,118 @@ void write_capture(const std::filesystem::path &path, const std::vector<std::uin
           capture_extent.width * channels
       ))
     throw std::runtime_error("could not write " + path.string());
+}
+
+void check_map_mask(
+    render::Renderer &renderer,
+    view::MapDrawData map,
+    std::span<const config::BodyVisualConfig> visuals
+) {
+  constexpr int line_y = 358;
+  map.bodies.push_back({
+      .center_pixels = {240, 360},
+      .radius_pixels = 48,
+      .color = {0.23f, 0.16f, 0.21f},
+      .name = "Fallback disc",
+  });
+  const auto pixel = [](const std::vector<std::uint8_t> &image, int width, int x, int y) {
+    const auto start = image.data() + (std::size_t(y) * width + x) * 4;
+    return std::array{start[0], start[1], start[2], start[3]};
+  };
+  const auto at = [&](const std::vector<std::uint8_t> &image, int x, int y = 358) {
+    return pixel(image, map.viewport.width, x, y);
+  };
+  const auto expect = [](bool condition, const char *message) {
+    if (!condition) throw std::runtime_error(message);
+  };
+  view::PostProcessSettings settings{.exposure_stops = -2.0f};
+  const auto low_world = renderer.readback_map(map, settings, visuals);
+  settings.exposure_stops = 2.0f;
+  const auto high_world = renderer.readback_map(map, settings, visuals);
+  const auto color = view::craft_trajectory_color.srgb_to_linear();
+  map.trajectory_strips.push_back(
+      {{{8, line_y}, {8, line_y + 2}, {1272, line_y}, {1272, line_y + 2}}, color}
+  );
+  map.trajectory_strips.push_back(
+      {{{8, line_y + 4}, {8, line_y + 6}, {128, line_y + 4}, {128, line_y + 6}},
+       {color.r, color.g, color.b, 0.5f}}
+  );
+  const auto high = renderer.readback_map(map, settings, visuals);
+  settings.exposure_stops = -2.0f;
+  const auto low = renderer.readback_map(map, settings, visuals);
+
+  const auto encoded = at(low, 32);
+  const auto authored = view::craft_trajectory_color;
+  const std::array wanted{authored.r, authored.g, authored.b};
+  for (std::size_t i = 0; i < wanted.size(); ++i)
+    expect(std::abs(encoded[i] - wanted[i] * 255.0f) <= 1.0f, "orbit color changed");
+  expect(encoded == at(high, 32), "orbit color depends on exposure");
+  for (const auto *image : {&low, &high}) {
+    const auto &background = image == &low ? low_world : high_world;
+    const auto linear_blue = [](std::uint8_t value) {
+      return Color{0, 0, value / 255.0f}.srgb_to_linear().b;
+    };
+    const float expected = 0.5f * (color.b + linear_blue(at(background, 32, line_y + 4)[2]));
+    const float actual = linear_blue(at(*image, 32, line_y + 4)[2]);
+    expect(std::abs(actual - expected) < 0.005f, "orbit opacity did not blend in linear light");
+  }
+  expect(at(low, 32, line_y + 1) == encoded, "orbit texel lost a row");
+  expect(at(low, 32, line_y - 1) == at(low_world, 32, line_y - 1), "orbit edge blurred");
+  expect(at(low, 32, line_y + 2) == at(low_world, 32, line_y + 2), "orbit edge blurred");
+  expect(at(low_world, 32) != at(high_world, 32), "background did not respond to exposure");
+  for (int x : {240, 640}) {
+    expect(at(low, x) == at(low_world, x), "orbit visible through body at low exposure");
+    expect(at(high, x) == at(high_world, x), "orbit visible through body at high exposure");
+    expect(at(low, x) != at(high, x), "body did not respond to exposure");
+  }
+
+  expect(at(low, 191) == encoded && at(low, 288) == encoded, "fallback mask escaped its limb");
+  expect(
+      at(low, 192) == at(low_world, 192) && at(low, 287) == at(low_world, 287),
+      "fallback mask left a fringe inside its limb"
+  );
+
+  const auto &body = map.bodies.front();
+  const int limb = static_cast<int>(body.center_pixels.x - body.radius_pixels);
+  bool found_halo = false;
+  int last_visible = limb + 6;
+  for (int x = limb - 36; x < limb + 6; ++x) {
+    const auto blue = at(low, x)[2];
+    if (at(low, x) != at(low_world, x)) last_visible = x;
+    if (x < limb && blue > at(low_world, x)[2] && blue + 2 < encoded[2]) found_halo = true;
+  }
+  expect(last_visible >= limb - 3 && last_visible <= limb + 3, "textured mask drifted at limb");
+  if (body.name == "Hamswell") expect(found_halo, "halo did not partially mask orbit");
+
+  for (const view::Viewport drawable : {view::Viewport{737, 513}, view::Viewport{393, 273}}) {
+    const view::MapViewport region{
+        drawable,
+        map.viewport,
+        {13, 7, drawable.width - 31, drawable.height - 24},
+        {19, 211, 841, 299}
+    };
+    const auto cropped = renderer.readback_map(map, settings, visuals, region);
+    const auto &dest = region.destination;
+    const auto &source = region.source;
+    for (int y = 0; y < drawable.height; ++y) {
+      for (int x = 0; x < drawable.width; ++x) {
+        const auto actual = pixel(cropped, drawable.width, x, y);
+        if (x < dest.x || y < dest.y || x >= dest.x + dest.width || y >= dest.y + dest.height) {
+          expect(
+              actual == std::array<std::uint8_t, 4>{0, 0, 0, 255}, "map escaped its destination"
+          );
+          continue;
+        }
+        const double sx = source.x + (x + 0.5 - dest.x) * source.width / dest.width;
+        const double sy = source.y + (y + 0.5 - dest.y) * source.height / dest.height;
+        // Exact ties between source texels can round either way after raster interpolation.
+        if (std::abs(sx - std::round(sx)) < 0.001 || std::abs(sy - std::round(sy)) < 0.001)
+          continue;
+        expect(actual == at(low, int(sx), int(sy)), "crop shifted map pixels");
+      }
+    }
+  }
+  std::cout << "Map mask readback passed\n";
 }
 
 void capture_atmosphere(
@@ -105,6 +227,10 @@ void capture_atmosphere(
     return isolated;
   };
 
+  if (mode == Capture::mask) {
+    check_map_mask(renderer, scene(300), visuals);
+    return;
+  }
   if (mode == Capture::zoom) {
     // Move the horizon by one eighth of a display pixel per frame at fixed UT.
     for (const int start : {88, 304}) {
@@ -258,10 +384,11 @@ int main(int argc, char **argv) {
   else if (option == "--atmosphere-sample-count") mode = Capture::sample_count;
   else if (option == "--atmosphere-zoom") mode = Capture::zoom;
   else if (option == "--atmosphere-background") mode = Capture::background;
+  else if (option == "--map-mask") mode = Capture::mask;
   if (argc < 3 || argc > 5 || (argc > 3 && mode == Capture::flight)) {
     std::cerr << "usage: flop_orbit_lighting_capture <assets-directory> <output-directory> "
                  "[--atmosphere|--scattering-only|--atmosphere-zoom|--atmosphere-benchmark|--"
-                 "atmosphere-sample-count|--atmosphere-background [body]]\n";
+                 "atmosphere-sample-count|--atmosphere-background|--map-mask [body]]\n";
     return 2;
   }
   try {

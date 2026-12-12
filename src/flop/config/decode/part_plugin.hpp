@@ -76,7 +76,14 @@ inline void apply_fields(craft::plugin::EngineConfig &engine, MapReader &reader)
 }
 
 inline void apply_fields(craft::plugin::ResourceConfig &container, MapReader &reader) {
-  reader.assign("max_amount", container.max_amount_units, decode_map<double>, Required::on_create);
+  if (const auto field = reader.read("max_amount", Required::on_create)) {
+    container.max_amount_units.clear();
+    container.resource_order.clear();
+    for (const auto &entry : field->entries()) {
+      if (container.max_amount_units.emplace(entry.key, entry.value.as<double>()).second)
+        container.resource_order.push_back(entry.key);
+    }
+  }
   reader.assign("amount", container.amount_units, decode_map<double>);
   reader.assign("priority", container.priority, decode_map<int>);
 }

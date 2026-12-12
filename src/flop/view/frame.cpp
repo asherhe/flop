@@ -4,9 +4,11 @@
 #include <cmath>
 #include <format>
 #include <stdexcept>
+#include <string_view>
 #include <type_traits>
 
 #include "flop/craft/plugins/plugins.hpp"
+#include "flop/craft/plugins/resource.hpp"
 #include "flop/view/particle_scene.hpp"
 #include "flop/view/text_format.hpp"
 
@@ -46,6 +48,49 @@ FramePosition focus_position(const world::Universe &world, const Focus &focus) {
       focus
   );
 }
+
+void append_resource_rows(
+    ResourceTableDraw &table, const craft::Craft &craft, const craft::ResourceRegistry &registry
+) {
+  struct Total {
+    std::string_view id;
+    double amount{};
+    double capacity{};
+  };
+  std::vector<Total> totals;
+  for (const auto &part : craft.parts()) {
+    for (const auto &plugin : part.installed_plugins()) {
+      const auto *container = dynamic_cast<const craft::plugin::ResourcePlugin *>(plugin.get());
+      if (!container) continue;
+      for (const auto &slot : container->slots()) {
+        auto total = std::ranges::find(totals, slot.resource_id, &Total::id);
+        if (total == totals.end()) {
+          totals.push_back({slot.resource_id, slot.amount_units, slot.max_amount_units});
+        } else {
+          total->amount += slot.amount_units;
+          total->capacity += slot.max_amount_units;
+        }
+      }
+    }
+  }
+
+  for (const auto &total : totals) {
+    const int digits = total.capacity > 0 && total.capacity < 100
+                           ? 2 - static_cast<int>(std::floor(std::log10(total.capacity)))
+                           : 0;
+    const auto format = [digits](double quantity) {
+      // Unity's Mono fixed-point formatter rounds midpoints away from zero.
+      const double scale = std::pow(10.0, digits);
+      const double scaled = quantity * scale;
+      if (std::isfinite(scaled)) quantity = std::round(scaled) / scale;
+      return std::format("{:.{}f}", quantity == 0 ? 0.0 : quantity, digits);
+    };
+    table.rows.push_back(
+        {registry.at(total.id).name, format(total.amount) + "/" + format(total.capacity)}
+    );
+  }
+}
+
 std::optional<AutoSteerDraw> auto_steer_draw(
     const craft::Craft &craft,
     const world::LiveOrbitSample &sample,
@@ -85,7 +130,8 @@ void append_auto_steer_status(HudDrawData &hud, HudAnchor anchor, Vec2d offset) 
   });
 }
 
-void append_flight_hud(HudDrawData &hud, const world::Universe &world) {
+void append_flight_hud(FrameDrawData &frame, const world::Universe &world) {
+  auto &hud = frame.hud;
   // FlightScene anchors.
   constexpr double inset = 8;
   const auto add = [&](std::string text, HudAnchor anchor, Vec2d offset) {
@@ -93,6 +139,8 @@ void append_flight_hud(HudDrawData &hud, const world::Universe &world) {
   };
   const auto id = world.controls().active_craft_id();
   const auto *craft = world.find_craft(id);
+  auto &table = frame.resource_table.emplace();
+  if (craft) append_resource_rows(table, *craft, world.resources());
   const auto sample = world.sample_live_craft(id);
   if (!craft || !sample) return;
 
@@ -384,7 +432,7 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
   if (context.particles)
     context.particles->append_draw_data(result, projection, camera.position_meters);
 
-  append_flight_hud(result.hud, universe);
+  append_flight_hud(result, universe);
   return result;
 }
 } // namespace flop::view

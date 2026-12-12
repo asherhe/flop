@@ -74,4 +74,4 @@ atmosphere:
 
 planet_shine:
   color: "#d3e7ff"
-  intensity: 1
+  intensity: 0.55

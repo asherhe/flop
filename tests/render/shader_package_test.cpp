@@ -133,6 +133,32 @@ TEST_CASE("The map trajectory shader uses the shared camera binding") {
   }
 }
 
+TEST_CASE("The map composite binds the processed world, orbit layer and coverage") {
+  const auto manifest = embedded_manifest();
+  for (const std::string_view format : {"spirv", "dxil"}) {
+    CAPTURE(format);
+    const auto fragment = std::ranges::find_if(manifest, [&](const Entry &entry) {
+      return entry.id == "shader:map/composite" && entry.stage == "fragment" &&
+             entry.format == format;
+    });
+    const bool expected = format == "spirv" || FLOP_TEST_EXPECT_DXIL;
+    REQUIRE((fragment != manifest.end()) == expected);
+    if (!expected) continue;
+
+    constexpr UniformMember members[] = {{"source_rect"}, {"extents"}};
+    CHECK(check_buffer(*fragment, "MapComposite", members) == 0);
+    constexpr std::string_view names[] = {"world", "orbits", "coverage"};
+    const auto textures = fragment->reflection.textures;
+    REQUIRE(fragment->samplers == std::size(names));
+    REQUIRE(textures.size() == std::size(names));
+    for (unsigned slot = 0; slot < std::size(names); ++slot) {
+      const auto texture = std::ranges::find(textures, slot, &ReflectedTexture::slot);
+      REQUIRE(texture != textures.end());
+      CHECK(texture->name == names[slot]);
+    }
+  }
+}
+
 TEST_CASE("The linked shader package contains reflected craft sprite variants") {
   const auto manifest = embedded_manifest();
 

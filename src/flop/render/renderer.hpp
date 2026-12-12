@@ -28,6 +28,7 @@ struct HudDrawData;
 struct MapDrawData;
 struct MapFrame;
 struct PostProcessSettings;
+struct ResourceTableDraw;
 struct UiGrid;
 } // namespace flop::view
 namespace flop::config {
@@ -92,7 +93,8 @@ public:
   std::vector<std::uint8_t> readback_map(
       const view::MapDrawData &map,
       const view::PostProcessSettings &settings,
-      std::span<const config::BodyVisualConfig> visuals
+      std::span<const config::BodyVisualConfig> visuals,
+      std::optional<view::MapViewport> region = std::nullopt
   );
   std::array<std::uint16_t, 4> readback_normal(const view::FrameDrawData &frame);
   std::array<std::uint16_t, 4> readback_scene(const view::FrameDrawData &frame);
@@ -115,7 +117,8 @@ private:
       view::Viewport drawable,
       const view::HudDrawData &hud,
       view::AnnouncementDraw announcement,
-      bool layout_current = true
+      bool layout_current = true,
+      const view::ResourceTableDraw *resource_table = nullptr
   );
   struct LightingPasses;
   struct FlightTargets;

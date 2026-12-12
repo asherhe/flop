@@ -647,7 +647,8 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
       drawable,
       frame.hud,
       announcement,
-      frame.viewport.width == drawable.width && frame.viewport.height == drawable.height
+      frame.viewport.width == drawable.width && frame.viewport.height == drawable.height,
+      frame.resource_table ? &*frame.resource_table : nullptr
   );
 }
 
@@ -787,7 +788,8 @@ std::optional<view::AutoSteerLayout> Renderer::record_hud(
     view::Viewport drawable,
     const view::HudDrawData &hud,
     view::AnnouncementDraw announcement,
-    bool layout_current
+    bool layout_current,
+    const view::ResourceTableDraw *resource_table
 ) {
   const auto grid = view::UiGrid::make(drawable);
   if (!grid) return std::nullopt;
@@ -802,7 +804,7 @@ std::optional<view::AutoSteerLayout> Renderer::record_hud(
     append_auto_steer_sprites(
         sprites, textures_->get("assets/shared/ui/directions.png", ColorSpace::srgb), *auto_steer
     );
-  auto *font = hud.text.empty() && announcement.text.empty()
+  auto *font = hud.text.empty() && !resource_table && announcement.text.empty()
                    ? nullptr
                    : textures_->get("assets/shared/ui/font7x9.png", ColorSpace::srgb);
   for (const auto &draw : hud.text) {
@@ -824,6 +826,32 @@ std::optional<view::AutoSteerLayout> Renderer::record_hud(
     append_text_sprites(sprites, font, run, anchor, grid->extent, draw.tint);
   }
   append_announcement_sprites(sprites, font, grid->extent, announcement);
+  if (const auto *table = resource_table) {
+    // The FlightScene table is anchored at the lower left in UI texels.
+    constexpr double inset = 8, heading_height = 12, row_height = 10, spacing = 2, column_gap = 12;
+    const auto position = [&](double x, double y) {
+      return Vec2d{x, grid->extent.height - std::round(y)};
+    };
+    double y = inset + heading_height + (row_height + spacing) * table->rows.size();
+    append_text_sprites(
+        sprites, font, view::font7x9::layout(table->heading), position(inset, y), grid->extent
+    );
+    // The row labels use TMP middle alignment, which puts the glyph tops half a texel above the
+    // row.
+    y -= heading_height + spacing - 0.5;
+    for (const auto &row : table->rows) {
+      const auto name = view::font7x9::layout(row.name);
+      append_text_sprites(sprites, font, name, position(inset, y), grid->extent);
+      append_text_sprites(
+          sprites,
+          font,
+          view::font7x9::layout(row.amount),
+          position(inset + name.extent.x + column_gap, y),
+          grid->extent
+      );
+      y -= row_height + spacing;
+    }
+  }
   if (sprites.empty()) return std::nullopt;
 
   auto &ui = ui_pass();
@@ -902,17 +930,28 @@ std::optional<view::PresentedMap> Renderer::present_map(
 std::vector<std::uint8_t> Renderer::readback_map(
     const view::MapDrawData &map,
     const view::PostProcessSettings &settings,
-    std::span<const config::BodyVisualConfig> visuals
+    std::span<const config::BodyVisualConfig> visuals,
+    std::optional<view::MapViewport> region
 ) {
-  if (map.viewport.width <= 0 || map.viewport.height <= 0)
+  const auto viewport = region.value_or(view::MapViewport::full(map.viewport, map.viewport));
+  if (viewport.drawable.width <= 0 || viewport.drawable.height <= 0)
     throw std::invalid_argument("empty map capture");
   prepare_map(map, visuals);
-  const Uint32 width = map.viewport.width, height = map.viewport.height;
+  const Uint32 width = viewport.drawable.width, height = viewport.drawable.height;
   const auto format = SDL_GetGPUSwapchainTextureFormat(device_, window_);
   CaptureResources capture{device_};
   capture.create(format, width, height, width * height * 4);
   WindowFrame frame(device_, window_);
-  const auto viewport = view::MapViewport::full(map.viewport, map.viewport);
+  if (!viewport.covers_drawable()) {
+    SDL_GPUColorTargetInfo target{};
+    target.texture = capture.texture;
+    target.clear_color = {0, 0, 0, 1};
+    target.load_op = SDL_GPU_LOADOP_CLEAR;
+    target.store_op = SDL_GPU_STOREOP_STORE;
+    auto *pass = SDL_BeginGPURenderPass(frame.commands, &target, 1, nullptr);
+    if (!pass) throw failure("clear map capture");
+    SDL_EndGPURenderPass(pass);
+  }
   map_pass_->record(frame.commands, capture.texture, map, viewport, settings, ui_pass());
   const auto *pixels = capture.read(frame, capture.texture, width, height);
   auto result =

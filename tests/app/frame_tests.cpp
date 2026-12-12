@@ -1984,6 +1984,54 @@ TEST_CASE("Frame extraction tracks camera and enabled visual plugins without adv
   CHECK(camera.build_frame({world, scene.body_visuals}).sprites.size() == 2);
 }
 
+TEST_CASE("Flight resource table matches the Unity heading, resource order, and live amounts") {
+  using namespace flop;
+  auto scene =
+      app::load_game_scene(config::AssetResolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT)));
+  auto &world = *scene.universe;
+  const auto id = scene.craft.front();
+  world.controls().submit(world::ControlManager::SelectCraft{id});
+  (void)world.controls().apply_commands();
+  const view::CameraState camera{id};
+
+  const auto first = camera.build_frame({world, scene.body_visuals});
+  REQUIRE(first.resource_table);
+  CHECK(first.resource_table->heading == "===RESOURCES===");
+  const auto &rows = first.resource_table->rows;
+  REQUIRE(rows.size() == 2);
+  CHECK(rows[0].name == "N2O4");
+  CHECK(rows[0].amount == "1800/3600");
+  CHECK(rows[1].name == "Hydrazine");
+  CHECK(rows[1].amount == "1200/2400");
+
+  auto &craft = *world.crafts().begin();
+  REQUIRE(craft.resources().drain(craft, 1, "NTO", 10.5) == 10.5);
+  const auto next = camera.build_frame({world, scene.body_visuals});
+  REQUIRE(next.resource_table);
+  REQUIRE(next.resource_table->rows.size() == 2);
+  CHECK(next.resource_table->rows[0].amount == "1790/3600");
+
+  const craft::plugin::PartPluginConfig tank{
+      "ResourceContainerPlugin",
+      false,
+      craft::plugin::ResourceConfig{{{"NTO", 0.375}}, {{"NTO", 0.0625}}, {}}
+  };
+  const auto small_tanks = world.add_craft(
+      {"Small tanks",
+       craft::CraftOrbitState{"Hamswell", {{900000, 0}, {0, 1000}}, 0},
+       {},
+       {{"Tank", "a", "A", {}, 0, {}, {tank}}, {"Tank", "b", "B", {}, 0, {}, {tank}}},
+       true},
+      {{"Tank", "Tank", 1, true, {}}}
+  );
+  world.controls().submit(world::ControlManager::SelectCraft{small_tanks});
+  (void)world.controls().apply_commands();
+  const auto small = camera.build_frame({world, scene.body_visuals});
+  REQUIRE(small.resource_table);
+  REQUIRE(small.resource_table->rows.size() == 1);
+  CHECK(small.resource_table->rows.front().amount == "0.125/0.750");
+}
+
 TEST_CASE("Focus relative projection preserves metre offsets at 1e11 metres") {
   using namespace flop;
   world::Universe world({{"Root", 3e6, 9.8, 86400, {}}});

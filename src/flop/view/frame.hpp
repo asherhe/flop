@@ -108,6 +108,15 @@ struct TextDraw {
   Vec2d offset_texels;
   std::array<float, 4> tint{1, 1, 1, 1};
 };
+struct ResourceRowDraw {
+  std::string name;
+  std::string amount;
+};
+struct ResourceTableDraw {
+  std::string heading{"===RESOURCES==="};
+  std::vector<ResourceRowDraw> rows;
+};
+
 // Screen-space presentation layered over a view's scene.
 struct HudDrawData {
   std::vector<TextDraw> text;
@@ -134,7 +143,7 @@ struct PostProcessSettings {
   bool tonemapping{true};
   float exposure_stops{0.0f}; // manual adjustment relative to the view baseline
   float view_exposure_stops{};
-  float white_point{11.2f};   // linear scene value mapped to display white
+  float white_point{11.2f}; // linear scene value mapped to display white
   float vignette_intensity{0.308f};
   float vignette_smoothness{0.454f};
   ToneMapper tone_mapper{ToneMapper::hable};
@@ -152,6 +161,7 @@ struct FrameDrawData {
   std::vector<LightDraw> lights;
   std::vector<ParticleDraw> particles;
   HudDrawData hud;
+  std::optional<ResourceTableDraw> resource_table;
 };
 
 } // namespace flop::view

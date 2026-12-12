@@ -64,7 +64,7 @@ void append_lookback(
       std::move(points), std::move(distances), trajectory_width_pixels, false
   );
   if (mesh.vertices.empty()) return;
-  auto color = craft_trajectory_color;
+  auto color = craft_trajectory_color.srgb_to_linear();
   color.a = opacity;
   MapOrbitStripDraw strip{std::move(mesh.vertices), color};
   strip.vertex_opacity.reserve(mesh.values.size());
@@ -620,7 +620,7 @@ MapFrame build_map_frame(
     );
     if (strips.empty()) continue;
     const auto visual = std::ranges::find(visuals, name, &config::BodyVisualConfig::name);
-    Color color{0.29f, 0.39f, 0.51f, 1.0f};
+    auto color = Color{0.29f, 0.39f, 0.51f, 1.0f}.srgb_to_linear();
     if (visual != visuals.end()) {
       if (const auto tint = parse_hex_color(visual->color)) color = tint->srgb_to_linear();
     }
@@ -736,7 +736,7 @@ MapFrame build_map_frame(
           );
         }
         const auto first_strip = result.draw.trajectory_strips.size();
-        auto color = preview ? preview_trajectory_color : craft_trajectory_color;
+        auto color = (preview ? preview_trajectory_color : craft_trajectory_color).srgb_to_linear();
         color.a *= opacity;
         append_strips(result.draw.trajectory_strips, color);
         const auto period = path.closed && attachment == path.frame && start_ut <= ut &&

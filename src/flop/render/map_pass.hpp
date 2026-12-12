@@ -58,12 +58,11 @@ private:
   void resize(view::Viewport viewport);
 
   SDL_GPUDevice *device_;
-  SDL_GPUTextureFormat output_format_;
   std::unique_ptr<Drawing> drawing_;
   std::unique_ptr<PlanetPass> planets_;
   PostProcessor post_process_;
   SDL_GPUTexture *scene_{};
-  SDL_GPUTexture *world_ui_{};
+  SDL_GPUTexture *orbits_{};
   SDL_GPUTexture *display_{};
   view::Viewport extent_{};
 };
