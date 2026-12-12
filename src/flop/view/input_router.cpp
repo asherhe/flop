@@ -57,8 +57,8 @@ void InputRouter::game_key(const platform::KeyInput &key, RoutedInput &result) {
   using platform::InputKey;
   if (key.repeat) return;
   switch (key.key) {
-  case InputKey::left_shift: held_.throttle_up = key.pressed; return;
-  case InputKey::left_ctrl: held_.throttle_down = key.pressed; return;
+  case InputKey::w: held_.throttle_up = key.pressed; return;
+  case InputKey::s: held_.throttle_down = key.pressed; return;
   case InputKey::a: held_.steer_ccw = key.pressed; return;
   case InputKey::d: held_.steer_cw = key.pressed; return;
   default: break;

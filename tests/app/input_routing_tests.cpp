@@ -71,7 +71,7 @@ TEST_CASE("Toggling the map keeps a flight drag and piloting available") {
   const auto switched = route(
       router,
       flight,
-      {KeyInput{InputKey::left_shift, true},
+      {KeyInput{InputKey::w, true},
        PointerEdge{PointerButton::left, {15, 20}, true},
        KeyInput{InputKey::m, true},
        KeyInput{InputKey::m, true, true},
@@ -89,14 +89,16 @@ TEST_CASE("Toggling the map keeps a flight drag and piloting available") {
   const auto controls = route(
       router,
       map,
-      {KeyInput{InputKey::left_shift, false},
-       KeyInput{InputKey::period, true},
-       KeyInput{InputKey::z, true}}
+      {KeyInput{InputKey::w, false}, KeyInput{InputKey::period, true}, KeyInput{InputKey::z, true}}
   );
   CHECK(controls.pilot.throttle_rate == 0);
   CHECK(controls.scheduler.warp_steps == 1);
   REQUIRE(controls.commands.size() == 1);
   CHECK(std::holds_alternative<world::ControlManager::SetThrottle>(controls.commands.front()));
+  CHECK(route(router, map, {KeyInput{InputKey::s, true}}).pilot.throttle_rate == -1);
+  CHECK(route(router, map, {KeyInput{InputKey::s, false}}).pilot.throttle_rate == 0);
+  CHECK(route(router, map, {KeyInput{InputKey::left_shift, true}}).pilot.throttle_rate == 0);
+  CHECK(route(router, map, {KeyInput{InputKey::left_ctrl, true}}).pilot.throttle_rate == 0);
 }
 
 TEST_CASE("Tone mapping preview keys are opt-in and follow the active view in event order") {
@@ -364,7 +366,7 @@ TEST_CASE("Wheel events outside the window are discarded even during a capture")
 
 TEST_CASE("A focused text field owns keys and clears held piloting input") {
   InputRouter router;
-  CHECK(route(router, flight, {KeyInput{InputKey::left_shift, true}}).pilot.throttle_rate == 1);
+  CHECK(route(router, flight, {KeyInput{InputKey::w, true}}).pilot.throttle_rate == 1);
   auto focused = flight;
   focused.field_focused = true;
   const auto editing = route(
@@ -391,10 +393,10 @@ TEST_CASE("Window focus loss cancels capture and clears held controls") {
   const auto actions = route(
       router,
       flight,
-      {KeyInput{InputKey::left_shift, true},
+      {KeyInput{InputKey::w, true},
        PointerEdge{PointerButton::left, {15, 20}, true},
        WindowInput::focus_lost,
-       KeyInput{InputKey::left_shift, true},
+       KeyInput{InputKey::w, true},
        KeyInput{InputKey::m, true},
        WindowInput::focus_gained,
        PointerEdge{PointerButton::left, {15, 20}, false}}
