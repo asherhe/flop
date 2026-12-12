@@ -333,3 +333,65 @@ TEST_CASE("An ordinary radial exit keeps the same timestamp after a continuation
   const auto clipped = first_radius_exit(3, subject, 4, 0, *whole.crossing_ut);
   CHECK(clipped.crossing_ut == whole.crossing_ut);
 }
+
+TEST_CASE("A one-ULP escape below apoapsis has a stable outbound time") {
+  const OrbitState subject{10, {{1, 0}, {0, 1.25}}, PLANET};
+  constexpr long double axis = 16.L / 7;
+  constexpr long double eccentricity = 9.L / 16;
+  constexpr long double apoapsis = 25.L / 7;
+  const double radius = std::nextafter(static_cast<double>(apoapsis), 0);
+  const long double anomaly =
+      2 * std::atan2(std::sqrt(static_cast<long double>(radius) - 1), std::sqrt(apoapsis - radius));
+  const long double scale = axis * std::sqrt(axis);
+  const double expected =
+      static_cast<double>(subject.epoch + scale * (anomaly - eccentricity * std::sin(anomaly)));
+  const double apoapsis_ut =
+      subject.epoch + static_cast<double>(std::numbers::pi_v<long double> * scale);
+
+  const auto whole = first_radius_exit(1, subject, radius, subject.epoch, 100, 0);
+  REQUIRE(whole.crossing_ut);
+  const double crossing = *whole.crossing_ut;
+  CHECK(crossing == Approx(expected).margin(1e-9));
+  CHECK(crossing < apoapsis_ut);
+  CHECK(whole.searched_through == crossing);
+  CHECK(first_radius_exit(1, subject, radius, 11, 100, 0).crossing_ut == whole.crossing_ut);
+  CHECK(
+      first_radius_exit(1, subject, radius, subject.epoch, crossing, 0).crossing_ut ==
+      whole.crossing_ut
+  );
+  CHECK(
+      first_radius_exit(1, subject, radius, crossing, crossing, 0).crossing_ut == whole.crossing_ut
+  );
+
+  const double before = std::nextafter(crossing, subject.epoch);
+  const auto clipped = first_radius_exit(1, subject, radius, subject.epoch, before, 0);
+  CHECK_FALSE(clipped.crossing_ut);
+  CHECK(clipped.searched_through == before);
+  const auto next = first_radius_exit(1, subject, radius, apoapsis_ut + 0.01, 100, 0);
+  REQUIRE(next.crossing_ut);
+  CHECK(
+      *next.crossing_ut ==
+      Approx(crossing + static_cast<double>(2 * std::numbers::pi_v<long double> * scale))
+          .margin(1e-9)
+  );
+}
+
+TEST_CASE("An SOI just above apoapsis stays clear when propagation rounds the radius up") {
+  const OrbitState subject{0, {{1, 0}, {0, 1.3672509213489579}}, PLANET};
+  constexpr double radius = 14.311014387941736;
+  for (double begin : {0., 60., 66.544292831909928}) {
+    CAPTURE(begin);
+    const auto result = first_radius_exit(1, subject, radius, begin, 100);
+    CHECK_FALSE(result.crossing_ut);
+    CHECK(result.searched_through == 100);
+  }
+}
+
+TEST_CASE("A shallow apoapsis escape with no outbound timestamp leaves coverage unresolved") {
+  constexpr double epoch = 0x1p53;
+  const OrbitState subject{epoch, {{1, 0}, {0, 1.25}}, PLANET};
+  const double radius = std::nextafter(25. / 7, 0.);
+  const auto result = first_radius_exit(1, subject, radius, epoch, epoch + 16);
+  CHECK_FALSE(result.crossing_ut);
+  CHECK(result.searched_through == epoch);
+}
