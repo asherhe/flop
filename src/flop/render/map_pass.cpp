@@ -21,7 +21,6 @@
 #include "flop/render/ui_pass.hpp"
 #include "flop/view/font7x9.hpp"
 #include "flop/view/map_draw_data.hpp"
-#include "flop/view/map_scene.hpp"
 #include "flop/view/map_viewport.hpp"
 #include "flop/view/text_format.hpp"
 #include "flop/view/trajectory_mesh.hpp"
@@ -113,7 +112,6 @@ struct MapText {
   shader::Float4 tint;
   std::string text;
   unsigned encounter_number{};
-  bool compact_approach{};
 };
 
 std::string format_ut(double ut) {
@@ -137,7 +135,6 @@ std::vector<UiSprite> map_sprites(
     const view::MapDrawData &map,
     const view::MapViewport &viewport,
     const view::UiGrid &grid,
-    std::optional<unsigned> hidden_approach,
     SDL_GPUTexture *atlas,
     SDL_GPUTexture *font,
     std::vector<view::PresentedMapLabel> &presented,
@@ -161,9 +158,6 @@ std::vector<UiSprite> map_sprites(
   std::vector<MarkerIcon> markers;
   markers.reserve(map.orbit_markers.size());
   for (const auto &marker : map.orbit_markers) {
-    if (marker.kind == view::OrbitMarkerKind::encounter &&
-        hidden_approach == marker.encounter_number)
-      continue;
     const float alpha =
         marker.trajectory_opacity * marker.label_alpha(icon_width_pixels(viewport, grid));
     if (alpha == 0) continue;
@@ -261,23 +255,16 @@ std::vector<UiSprite> map_sprites(
     const auto symbol = clip_label({hit_left, top}, {hit_right - hit_left, h}, grid);
     if (!symbol.width) continue;
     presented.push_back({marker.id, symbol, {}});
-    const bool has_eta = !marker.approach_eta.empty();
-    const bool compact_approach = has_eta && marker.text_alpha == 0;
-    if (marker.text_alpha == 0 && !has_eta) continue;
-    if (has_eta) text_tint = {1, 1, 1, alpha};
-    else text_tint[3] *= marker.text_alpha;
+    if (marker.text_alpha == 0) continue;
+    text_tint[3] *= marker.text_alpha;
     const bool apsis = marker.kind == view::OrbitMarkerKind::periapsis ||
                        marker.kind == view::OrbitMarkerKind::apoapsis;
     std::string text;
     if (apsis) text = view::format_distance(marker.distance_meters);
     else if (marker.kind == view::OrbitMarkerKind::encounter) {
-      if (compact_approach) text = marker.approach_eta;
-      else {
-        text = std::format(
-            "{}\nUT {}", view::format_distance(marker.distance_meters), format_ut(marker.ut_sec)
-        );
-        if (has_eta) text = marker.approach_eta + "\n" + text;
-      }
+      text = view::format_distance(marker.distance_meters);
+      if (!marker.approach_eta.empty()) text = marker.approach_eta + "\n" + text;
+      if (!marker.repeated_approach_eta.empty()) text += "\nAgain " + marker.repeated_approach_eta;
     } else
       text = std::format(
           "{}{}{}\nUT {}",
@@ -292,8 +279,7 @@ std::vector<UiSprite> map_sprites(
          marker.state,
          text_tint,
          std::move(text),
-         marker.encounter_number,
-         compact_approach}
+         marker.encounter_number}
     );
   }
   for (const auto &body : map.bodies) {
@@ -408,8 +394,7 @@ void append_map_labels(
       const bool craft_readout = std::ranges::any_of(presented, [&](const auto &other) {
         return other.name.width > 0 && view::pin_id(other.id) == event_id;
       });
-      // Show a single countdown, using the target endpoint if the craft readout could not fit.
-      if (craft_readout && name.compact_approach) continue;
+      // Use the target endpoint for the readout if the craft label could not fit.
       if (craft_readout) run = layout(std::format("Approach {}: Target", name.encounter_number));
     }
     if (run.glyphs.empty()) continue;
@@ -747,11 +732,9 @@ std::vector<view::PresentedMapLabel> MapPass::record(
 ) {
   resize(map.viewport);
   std::vector<view::MapOrbitStripDraw> connectors;
-  const auto hidden_approach = view::redundant_approach(map.approach_connectors, viewport);
   const auto world_grid = view::UiGrid::make(map.viewport);
   if (world_grid) {
     for (const auto &connector : map.approach_connectors) {
-      if (hidden_approach == connector.number) continue;
       connectors.push_back(
           {dashed_line(connector.craft_pixels, connector.target_pixels, *world_grid, 5, 3, 1.25),
            connector.forecast_color.value_or(encounter_color(connector.number))}
@@ -887,16 +870,8 @@ std::vector<view::PresentedMapLabel> MapPass::record(
   if (!grid) return {};
   std::vector<view::PresentedMapLabel> labels;
   std::vector<MapText> names;
-  auto sprites = map_sprites(
-      map,
-      viewport,
-      *grid,
-      hidden_approach,
-      drawing_->icon_atlas,
-      drawing_->font_atlas,
-      labels,
-      names
-  );
+  auto sprites =
+      map_sprites(map, viewport, *grid, drawing_->icon_atlas, drawing_->font_atlas, labels, names);
   append_map_labels(
       map, viewport, *grid, drawing_->font_atlas, labels, names, sprites, drawing_->name_positions
   );

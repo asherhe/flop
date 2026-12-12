@@ -31,6 +31,36 @@ constexpr double conjunction_eccentricity_limit = 0.1;
 constexpr double forecast_refresh_laps = 0.125;
 constexpr std::size_t target_forecast_search_steps = 8192;
 
+enum class ApproachDisplay { separate, group, hide_later };
+
+ApproachDisplay approach_display(const MapEncounter &first, const MapEncounter &second) {
+  const auto &a = first.target_orbit_point;
+  const auto &b = second.target_orbit_point;
+  if (!a || !b || first.id.frame != second.id.frame || first.id.target != second.id.target ||
+      first.id.maneuver_source != second.id.maneuver_source ||
+      first.forecast_interval.begin_ut != second.forecast_interval.begin_ut ||
+      a->primary != b->primary || a->epoch != b->epoch || !first.craft_period ||
+      first.craft_period != second.craft_period)
+    return ApproachDisplay::separate;
+
+  const double laps = (second.ut_sec - first.ut_sec) / *first.craft_period;
+  if (laps > 1.5) return ApproachDisplay::separate;
+  if (laps > 0.5) return ApproachDisplay::hide_later;
+
+  constexpr double orbit_fraction = 0.02;
+  constexpr double miss_fraction = 0.05;
+  const auto nearby = [orbit_fraction](Vec2d first_point, Vec2d second_point) {
+    const double radius = std::min(first_point.length(), second_point.length());
+    return radius > 0 && (first_point - second_point).length() <= orbit_fraction * radius;
+  };
+  const bool nearby_pass =
+      nearby(first.position_meters, second.position_meters) &&
+      nearby(a->position_meters, b->position_meters) &&
+      std::abs(first.separation_meters - second.separation_meters) <=
+          miss_fraction * std::min(first.separation_meters, second.separation_meters);
+  return nearby_pass ? ApproachDisplay::group : ApproachDisplay::separate;
+}
+
 double smoothstep(double low, double high, double value) {
   const double t = std::clamp((value - low) / (high - low), 0.0, 1.0);
   return t * t * (3.0 - 2.0 * t);
@@ -507,6 +537,13 @@ std::span<const MapEncounter> MapEncounterForecast::update(
                                    search_steps,
                                    query.approaching_ut
                                );
+    const auto *target_seed = std::get_if<orbit::OrbitState>(&query.target);
+    if (body) {
+      const auto &body_orbit = frames.frame(*body).orbit_about_parent;
+      if (body_orbit) target_seed = &*body_orbit;
+    }
+    const auto mu = frames.frame(path.frame).gravitational_parameter;
+    const double period = orbit::geometry(mu, *path.seed).period;
     for (const auto &event : result.encounters) {
       encounters_.push_back(
           {{active, path.frame, OrbitMarkerKind::encounter, 0, target},
@@ -516,7 +553,18 @@ std::span<const MapEncounter> MapEncounterForecast::update(
            event.ut,
            {path.samples.front().ut_sec, path.verified_end_ut}}
       );
-      encounters_.back().id.maneuver_source = path.maneuver_source;
+      auto &encounter = encounters_.back();
+      encounter.id.maneuver_source = path.maneuver_source;
+      if (std::isfinite(period) && period > 0) encounter.craft_period = period;
+      if (target_seed) {
+        const auto target_position =
+            target_seed->frame_id == path.frame
+                ? event.second.position
+                : orbit::sample_conic(frames, *target_seed, event.ut).state.position;
+        encounter.target_orbit_point = MapEncounter::TargetOrbitPoint{
+            target_seed->frame_id, target_seed->epoch, target_position
+        };
+      }
     }
     if (result.searched_through >= query.end_ut) return true;
     query.begin_ut = result.searched_through;
@@ -526,50 +574,6 @@ std::span<const MapEncounter> MapEncounterForecast::update(
   });
   std::ranges::sort(encounters_, {}, &MapEncounter::ut_sec);
   return future_encounters();
-}
-
-std::optional<unsigned> redundant_approach(
-    std::span<const MapApproachConnector> connectors, const MapViewport &viewport
-) {
-  if (connectors.size() != 2) return {};
-  const auto grid = map_ui_grid(viewport);
-  if (!grid) return {};
-
-  struct VisibleConnector {
-    Vec2d craft;
-    Vec2d target;
-    bool craft_clipped;
-    bool target_clipped;
-  };
-  const auto visible =
-      [&](const MapApproachConnector &connector) -> std::optional<VisibleConnector> {
-    const auto craft = viewport.to_drawable_unclipped(connector.craft_pixels);
-    const auto target = viewport.to_drawable_unclipped(connector.target_pixels);
-    if (!craft || !target) return {};
-
-    const auto start = grid->to_ui(*craft);
-    const auto end = grid->to_ui(*target);
-    const auto clip = clip_chord(start, end, grid->extent, 0);
-    if (!clip) return {};
-    const auto point_at = [&](double t) {
-      return Vec2d{std::lerp(start.x, end.x, t), std::lerp(start.y, end.y, t)};
-    };
-    return VisibleConnector{
-        point_at(clip->first), point_at(clip->last), clip->first > 0, clip->last < 1
-    };
-  };
-  const auto first = visible(connectors.front());
-  const auto second = visible(connectors.back());
-  if (!first || !second || first->craft_clipped != second->craft_clipped ||
-      first->target_clipped != second->target_clipped)
-    return {};
-
-  // The endpoint offsets bound the distance everywhere along the two connectors.
-  constexpr double overlap_texels = 6;
-  const double craft_gap = (first->craft - second->craft).length();
-  const double target_gap = (first->target - second->target).length();
-  if (std::max(craft_gap, target_gap) <= overlap_texels) return connectors.back().number;
-  return {};
 }
 
 CameraState make_map_camera(const world::Universe &universe, Viewport viewport) {
@@ -1045,7 +1049,10 @@ MapFrame build_map_frame(
     maneuver_preview = maneuver_preview.subspan(count);
   }
   draw_route(time_edit_paths, Color{}, true);
-  const auto draw_encounter = [&](const MapEncounter &event, unsigned number, bool preview) {
+  const auto draw_encounter = [&](const MapEncounter &event,
+                                  unsigned number,
+                                  bool preview,
+                                  const MapEncounter *repeat = nullptr) {
     const auto origin = camera_relative(event.id.frame, {}, ut);
     const auto craft = result.projection.project(origin + event.position_meters);
     const auto target = result.projection.project(origin + event.target_position_meters);
@@ -1060,6 +1067,7 @@ MapFrame build_map_frame(
     }
     result.draw.approach_connectors.push_back({craft, target, number, forecast_color});
     const auto eta = format_approach_eta(event.ut_sec - ut);
+    const auto repeat_eta = repeat ? format_approach_eta(repeat->ut_sec - ut) : std::string{};
     const auto marker = [&](Vec2d position, bool target_endpoint) {
       auto id = event.id;
       id.target_endpoint = target_endpoint;
@@ -1079,6 +1087,7 @@ MapFrame build_map_frame(
       auto &draw = result.draw.orbit_markers.back();
       draw.forecast_color = forecast_color;
       draw.approach_eta = eta;
+      draw.repeated_approach_eta = repeat_eta;
     };
     marker(craft, false);
     marker(target, true);
@@ -1090,16 +1099,31 @@ MapFrame build_map_frame(
   };
   encounters = upcoming(encounters);
   preview_encounters = upcoming(preview_encounters);
-  constexpr unsigned displayed_approaches = 2;
-  for (unsigned number = 1; number <= displayed_approaches; ++number) {
-    if (encounters.empty() && preview_encounters.empty()) break;
+  struct UpcomingApproach {
+    const MapEncounter *event{};
+    bool preview{};
+  };
+  const auto take_next = [&]() -> UpcomingApproach {
+    if (encounters.empty() && preview_encounters.empty()) return {};
     const bool preview =
         encounters.empty() || (!preview_encounters.empty() &&
                                preview_encounters.front().ut_sec < encounters.front().ut_sec);
     auto &events = preview ? preview_encounters : encounters;
-    draw_encounter(events.front(), number, preview);
+    const auto &event = events.front();
     events = events.subspan(1);
-  }
+    return {&event, preview};
+  };
+  const auto first = take_next();
+  const auto second = take_next();
+  if (!first.event) return result;
+  const auto display = second.event && first.preview == second.preview
+                           ? approach_display(*first.event, *second.event)
+                           : ApproachDisplay::separate;
+  draw_encounter(
+      *first.event, 1, first.preview, display == ApproachDisplay::group ? second.event : nullptr
+  );
+  if (second.event && display == ApproachDisplay::separate)
+    draw_encounter(*second.event, 2, second.preview);
   return result;
 }
 

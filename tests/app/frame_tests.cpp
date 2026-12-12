@@ -2359,42 +2359,87 @@ TEST_CASE("The map shows only the next two approaches across live and planned pa
   CHECK(distant_frame.draw.orbit_markers[2].approach_eta == "in 2d 3h");
 }
 
-TEST_CASE("Overlapping approaches are hidden only when both visible endpoints agree") {
-  using namespace flop::view;
-  const auto viewport = MapViewport::full({800, 600}, {800, 600});
-  const std::array near{
-      MapApproachConnector{{100, 300}, {650, 300}, 1},
-      MapApproachConnector{{104, 304}, {659, 304}, 2}
+TEST_CASE("Approach grouping checks each native orbit and the miss distance") {
+  using namespace flop;
+  world::Universe world({{"Root", 1000, 100, 86400, {}}});
+  const auto root = world.frame_id("Root");
+  const view::CameraState camera{std::string{"Root"}};
+  constexpr view::Viewport size{800, 600};
+  const view::MapEncounter first{
+      {{}, root, view::OrbitMarkerKind::encounter, 0},
+      {1000, 0},
+      {1400, 0},
+      400,
+      10,
+      {0, 500},
+      view::MapEncounter::TargetOrbitPoint{root, 0, {1400, 0}},
+      200
   };
-  CHECK(redundant_approach(near, viewport) == 2);
-  CHECK_FALSE(redundant_approach(std::span{near}.first(1), viewport));
+  auto second = first;
+  second.ut_sec = 90;
+  second.position_meters.y = 10;
+  second.target_position_meters.y = 12;
+  second.target_orbit_point->position_meters = second.target_position_meters;
+  second.separation_meters = (second.target_position_meters - second.position_meters).length();
+  const auto frame_with = [&](const view::MapEncounter &later) {
+    const std::array events{first, later};
+    return view::build_map_frame(world, camera, size, {}, {}, {}, events);
+  };
 
-  auto split = near;
-  split[1].target_pixels = {650, 340};
-  CHECK_FALSE(redundant_approach(split, viewport));
-  split = near;
-  split[1].craft_pixels = {100, 340};
-  CHECK_FALSE(redundant_approach(split, viewport));
+  const auto group = frame_with(second);
+  REQUIRE(group.draw.approach_connectors.size() == 1);
+  REQUIRE(group.draw.orbit_markers.size() == 2);
+  for (const auto &marker : group.draw.orbit_markers) {
+    CHECK(marker.ut_sec == 10);
+    CHECK(marker.approach_eta == "in 10s");
+    CHECK(marker.repeated_approach_eta == "in 1m 30s");
+  }
 
-  // Both target endpoints are outside this crop. Their visible lines still
-  // diverge when the target side moves enough to resolve them at the edge.
-  split = near;
-  split[0].target_pixels = {2200, 300};
-  split[1].target_pixels = {2200, 320};
-  CHECK(redundant_approach(split, viewport) == 2);
-  split[1].target_pixels = {2200, 360};
-  CHECK_FALSE(redundant_approach(split, viewport));
+  auto distinct = second;
+  distinct.position_meters.y = 30;
+  CHECK(frame_with(distinct).draw.approach_connectors.size() == 2);
 
-  split[0].target_pixels = {799, 300};
-  split[1].target_pixels = {805, 304};
-  CHECK_FALSE(redundant_approach(split, viewport));
+  distinct = second;
+  distinct.target_orbit_point->position_meters.y = 40;
+  CHECK(frame_with(distinct).draw.approach_connectors.size() == 2);
 
-  // A larger presentation resolves connectors that overlap in the smaller view.
-  const auto enlarged = MapViewport::full({1600, 1200}, {800, 600});
-  CHECK_FALSE(redundant_approach(near, enlarged));
+  distinct = second;
+  distinct.position_meters = {1015, 0};
+  distinct.target_position_meters = {1385, 0};
+  distinct.target_orbit_point->position_meters = distinct.target_position_meters;
+  distinct.separation_meters = 370;
+  CHECK(frame_with(distinct).draw.approach_connectors.size() == 2);
+
+  distinct = second;
+  distinct.target_orbit_point->epoch = 1;
+  CHECK(frame_with(distinct).draw.approach_connectors.size() == 2);
+
+  auto next_lap = second;
+  next_lap.ut_sec = first.ut_sec + *first.craft_period;
+  next_lap.position_meters.y = 30;
+  const auto hidden = frame_with(next_lap);
+  REQUIRE(hidden.draw.approach_connectors.size() == 1);
+  CHECK(hidden.draw.orbit_markers.front().repeated_approach_eta.empty());
+
+  auto farther = second;
+  farther.ut_sec = first.ut_sec + 1.6 * *first.craft_period;
+  CHECK(frame_with(farther).draw.approach_connectors.size() == 2);
+
+  std::array open{first, second};
+  for (auto &event : open)
+    event.craft_period.reset();
+  CHECK(
+      view::build_map_frame(world, camera, size, {}, {}, {}, open)
+          .draw.approach_connectors.size() == 2
+  );
+
+  const auto alternatives = view::build_map_frame(
+      world, camera, size, {}, {}, {}, std::span{&first, 1}, nullptr, {}, std::span{&second, 1}
+  );
+  CHECK(alternatives.draw.approach_connectors.size() == 2);
 }
 
-TEST_CASE("The starting Mozza view suppresses the overlapping approach connector") {
+TEST_CASE("The starting Mozza view hides the next-lap approach independently of the camera") {
   using namespace flop;
   const auto scene = app::load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));
   auto &world = *scene.universe;
@@ -2406,21 +2451,33 @@ TEST_CASE("The starting Mozza view suppresses the overlapping approach connector
   const auto paths = forecast.update(world, target);
   const auto encounters = forecast.encounters(world, target);
   REQUIRE(encounters.size() >= 2);
+  REQUIRE(encounters[0].target_orbit_point);
+  REQUIRE(encounters[1].target_orbit_point);
+  REQUIRE(encounters[0].craft_period);
+  CHECK(
+      (encounters[1].ut_sec - encounters[0].ut_sec) / *encounters[0].craft_period ==
+      Catch::Approx(1.0).margin(0.01)
+  );
 
   constexpr view::Viewport size{1280, 720};
-  const auto viewport = view::MapViewport::full(size, size);
   auto camera = view::make_map_camera(world, size);
+  const auto check = [&](const auto &map) {
+    REQUIRE(map.draw.approach_connectors.size() == 1);
+    unsigned endpoints = 0;
+    for (const auto &marker : map.draw.orbit_markers) {
+      if (marker.kind != view::OrbitMarkerKind::encounter) continue;
+      CHECK(marker.ut_sec == encounters.front().ut_sec);
+      CHECK(marker.repeated_approach_eta.empty());
+      ++endpoints;
+    }
+    CHECK(endpoints == 2);
+  };
   const auto map = view::build_map_frame(world, camera, size, paths, {}, {}, encounters);
-  REQUIRE(map.draw.approach_connectors.size() == 2);
-  CHECK(view::redundant_approach(map.draw.approach_connectors, viewport) == 2);
-
-  const auto &approaches = map.draw.approach_connectors;
-  camera.position_meters += map.projection.unproject(
-      (approaches.front().target_pixels + approaches.back().target_pixels) / 2
-  );
-  const auto panned = view::build_map_frame(world, camera, size, paths, {}, {}, encounters);
-  REQUIRE(panned.draw.approach_connectors.size() == 2);
-  CHECK_FALSE(view::redundant_approach(panned.draw.approach_connectors, viewport));
+  check(map);
+  camera.position_meters +=
+      map.projection.unproject(map.draw.approach_connectors.front().target_pixels);
+  camera.lens_span_meters /= 4;
+  check(view::build_map_frame(world, camera, {2560, 1440}, paths, {}, {}, encounters));
 }
 
 TEST_CASE("The first map update shows an approach beyond the drawn lap") {

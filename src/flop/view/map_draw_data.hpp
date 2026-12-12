@@ -73,6 +73,7 @@ struct MapOrbitMarkerDraw {
   std::optional<Color> forecast_color{};
   std::string crossing_body{};
   std::string approach_eta{};
+  std::string repeated_approach_eta{};
 
   [[nodiscard]] float label_alpha(double icon_width_pixels) const {
     if (kind != OrbitMarkerKind::periapsis && kind != OrbitMarkerKind::apoapsis) return 1.0f;
