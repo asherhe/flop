@@ -34,7 +34,12 @@ struct PolarGrid {
   float ring_blend{};
   float spoke_blend{};
   float major_spoke_blend{};
+  double surface_radius_pixels{};
 };
+
+[[nodiscard]] inline double polar_ring_phase(double radius, double surface_radius, double spacing) {
+  return std::remainder(radius - surface_radius, spacing);
+}
 
 struct PolarGridRegion {
   orbit::FrameId frame;

@@ -9,7 +9,7 @@ cbuffer PolarGrid : register(b0, space3) {
   float4 next_spacing; // ring interval and phase, angle interval and phase
   float4 major_rings;  // current interval and phase, next interval and phase
   float4 major_spokes; // current angle and phase, next angle and phase
-  float3 lod_blend;    // ring blend, minor spoke blend, major spoke blend
+  float4 lod_blend;    // ring blend, minor spoke blend, major spoke blend, reference altitude
 };
 
 // keep the minor lines at a 0.010 linear lift with the overlay's 0.040 gain
@@ -33,9 +33,13 @@ float line_coverage(float distance) {
   return saturate(0.5 + (1.0 - distance) / reference_pixel.z);
 }
 
-float ring_weight(float radial_delta, float2 minor, float2 major) {
-  const float minor_line = line_coverage(distance_to_ring(radial_delta + minor.y, minor.x));
-  const float major_line = line_coverage(distance_to_ring(radial_delta + major.y, major.x));
+float ring_weight(float radial_delta, float altitude, float2 minor, float2 major) {
+  const float minor_line = altitude >= minor.x * 0.5
+                               ? line_coverage(distance_to_ring(radial_delta + minor.y, minor.x))
+                               : 0;
+  const float major_line = altitude >= major.x * 0.5
+                               ? line_coverage(distance_to_ring(radial_delta + major.y, major.x))
+                               : 0;
   return max(minor_line * minor_weight, major_line);
 }
 
@@ -65,9 +69,10 @@ float fragment(float4 position : SV_Position) : SV_Target0 {
   const float2 from_origin = radial.xy * radial.z + offset;
   const float radius = length(from_origin);
   const float radial_delta = radius_change(offset, radial, radius);
-  float ring = ring_weight(radial_delta, float2(spacing.x, radial.w), major_rings.xy);
+  const float altitude = radial_delta + lod_blend.w;
+  float ring = ring_weight(radial_delta, altitude, float2(spacing.x, radial.w), major_rings.xy);
   if (lod_blend.x > 0) {
-    const float next_ring = ring_weight(radial_delta, next_spacing.xy, major_rings.zw);
+    const float next_ring = ring_weight(radial_delta, altitude, next_spacing.xy, major_rings.zw);
     ring = lerp(ring, next_ring, lod_blend.x);
   }
 

@@ -36,6 +36,7 @@ struct ProjectedSoi {
   std::optional<orbit::FrameId> parent;
   Vec2d center;
   double radius;
+  double surface_radius;
 };
 
 PixelRect clip_to_soi(PixelRect bounds, const ProjectedSoi &soi) {
@@ -113,6 +114,7 @@ void extract_polar_grids(
     grids.push_back(
         {soi.frame, make_polar_grid(soi.center, projection, radius), bounds, soi.radius, parent}
     );
+    grids.back().grid.surface_radius_pixels = soi.surface_radius;
     if (found != children.end())
       for (const auto *child : found->second)
         self(self, *child, bounds, index);
@@ -674,7 +676,9 @@ MapFrame build_map_frame(
       );
       const double radius =
           sample.primary ? frames.frame(sample.frame).sphere_of_influence_radius * scale : 0.0;
-      projected_sois.push_back({sample.frame, sample.primary, pixels, radius});
+      projected_sois.push_back(
+          {sample.frame, sample.primary, pixels, radius, sample.radius_meters * scale}
+      );
       if (sample.primary) {
         const double visibility = soi_visibility(pixels - crop_origin, radius, crop_extent);
         if (visibility > 0.0)
@@ -806,7 +810,9 @@ MapFrame build_map_frame(
         live_patch = i;
       }
       if (!preview)
-        sweep_patches[i] = {start_ut, path.samples.back().ut_sec, path.closed, {}, path.orbit_epoch};
+        sweep_patches[i] = {
+            start_ut, path.samples.back().ut_sec, path.closed, {}, path.orbit_epoch
+        };
 
       // The attachment body stays at its current position. Only motion within
       // that body's frame is evaluated at the forecast time.

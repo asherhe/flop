@@ -189,6 +189,15 @@ TEST_CASE("Major polar rings follow 1-2-5 spacing with wider angular cells") {
   );
 }
 
+TEST_CASE("Polar rings measure distance from the surface") {
+  using namespace flop::view;
+  for (const double spacing : {20.0, 50.0, 100.0, 200.0}) {
+    CHECK(polar_ring_phase(137.0, 137.0, spacing) == Catch::Approx(0));
+    CHECK(polar_ring_phase(137.0 + 3 * spacing, 137.0, spacing) == Catch::Approx(0));
+    CHECK(polar_ring_phase(137.0 + spacing / 4, 137.0, spacing) == Catch::Approx(spacing / 4));
+  }
+}
+
 TEST_CASE("Major polar rings fade across a decade boundary") {
   using namespace flop::view;
   PolarGridPresentation presentation;
@@ -318,6 +327,18 @@ TEST_CASE("Polar grids retain nested SOI boundaries independently of the fills")
   CHECK(close.draw.polar_grids[1].parent == 0u);
   CHECK(close.draw.polar_grids[1].soi_radius_pixels == Catch::Approx(700));
   CHECK(close.draw.polar_grids[2].parent == 1u);
+  CHECK(
+      close.draw.polar_grids[0].grid.surface_radius_pixels ==
+      Catch::Approx(3e6 * close.projection.pixels_per_meter)
+  );
+  CHECK(
+      close.draw.polar_grids[1].grid.surface_radius_pixels ==
+      Catch::Approx(1000 * close.projection.pixels_per_meter)
+  );
+  CHECK(
+      close.draw.polar_grids[2].grid.surface_radius_pixels ==
+      Catch::Approx(20 * close.projection.pixels_per_meter)
+  );
   CHECK(
       close.draw.polar_grids[2].soi_radius_pixels ==
       Catch::Approx(moon_soi * close.projection.pixels_per_meter)
@@ -1904,17 +1925,23 @@ TEST_CASE("A complete visible lap sweeps without a seam") {
 TEST_CASE("A refreshed orbit keeps its sweep anchored to the same position") {
   using flop::view::SweepPatch;
   using flop::view::SweepTimeline;
-  const auto before = SweepTimeline::make(std::vector<SweepPatch>{
-      {100, 200, true, {{100, 200}}, 20},
-  });
-  const auto after = SweepTimeline::make(std::vector<SweepPatch>{
-      {150, 250, true, {{150, 250}}, 20},
-  });
+  const auto before = SweepTimeline::make(
+      std::vector<SweepPatch>{
+          {100, 200, true, {{100, 200}}, 20},
+      }
+  );
+  const auto after = SweepTimeline::make(
+      std::vector<SweepPatch>{
+          {150, 250, true, {{150, 250}}, 20},
+      }
+  );
   REQUIRE(before.periodic());
   REQUIRE(after.periodic());
   // The shader wraps positions modulo one, even across the refreshed seam.
-  CHECK(std::fmod(*before.position(0, 175), 1.0) ==
-        Catch::Approx(std::fmod(*after.position(0, 175), 1.0)));
+  CHECK(
+      std::fmod(*before.position(0, 175), 1.0) ==
+      Catch::Approx(std::fmod(*after.position(0, 175), 1.0))
+  );
 }
 
 TEST_CASE("A clipped solar arrival spends its sweep time on the visible arcs") {
