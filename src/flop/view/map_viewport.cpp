@@ -144,12 +144,19 @@ std::optional<Vec2d> MapViewport::to_target(Vec2d pixels, Viewport logical) cons
   return remap(point, destination, source);
 }
 
-std::optional<Vec2d> MapViewport::to_drawable(Vec2d pixels, int padding) const {
-  if (!fits(destination, drawable) || !fits(source, target)) return std::nullopt;
+std::optional<Vec2d> MapViewport::to_drawable_unclipped(Vec2d pixels) const {
+  if (!fits(destination, drawable) || !fits(source, target) || !is_finite(pixels))
+    return std::nullopt;
   const auto point = remap(pixels, source, destination);
-  if (point.x >= double(destination.x) - padding && point.y >= double(destination.y) - padding &&
-      point.x < double(destination.x) + destination.width + padding &&
-      point.y < double(destination.y) + destination.height + padding)
+  return is_finite(point) ? std::optional{point} : std::nullopt;
+}
+
+std::optional<Vec2d> MapViewport::to_drawable(Vec2d pixels, int padding) const {
+  const auto point = to_drawable_unclipped(pixels);
+  if (point && point->x >= double(destination.x) - padding &&
+      point->y >= double(destination.y) - padding &&
+      point->x < double(destination.x) + destination.width + padding &&
+      point->y < double(destination.y) + destination.height + padding)
     return point;
   return std::nullopt;
 }
@@ -210,7 +217,7 @@ std::optional<MapLabelId> PresentedMap::label_at(Vec2d logical_pixels) const {
   for (auto it = labels.rbegin(); it != labels.rend(); ++it)
     if (contains(it->symbol, point)) return it->id;
   // Keep a revealed name reachable across the gap beside the symbol.
-  for (const auto &[id, symbol, name] : labels) {
+  for (const auto &[id, symbol, name, anchor] : labels) {
     if (!symbol.width || !name.width) continue;
     const int left = std::min(symbol.x + symbol.width, name.x + name.width);
     const int right = std::max(symbol.x, name.x);

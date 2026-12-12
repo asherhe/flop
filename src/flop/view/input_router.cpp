@@ -182,8 +182,8 @@ RoutedInput InputRouter::route(
   };
   const auto menu_grid = map ? map_ui_grid(map->viewport) : std::nullopt;
   const auto menu_row_at = [&](Vec2d pixels) -> std::optional<std::size_t> {
-    if (!context_menu_ || !menu_grid) return {};
-    const auto layout = context_menu_->menu.layout(*menu_grid);
+    if (!context_menu_ || !menu_grid || !map) return {};
+    const auto layout = context_menu_->menu.layout(*menu_grid, map->labels);
     return layout ? layout->row_at(menu_grid->to_ui(drawable_point(pixels))) : std::nullopt;
   };
   const auto choose_menu_row = [&](std::size_t row) {
@@ -296,19 +296,22 @@ RoutedInput InputRouter::route(
           }
           continue;
         }
-        context_menu_.reset();
+        if (edge->button != PointerButton::left) context_menu_.reset();
       }
       if (edge->button == PointerButton::right && edge->pressed && !field_focused_ && !capture_) {
         const auto label = hovered();
         const auto *object = label ? std::get_if<Focus>(&*label) : nullptr;
         if (object && std::holds_alternative<std::string>(*object)) {
+          const auto anchor = context_menu_label_anchor(map->labels, *label);
+          if (!anchor) continue;
           ContextMenu menu{
-              drawable_point(edge->pixels),
+              drawable_point(edge->pixels) - *anchor,
               {{"[F] Focus", InputKey::f},
                {result.selection.target == *object ? "[T] Clear target" : "[T] Target",
-                InputKey::t}}
+                InputKey::t}},
+              *label
           };
-          if (menu_grid && menu.layout(*menu_grid)) {
+          if (menu_grid && menu.layout(*menu_grid, map->labels)) {
             auto invoke = [planet = *object](
                               InputKey key, const InputRouteContext &route, RoutedInput &input
                           ) { apply_map_action(key, planet, route, input); };
@@ -317,6 +320,10 @@ RoutedInput InputRouter::route(
         }
       }
       if (edge->button != PointerButton::left) continue;
+      if (!edge->pressed &&
+          (!capture_ || (!capture_->dragging &&
+                         (edge->pixels - capture_->start).length() < drag_threshold_pixels)))
+        context_menu_.reset();
       if (edge->pressed) {
         if (const auto *button = widget_button(edge->pixels)) {
           capture_.reset();

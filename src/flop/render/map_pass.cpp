@@ -313,20 +313,29 @@ void append_map_labels(
 ) {
   using namespace view::font7x9;
   for (const auto &label : map.labels) {
-    const auto anchor = map_ui_anchor(viewport, grid, label.anchor_pixels);
+    const bool menu_anchor =
+        map.context_menu && map.context_menu->label == view::MapLabelId{label.id};
+    auto anchor = map_ui_anchor(viewport, grid, label.anchor_pixels);
+    if (!anchor && menu_anchor) {
+      if (const auto point = viewport.to_drawable_unclipped(label.anchor_pixels))
+        anchor = grid.to_ui(*point);
+    }
     if (!anchor) continue;
     const float alpha =
         label.body_index
             ? map.bodies[*label.body_index].label_alpha(icon_width_pixels(viewport, grid))
             : 1.0f;
-    if (alpha == 0) continue;
     const Vec2d center{std::round(anchor->x), std::round(anchor->y)};
     constexpr double half_icon = icon_tile_size * 0.5;
     const auto symbol =
-        clip_label(center - Vec2d{half_icon, half_icon}, {icon_tile_size, icon_tile_size}, grid);
-    if (!symbol.width) continue;
-    presented.push_back({label.id, symbol, {}});
-    if (label.text_alpha == 0) continue;
+        alpha == 0
+            ? view::PixelRect{}
+            : clip_label(
+                  center - Vec2d{half_icon, half_icon}, {icon_tile_size, icon_tile_size}, grid
+              );
+    if (!symbol.width && !menu_anchor) continue;
+    presented.push_back({label.id, symbol, {}, grid.to_drawable(center)});
+    if (!symbol.width || label.text_alpha == 0) continue;
     // Keep the craft's heading pointer clear without expanding its click area.
     const int half = std::holds_alternative<world::CraftId>(label.id) ? 16 : 8;
     names.push_back(
@@ -843,7 +852,7 @@ std::vector<view::PresentedMapLabel> MapPass::record(
       map, viewport, *grid, drawing_->font_atlas, labels, names, sprites, drawing_->name_positions
   );
   if (map.context_menu) {
-    if (const auto menu = map.context_menu->layout(*grid)) {
+    if (const auto menu = map.context_menu->layout(*grid, labels)) {
       const auto [x, y, width, height] = menu->bounds;
       sprites.push_back(
           {drawing_->menu_background,

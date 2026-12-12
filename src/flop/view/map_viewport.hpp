@@ -25,6 +25,7 @@ struct MapViewport {
   [[nodiscard]] MapViewport with_drawable(Viewport next) const;
   [[nodiscard]] std::optional<Vec2d> to_target(Vec2d pixels, Viewport logical) const;
   [[nodiscard]] std::optional<Vec2d> delta_to_target(Vec2d delta, Viewport logical) const;
+  [[nodiscard]] std::optional<Vec2d> to_drawable_unclipped(Vec2d pixels) const;
   // Padding keeps an anchor available while part of its sprite is still in the crop.
   [[nodiscard]] std::optional<Vec2d> to_drawable(Vec2d pixels, int padding = 0) const;
 };
@@ -49,6 +50,7 @@ struct PresentedMapLabel {
   // Clipped drawable-pixel rectangles. Empty rectangles have zero width and height.
   PixelRect symbol;
   PixelRect name;
+  std::optional<Vec2d> drawable_anchor{};
 };
 
 struct PresentedMap {

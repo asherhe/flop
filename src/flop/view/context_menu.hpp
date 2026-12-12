@@ -47,12 +47,23 @@ struct ContextMenuLayout {
   }
 };
 
-struct ContextMenu {
-  Vec2d drawable_anchor;
-  std::vector<ContextMenuRow> rows;
+[[nodiscard]] inline std::optional<Vec2d> context_menu_label_anchor(
+    std::span<const PresentedMapLabel> labels, const MapLabelId &id
+) {
+  const auto found = std::ranges::find(labels, id, &PresentedMapLabel::id);
+  return found == labels.end() ? std::nullopt : found->drawable_anchor;
+}
 
-  [[nodiscard]] std::optional<ContextMenuLayout> layout(const UiGrid &grid) const {
-    if (rows.empty()) return {};
+struct ContextMenu {
+  Vec2d drawable_offset;
+  std::vector<ContextMenuRow> rows;
+  std::optional<MapLabelId> label{};
+
+  [[nodiscard]] std::optional<ContextMenuLayout> layout(
+      const UiGrid &grid, std::span<const PresentedMapLabel> labels = {}
+  ) const {
+    const auto label_anchor = label ? context_menu_label_anchor(labels, *label) : Vec2d{};
+    if (!label_anchor || rows.empty()) return {};
     const int available_width = grid.extent.width - 2 * ContextMenuLayout::padding_x;
     ContextMenuLayout result;
     int width = 0;
@@ -81,7 +92,7 @@ struct ContextMenu {
     }
     width += 2 * ContextMenuLayout::padding_x;
     if (height > grid.extent.height) return {};
-    const auto anchor = grid.to_ui(drawable_anchor);
+    const auto anchor = grid.to_ui(*label_anchor + drawable_offset);
     result.bounds = {
         static_cast<int>(std::clamp(std::floor(anchor.x), 0.0, double(grid.extent.width - width))),
         static_cast<int>(

@@ -795,7 +795,8 @@ TEST_CASE("Context menu shortcuts act on the planet picked from the presented ma
   frame.viewport = MapViewport::full({800, 600}, {800, 600});
   frame.logical = {400, 300};
   frame.labels = {
-      {first, {80, 80, 16, 16}, {100, 80, 48, 16}}, {second, {650, 480, 16, 16}, {670, 480, 48, 16}}
+      {first, {80, 80, 16, 16}, {100, 80, 48, 16}, Vec2d{88, 88}},
+      {second, {650, 480, 16, 16}, {670, 480, 48, 16}, Vec2d{658, 488}}
   };
   const InputRouteContext context{ViewMode::map, frame.logical, frame.viewport.drawable, &frame};
   InputRouter router;
@@ -827,7 +828,7 @@ TEST_CASE("Context menu shortcuts act on the planet picked from the presented ma
   CHECK(reopened.context_menu->rows[1].text == "[T] Clear target");
   const auto narrow_grid = UiGrid::make({200, 120});
   REQUIRE(narrow_grid);
-  const auto wrapped = reopened.context_menu->layout(*narrow_grid);
+  const auto wrapped = reopened.context_menu->layout(*narrow_grid, frame.labels);
   REQUIRE(wrapped);
   CHECK(wrapped->rows[1].extent.y == 2 * font7x9::line_height);
   const auto box = wrapped->bounds;
@@ -852,8 +853,8 @@ TEST_CASE("The minimap menu stays within its crop and lets outside input through
   frame.viewport = {{800, 600}, {800, 600}, {460, 20, 320, 220}, {240, 190, 320, 220}};
   frame.logical = {400, 300};
   frame.labels = {
-      {first, {760, 220, 16, 16}, {700, 220, 48, 16}},
-      {second, {470, 34, 16, 16}, {490, 34, 48, 16}}
+      {first, {760, 220, 16, 16}, {700, 220, 48, 16}, Vec2d{768, 228}},
+      {second, {470, 34, 16, 16}, {490, 34, 48, 16}, Vec2d{478, 42}}
   };
   const InputRouteContext context{ViewMode::flight, frame.logical, frame.viewport.drawable, &frame};
   InputRouter router;
@@ -867,7 +868,7 @@ TEST_CASE("The minimap menu stays within its crop and lets outside input through
   CHECK(opened.inset_hovered);
   const auto grid = map_ui_grid(frame.viewport);
   REQUIRE(grid);
-  const auto layout = opened.context_menu->layout(*grid);
+  const auto layout = opened.context_menu->layout(*grid, frame.labels);
   REQUIRE(layout);
   CHECK(layout->bounds.x + layout->bounds.width == grid->extent.width);
   CHECK(layout->bounds.y + layout->bounds.height == grid->extent.height);
@@ -903,4 +904,58 @@ TEST_CASE("The minimap menu stays within its crop and lets outside input through
   );
   CHECK_FALSE(pinned.context_menu);
   CHECK(pinned.selection.pinned == std::vector<MapLabelId>{second});
+}
+
+TEST_CASE("A context menu follows the presented label and keeps its moved rows clickable") {
+  const Focus planet = std::string{"Mun"};
+  auto frame = presented;
+  frame.viewport = MapViewport::full({800, 600}, {800, 600});
+  frame.logical = {400, 300};
+  frame.labels = {{planet, {80, 80, 16, 16}, {100, 80, 48, 16}, Vec2d{88, 88}}};
+  const InputRouteContext context{ViewMode::map, frame.logical, frame.viewport.drawable, &frame};
+  const auto grid = map_ui_grid(frame.viewport);
+  REQUIRE(grid);
+  InputRouter router;
+
+  const auto opened = route(router, context, {PointerEdge{PointerButton::right, {52, 42}, true}});
+  REQUIRE(opened.context_menu);
+  const auto initial = opened.context_menu->layout(*grid, frame.labels);
+  REQUIRE(initial);
+  CHECK(initial->bounds.x == 52);
+  CHECK(initial->bounds.y == 42);
+
+  const auto moved_camera = route(
+      router,
+      context,
+      {PointerWheel{{260, 200}, 1},
+       PointerEdge{PointerButton::left, {260, 200}, true},
+       PointerMotion{{280, 220}, {20, 20}},
+       PointerEdge{PointerButton::left, {280, 220}, false}}
+  );
+  REQUIRE(moved_camera.context_menu);
+  REQUIRE(moved_camera.camera.size() == 2);
+  CHECK(moved_camera.camera[0].input.zoom == 1);
+  CHECK(moved_camera.camera[1].input.pan_x == 40);
+  // Like a zoomed-offscreen label, this anchor can be presented without any pickable geometry.
+  frame.labels = {{planet, {}, {}, Vec2d{-150, 228}}};
+  const auto clamped = moved_camera.context_menu->layout(*grid, frame.labels);
+  REQUIRE(clamped);
+  CHECK(clamped->bounds.x == 0);
+  CHECK(clamped->bounds.y == 112);
+
+  frame.labels = {{planet, {360, 220, 16, 16}, {}, Vec2d{368, 228}}};
+  const auto moved = moved_camera.context_menu->layout(*grid, frame.labels);
+  REQUIRE(moved);
+  CHECK(moved->bounds.x == 192);
+  CHECK(moved->bounds.y == 112);
+  const auto selected = route(
+      router,
+      context,
+      {PointerEdge{PointerButton::left, {200, 132}, true},
+       PointerEdge{PointerButton::left, {200, 132}, false}}
+  );
+  CHECK(selected.selection.target == planet);
+  CHECK_FALSE(selected.context_menu);
+  CHECK(selected.camera.empty());
+  CHECK(selected.picks.empty());
 }
