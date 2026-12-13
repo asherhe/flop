@@ -9,8 +9,8 @@
 #include <utility>
 
 #include "flop/craft/instance_ids.hpp"
-#include "flop/craft/plugins/plugins.hpp"
 #include "flop/craft/plugins/engine.hpp"
+#include "flop/craft/plugins/plugins.hpp"
 #include "flop/math/utils.hpp"
 #include "flop/physics/local_physics_world.hpp"
 #include "flop/world/comoving_frame.hpp"
@@ -205,7 +205,7 @@ struct Universe::LocalPhysics {
   CraftId craft_id;
   CraftId anchor_id;
   int substeps;
-  std::shared_ptr<ComovingFrame> frame;
+  std::unique_ptr<ComovingFrame> frame;
   physics::LocalPhysicsWorld world;
   std::vector<physics::PartColliders> colliders;
   physics::WeldSettings weld;
@@ -455,16 +455,15 @@ void Universe::enable_local_physics(
   const auto center = sample_live_craft(craft_id).value();
   const orbit::OrbitState anchor_state{ut_sec_, anchor->state, anchor->output_frame_id};
   const orbit::OrbitState center_state{ut_sec_, center.state, center.output_frame_id};
-  auto &frame = comoving_frames_[anchor_id];
-  if (!frame) frame = std::make_shared<ComovingFrame>(anchor_state, thresholds);
-  else frame->set_thresholds(thresholds);
+  auto frame = std::make_unique<ComovingFrame>(anchor_state, thresholds);
+  const auto frame_snapshot = frame->snapshot();
   auto local = std::unique_ptr<LocalPhysics>(new LocalPhysics{
       craft_id,
       anchor_id,
       substeps,
-      frame,
+      std::move(frame),
       physics::LocalPhysicsWorld(
-          *registered, frames_, center_state, frame->snapshot(), colliders, weld
+          *registered, frames_, center_state, frame_snapshot, colliders, weld
       ),
       {colliders.begin(), colliders.end()},
       weld,
@@ -541,15 +540,16 @@ void Universe::publish_tick(double ut_sec) noexcept {
   ut_sec_ = ut_sec;
 }
 
-CoordFrameHandle Universe::comoving_frame(CraftId anchor) {
-  if (const auto found = comoving_frames_.find(anchor); found != comoving_frames_.end())
-    return CoordFrameHandle{found->second};
-  const auto sample = sample_live_craft(anchor);
-  if (!sample) return {};
-  const orbit::OrbitState state{sample->ut_sec, sample->state, sample->output_frame_id};
-  auto frame = std::make_shared<ComovingFrame>(state, RecenterThresholds{1e4, 100});
-  comoving_frames_.emplace(anchor, frame);
-  return CoordFrameHandle{frame};
+CoordFrameHandle Universe::effect_frame(CraftId id) {
+  auto *craft = mutable_craft(id);
+  if (!craft) return {};
+  if (!craft->effect_frame_) {
+    const auto sample = sample_live_craft(id);
+    if (!sample) return {};
+    const orbit::OrbitState state{sample->ut_sec, sample->state, sample->output_frame_id};
+    craft->effect_frame_ = std::make_shared<ComovingFrame>(state, RecenterThresholds{1e4, 100});
+  }
+  return CoordFrameHandle{craft->effect_frame_};
 }
 
 void Universe::update_nozzle_frames() {
@@ -565,8 +565,12 @@ void Universe::update_nozzle_frames() {
       const auto &part = parts[i];
       const auto &state = states[i];
       const CoordFrameSnapshot part_frame{
-          center, state.pose.angle_rad, state.angular_velocity_rad_per_s,
-          state.pose.position_meters, state.velocity_m_per_s};
+          center,
+          state.pose.angle_rad,
+          state.angular_velocity_rad_per_s,
+          state.pose.position_meters,
+          state.velocity_m_per_s
+      };
       for (const auto &plugin : part.installed_plugins())
         if (auto *engine = dynamic_cast<craft::plugin::EnginePlugin *>(plugin.get()))
           engine->update_nozzle_frame(part_frame);
@@ -820,13 +824,17 @@ TickResult Universe::tick(double dt_sec) {
     local->authoritative = stays_authoritative;
   }
   publish_tick(next_ut_sec);
-  std::erase_if(comoving_frames_, [&](auto &entry) {
-    if (local && entry.second == local->frame) return false;
-    const auto sample = sample_live_craft(entry.first);
-    if (!sample) return true;
+  for (const auto id : craft_order_) {
+    auto &frame = craft_.at(id).craft->effect_frame_;
+    if (!frame) continue;
+    const auto sample = sample_live_craft(id);
+    if (!sample) {
+      frame.reset();
+      continue;
+    }
     const orbit::OrbitState anchor{sample->ut_sec, sample->state, sample->output_frame_id};
-    return !entry.second->advance(frames_, anchor).has_value();
-  });
+    if (!frame->advance(frames_, anchor)) frame.reset();
+  }
   update_nozzle_frames();
   particles_.step(*this, dt_sec);
   return result;

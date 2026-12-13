@@ -210,8 +210,8 @@ public:
   [[nodiscard]] bool local_physics_authoritative(CraftId craft_id) const noexcept;
   [[nodiscard]] const ParticleManager &particles() const noexcept { return particles_; }
 
-  // Return the shared frame for an anchor, creating it at committed UT if needed.
-  [[nodiscard]] CoordFrameHandle comoving_frame(CraftId anchor);
+  // Return the craft-owned effect frame, creating it at committed UT if needed.
+  [[nodiscard]] CoordFrameHandle effect_frame(CraftId craft);
 
   // Drain commands ordered by submission. A zero duration applies commands only.
   // A positive duration preflights motion, advances craft, and publishes the new UT.
@@ -249,7 +249,6 @@ private:
   // next craft id to assign; increments on every add and is never reset
   std::uint64_t next_craft_id_{1};
   ControlManager controls_{*this};
-  std::unordered_map<CraftId, std::shared_ptr<ComovingFrame>> comoving_frames_;
   std::unique_ptr<LocalPhysics> local_physics_;
   ParticleManager particles_;
 };

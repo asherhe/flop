@@ -881,24 +881,30 @@ TEST_CASE("A touching assembly cannot hand off to rails even when motion is sett
   CHECK(universe.return_to_rails(id) == !touching);
 }
 
-TEST_CASE("Shared anchor frame survives physics and rails handoffs") {
+TEST_CASE("Craft effect frame survives independent physics and rails handoffs") {
   using namespace flop;
   const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
   auto universe = load_universe(resolver);
   auto &craft = load_craft(resolver, universe);
   const auto id = static_cast<CraftId>(craft.runtime_id());
-  const auto frame = universe.comoving_frame(id);
+  const auto frame = universe.effect_frame(id);
   REQUIRE(frame.lock());
   REQUIRE_FALSE(universe.tick(0.1).blocked);
   universe.enable_local_physics(id, id, orbital_test_colliders(craft), WELD, {100, 10}, SUBSTEPS);
-  CHECK(frame == universe.comoving_frame(id));
-  CHECK(universe.local_physics_world()->snapshot().origin.epoch == frame.lock()->snapshot().origin.epoch);
+  CHECK(frame == universe.effect_frame(id));
+  CHECK(
+      universe.local_physics_world()->snapshot().origin.epoch ==
+      frame.lock()->snapshot().origin.epoch
+  );
   REQUIRE_FALSE(universe.tick(0.1).blocked);
   REQUIRE(frame.lock()->last_step());
   CHECK(frame.lock()->last_step()->end().origin.epoch == Approx(universe.ut_sec()));
-  CHECK(universe.local_physics_world()->snapshot().origin.epoch == frame.lock()->snapshot().origin.epoch);
+  CHECK(
+      universe.local_physics_world()->snapshot().origin.epoch ==
+      frame.lock()->snapshot().origin.epoch
+  );
   REQUIRE(universe.return_to_rails_for_warp(id));
   REQUIRE_FALSE(universe.tick(0.1).blocked);
-  CHECK(frame == universe.comoving_frame(id));
+  CHECK(frame == universe.effect_frame(id));
   CHECK(frame.lock()->snapshot().origin.epoch == Approx(universe.ut_sec()));
 }

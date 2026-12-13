@@ -706,7 +706,7 @@ TEST_CASE("Incomplete coverage for one craft blocks all coast and actuation") {
   CHECK(distant_craft.control().throttle() == 0.75);
 }
 
-TEST_CASE("Comoving frames track their own craft and are owned by the universe") {
+TEST_CASE("Effect frames track their own craft") {
   Universe universe({crossing_root(), crossing_moon()}, resource_types());
   auto ready = burn_craft();
   ready.orbit->state = {{2000, 0}, {0, std::sqrt(1e8 / 2000)}};
@@ -714,14 +714,14 @@ TEST_CASE("Comoving frames track their own craft and are owned by the universe")
   ready.orbit->state.position.x = 3000;
   const auto second = universe.add_craft(ready, craft_types());
   flop::world::ParticleManager manager;
-  const auto first_frame = universe.comoving_frame(first);
-  const auto again = universe.comoving_frame(first);
-  const auto second_frame = universe.comoving_frame(second);
+  const auto first_frame = universe.effect_frame(first);
+  const auto again = universe.effect_frame(first);
+  const auto second_frame = universe.effect_frame(second);
   REQUIRE(first_frame.lock());
   REQUIRE(second_frame.lock());
   CHECK(first_frame == again);
   CHECK_FALSE(first_frame == second_frame);
-  CHECK_FALSE(universe.comoving_frame(CraftId::invalid).lock());
+  CHECK_FALSE(universe.effect_frame(CraftId::invalid).lock());
   CHECK(first_frame.lock()->snapshot().origin.epoch == universe.ut_sec());
   REQUIRE_FALSE(universe.tick(0.1).blocked);
   manager.step(universe, 0.1);

@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -21,6 +22,7 @@
 #include "flop/world/universe_context.hpp"
 
 namespace flop::world {
+class ComovingFrame;
 class Universe;
 } // namespace flop::world
 
@@ -135,6 +137,8 @@ private:
   CraftControl control_;
   CraftResources resources_;
   CraftNewtonian newtonian_;
+  // visual trails follow this craft independently of any physics session
+  std::shared_ptr<world::ComovingFrame> effect_frame_;
   mutable std::optional<orbit::UniversalPropagator> propagator_;
   mutable std::optional<NativeOrbitSample> native_orbit_sample_;
 };
