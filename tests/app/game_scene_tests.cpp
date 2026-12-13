@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <filesystem>
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include "flop/app/game_scene.hpp"
@@ -64,7 +65,7 @@ TEST_CASE("The opt-in flight scene starts its saved craft in real-time local phy
   const auto *physics = universe.local_physics_world();
   REQUIRE(physics);
   REQUIRE(physics->part_states().size() == 3);
-  CHECK(flop::app::warp_ceiling(universe) == 1.0);
+  CHECK(flop::app::warp_ceiling(universe) == 100.0);
 
   universe.controls().submit(flop::world::ControlManager::SelectCraft{id});
   universe.controls().submit(flop::world::ControlManager::SetThrottle{1});
@@ -72,4 +73,44 @@ TEST_CASE("The opt-in flight scene starts its saved craft in real-time local phy
   REQUIRE_FALSE(universe.tick(dt).blocked);
   CHECK(physics->snapshot().origin.epoch == universe.ut_sec());
   CHECK(physics->assembly_motion().center_of_mass.velocity.length() > 0.001);
+}
+
+TEST_CASE("The local physics preview caps warp at 100x and repeats fixed universe ticks") {
+  using namespace flop::app;
+  const AssetResolver resolver{std::filesystem::path(FLOP_TEST_ASSET_ROOT)};
+  auto scene = load_game_scene(resolver, true);
+  auto reference_scene = load_game_scene(resolver, true);
+  auto &universe = *scene.universe;
+  auto &reference = *reference_scene.universe;
+  constexpr double step = TickScheduler::REAL_TIME_STEP_SEC;
+  TickScheduler scheduler;
+  const auto schedule = scheduler.advance(step, {.warp_steps = 6}, warp_ceiling(universe));
+  REQUIRE(schedule.fixed_step_count == 1);
+  CHECK_FALSE(schedule.warp_limited);
+  REQUIRE(schedule.warp == 100);
+  CHECK_FALSE(pilot_locked_at_warp(universe, schedule.warp));
+  const auto blocked = scheduler.advance(0, {.warp_steps = 1}, warp_ceiling(universe));
+  CHECK(blocked.warp_limited);
+  CHECK(blocked.warp == 100);
+
+  const auto id = scene.craft.front();
+  for (auto *world : {&universe, &reference}) {
+    world->controls().submit(flop::world::ControlManager::SelectCraft{id});
+    world->controls().submit(flop::world::ControlManager::SetThrottle{1});
+  }
+  const auto batch = simulation_batch(universe, schedule.warp);
+  REQUIRE(batch.tick_count == 100);
+  REQUIRE(batch.tick_sec == step);
+  for (int tick = 0; tick < batch.tick_count; ++tick) {
+    REQUIRE_FALSE(universe.tick(batch.tick_sec).blocked);
+    REQUIRE_FALSE(reference.tick(step).blocked);
+  }
+  CHECK(universe.ut_sec() == Catch::Approx(2.0));
+  CHECK(universe.sample_live_craft(id)->state == reference.sample_live_craft(id)->state);
+
+  const auto rails = load_game_scene(resolver);
+  const auto rails_batch = simulation_batch(*rails.universe, schedule.warp);
+  CHECK(rails_batch.tick_count == 1);
+  CHECK(rails_batch.tick_sec == Catch::Approx(2.0));
+  CHECK(pilot_locked_at_warp(*rails.universe, schedule.warp));
 }

@@ -47,7 +47,7 @@ using flop::world::Universe;
 constexpr float DT_SEC = 1.0f / 60.0f;
 constexpr int SUBSTEPS = flop::app::ORBITAL_TEST_SUBSTEPS;
 constexpr int STEPS = 180;
-constexpr auto WELD = flop::app::ORBITAL_TEST_WELD;
+constexpr auto WELD = flop::app::ORBITAL_TEST_BASELINE_WELD;
 
 Universe load_universe(const AssetResolver &resolver) {
   return Universe(

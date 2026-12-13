@@ -48,7 +48,7 @@ GameScene load_game_scene(const config::AssetResolver &resolver, bool local_phys
         id,
         id,
         orbital_test_colliders(scene.universe->craft(id)),
-        ORBITAL_TEST_WELD,
+        ORBITAL_TEST_PREVIEW_WELD,
         {100, 10},
         ORBITAL_TEST_SUBSTEPS
     );
