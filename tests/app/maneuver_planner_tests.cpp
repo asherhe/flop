@@ -1128,6 +1128,13 @@ TEST_CASE("Maneuver context menus use the captured trajectory point or node") {
   const PointerEdge open{PointerButton::right, {120, 120}, true};
   const KeyInput select{InputKey::n, true};
 
+  SECTION("The hover shortcut adds a maneuver at the same trajectory point") {
+    const auto added = input({PointerMotion{open.pixels, {}}, select});
+    CHECK_FALSE(added.context_menu);
+    REQUIRE(planner.nodes().size() == 1);
+    CHECK(planner.nodes().front().site.ut_sec == now + 40);
+  }
+
   SECTION("Keyboard activation uses the picked UT even after the pointer moves") {
     const auto menu = input({open});
     REQUIRE(menu.context_menu);
@@ -1185,6 +1192,9 @@ TEST_CASE("Maneuver context menus use the captured trajectory point or node") {
   SECTION("A past point opens a disabled action instead of snapping to a nearby future point") {
     auto &points = map.maneuver.arcs.front().points;
     points = {{{100, 120}, now - 20}, {{140, 120}, now + 20}};
+    const auto hovered = input({PointerMotion{{112, 120}, {}}, select});
+    CHECK_FALSE(hovered.context_menu);
+    CHECK(planner.nodes().empty());
     const auto menu = input({PointerEdge{PointerButton::right, {112, 120}, true}});
     REQUIRE(menu.context_menu);
     CHECK(menu.context_menu->rows.front().text == "[N] Add maneuver");
