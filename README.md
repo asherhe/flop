@@ -11,6 +11,14 @@ An ongoing C++ port of [asherhe/unity-orbit](https://github.com/asherhe/unity-or
 
 ## Build and test
 
+Part definitions list plugins with a local `id` and a required `type`. An
+engine may list local particle IDs in `particle_emitters`; omitting the field
+leaves it unbound. Craft designs and saves list plugin instances by generated
+`id` and part-definition `definition`, followed by any overrides. Generated
+part and plugin IDs use a readable definition name plus a UUID. Placing a craft
+design creates new IDs and remaps its internal references; loading a save
+preserves its IDs. Runtime part and plugin handles are numeric.
+
 Configure the test build with the `tests` preset. This selects Ninja and enables tests:
 
 ```sh

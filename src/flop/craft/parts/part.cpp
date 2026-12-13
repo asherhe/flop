@@ -6,6 +6,7 @@
 
 #include "flop/craft/plugins/part_plugin.hpp"
 #include "flop/craft/plugins/plugin_factory.hpp"
+#include "flop/craft/plugins/plugins.hpp"
 
 namespace flop::craft {
 
@@ -17,6 +18,7 @@ Part &Part::operator=(Part &&other) noexcept {
   if (this == &other) return *this;
   type_id = std::move(other.type_id);
   id = std::move(other.id);
+  runtime_id_ = other.runtime_id_;
   name = std::move(other.name);
   position_meters = other.position_meters;
   angle_rad = other.angle_rad;
@@ -33,11 +35,11 @@ Part &Part::operator=(Part &&other) noexcept {
 Part::~Part() = default;
 
 void Part::install_plugins(const ResourceRegistry &registry, std::size_t part_index) {
+  runtime_id_ = PartId(id);
   installed_plugins_.clear();
   installed_plugins_.reserve(plugins.size());
   for (const auto &plugin_config : plugins) {
-    // the authored id defaults to the plugin name, which keeps the current
-    // one-instance-per-type assets working while allowing an explicit id later
+    // Directly constructed configurations may omit the ID; YAML requires one.
     PluginId plugin_id(plugin_config.id.empty() ? plugin_config.name : plugin_config.id);
     if (plugin_id.empty()) {
       throw std::invalid_argument("Part '" + id + "' has a plugin with an empty id");
@@ -54,6 +56,19 @@ void Part::install_plugins(const ResourceRegistry &registry, std::size_t part_in
     plugin->set_part_index(part_index);
     plugin->set_id(std::move(plugin_id));
     installed_plugins_.push_back(std::move(plugin));
+  }
+  std::vector<PluginId> claimed;
+  for (const auto &config : plugins) {
+    const auto *engine = std::get_if<plugin::EngineConfig>(&config.values);
+    if (!engine) continue;
+    for (const auto &target : engine->particle_emitters) {
+      const PluginId id(target);
+      if (!dynamic_cast<plugin::ParticlePlugin *>(find_plugin(id)))
+        throw std::invalid_argument("Unknown or non-particle emitter ID: " + target);
+      if (std::ranges::find(claimed, id) != claimed.end())
+        throw std::invalid_argument("Particle emitter referenced more than once: " + target);
+      claimed.push_back(id);
+    }
   }
 }
 

@@ -47,13 +47,12 @@ public:
 
   // build the runtime plugin objects from this part's authored plugin
   // configuration, binding each to this part's index within its craft. the
-  // registry validates resource containers. each installed plugin is assigned a
-  // stable id defaulting to its authored plugin name; a part may not install
-  // two plugins that resolve to the same nonempty id.
+  // registry validates resource containers. Each plugin receives a numeric
+  // handle from its persistent ID; duplicate IDs are rejected.
   void install_plugins(const ResourceRegistry &registry, std::size_t part_index);
 
-  // strong view of this part's authored id
-  [[nodiscard]] PartId part_id() const { return PartId(id); }
+  // numeric runtime handle translated from the persistent part ID at installation
+  [[nodiscard]] PartId part_id() const { return runtime_id_.empty() ? PartId(id) : runtime_id_; }
 
   // the installed plugin with the given id, or nullptr if this part has none
   [[nodiscard]] const plugin::PartPlugin *find_plugin(const PluginId &plugin_id) const;
@@ -87,6 +86,7 @@ public:
   }
 
 private:
+  PartId runtime_id_;
   std::vector<std::unique_ptr<plugin::PartPlugin>> installed_plugins_;
 };
 

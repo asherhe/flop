@@ -3,6 +3,7 @@
 #include <cmath>
 #include <initializer_list>
 #include <stdexcept>
+#include <utility>
 
 #include "flop/orbit/ref_frame.hpp"
 
@@ -138,6 +139,41 @@ orbit::OrbitState CoordFrameSnapshot::from_local(
       CoordTransform::between(frames, *this, destination).transform_motion(state),
       output_frame_id
   };
+}
+
+namespace {
+
+class FixedCoordFrameStep final : public CoordFrameStep {
+public:
+  FixedCoordFrameStep(
+      CoordFrameSnapshot begin, CoordFrameSnapshot end, std::optional<CoordTransform> rebase
+  ) : begin_(begin), end_(end), rebase_(std::move(rebase)) {}
+  [[nodiscard]] CoordFrameSnapshot begin() const override { return begin_; }
+  [[nodiscard]] CoordFrameSnapshot end() const override { return end_; }
+  [[nodiscard]] std::optional<CoordTransform> rebase() const override { return rebase_; }
+  [[nodiscard]] Vec2d effective_acceleration_m_per_s2(
+      double ut_sec, const orbit::StateVectors &, const GravityField &
+  ) const override {
+    if (!std::isfinite(ut_sec) || ut_sec < begin_.origin.epoch || ut_sec > end_.origin.epoch)
+      throw std::invalid_argument("Frame step evaluation time is outside its interval");
+    return {};
+  }
+
+private:
+  CoordFrameSnapshot begin_;
+  CoordFrameSnapshot end_;
+  std::optional<CoordTransform> rebase_;
+};
+
+} // namespace
+
+void FixedCoordFrame::commit(CoordFrameSnapshot next, std::optional<CoordTransform> rebase) {
+  if (!std::isfinite(snapshot_.origin.epoch) || !std::isfinite(next.origin.epoch) ||
+      !(next.origin.epoch > snapshot_.origin.epoch))
+    throw std::invalid_argument("Frame commit requires a later finite UT");
+  auto step = std::make_shared<FixedCoordFrameStep>(snapshot_, next, std::move(rebase));
+  snapshot_ = next;
+  step_ = std::move(step);
 }
 
 } // namespace flop::world

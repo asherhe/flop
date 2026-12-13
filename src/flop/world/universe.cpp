@@ -8,6 +8,7 @@
 #include <string>
 #include <utility>
 
+#include "flop/craft/instance_ids.hpp"
 #include "flop/math/utils.hpp"
 
 namespace flop::world {
@@ -50,34 +51,49 @@ std::vector<CelestialBody> make_bodies(
     if (orbit && orbit->resonance) {
       const auto &res = *orbit->resonance;
       const auto sibling = std::ranges::find(configs, res.body, &BodyConfig::name);
-      if (sibling == configs.end()) throw std::invalid_argument("Unknown resonance body: " + res.body);
+      if (sibling == configs.end())
+        throw std::invalid_argument("Unknown resonance body: " + res.body);
       if (!sibling->orbit || sibling->orbit->parent_name != orbit->parent_name)
         throw std::invalid_argument("Resonance body must orbit the same parent: " + res.body);
-      if (!positive_finite(res.period_ratio)) throw std::invalid_argument("Invalid orbital resonance ratio");
+      if (!positive_finite(res.period_ratio))
+        throw std::invalid_argument("Invalid orbital resonance ratio");
       resolve(static_cast<std::size_t>(sibling - configs.begin()));
-      orbit->semimajor_axis_meters = sibling->orbit->semimajor_axis_meters * std::pow(res.period_ratio, 2.0 / 3.0);
-      if (!positive_finite(orbit->semimajor_axis_meters)) throw std::invalid_argument("Invalid resonance semimajor axis");
+      orbit->semimajor_axis_meters =
+          sibling->orbit->semimajor_axis_meters * std::pow(res.period_ratio, 2.0 / 3.0);
+      if (!positive_finite(orbit->semimajor_axis_meters))
+        throw std::invalid_argument("Invalid resonance semimajor axis");
     }
     state[i] = 2;
   };
-  for (std::size_t i = 0; i < configs.size(); ++i) resolve(i);
+  for (std::size_t i = 0; i < configs.size(); ++i)
+    resolve(i);
   for (auto &config : configs) {
     if (!config.tidal_locked) continue;
     if (!config.orbit) {
-      throw std::invalid_argument("Tidally locked celestial body must have an orbit: " + config.name);
+      throw std::invalid_argument(
+          "Tidally locked celestial body must have an orbit: " + config.name
+      );
     }
     const auto parent = std::ranges::find(configs, config.orbit->parent_name, &BodyConfig::name);
     if (parent == configs.end()) {
-      throw std::invalid_argument("Unknown parent celestial body '" + config.orbit->parent_name + "' for '" + config.name + "'");
+      throw std::invalid_argument(
+          "Unknown parent celestial body '" + config.orbit->parent_name + "' for '" + config.name +
+          "'"
+      );
     }
-    const double mu = parent->surface_gravity_m_per_s2 * parent->radius_meters * parent->radius_meters;
+    const double mu =
+        parent->surface_gravity_m_per_s2 * parent->radius_meters * parent->radius_meters;
     const double a = config.orbit->semimajor_axis_meters;
     if (!positive_finite(mu) || !positive_finite(a)) {
-      throw std::invalid_argument("Invalid orbit for tidally locked celestial body: " + config.name);
+      throw std::invalid_argument(
+          "Invalid orbit for tidally locked celestial body: " + config.name
+      );
     }
     config.day_length_sec = 2 * std::numbers::pi * a * std::sqrt(a / mu);
     if (!positive_finite(config.day_length_sec)) {
-      throw std::invalid_argument("Tidally locked period exceeds the representable domain: " + config.name);
+      throw std::invalid_argument(
+          "Tidally locked period exceeds the representable domain: " + config.name
+      );
     }
   }
   std::vector<CelestialBody> bodies;
@@ -176,6 +192,45 @@ const CelestialBody &Universe::body(std::string_view name) const {
   return bodies_[static_cast<std::uint32_t>(*id) - 1];
 }
 
+Vec2d Universe::acceleration_m_per_s2(const GravityPoint &point) const {
+  if (!std::isfinite(point.anchor.epoch) || !is_finite(point.anchor.state.position) ||
+      !is_finite(point.offset_meters) || !frames_.has_frame(point.anchor.frame_id) ||
+      !frames_.has_frame(point.primary_frame_id))
+    throw std::invalid_argument("Invalid gravity query");
+  const CoordFrameSnapshot source{point.anchor};
+  const CoordFrameSnapshot primary{{point.anchor.epoch, {}, point.primary_frame_id}};
+  const auto relative =
+      CoordTransform::between(frames_, source, primary).transform_point(point.offset_meters);
+  const double radius_meters = relative.length();
+  if (!(radius_meters > 0.0) || !std::isfinite(radius_meters))
+    throw std::domain_error("Gravity requires a finite position away from the primary");
+  const double mu = frames_.frame(point.primary_frame_id).gravitational_parameter;
+  return (relative / radius_meters) * (-mu / radius_meters / radius_meters);
+}
+
+Vec2d Universe::differential_acceleration_m_per_s2(
+    const GravityPoint &point, Vec2d displacement_meters
+) const {
+  if (!is_finite(displacement_meters)) throw std::invalid_argument("Invalid gravity displacement");
+  const auto origin_gravity = acceleration_m_per_s2(point);
+  const CoordFrameSnapshot source{point.anchor};
+  const CoordFrameSnapshot primary{{point.anchor.epoch, {}, point.primary_frame_id}};
+  const auto position =
+      CoordTransform::between(frames_, source, primary).transform_point(point.offset_meters);
+  const double radius = position.length();
+  if (displacement_meters.length() > radius * 0.5) {
+    auto displaced = point;
+    displaced.offset_meters += displacement_meters;
+    return acceleration_m_per_s2(displaced) - origin_gravity;
+  }
+  const auto radial = position / radius;
+  const auto offset = displacement_meters / radius;
+  const double delta = offset.dot(2 * radial + offset);
+  const double change = std::expm1(-1.5 * std::log1p(delta));
+  const auto mu = frames_.frame(point.primary_frame_id).gravitational_parameter;
+  return (offset + (radial + offset) * change) * (-mu / radius / radius);
+}
+
 orbit::FrameId Universe::frame_id(std::string_view name) const {
   return body_frame_ids_[static_cast<std::uint32_t>(body(name).id()) - 1];
 }
@@ -250,6 +305,21 @@ LiveOrbitSample Universe::sample_craft_orbit(
 CraftId Universe::add_craft(
     craft::CraftConfig config, std::vector<craft::PartTypeConfig> part_types
 ) {
+  if (config.instantiate_ids) craft::instantiate_craft_ids(config);
+  if (config.persistent_instance) {
+    for (const auto &incoming : config.parts) {
+      for (const auto &[existing_id, entry] : craft_) {
+        for (const auto &existing : entry.craft->parts()) {
+          if (incoming.id == existing.id)
+            throw std::invalid_argument("Duplicate part ID in universe: " + incoming.id);
+          for (const auto &candidate : incoming.plugins)
+            for (const auto &installed : existing.installed_plugins())
+              if (craft::PluginId(candidate.id) == installed->id())
+                throw std::invalid_argument("Duplicate plugin ID in universe: " + candidate.id);
+        }
+      }
+    }
+  }
   const auto id = static_cast<CraftId>(next_craft_id_);
   // build before recording so a construction failure leaves the world and the
   // id counter unchanged

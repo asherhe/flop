@@ -27,6 +27,7 @@ template <class ResolveParts>
 
   const auto craft_field = root.required("craft");
   std::vector<craft::CraftConfig> result;
+  std::vector<std::string> part_ids, plugin_ids;
   for (const auto &craft_view : craft_field.sequence()) {
     craft_view.validate_unique_keys();
     auto config = ConfigDecoder<craft::CraftConfig>::decode(craft_view);
@@ -36,6 +37,21 @@ template <class ResolveParts>
       );
     }
     resolve_parts(config, craft_view);
+    config.persistent_instance = true;
+    for (std::size_t i = 0; i < config.parts.size(); ++i) {
+      const auto &part = config.parts[i];
+      const auto part_view = craft_view.required("parts").at(i);
+      if (std::ranges::find(part_ids, part.id) != part_ids.end())
+        part_view.required("id").fail(part_view.mark(), "Duplicate part ID in save");
+      part_ids.push_back(part.id);
+      for (std::size_t j = 0; j < part.plugins.size(); ++j) {
+        const auto &id = part.plugins[j].id;
+        const auto entry = part_view.required("plugins").at(j);
+        if (std::ranges::find(plugin_ids, id) != plugin_ids.end())
+          entry.required("id").fail(entry.mark(), "Duplicate plugin ID in save");
+        plugin_ids.push_back(id);
+      }
+    }
     result.push_back(std::move(config));
   }
   return result;

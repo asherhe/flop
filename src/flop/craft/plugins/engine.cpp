@@ -24,6 +24,8 @@ constexpr double standard_gravity_m_per_s2 = 9.8;
 
 EnginePlugin::EnginePlugin(EngineConfig config, const ResourceRegistry &registry, bool enabled) :
     PartPlugin(enabled), config_(std::move(config)) {
+  for (const auto &id : config_.particle_emitters)
+    particle_emitters_.emplace_back(id);
   propellants_.reserve(config_.propellant_ratio.size());
   for (const auto &[resource_id, ratio] : config_.propellant_ratio) {
     propellants_.push_back({resource_id, ratio});
@@ -34,7 +36,9 @@ EnginePlugin::EnginePlugin(EngineConfig config, const ResourceRegistry &registry
 void EnginePlugin::clear_effect_strengths() noexcept {
   if (!has_part()) return;
   if (auto *light = part().get_plugin<LightPlugin>()) light->set_strength(0.0);
-  if (auto *emitter = part().get_plugin<ParticlePlugin>()) emitter->set_emission_strength(0.0);
+  for (const auto id : particle_emitters_)
+    if (auto *emitter = dynamic_cast<ParticlePlugin *>(part().find_plugin(id)))
+      emitter->set_emission_strength(0.0);
 }
 
 void EnginePlugin::on_enabled() noexcept {
@@ -80,9 +84,10 @@ void EnginePlugin::tick(CraftContext &ctx, const StepState &step) {
 
   const double output =
       config_.thrust_newtons > 0.0 ? thrust_newtons / config_.thrust_newtons : 0.0;
-  // todo: bind an explicit plugin id when authored multi-instance references exist
-  if (auto *emitter = part.get_plugin<ParticlePlugin>(); emitter && emitter->enabled())
-    emitter->set_emission_strength(output);
+  for (const auto id : particle_emitters_)
+    if (auto *emitter = dynamic_cast<ParticlePlugin *>(part.find_plugin(id));
+        emitter && emitter->enabled())
+      emitter->set_emission_strength(output);
 
   if (auto *light = part.get_plugin<LightPlugin>(); light && light->enabled()) {
     auto seed = noise_seed(14695981039346656037ULL ^ ctx.runtime_id(), part.id);

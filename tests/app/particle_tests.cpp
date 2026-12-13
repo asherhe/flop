@@ -99,19 +99,168 @@ TEST_CASE("particle births that expire during a large tick are discarded") {
     CHECK(particle.age_sec < particle.lifetime_sec);
 }
 
-TEST_CASE("Shipped engine plumes remain ballistic through recenters and camera changes") {
+TEST_CASE("Shipped engine plumes remain attached through motion and camera changes") {
   const flop::config::AssetResolver resolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT));
   auto scene = flop::app::load_game_scene(resolver);
   auto &world = *scene.universe;
   const auto id = scene.craft.front();
   const flop::view::Focus focus = id;
-  const auto *plugin =
-      world.craft(id).part("TestingEngine_3").get_plugin<flop::craft::plugin::ParticlePlugin>();
+  const auto *plugin = world.craft(id)
+                           .part("TestingEngine-604eacf0-ee32-4af6-acb9-a75cbb67eaca")
+                           .get_plugin<flop::craft::plugin::ParticlePlugin>();
   REQUIRE(plugin);
   world.controls().submit(flop::world::ControlManager::SelectCraft{id});
   world.controls().submit(flop::world::ControlManager::SetThrottle{1.0});
   (void)world.controls().apply_commands();
   flop::view::ParticleScene particles;
+  const auto sample_attached = [&] {
+    const auto sample = world.sample_live_craft(id).value();
+    return flop::orbit::OrbitState{sample.ut_sec, sample.state, sample.output_frame_id};
+  };
+  const auto &frames = world.reference_frames();
+  constexpr double dt_sec = 0.02;
+  const auto advance_plume = [&] {
+    REQUIRE_FALSE(world.tick(dt_sec).blocked);
+    particles.step(world, dt_sec);
+  };
+
+  advance_plume();
+  REQUIRE_FALSE(particles.system().particles().empty());
+  const auto count = particles.system().particles().size();
+  flop::view::CameraState camera{focus};
+  const auto frame = camera.build_frame({world, scene.body_visuals, &particles});
+  REQUIRE(frame.particles.size() == count);
+  for (const auto &draw : frame.particles)
+    CHECK(draw.config == plugin->emitter_config());
+  REQUIRE(frame.particles[0].config);
+  CHECK(frame.particles[0].config->material.material_id == "material:particle");
+  CHECK(frame.particles[0].size_pixels > 0);
+  CHECK(frame.particles[0].color[3] > 0);
+  camera.orientation_rad = std::numbers::pi / 2;
+  const auto turned = camera.build_frame({world, scene.body_visuals, &particles});
+  REQUIRE(turned.particles.size() == count);
+  const auto &original = frame.particles.front();
+  const auto &rotated = turned.particles.front();
+  const double center_x = frame.viewport.width * 0.5;
+  const double center_y = frame.viewport.height * 0.5;
+  CHECK(rotated.angle_rad == Catch::Approx(original.angle_rad - camera.orientation_rad));
+  CHECK(rotated.center_pixels.x == Catch::Approx(center_x + center_y - original.center_pixels.y));
+  CHECK(rotated.center_pixels.y == Catch::Approx(center_y + original.center_pixels.x - center_x));
+
+  const auto first = particles.system().particles().front();
+  advance_plume();
+  REQUIRE(particles.system().particles().size() > count);
+  const auto &advanced = particles.system().particles().front();
+  CHECK(advanced.age_sec == Catch::Approx(first.age_sec + dt_sec));
+  CHECK(advanced.position_meters.approx(
+      first.position_meters + first.velocity_m_per_s * dt_sec, 0, 1e-8
+  ));
+  CHECK(advanced.velocity_m_per_s == first.velocity_m_per_s);
+
+  const double age_before_focus = advanced.age_sec;
+  camera.orientation_rad = 0;
+  const auto before_focus = camera.build_frame({world, scene.body_visuals, &particles});
+  const auto attached = sample_attached();
+  camera.focus_on(frames.frame(attached.frame_id).name);
+  // keep the camera in the same physical place while switching anchors at fixed UT.
+  camera.position_meters = attached.state.position;
+  const auto body_focus = camera.build_frame({world, scene.body_visuals, &particles});
+  REQUIRE(body_focus.particles.size() == before_focus.particles.size());
+  CHECK(
+      body_focus.particles[0].center_pixels.x ==
+      Catch::Approx(before_focus.particles[0].center_pixels.x).margin(1e-4)
+  );
+  CHECK(
+      body_focus.particles[0].center_pixels.y ==
+      Catch::Approx(before_focus.particles[0].center_pixels.y).margin(1e-4)
+  );
+  CHECK(particles.system().particles().front().age_sec == age_before_focus);
+
+  // Existing plume samples rotate with the nozzle even after emission stops.
+  camera.focus_on(id);
+  camera.position_meters = {};
+  const auto before_turn = camera.build_frame({world, scene.body_visuals, &particles});
+  auto &craft = *world.crafts().begin();
+  for (auto &part : craft.parts()) {
+    for (auto &installed : part.installed_plugins()) {
+      if (auto *emitter = dynamic_cast<flop::craft::plugin::ParticlePlugin *>(installed.get()))
+        emitter->set_emission_strength(0.0);
+    }
+  }
+  const double old_angle = craft.newtonian().angle_rad();
+  craft.newtonian() = flop::craft::CraftNewtonian({old_angle + 0.5, 0});
+  particles.step(world, 1e-6);
+  const auto after_turn = camera.build_frame({world, scene.body_visuals, &particles});
+  REQUIRE(after_turn.particles.size() == before_turn.particles.size());
+  CHECK(
+      after_turn.particles.front().angle_rad ==
+      Catch::Approx(before_turn.particles.front().angle_rad + 0.5).margin(1e-5)
+  );
+  const double cx = before_turn.viewport.width * 0.5;
+  const double cy = before_turn.viewport.height * 0.5;
+  const double x = before_turn.particles.front().center_pixels.x - cx;
+  const double y = before_turn.particles.front().center_pixels.y - cy;
+  CHECK(
+      after_turn.particles.front().center_pixels.x ==
+      Catch::Approx(cx + x * std::cos(0.5) + y * std::sin(0.5)).margin(0.01)
+  );
+  CHECK(
+      after_turn.particles.front().center_pixels.y ==
+      Catch::Approx(cy - x * std::sin(0.5) + y * std::cos(0.5)).margin(0.01)
+  );
+}
+
+TEST_CASE("shipped engine light uses world time and remains stable between ticks") {
+  const flop::config::AssetResolver resolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT));
+  auto scene = flop::app::load_game_scene(resolver);
+  auto &world = *scene.universe;
+  const auto id = scene.craft.front();
+  const auto *light = world.craft(id)
+                          .part("TestingEngine-604eacf0-ee32-4af6-acb9-a75cbb67eaca")
+                          .get_plugin<flop::craft::plugin::LightPlugin>();
+  REQUIRE(light);
+  CHECK(light->strength() == 0.0);
+  flop::view::CameraState camera{id};
+  const auto before = camera.build_frame({world, scene.body_visuals});
+  const auto dormant = std::ranges::find_if(before.lights, [](const auto &item) {
+    return item.part.value() == "TestingEngine-604eacf0-ee32-4af6-acb9-a75cbb67eaca";
+  });
+  REQUIRE(dormant != before.lights.end());
+  CHECK(dormant->color[0] == 0.0f);
+  world.controls().submit(flop::world::ControlManager::SelectCraft{id});
+  world.controls().submit(flop::world::ControlManager::SetThrottle{1.0});
+  (void)world.controls().apply_commands();
+  world.tick(0.02);
+  const auto first = light->strength();
+  CHECK(first > 0.0);
+  const auto frame = camera.build_frame({world, scene.body_visuals});
+  const auto drawn = std::ranges::find_if(frame.lights, [](const auto &item) {
+    return item.part.value() == "TestingEngine-604eacf0-ee32-4af6-acb9-a75cbb67eaca";
+  });
+  REQUIRE(drawn != frame.lights.end());
+  CHECK(drawn->color[0] == Catch::Approx(3.83 * first).epsilon(1e-5));
+  CHECK(light->strength() == first);
+  world.tick(0.2);
+  const auto second = light->strength();
+  CHECK(second != Catch::Approx(first));
+  world.tick(0.02);
+  CHECK(light->strength() != Catch::Approx(second));
+}
+
+TEST_CASE("Comoving particle path remains ballistic through recenters and camera changes") {
+  const flop::config::AssetResolver resolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT));
+  auto scene = flop::app::load_game_scene(resolver);
+  auto &world = *scene.universe;
+  const auto id = scene.craft.front();
+  const flop::view::Focus focus = id;
+  const auto *plugin = world.craft(id)
+                           .part("TestingEngine-604eacf0-ee32-4af6-acb9-a75cbb67eaca")
+                           .get_plugin<flop::craft::plugin::ParticlePlugin>();
+  REQUIRE(plugin);
+  world.controls().submit(flop::world::ControlManager::SelectCraft{id});
+  world.controls().submit(flop::world::ControlManager::SetThrottle{1.0});
+  (void)world.controls().apply_commands();
+  flop::view::ParticleScene particles(flop::view::ParticleMotion::comoving);
   const auto sample_attached = [&] {
     const auto sample = world.sample_live_craft(id).value();
     return flop::orbit::OrbitState{sample.ut_sec, sample.state, sample.output_frame_id};
@@ -185,40 +334,4 @@ TEST_CASE("Shipped engine plumes remain ballistic through recenters and camera c
       Catch::Approx(before_focus.particles[0].center_pixels.y).margin(1e-4)
   );
   CHECK(particles.system().particles().front().age_sec == age_before_focus);
-}
-
-TEST_CASE("shipped engine light uses world time and remains stable between ticks") {
-  const flop::config::AssetResolver resolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT));
-  auto scene = flop::app::load_game_scene(resolver);
-  auto &world = *scene.universe;
-  const auto id = scene.craft.front();
-  const auto *light =
-      world.craft(id).part("TestingEngine_3").get_plugin<flop::craft::plugin::LightPlugin>();
-  REQUIRE(light);
-  CHECK(light->strength() == 0.0);
-  flop::view::CameraState camera{id};
-  const auto before = camera.build_frame({world, scene.body_visuals});
-  const auto dormant = std::ranges::find_if(before.lights, [](const auto &item) {
-    return item.part.value() == "TestingEngine_3";
-  });
-  REQUIRE(dormant != before.lights.end());
-  CHECK(dormant->color[0] == 0.0f);
-  world.controls().submit(flop::world::ControlManager::SelectCraft{id});
-  world.controls().submit(flop::world::ControlManager::SetThrottle{1.0});
-  (void)world.controls().apply_commands();
-  world.tick(0.02);
-  const auto first = light->strength();
-  CHECK(first > 0.0);
-  const auto frame = camera.build_frame({world, scene.body_visuals});
-  const auto drawn = std::ranges::find_if(frame.lights, [](const auto &item) {
-    return item.part.value() == "TestingEngine_3";
-  });
-  REQUIRE(drawn != frame.lights.end());
-  CHECK(drawn->color[0] == Catch::Approx(3.83 * first).epsilon(1e-5));
-  CHECK(light->strength() == first);
-  world.tick(0.2);
-  const auto second = light->strength();
-  CHECK(second != Catch::Approx(first));
-  world.tick(0.02);
-  CHECK(light->strength() != Catch::Approx(second));
 }

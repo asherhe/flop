@@ -32,7 +32,7 @@ const std::string TEMPLATE_YAML =
     "rotation: {angle: 0.4, momentum: -5}\n"
     "parts:\n"
     "  - {type: Pod, id: pod_1, name: Pod, transform: {pos: {x: 0, y: 0}, rot: 0}, "
-    "attachments: [], plugins: {}}\n";
+    "attachments: [], plugins: []}\n";
 
 // an instance: a template plus a cartesian orbit seed
 const std::string INSTANCE_YAML =
@@ -41,7 +41,7 @@ const std::string INSTANCE_YAML =
     "rotation: {angle: 0.4, momentum: -5}\n"
     "parts:\n"
     "  - {type: Pod, id: pod_1, name: Pod, transform: {pos: {x: 0, y: 0}, rot: 0}, "
-    "attachments: [], plugins: {}}\n";
+    "attachments: [], plugins: []}\n";
 
 } // namespace
 
@@ -55,10 +55,13 @@ TEST_CASE("The shipped craft template decodes without a world orbit") {
   CHECK(config.initial_attitude.angle_rad == Approx(2.7));
   CHECK(config.initial_attitude.angular_momentum_kg_m2_per_s == -1000);
   REQUIRE(config.parts.size() == 3);
-  CHECK(config.parts[1].id == "TestingTank_2");
+  CHECK(config.parts[1].id == "TestingTank-c5591d61-a28a-48e6-86e4-b17a78c19255");
   CHECK(config.parts[1].position_meters.y == -2);
   REQUIRE(config.parts[1].attachments.size() == 2);
-  CHECK(config.parts[1].attachments[1].attach_part_id == "TestingEngine_3");
+  CHECK(
+      config.parts[1].attachments[1].attach_part_id ==
+      "TestingEngine-b4b29478-a788-4074-aaf0-a6f5aa5417f4"
+  );
 }
 
 TEST_CASE("A craft instance decodes its cartesian orbit seed") {
@@ -123,21 +126,21 @@ TEST_CASE("Missing craft texture identifies the override file and key") {
     texture = "emission_map";
     missing = "missing_emission.png";
   }
-  const auto expected_key =
-      "parts[0].plugins.SpritePlugin.material.resources.textures." + texture + ".path";
+  const auto expected_key = "parts[0].plugins[0].material.resources.textures." + texture + ".path";
   {
     std::ofstream file(temp.path / "assets" / "craft.yaml");
     file << "name: Test\nrotation: {angle: 0, momentum: 0}\nparts:\n"
             "  - type: Pod\n    id: pod\n    name: Pod\n"
             "    transform: {pos: {x: 0, y: 0}, rot: 0}\n"
             "    attachments: []\n    plugins:\n"
-            "      SpritePlugin:\n        material:\n          resources:\n            textures:\n"
+            "      - id: sprite-instance\n        definition: sprite\n        material:\n          "
+            "resources:\n            textures:\n"
          << "              " << texture << ": {path: assets/" << missing
          << ", color_space: linear}\n";
   }
   const auto part_yaml = YAML::Load(
       "name: Pod\nmass: 1\ncrossfeed: true\nattachment_nodes: []\nplugins:\n"
-      "  SpritePlugin:\n"
+      "  - id: sprite\n    type: SpritePlugin\n"
       "    size_meters: {x: 1, y: 1}\n    pivot: {x: 0.5, y: 0.5}\n"
       "    material:\n      id: material:craft/sprite\n"
       "      resources:\n        textures:\n"

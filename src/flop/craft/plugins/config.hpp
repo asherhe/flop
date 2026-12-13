@@ -30,6 +30,7 @@ struct EngineConfig {
   double flicker_speed{};
   double flicker_min{1.0};
   double flicker_max{1.0};
+  std::vector<std::string> particle_emitters;
 };
 
 struct ResourceConfig {
@@ -100,10 +101,8 @@ struct PartPluginConfig {
   std::string name;
   bool enabled{true};
   PluginValues values;
-  // stable instance id, unique within the owning part. empty means "default to
-  // the plugin name", which preserves the current one-instance-per-type assets.
-  // placed last so existing positional {name, enabled, values} initializers and
-  // decoders stay valid.
+  // Definition-local ID or persistent instance ID. An empty ID defaults to the
+  // type name for configurations constructed directly in code. YAML requires it.
   std::string id;
 };
 

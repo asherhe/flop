@@ -11,7 +11,8 @@ attachment_nodes:
     pos: { x: 0.0, y: -1.0 }
 
 plugins:
-  SpritePlugin:
+  - id: sprite
+    type: SpritePlugin
     size_meters: { x: 2.0, y: 2.0 }
     pivot: { x: 0.5, y: 0.5 }
     material:
@@ -24,7 +25,8 @@ plugins:
           normal_map:
             path: assets/parts/TestingTank/normal.png
             color_space: linear
-  ResourceContainerPlugin:
+  - id: resources
+    type: ResourceContainerPlugin
     max_amount:
       NTO: 3600
       Hydrazine: 2400

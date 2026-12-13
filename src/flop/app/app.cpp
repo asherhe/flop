@@ -276,15 +276,12 @@ void run_fixed_steps(
       // the scene's initial craft anchors the frame independently of pilot and camera selection.
       const auto sample = universe.sample_live_craft(state.scene.craft.front()).value();
       const orbit::OrbitState attached{sample.ut_sec, sample.state, sample.output_frame_id};
-      if (const auto frame_step =
-              state.comoving_frame->advance(universe.reference_frames(), attached)) {
-        particles.step(universe, *state.comoving_frame, *frame_step);
-      } else {
-        // restart transient state at committed UT if the independent reference orbit runs out.
-        particles.clear();
+      if (!state.comoving_frame->advance(universe.reference_frames(), attached)) {
+        // restart the independent reference orbit at committed UT if it runs out.
         state.comoving_frame.emplace(attached, FRAME_RECENTER_THRESHOLDS);
       }
     }
+    particles.step(universe, sim_dt);
   }
 }
 

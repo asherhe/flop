@@ -21,11 +21,14 @@ struct ComovingFrameStep {
 
 // the caller supplies committed samples of the same attached object. between recenters,
 // the origin coasts on its own patched-conic trajectory in parallel axes.
-class ComovingFrame {
+class ComovingFrame : public CoordFrame {
 public:
   ComovingFrame(const orbit::OrbitState &attached_state, RecenterThresholds thresholds);
 
-  [[nodiscard]] const CoordFrameSnapshot &snapshot() const { return snapshot_; }
+  [[nodiscard]] CoordFrameSnapshot snapshot() const override { return snapshot_; }
+  [[nodiscard]] std::shared_ptr<const CoordFrameStep> last_step() const override {
+    return last_step_;
+  }
 
   // if the reference orbit has incomplete coverage, leave the frame at its previous UT
   [[nodiscard]] std::optional<ComovingFrameStep> advance(
@@ -42,6 +45,7 @@ private:
   RecenterThresholds thresholds_;
   orbit::OrbitState seed_;
   CoordFrameSnapshot snapshot_;
+  std::shared_ptr<const CoordFrameStep> last_step_;
 };
 
 } // namespace flop::world

@@ -11,7 +11,8 @@ attachment_nodes:
     pos: { x: 0.0, y: -0.75 }
 
 plugins:
-  SpritePlugin:
+  - id: sprite
+    type: SpritePlugin
     size_meters: { x: 2.0, y: 1.5 }
     pivot: { x: 0.5, y: 0.5 }
     material:
@@ -24,7 +25,9 @@ plugins:
           normal_map:
             path: assets/parts/TestingEngine/normal.png
             color_space: linear
-  EnginePlugin:
+  - id: engine
+    type: EnginePlugin
+    particle_emitters: [core]
     # isp: 316 # s
     isp: 1000 # ridiculously good isp for testing
     # thrust: 26.7 # kN
@@ -38,7 +41,8 @@ plugins:
     flicker_min: 0.7
     flicker_max: 1.9
 
-  LightPlugin:
+  - id: light
+    type: LightPlugin
     light_position: { x: 0.0, y: -0.75 }
     color: "#FFA43B"
     intensity: 3.83
@@ -48,7 +52,8 @@ plugins:
     falloff: 0.73
     strength: 0.0
 
-  ParticlePlugin:
+  - id: core
+    type: ParticlePlugin
     material:
       id: material:particle
     line_pos: { x: 0.0, y: -0.75 }

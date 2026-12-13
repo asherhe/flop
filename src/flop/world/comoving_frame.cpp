@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <stdexcept>
+#include <utility>
 
 #include "flop/orbit/prediction/patched_conics.hpp"
 #include "flop/orbit/ref_frame.hpp"
@@ -25,6 +26,40 @@ Vec2d central_gravity(double mu, Vec2d position_meters) {
   }
   return (position_meters / radius_meters) * (-mu / radius_meters / radius_meters);
 }
+
+class ComovingCoordStep final : public CoordFrameStep {
+public:
+  ComovingCoordStep(
+      CoordFrameSnapshot begin,
+      CoordFrameSnapshot end,
+      std::optional<CoordTransform> rebase,
+      orbit::OrbitPatchSegments trajectory,
+      const orbit::RefFrameManager &frames
+  ) :
+      begin_(begin), end_(end), rebase_(std::move(rebase)), trajectory_(std::move(trajectory)),
+      frames_(frames) {}
+  [[nodiscard]] CoordFrameSnapshot begin() const override { return begin_; }
+  [[nodiscard]] CoordFrameSnapshot end() const override { return end_; }
+  [[nodiscard]] std::optional<CoordTransform> rebase() const override { return rebase_; }
+  [[nodiscard]] Vec2d effective_acceleration_m_per_s2(
+      double ut_sec, const orbit::StateVectors &local_state, const GravityField &gravity
+  ) const override {
+    if (!std::isfinite(ut_sec) || ut_sec < begin_.origin.epoch || ut_sec > end_.origin.epoch)
+      throw std::invalid_argument("Frame step evaluation time is outside its interval");
+    const auto sample = trajectory_.sample_at(ut_sec, frames_);
+    if (!sample) throw std::domain_error("Frame trajectory does not cover evaluation time");
+    const orbit::OrbitState origin{ut_sec, sample->state, sample->native_frame_id};
+    return gravity.differential_acceleration_m_per_s2(
+        {origin, {}, sample->native_frame_id}, local_state.position
+    );
+  }
+
+private:
+  CoordFrameSnapshot begin_, end_;
+  std::optional<CoordTransform> rebase_;
+  orbit::OrbitPatchSegments trajectory_;
+  orbit::RefFrameManager frames_;
+};
 
 } // namespace
 
@@ -89,7 +124,10 @@ std::optional<ComovingFrameStep> ComovingFrame::advance(
   } else {
     seed_ = destination->orbit;
   }
+  auto committed_step =
+      std::make_shared<ComovingCoordStep>(snapshot_, next, step.rebase, trajectory, frames);
   snapshot_ = next;
+  last_step_ = std::move(committed_step);
   return step;
 } catch (const std::domain_error &) {
   return std::nullopt;

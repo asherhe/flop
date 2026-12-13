@@ -64,6 +64,12 @@ inline void apply_fields(craft::plugin::EngineConfig &engine, MapReader &reader)
   reader.assign(
       "propellant_ratio", engine.propellant_ratio, decode_map<double>, Required::on_create
   );
+  reader.assign("particle_emitters", engine.particle_emitters, [](const ConfigView &field) {
+    std::vector<std::string> result;
+    for (const auto &item : field.sequence())
+      result.push_back(item.nonempty_string());
+    return result;
+  });
   reader.ignore_mapping("plume");
   const auto nonnegative = [](const ConfigView &field) {
     const auto value = field.as<double>();
@@ -244,6 +250,9 @@ inline void apply_fields(
     craft::plugin::PartPluginConfig &config, const ConfigView &value, ReadMode mode
 ) {
   MapReader reader(value, mode);
+  static_cast<void>(reader.read("id"));
+  if (mode == ReadMode::create) static_cast<void>(reader.read("type"));
+  else static_cast<void>(reader.read("definition"));
   reader.assign("enabled", config.enabled, &ConfigView::as<bool>);
   std::visit([&reader](auto &values) { apply_fields(values, reader); }, config.values);
   reader.finish("Unknown plugin field");
