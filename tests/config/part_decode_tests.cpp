@@ -150,6 +150,21 @@ TEST_CASE("light and engine flicker validation reports source fields") {
           "plugins.EnginePlugin"
       )
   );
+  flop::config::apply_part_plugin_fields(
+      engine, ConfigView(YAML::Load("screen_shake: {factor: 3, frequency_hz: 7}"), "save.yaml")
+  );
+  const auto &engine_config = std::get<flop::craft::plugin::EngineConfig>(engine.values);
+  CHECK(engine_config.screen_shake_factor == 3);
+  CHECK(engine_config.screen_shake_frequency_hz == 7);
+  CHECK_THROWS_WITH(
+      flop::config::apply_part_plugin_fields(
+          engine,
+          ConfigView(
+              YAML::Load("screen_shake: {frequency_hz: -1}"), "save.yaml", "plugins.EnginePlugin"
+          )
+      ),
+      ContainsSubstring("[plugins.EnginePlugin.screen_shake.frequency_hz]")
+  );
   CHECK_THROWS_WITH(
       flop::config::apply_part_plugin_fields(
           engine, ConfigView(YAML::Load("flicker_min: 2"), "save.yaml", "plugins.EnginePlugin")

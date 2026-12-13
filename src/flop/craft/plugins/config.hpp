@@ -34,6 +34,8 @@ struct EngineConfig {
   std::array<std::string, 2> particle_emitters{};
   Vec2d nozzle_position_meters{};
   double nozzle_angle_rad{};
+  double screen_shake_factor{1.0};
+  double screen_shake_frequency_hz{12.0};
 };
 
 struct ResourceConfig {

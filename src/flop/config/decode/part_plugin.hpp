@@ -84,6 +84,12 @@ inline void apply_fields(craft::plugin::EngineConfig &engine, MapReader &reader)
     if (value < 0.0) field.fail(field.mark(), "Expected a nonnegative value");
     return value;
   };
+  if (const auto field = reader.read("screen_shake")) {
+    MapReader shake(*field, reader.mode());
+    shake.assign("factor", engine.screen_shake_factor, nonnegative);
+    shake.assign("frequency_hz", engine.screen_shake_frequency_hz, nonnegative);
+    shake.finish("Unknown engine screen shake field");
+  }
   reader.assign("flicker_speed", engine.flicker_speed, nonnegative);
   reader.assign("flicker_min", engine.flicker_min, nonnegative);
   reader.assign("flicker_max", engine.flicker_max, nonnegative);

@@ -51,6 +51,7 @@ void EnginePlugin::update_nozzle_frame(const world::CoordFrameSnapshot &part_fra
 }
 
 void EnginePlugin::clear_effect_strengths() noexcept {
+  output_fraction_ = 0.0;
   if (!has_part()) return;
   if (auto *light = part().get_plugin<LightPlugin>()) light->set_strength(0.0);
   for (const auto id : particle_emitters_)
@@ -101,6 +102,7 @@ void EnginePlugin::tick(CraftContext &ctx, const StepState &step) {
 
   const double output =
       config_.thrust_newtons > 0.0 ? thrust_newtons / config_.thrust_newtons : 0.0;
+  output_fraction_ = output;
   for (const auto id : particle_emitters_)
     if (auto *emitter = dynamic_cast<ParticlePlugin *>(part.find_plugin(id));
         emitter && emitter->enabled())

@@ -33,6 +33,7 @@ public:
   void reset_step() override { clear_effect_strengths(); }
 
   [[nodiscard]] const EngineConfig &config() const noexcept { return config_; }
+  [[nodiscard]] double output_fraction() const noexcept { return output_fraction_; }
   [[nodiscard]] bool drives_particle(const PluginId &id) const noexcept;
   [[nodiscard]] std::optional<ParticleEmitterRole> particle_role(const PluginId &id) const noexcept;
   // called after a successful world tick, including when the engine is not firing
@@ -61,6 +62,7 @@ private:
   std::vector<Propellant> propellants_;
   // total propellant mass consumed if the configured ratios are burned once
   double mixture_mass_kg_{};
+  double output_fraction_{};
 };
 
 } // namespace flop::craft::plugin
