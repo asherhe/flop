@@ -462,7 +462,7 @@ TEST_CASE("Sprite geometry rejects invalid dimensions and pivots") {
 
 TEST_CASE("Part type decoder reports invalid mass at the authored field") {
   const ConfigView source(
-      YAML::Load("name: Pod\nmass: -1\ncrossfeed: true\nattachment_nodes: []\nplugins: {}\n"),
+      YAML::Load("name: Pod\nmass: -1\ncrossfeed: true\nattachment_nodes: []\nplugins: []\n"),
       "assets/parts/Pod/Pod.yaml"
   );
   CHECK_THROWS_WITH(ConfigDecoder<PartTypeConfig>::decode(source), ContainsSubstring("[mass]"));
@@ -548,9 +548,9 @@ TEST_CASE("A saved craft instance assembles its three decoded part types") {
 
   flop::craft::Craft craft(config, universe, types);
   REQUIRE(craft.parts().size() == 3);
-  CHECK(craft.part("TestingEngine_3").dry_mass_kg == 1200);
-  CHECK(craft.part("TestingTank_2").attachments.size() == 2);
-  const auto &tank_plugins = craft.part("TestingTank_2").plugins;
+  CHECK(craft.part("TestingEngine-604eacf0-ee32-4af6-acb9-a75cbb67eaca").dry_mass_kg == 1200);
+  CHECK(craft.part("TestingTank-8910d1d2-41ba-47aa-a921-de2035c4e1c9").attachments.size() == 2);
+  const auto &tank_plugins = craft.part("TestingTank-8910d1d2-41ba-47aa-a921-de2035c4e1c9").plugins;
   const auto tank_plugin = std::ranges::find(
       tank_plugins, "ResourceContainerPlugin", &flop::craft::plugin::PartPluginConfig::name
   );
@@ -570,7 +570,8 @@ TEST_CASE("A saved craft instance assembles its three decoded part types") {
   // control state, the engine burns, mass drops, motion stays finite, and the
   // orbit reseeds at the step endpoint
   flop::craft::plugin::CommandPlugin *command = nullptr;
-  for (const auto &plugin : craft.part("TestingCommandPod_1").installed_plugins()) {
+  for (const auto &plugin :
+       craft.part("TestingCommandPod-0d0bd316-8d65-40e4-925c-0d99ba5625f3").installed_plugins()) {
     if (auto *found = dynamic_cast<flop::craft::plugin::CommandPlugin *>(plugin.get())) {
       command = found;
     }
@@ -594,7 +595,7 @@ TEST_CASE("A saved craft instance assembles its three decoded part types") {
 }
 
 TEST_CASE("Craft plugin fields override matching part type fields") {
-  const PartTypeConfig pod{
+  PartTypeConfig pod{
       "Pod",
       "Pod",
       800,
@@ -605,6 +606,7 @@ TEST_CASE("Craft plugin fields override matching part type fields") {
           ConfigView(YAML::Load("torque: 5"), "part.yaml", "plugins.ReactionWheelPlugin")
       )}
   };
+  pod.plugins[0].id = "ReactionWheelPlugin";
   const ConfigView craft_view(
       YAML::Load(R"(
 name: Test
@@ -616,7 +618,7 @@ parts:
     name: Pod
     transform: {pos: {x: 0, y: 0}, rot: 0}
     attachments: []
-    plugins: {ReactionWheelPlugin: {enabled: false, torque: 7}}
+    plugins: [{id: wheel-instance, definition: ReactionWheelPlugin, enabled: false, torque: 7}]
 )"),
       "assets/spacecraft/test.yaml"
   );
@@ -633,4 +635,80 @@ parts:
   CHECK(
       std::get<flop::craft::plugin::ReactionWheelConfig>(wheel->values).torque_newton_meters == 7000
   );
+}
+
+TEST_CASE("Craft plugin instances resolve named emitter bindings and reject invalid references") {
+  using namespace flop::craft;
+  plugin::PartPluginConfig engine{"EnginePlugin", true, plugin::EngineConfig{}};
+  engine.id = "engine";
+  std::get<plugin::EngineConfig>(engine.values).particle_emitters = {"core", "trail"};
+  plugin::PartPluginConfig core{"ParticlePlugin", true, plugin::ParticleConfig{}};
+  core.id = "core";
+  auto trail = core;
+  trail.id = "trail";
+  const PartTypeConfig part{"Pod", "Pod", 1000, true, {}, {engine, core, trail}};
+  std::string yaml = R"(
+name: Test
+rotation: {angle: 0, momentum: 0}
+parts:
+  - type: Pod
+    id: part-1
+    name: Pod
+    transform: {pos: {x: 0, y: 0}, rot: 0}
+    attachments: []
+    plugins:
+      - {id: engine-1, definition: engine}
+      - {id: core-1, definition: core}
+      - {id: trail-1, definition: trail}
+)";
+  SECTION("inherited local names translate to instance IDs") {
+    const ConfigView view(YAML::Load(yaml), "craft.yaml");
+    auto config = ConfigDecoder<CraftConfig>::decode(view);
+    flop::config::resolve_craft_plugins(config, view, {&part, 1});
+    const auto &targets =
+        std::get<plugin::EngineConfig>(config.parts[0].plugins[0].values).particle_emitters;
+    CHECK(targets == std::vector<std::string>{"core-1", "trail-1"});
+  }
+  SECTION("missing target is diagnosed at the source") {
+    const auto at = yaml.find("definition: engine}");
+    yaml.replace(
+        at,
+        std::string("definition: engine}").size(),
+        "definition: engine, particle_emitters: [missing]}"
+    );
+    const ConfigView view(YAML::Load(yaml), "craft.yaml");
+    auto config = ConfigDecoder<CraftConfig>::decode(view);
+    CHECK_THROWS_WITH(
+        flop::config::resolve_craft_plugins(config, view, {&part, 1}),
+        ContainsSubstring("craft.yaml") && ContainsSubstring("emitter")
+    );
+  }
+  SECTION("a target of the wrong type is rejected") {
+    const auto at = yaml.find("definition: engine}");
+    yaml.replace(
+        at,
+        std::string("definition: engine}").size(),
+        "definition: engine, particle_emitters: [engine-1]}"
+    );
+    const ConfigView view(YAML::Load(yaml), "craft.yaml");
+    auto config = ConfigDecoder<CraftConfig>::decode(view);
+    CHECK_THROWS_WITH(
+        flop::config::resolve_craft_plugins(config, view, {&part, 1}),
+        ContainsSubstring("non-particle")
+    );
+  }
+  SECTION("duplicate references are rejected") {
+    const auto at = yaml.find("definition: engine}");
+    yaml.replace(
+        at,
+        std::string("definition: engine}").size(),
+        "definition: engine, particle_emitters: [core-1, core-1]}"
+    );
+    const ConfigView view(YAML::Load(yaml), "craft.yaml");
+    auto config = ConfigDecoder<CraftConfig>::decode(view);
+    CHECK_THROWS_WITH(
+        flop::config::resolve_craft_plugins(config, view, {&part, 1}),
+        ContainsSubstring("referenced more than once")
+    );
+  }
 }

@@ -123,12 +123,14 @@ Part &Craft::part(std::string_view id) {
 }
 
 const Part *Craft::find_part(const PartId &part_id) const {
-  const auto found = std::ranges::find(parts_, part_id.value(), &Part::id);
+  const auto found =
+      std::ranges::find_if(parts_, [&](const Part &part) { return part.part_id() == part_id; });
   return found == parts_.end() ? nullptr : &*found;
 }
 
 Part *Craft::find_part(const PartId &part_id) {
-  const auto found = std::ranges::find(parts_, part_id.value(), &Part::id);
+  const auto found =
+      std::ranges::find_if(parts_, [&](const Part &part) { return part.part_id() == part_id; });
   return found == parts_.end() ? nullptr : &*found;
 }
 

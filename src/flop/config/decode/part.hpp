@@ -39,7 +39,7 @@ template <> struct ConfigDecoder<craft::PartConfig> {
           attachment.required("attach_node").nonempty_string(),
       });
     }
-    static_cast<void>(document.required("plugins").entries());
+    static_cast<void>(document.required("plugins").sequence());
     return result;
   }
 };
@@ -61,8 +61,32 @@ template <> struct ConfigDecoder<craft::PartTypeConfig> {
           detail::decode_part_position(node.required("pos")),
       });
     }
-    for (const auto &entry : document.required("plugins").entries())
-      result.plugins.push_back(decode_part_plugin(entry.key, entry.value));
+    for (const auto &entry : document.required("plugins").sequence()) {
+      auto plugin = decode_part_plugin(entry.required("type").nonempty_string(), entry);
+      plugin.id = entry.required("id").nonempty_string();
+      if (std::ranges::any_of(result.plugins, [&](const auto &other) {
+            return other.id == plugin.id;
+          }))
+        entry.required("id").fail(entry.required("id").mark(), "Duplicate plugin ID");
+      result.plugins.push_back(std::move(plugin));
+    }
+    std::vector<std::string> claimed;
+    const auto entries = document.required("plugins");
+    for (std::size_t i = 0; i < result.plugins.size(); ++i) {
+      const auto *engine = std::get_if<craft::plugin::EngineConfig>(&result.plugins[i].values);
+      if (!engine) continue;
+      for (const auto &id : engine->particle_emitters) {
+        const auto found =
+            std::ranges::find(result.plugins, id, &craft::plugin::PartPluginConfig::id);
+        const auto source = entries.at(i).required("particle_emitters");
+        if (found == result.plugins.end() ||
+            !std::holds_alternative<craft::plugin::ParticleConfig>(found->values))
+          source.fail(source.mark(), "Unknown or non-particle emitter ID: " + id);
+        if (std::ranges::find(claimed, id) != claimed.end())
+          source.fail(source.mark(), "Particle emitter referenced more than once: " + id);
+        claimed.push_back(id);
+      }
+    }
     return result;
   }
 };

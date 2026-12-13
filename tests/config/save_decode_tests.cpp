@@ -86,7 +86,7 @@ TEST_CASE("A save rejects a craft that omits its orbit") {
            "    rotation: {angle: 0, momentum: 0}\n"
            "    parts:\n"
            "      - {type: Pod, id: pod_1, name: Pod, "
-           "transform: {pos: {x: 0, y: 0}, rot: 0}, attachments: [], plugins: {}}\n";
+           "transform: {pos: {x: 0, y: 0}, rot: 0}, attachments: [], plugins: []}\n";
   }
   const AssetResolver temp_resolver(temp / "assets");
   CHECK_THROWS_WITH(

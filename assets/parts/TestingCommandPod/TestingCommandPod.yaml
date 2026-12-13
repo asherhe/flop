@@ -11,7 +11,8 @@ attachment_nodes:
     pos: { x: 0.0, y: -1.0 }
 
 plugins:
-  SpritePlugin:
+  - id: sprite
+    type: SpritePlugin
     size_meters: { x: 2.0, y: 2.0 }
     pivot: { x: 0.5, y: 0.5 }
     material:
@@ -27,7 +28,8 @@ plugins:
           emission_map:
             path: assets/parts/TestingCommandPod/emission.png
             color_space: linear
-  LightPlugin:
+  - id: light
+    type: LightPlugin
     light_position: { x: 0, y: -0.125 }
     color: "#FFECB1"
     intensity: 0.13
@@ -35,7 +37,9 @@ plugins:
     inner_radius: 0.25
     outer_radius: 1.68
     falloff: 0.89
-  CommandPlugin:
+  - id: command
+    type: CommandPlugin
     auto_steerable: true
-  ReactionWheelPlugin:
+  - id: reaction_wheel
+    type: ReactionWheelPlugin
     torque: 5 # kN m

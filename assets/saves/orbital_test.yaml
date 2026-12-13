@@ -23,7 +23,7 @@ craft:
 
     parts:
       - type: TestingCommandPod
-        id: TestingCommandPod_1
+        id: TestingCommandPod-0d0bd316-8d65-40e4-925c-0d99ba5625f3
         name: Testing Command Pod
 
         transform:
@@ -33,19 +33,24 @@ craft:
         attachments:
           - mode: Node
             node: bottom
-            attach_part: TestingTank_2
+            attach_part: TestingTank-8910d1d2-41ba-47aa-a921-de2035c4e1c9
             attach_node: top
 
         plugins:
-          SpritePlugin:
+          - id: sprite-ee76c468-7fbc-48f4-8667-5d1af6e6bfb1
+            definition: sprite
             enabled: true
-          CommandPlugin:
+          - id: command-457bd761-ee4f-485b-a84b-eff6f748f0dc
+            definition: command
             enabled: true
-          ReactionWheelPlugin:
+          - id: reaction_wheel-69ad038e-ee7e-4c62-be72-526f7ccfa895
+            definition: reaction_wheel
             enabled: true
 
+          - id: light-11e49f60-418e-442b-98ec-06a07adb7fa4
+            definition: light
       - type: TestingTank
-        id: TestingTank_2
+        id: TestingTank-8910d1d2-41ba-47aa-a921-de2035c4e1c9
         name: Testing Tank
 
         transform:
@@ -55,17 +60,19 @@ craft:
         attachments:
           - mode: Node
             node: top
-            attach_part: TestingCommandPod_1
+            attach_part: TestingCommandPod-0d0bd316-8d65-40e4-925c-0d99ba5625f3
             attach_node: bottom
           - mode: Node
             node: bottom
-            attach_part: TestingEngine_3
+            attach_part: TestingEngine-604eacf0-ee32-4af6-acb9-a75cbb67eaca
             attach_node: top
 
         plugins:
-          SpritePlugin:
+          - id: sprite-39114daa-600b-4914-9299-667d94b0c431
+            definition: sprite
             enabled: true
-          ResourceContainerPlugin:
+          - id: resources-e3a1a6c3-a818-499b-9eeb-ebbe679e701f
+            definition: resources
             enabled: true
             amount:
               NTO: 1800
@@ -75,7 +82,7 @@ craft:
               Hydrazine: 0
 
       - type: TestingEngine
-        id: TestingEngine_3
+        id: TestingEngine-604eacf0-ee32-4af6-acb9-a75cbb67eaca
         name: Testing Engine
 
         transform:
@@ -85,11 +92,17 @@ craft:
         attachments:
           - mode: Node
             node: top
-            attach_part: TestingTank_2
+            attach_part: TestingTank-8910d1d2-41ba-47aa-a921-de2035c4e1c9
             attach_node: bottom
 
         plugins:
-          SpritePlugin:
+          - id: sprite-a90b2a8e-0900-435e-b12d-3e1cb8a125de
+            definition: sprite
             enabled: true
-          EnginePlugin:
+          - id: engine-64cfe62f-9f87-4310-934f-d9b78aceccb6
+            definition: engine
             enabled: true
+          - id: light-5d216b29-68ca-45a1-935b-f9feea92cae2
+            definition: light
+          - id: core-cd8693b4-2f24-46a9-b93e-8fa993607ef9
+            definition: core

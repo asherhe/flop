@@ -105,8 +105,9 @@ TEST_CASE("Shipped engine plumes remain ballistic through recenters and camera c
   auto &world = *scene.universe;
   const auto id = scene.craft.front();
   const flop::view::Focus focus = id;
-  const auto *plugin =
-      world.craft(id).part("TestingEngine_3").get_plugin<flop::craft::plugin::ParticlePlugin>();
+  const auto *plugin = world.craft(id)
+                           .part("TestingEngine-604eacf0-ee32-4af6-acb9-a75cbb67eaca")
+                           .get_plugin<flop::craft::plugin::ParticlePlugin>();
   REQUIRE(plugin);
   world.controls().submit(flop::world::ControlManager::SelectCraft{id});
   world.controls().submit(flop::world::ControlManager::SetThrottle{1.0});
@@ -192,14 +193,15 @@ TEST_CASE("shipped engine light uses world time and remains stable between ticks
   auto scene = flop::app::load_game_scene(resolver);
   auto &world = *scene.universe;
   const auto id = scene.craft.front();
-  const auto *light =
-      world.craft(id).part("TestingEngine_3").get_plugin<flop::craft::plugin::LightPlugin>();
+  const auto *light = world.craft(id)
+                          .part("TestingEngine-604eacf0-ee32-4af6-acb9-a75cbb67eaca")
+                          .get_plugin<flop::craft::plugin::LightPlugin>();
   REQUIRE(light);
   CHECK(light->strength() == 0.0);
   flop::view::CameraState camera{id};
   const auto before = camera.build_frame({world, scene.body_visuals});
   const auto dormant = std::ranges::find_if(before.lights, [](const auto &item) {
-    return item.part.value() == "TestingEngine_3";
+    return item.part.value() == "TestingEngine-604eacf0-ee32-4af6-acb9-a75cbb67eaca";
   });
   REQUIRE(dormant != before.lights.end());
   CHECK(dormant->color[0] == 0.0f);
@@ -211,7 +213,7 @@ TEST_CASE("shipped engine light uses world time and remains stable between ticks
   CHECK(first > 0.0);
   const auto frame = camera.build_frame({world, scene.body_visuals});
   const auto drawn = std::ranges::find_if(frame.lights, [](const auto &item) {
-    return item.part.value() == "TestingEngine_3";
+    return item.part.value() == "TestingEngine-604eacf0-ee32-4af6-acb9-a75cbb67eaca";
   });
   REQUIRE(drawn != frame.lights.end());
   CHECK(drawn->color[0] == Catch::Approx(3.83 * first).epsilon(1e-5));

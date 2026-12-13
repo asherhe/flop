@@ -41,6 +41,7 @@ private:
   };
 
   EngineConfig config_;
+  std::vector<PluginId> particle_emitters_;
   std::vector<Propellant> propellants_;
   // total propellant mass consumed if the configured ratios are burned once
   double mixture_mass_kg_{};

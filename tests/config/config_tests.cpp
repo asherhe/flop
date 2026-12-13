@@ -504,21 +504,21 @@ craft:
     rotation: {angle: 0, momentum: 0}
     parts:
       - type: CustomTank
-        id: tank
+        id: tank-first
         name: Tank
         transform: {pos: {x: 0, y: 0}, rot: 0}
         attachments: []
-        plugins: {ResourceContainerPlugin: {amount: {Fuel: 2}}}
+        plugins: [{id: resources-first, definition: resources, amount: {Fuel: 2}}]
   - name: Second
     orbit: {parent: Root, pos: {x: 2, y: 0}, vel: {x: 0, y: 1}, t0: 0}
     rotation: {angle: 0, momentum: 0}
     parts:
       - type: CustomTank
-        id: tank
+        id: tank-second
         name: Tank
         transform: {pos: {x: 0, y: 0}, rot: 0}
         attachments: []
-        plugins: {ResourceContainerPlugin: {amount: {Fuel: 7}}}
+        plugins: [{id: resources-second, definition: resources, amount: {Fuel: 7}}]
 )");
   write_file(root / "parts" / "Unused" / "Unused.yaml", "invalid: [\n");
   const AssetResolver resolver(root);
@@ -530,7 +530,7 @@ name: Tank
 mass: 1
 crossfeed: true
 attachment_nodes: []
-plugins: {ResourceContainerPlugin: {max_amount: {Fuel: 10}, amount: {Fuel: 1}}}
+plugins: [{id: resources, type: ResourceContainerPlugin, max_amount: {Fuel: 10}, amount: {Fuel: 1}}]
 )");
     const auto saved = load_save(resolver, save_path);
     REQUIRE(saved.part_types.size() == 1);

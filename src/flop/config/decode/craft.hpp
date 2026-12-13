@@ -55,20 +55,67 @@ inline void resolve_craft_plugins(
     std::span<const craft::PartTypeConfig> part_types
 ) {
   const auto parts = craft_view.required("parts");
+  std::vector<std::string> part_ids, plugin_ids;
   for (std::size_t index = 0; index < config.parts.size(); ++index) {
     auto &part = config.parts[index];
+    if (std::ranges::find(part_ids, part.id) != part_ids.end())
+      parts.at(index).required("id").fail(parts.at(index).mark(), "Duplicate part ID");
+    part_ids.push_back(part.id);
     const auto type = std::ranges::find(part_types, part.type_id, &craft::PartTypeConfig::type_id);
     if (type == part_types.end())
       parts.at(index).required("type").fail(
           parts.at(index).required("type").mark(), "Unknown part type"
       );
-    part.plugins = type->plugins;
-    for (const auto &entry : parts.at(index).required("plugins").entries()) {
-      const auto plugin =
-          std::ranges::find(part.plugins, entry.key, &craft::plugin::PartPluginConfig::name);
-      if (plugin == part.plugins.end())
-        entry.value.fail(entry.value.mark(), "Unknown plugin override");
-      apply_part_plugin_fields(*plugin, entry.value);
+    const auto entries = parts.at(index).required("plugins");
+    std::map<std::string, std::string> instance_ids;
+    for (const auto &entry : entries.sequence()) {
+      const auto definition = entry.required("definition").nonempty_string();
+      const auto id = entry.required("id").nonempty_string();
+      if (std::ranges::find(plugin_ids, id) != plugin_ids.end())
+        entry.required("id").fail(entry.mark(), "Duplicate plugin ID");
+      plugin_ids.push_back(id);
+      const auto source =
+          std::ranges::find(type->plugins, definition, &craft::plugin::PartPluginConfig::id);
+      if (source == type->plugins.end())
+        entry.required("definition").fail(entry.mark(), "Unknown plugin definition");
+      if (!instance_ids.emplace(definition, id).second)
+        entry.required("definition").fail(entry.mark(), "Duplicate plugin definition");
+      if (std::ranges::any_of(part.plugins, [&](const auto &p) { return p.id == id; }))
+        entry.required("id").fail(entry.mark(), "Duplicate plugin ID");
+      part.plugins.push_back(*source);
+      part.plugins.back().id = id;
+    }
+    if (part.plugins.size() != type->plugins.size())
+      entries.fail(entries.mark(), "Missing plugin instance");
+    for (auto &plugin : part.plugins) {
+      if (auto *engine = std::get_if<craft::plugin::EngineConfig>(&plugin.values)) {
+        for (auto &target : engine->particle_emitters) {
+          const auto found = instance_ids.find(target);
+          if (found == instance_ids.end())
+            entries.fail(entries.mark(), "Unknown particle emitter definition");
+          target = found->second;
+        }
+      }
+    }
+    std::size_t plugin_index = 0;
+    for (const auto &entry : entries.sequence())
+      apply_part_plugin_fields(part.plugins[plugin_index++], entry);
+    std::vector<std::string> claimed;
+    for (std::size_t p = 0; p < part.plugins.size(); ++p) {
+      const auto *engine = std::get_if<craft::plugin::EngineConfig>(&part.plugins[p].values);
+      if (!engine) continue;
+      for (const auto &target : engine->particle_emitters) {
+        const auto found =
+            std::ranges::find(part.plugins, target, &craft::plugin::PartPluginConfig::id);
+        if (found == part.plugins.end() ||
+            !std::holds_alternative<craft::plugin::ParticleConfig>(found->values))
+          entries.at(p).fail(entries.at(p).mark(), "Unknown or non-particle emitter ID: " + target);
+        if (std::ranges::find(claimed, target) != claimed.end())
+          entries.at(p).fail(
+              entries.at(p).mark(), "Particle emitter referenced more than once: " + target
+          );
+        claimed.push_back(target);
+      }
     }
   }
   config.plugins_resolved = true;
@@ -85,6 +132,7 @@ inline void resolve_craft_plugins(
   root.validate_unique_keys();
   auto result = ConfigDecoder<craft::CraftConfig>::decode(root);
   resolve_craft_plugins(result, root, part_types);
+  result.instantiate_ids = true;
   for (const auto &part : result.parts) {
     for (const auto &plugin : part.plugins) {
       const auto *sprite = std::get_if<craft::plugin::SpriteConfig>(&plugin.values);

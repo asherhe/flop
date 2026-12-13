@@ -1,4 +1,5 @@
 #include <limits>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -68,6 +69,7 @@ std::vector<Part> engine_part(
   part.type_id = "Engine";
   part.id = "engine_0";
   part.position_meters = {0, 0};
+  if (emitter) engine.particle_emitters = {"ParticlePlugin"};
   part.plugins.push_back({"EnginePlugin", true, std::move(engine)});
   part.plugins.push_back({"ResourceContainerPlugin", true, std::move(tank)});
   if (emitter)
@@ -409,4 +411,68 @@ TEST_CASE("EnginePlugin draws a propellant mixture in its configured ratio") {
   const double units_per_propellant = propellant_mass_kg / 3.0;
   CHECK(propellant_units(parts, "NTO") == Approx(1000.0 - units_per_propellant));
   CHECK(propellant_units(parts, "Fuel") == Approx(1000.0 - units_per_propellant));
+}
+
+TEST_CASE("an engine drives only its explicitly named particle instances") {
+  const auto universe = context();
+  auto parts = engine_part(
+      universe,
+      EngineConfig{200.0, 1000.0, {0, 1}, {{"NTO", 1.0}}},
+      ResourceConfig{{{"NTO", 1000}}, {{"NTO", 1000}}, {}},
+      false
+  );
+  auto &engine_config = std::get<EngineConfig>(parts[0].plugins[0].values);
+  engine_config.particle_emitters = {"core", "trail"};
+  for (const auto *id : {"core", "trail", "other"}) {
+    flop::craft::plugin::PartPluginConfig config{
+        "ParticlePlugin", true, flop::craft::plugin::ParticleConfig{}
+    };
+    config.id = id;
+    parts[0].plugins.push_back(config);
+  }
+  parts[0].install_plugins(universe.resources(), 0);
+  auto get = [&](const char *id) {
+    return dynamic_cast<flop::craft::plugin::ParticlePlugin *>(
+        parts[0].find_plugin(flop::craft::PluginId(id))
+    );
+  };
+  auto *core = get("core");
+  auto *trail = get("trail");
+  auto *other = get("other");
+  REQUIRE(core);
+  REQUIRE(trail);
+  REQUIRE(other);
+  flop::craft::CraftControl control;
+  control.set_throttle(0.5);
+  CraftNewtonian newtonian;
+  CraftResources resources(parts, universe);
+  StubCraftContext ctx;
+  ctx.with_parts(parts)
+      .with_mutable_parts(parts)
+      .with_control(control)
+      .with_resources(resources)
+      .with_newtonian(newtonian);
+  trail->set_enabled(false);
+  engine_of(parts).tick(ctx, {0.0, 1.0});
+  CHECK(core->emission_strength() == Approx(0.5));
+  CHECK(trail->emission_strength() == 0.0);
+  CHECK(other->emission_strength() == 0.0);
+  trail->set_enabled(true);
+  engine_of(parts).reset_step();
+  engine_of(parts).tick(ctx, {1.0, 1.0});
+  CHECK(trail->emission_strength() == Approx(0.5));
+  engine_of(parts).set_enabled(false);
+  CHECK(core->emission_strength() == 0.0);
+  CHECK(trail->emission_strength() == 0.0);
+}
+
+TEST_CASE("two engines cannot own the same emitter") {
+  const auto universe = context();
+  auto parts = engine_part(universe, EngineConfig{}, ResourceConfig{}, true);
+  auto &first = std::get<EngineConfig>(parts[0].plugins[0].values);
+  first.particle_emitters = {"ParticlePlugin"};
+  flop::craft::plugin::PartPluginConfig second{"EnginePlugin", true, first};
+  second.id = "second-engine";
+  parts[0].plugins.push_back(second);
+  CHECK_THROWS_AS(parts[0].install_plugins(universe.resources(), 0), std::invalid_argument);
 }

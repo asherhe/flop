@@ -12,6 +12,7 @@
 
 #include "flop/craft/craft.hpp"
 #include "flop/craft/ids.hpp"
+#include "flop/craft/instance_ids.hpp"
 #include "flop/craft/parts/part.hpp"
 #include "flop/craft/plugins/config.hpp"
 #include "flop/craft/plugins/part_plugin.hpp"
@@ -139,4 +140,41 @@ TEST_CASE("Craft assembly rejects duplicate part ids") {
   );
 
   CHECK_THROWS_WITH(Craft(config, context, types), ContainsSubstring("Duplicate craft part ID"));
+}
+
+TEST_CASE("Craft instantiation remaps persistent part and plugin identities") {
+  using namespace flop::craft;
+  plugin::PartPluginConfig engine{"EnginePlugin", true, plugin::EngineConfig{}};
+  engine.id = "engine-11111111-1111-4111-8111-111111111111";
+  std::get<plugin::EngineConfig>(engine.values).particle_emitters = {
+      "core-22222222-2222-4222-8222-222222222222"
+  };
+  plugin::PartPluginConfig core{"ParticlePlugin", true, plugin::ParticleConfig{}};
+  core.id = "core-22222222-2222-4222-8222-222222222222";
+  CraftConfig original{
+      "Test",
+      std::nullopt,
+      {},
+      {{"Engine",
+        "part-33333333-3333-4333-8333-333333333333",
+        "Engine",
+        {},
+        0,
+        {{"top", "other-44444444-4444-4444-8444-444444444444", "bottom"}},
+        {engine, core}},
+       {"Other", "other-44444444-4444-4444-8444-444444444444", "Other", {}, 0, {}, {}}}
+  };
+  auto first = original;
+  auto second = original;
+  instantiate_craft_ids(first);
+  instantiate_craft_ids(second);
+  CHECK(first.parts[0].id != original.parts[0].id);
+  CHECK(first.parts[0].id != second.parts[0].id);
+  CHECK(first.parts[0].attachments[0].attach_part_id == first.parts[1].id);
+  CHECK(first.parts[0].plugins[1].id != second.parts[0].plugins[1].id);
+  CHECK(
+      std::get<plugin::EngineConfig>(first.parts[0].plugins[0].values).particle_emitters[0] ==
+      first.parts[0].plugins[1].id
+  );
+  CHECK(PluginId(first.parts[0].plugins[1].id).numeric() != 0);
 }

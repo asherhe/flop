@@ -62,9 +62,8 @@ public:
   [[nodiscard]] std::size_t part_index() const noexcept { return part_index_; }
   void set_part_index(std::size_t part_index) noexcept { part_index_ = part_index; }
 
-  // stable id of this plugin instance within its owning part, assigned when the
-  // part installs its plugins. unique and nonempty within one part; callers
-  // address a plugin through it rather than by index or pointer.
+  // numeric runtime handle translated from the plugin's persistent ID when the
+  // part installs its plugins. callers address it without retaining a pointer.
   [[nodiscard]] const PluginId &id() const noexcept { return id_; }
   void set_id(PluginId id) noexcept { id_ = std::move(id); }
 

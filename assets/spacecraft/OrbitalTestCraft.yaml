@@ -12,7 +12,7 @@ rotation:
 
 parts:
   - type: TestingCommandPod
-    id: TestingCommandPod_1
+    id: TestingCommandPod-820158cc-358b-4570-8149-303f6fba2fff
     name: Testing Command Pod
 
     transform:
@@ -22,19 +22,24 @@ parts:
     attachments:
       - mode: Node
         node: bottom
-        attach_part: TestingTank_2 # attached part
+        attach_part: TestingTank-c5591d61-a28a-48e6-86e4-b17a78c19255 # attached part
         attach_node: top # attachment node of attached part
 
     plugins:
-      SpritePlugin:
+      - id: sprite-8b684810-4643-413c-9f69-026824dacc17
+        definition: sprite
         enabled: true
-      CommandPlugin:
+      - id: command-7d686c0d-4c56-411d-9b2c-cc0293cf6b43
+        definition: command
         enabled: true
-      ReactionWheelPlugin:
+      - id: reaction_wheel-04630770-41bd-4b20-ae2c-20b7525707af
+        definition: reaction_wheel
         enabled: true
 
+      - id: light-b9eb99f8-9c28-4fc4-905d-af0c4fd101d7
+        definition: light
   - type: TestingTank
-    id: TestingTank_2
+    id: TestingTank-c5591d61-a28a-48e6-86e4-b17a78c19255
     name: Testing Tank
 
     transform:
@@ -44,17 +49,19 @@ parts:
     attachments:
       - mode: Node
         node: top
-        attach_part: TestingCommandPod_1
+        attach_part: TestingCommandPod-820158cc-358b-4570-8149-303f6fba2fff
         attach_node: bottom
       - mode: Node
         node: bottom
-        attach_part: TestingEngine_3
+        attach_part: TestingEngine-b4b29478-a788-4074-aaf0-a6f5aa5417f4
         attach_node: top
 
     plugins:
-      SpritePlugin:
+      - id: sprite-744f78e7-267a-4e96-8564-71362a1f677b
+        definition: sprite
         enabled: true
-      ResourceContainerPlugin:
+      - id: resources-883f4fa1-7cac-438a-b169-ef1644c6ab85
+        definition: resources
         enabled: true
         amount:
           NTO: 3600
@@ -64,7 +71,7 @@ parts:
           Hydrazine: 0
 
   - type: TestingEngine
-    id: TestingEngine_3
+    id: TestingEngine-b4b29478-a788-4074-aaf0-a6f5aa5417f4
     name: Testing Engine
 
     transform:
@@ -74,11 +81,17 @@ parts:
     attachments:
       - mode: Node
         node: top
-        attach_part: TestingTank_2
+        attach_part: TestingTank-c5591d61-a28a-48e6-86e4-b17a78c19255
         attach_node: bottom
 
     plugins:
-      SpritePlugin:
+      - id: sprite-9a3c38b6-5c60-42a7-a4dc-206969b1ff4a
+        definition: sprite
         enabled: true
-      EnginePlugin:
+      - id: engine-9065dc13-ed86-4141-bec0-7504676a2d6f
+        definition: engine
         enabled: true
+      - id: light-62f13777-31be-4adb-93bf-f660b727dc99
+        definition: light
+      - id: core-b2d36ed2-ffe5-4bf8-9f4f-e39e1a47a951
+        definition: core

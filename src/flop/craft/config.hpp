@@ -34,6 +34,8 @@ struct CraftConfig {
   CraftAttitudeConfig initial_attitude;
   std::vector<PartConfig> parts;
   bool plugins_resolved{};
+  bool instantiate_ids{};
+  bool persistent_instance{};
 };
 
 } // namespace flop::craft

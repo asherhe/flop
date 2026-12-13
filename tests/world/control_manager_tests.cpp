@@ -195,7 +195,9 @@ TEST_CASE("SetPluginEnabled toggles exactly the targeted instance") {
 TEST_CASE("engine enable commands clear effects without a world tick") {
   Universe universe({root_body()}, resource_types());
   auto config = pod_craft("Engine test");
-  config.parts[0].plugins.push_back({"EnginePlugin", true, flop::craft::plugin::EngineConfig{}});
+  flop::craft::plugin::EngineConfig engine_config;
+  engine_config.particle_emitters = {"ParticlePlugin"};
+  config.parts[0].plugins.push_back({"EnginePlugin", true, engine_config});
   config.parts[0].plugins.push_back(
       {"ParticlePlugin", true, flop::craft::plugin::ParticleConfig{}}
   );
