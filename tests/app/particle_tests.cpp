@@ -13,6 +13,17 @@
 #include "flop/world/control_manager.hpp"
 #include "flop/world/particles.hpp"
 
+namespace {
+void disable_trail(const flop::craft::plugin::ParticlePlugin &core) {
+  for (const auto &installed : core.part().installed_plugins()) {
+    auto *particle = dynamic_cast<flop::craft::plugin::ParticlePlugin *>(installed.get());
+    if (particle &&
+        particle->config().behaviour == flop::craft::plugin::ParticleBehaviourKind::exhaust_trail)
+      particle->set_enabled(false);
+  }
+}
+} // namespace
+
 TEST_CASE("particles reuse capacity and advance with a frame correction") {
   auto config = std::make_shared<flop::craft::plugin::ParticleConfig>();
   config->lifetime_sec = {1, 1};
@@ -198,6 +209,31 @@ TEST_CASE("particle births that expire during a large tick are discarded") {
     CHECK(particle.age_sec < particle.lifetime_sec);
 }
 
+TEST_CASE("Shipped engine emits both the core and the trail") {
+  const flop::config::AssetResolver resolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT));
+  auto scene = flop::app::load_game_scene(resolver);
+  auto &world = *scene.universe;
+  const auto id = scene.craft.front();
+  world.controls().submit(flop::world::ControlManager::SelectCraft{id});
+  world.controls().submit(flop::world::ControlManager::SetThrottle{1.0});
+  REQUIRE_FALSE(world.tick(0.02).blocked);
+  const auto batches = world.particles().batches();
+  REQUIRE(batches.size() == 2);
+  CHECK_FALSE(batches[0].particles->particles().empty());
+  CHECK_FALSE(batches[1].particles->particles().empty());
+  CHECK(
+      batches[0].particles->particles().front().config->behaviour ==
+      flop::craft::plugin::ParticleBehaviourKind::exhaust_core
+  );
+  CHECK(
+      batches[1].particles->particles().front().config->behaviour ==
+      flop::craft::plugin::ParticleBehaviourKind::exhaust_trail
+  );
+  flop::view::CameraState camera{id};
+  const auto draw = camera.build_frame({world, scene.body_visuals, &world.particles()});
+  CHECK(draw.particles.size() == world.particles().particle_count());
+}
+
 TEST_CASE("Shipped engine plumes remain attached through motion and camera changes") {
   const flop::config::AssetResolver resolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT));
   auto scene = flop::app::load_game_scene(resolver);
@@ -208,6 +244,7 @@ TEST_CASE("Shipped engine plumes remain attached through motion and camera chang
                            .part("TestingEngine-604eacf0-ee32-4af6-acb9-a75cbb67eaca")
                            .get_plugin<flop::craft::plugin::ParticlePlugin>();
   REQUIRE(plugin);
+  disable_trail(*plugin);
   world.controls().submit(flop::world::ControlManager::SelectCraft{id});
   world.controls().submit(flop::world::ControlManager::SetThrottle{1.0});
   (void)world.controls().apply_commands();
@@ -398,6 +435,7 @@ TEST_CASE("Comoving particle path remains ballistic through recenters and camera
                            .part("TestingEngine-604eacf0-ee32-4af6-acb9-a75cbb67eaca")
                            .get_plugin<flop::craft::plugin::ParticlePlugin>();
   REQUIRE(plugin);
+  disable_trail(*plugin);
   world.controls().submit(flop::world::ControlManager::SelectCraft{id});
   world.controls().submit(flop::world::ControlManager::SetThrottle{1.0});
   (void)world.controls().apply_commands();
