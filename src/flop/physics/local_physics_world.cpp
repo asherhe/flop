@@ -1,4 +1,4 @@
-#include "flop/physics/physics_session.hpp"
+#include "flop/physics/local_physics_world.hpp"
 
 #include <algorithm>
 #include <array>
@@ -128,7 +128,7 @@ world::CoordFrameSnapshot coasting_frame(
   };
 }
 
-struct PhysicsSession::Solver {
+struct LocalPhysicsWorld::Solver {
   Solver() {
     auto definition = b2DefaultWorldDef();
     definition.gravity = {};
@@ -147,7 +147,7 @@ struct PhysicsSession::Solver {
   std::vector<b2JointId> welds;
 };
 
-PhysicsSession::PhysicsSession(
+LocalPhysicsWorld::LocalPhysicsWorld(
     const craft::Craft &craft,
     const orbit::RefFrameManager &frames,
     const orbit::OrbitState &center_of_mass,
@@ -158,11 +158,11 @@ PhysicsSession::PhysicsSession(
     frame_(frame), craft_id_(static_cast<world::CraftId>(craft.runtime_id())),
     solver_(std::make_unique<Solver>()) {
   if (craft_id_ == world::CraftId::invalid) {
-    throw std::invalid_argument("A physics session needs an assigned craft ID");
+    throw std::invalid_argument("A local physics world needs an assigned craft ID");
   }
   if (frames.frame(frame_.origin.frame_id).parent || frame_.orientation_rad != 0 ||
       frame_.angular_velocity_rad_per_s != 0) {
-    throw std::invalid_argument("A coasting physics session needs parallel root axes");
+    throw std::invalid_argument("A coasting physics world needs parallel root axes");
   }
   const auto parts = craft.parts();
   if (parts.size() != colliders.size()) {
@@ -222,9 +222,9 @@ PhysicsSession::PhysicsSession(
   }
 }
 
-PhysicsSession::~PhysicsSession() = default;
+LocalPhysicsWorld::~LocalPhysicsWorld() = default;
 
-std::vector<world::CoordState> PhysicsSession::part_states() const {
+std::vector<world::CoordState> LocalPhysicsWorld::part_states() const {
   std::vector<world::CoordState> states;
   states.reserve(solver_->bodies.size());
   for (const auto body : solver_->bodies) {
@@ -238,15 +238,15 @@ std::vector<world::CoordState> PhysicsSession::part_states() const {
   return states;
 }
 
-double PhysicsSession::part_mass_kg(std::size_t part_index) const {
+double LocalPhysicsWorld::part_mass_kg(std::size_t part_index) const {
   return b2Body_GetMass(solver_->bodies.at(part_index));
 }
 
-double PhysicsSession::part_inertia_kg_m2(std::size_t part_index) const {
+double LocalPhysicsWorld::part_inertia_kg_m2(std::size_t part_index) const {
   return b2Body_GetRotationalInertia(solver_->bodies.at(part_index));
 }
 
-std::vector<WeldSeparation> PhysicsSession::weld_separations() const {
+std::vector<WeldSeparation> LocalPhysicsWorld::weld_separations() const {
   std::vector<WeldSeparation> result;
   result.reserve(solver_->welds.size());
   for (const auto joint : solver_->welds) {
@@ -267,7 +267,7 @@ std::vector<WeldSeparation> PhysicsSession::weld_separations() const {
   return result;
 }
 
-void PhysicsSession::apply_impulse_at_part_center(
+void LocalPhysicsWorld::apply_impulse_at_part_center(
     std::size_t part_index, Vec2d impulse_newton_sec
 ) {
   b2Body_ApplyLinearImpulseToCenter(
@@ -275,7 +275,7 @@ void PhysicsSession::apply_impulse_at_part_center(
   );
 }
 
-void PhysicsSession::step(double dt_sec, int substeps) {
+void LocalPhysicsWorld::step(double dt_sec, int substeps) {
   const float solver_dt_sec = checked_step_duration(dt_sec, substeps);
   b2World_Step(solver_->world, solver_dt_sec, substeps);
   frame_.origin.epoch += dt_sec;
@@ -283,7 +283,7 @@ void PhysicsSession::step(double dt_sec, int substeps) {
   frame_.origin_offset_meters += frame_.origin_offset_velocity_m_per_s * dt_sec;
 }
 
-void PhysicsSession::step(
+void LocalPhysicsWorld::step(
     world::CraftId craft_id,
     std::span<const craft::PartLoad> pending,
     std::span<const double> part_masses_kg,
@@ -291,7 +291,7 @@ void PhysicsSession::step(
     int substeps
 ) {
   if (craft_id != craft_id_) {
-    throw std::invalid_argument("Part loads must come from the craft bound to this session");
+    throw std::invalid_argument("Part loads must come from the craft bound to this world");
   }
   if (part_masses_kg.size() != solver_->bodies.size()) {
     throw std::invalid_argument("Loaded masses must match the bound part bodies");

@@ -38,9 +38,9 @@ struct WeldSeparation {
 );
 
 // a solver world in an explicitly chosen frame, currently with one bound craft
-class PhysicsSession {
+class LocalPhysicsWorld {
 public:
-  PhysicsSession(
+  LocalPhysicsWorld(
       const craft::Craft &craft,
       const orbit::RefFrameManager &frames,
       const orbit::OrbitState &center_of_mass,
@@ -48,10 +48,10 @@ public:
       std::span<const PartColliders> colliders,
       const WeldSettings &weld
   );
-  ~PhysicsSession();
+  ~LocalPhysicsWorld();
 
-  PhysicsSession(const PhysicsSession &) = delete;
-  PhysicsSession &operator=(const PhysicsSession &) = delete;
+  LocalPhysicsWorld(const LocalPhysicsWorld &) = delete;
+  LocalPhysicsWorld &operator=(const LocalPhysicsWorld &) = delete;
 
   [[nodiscard]] const world::CoordFrameSnapshot &snapshot() const noexcept { return frame_; }
 

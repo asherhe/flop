@@ -17,7 +17,7 @@
 #include "flop/config/load.hpp"
 #include "flop/craft/craft.hpp"
 #include "flop/craft/plugins/plugins.hpp"
-#include "flop/physics/physics_session.hpp"
+#include "flop/physics/local_physics_world.hpp"
 #include "flop/world/universe.hpp"
 
 namespace {
@@ -30,8 +30,8 @@ using flop::config::load_config;
 using flop::craft::Craft;
 using flop::craft::PartTypeConfig;
 using flop::craft::ResourceTypeConfig;
+using flop::physics::LocalPhysicsWorld;
 using flop::physics::PartColliders;
-using flop::physics::PhysicsSession;
 using flop::physics::WeldSeparation;
 using flop::physics::WeldSettings;
 using flop::world::BodyConfig;
@@ -96,7 +96,7 @@ struct OrbitalCraftFixture {
   Universe universe = load_universe(resolver);
   Craft &craft = load_craft(resolver, universe);
   const std::vector<PartColliders> colliders = test_colliders(craft);
-  PhysicsSession physics{
+  LocalPhysicsWorld physics{
       craft,
       universe.reference_frames(),
       craft.orbit_state(),
@@ -113,7 +113,7 @@ struct AssemblySample {
   double angular_momentum_kg_m2_per_s{};
 };
 
-AssemblySample sample_assembly(const PhysicsSession &physics) {
+AssemblySample sample_assembly(const LocalPhysicsWorld &physics) {
   AssemblySample sample;
   const auto states = physics.part_states();
   for (std::size_t index = 0; index < states.size(); ++index) {
@@ -136,7 +136,7 @@ AssemblySample sample_assembly(const PhysicsSession &physics) {
   return sample;
 }
 
-WeldSeparation peak_separation(const PhysicsSession &physics) {
+WeldSeparation peak_separation(const LocalPhysicsWorld &physics) {
   const auto welds = physics.weld_separations();
   REQUIRE(welds.size() == 2);
   WeldSeparation peak{};
@@ -261,7 +261,7 @@ std::vector<double> loaded_part_masses(const Craft &craft) {
   return masses;
 }
 
-void step_with_actuators(Craft &craft, PhysicsSession &physics) {
+void step_with_actuators(Craft &craft, LocalPhysicsWorld &physics) {
   const auto &seed = craft.orbit_state();
   const flop::craft::plugin::StepState actuation{
       physics.snapshot().origin.epoch,
@@ -311,7 +311,7 @@ TEST_CASE("Box2D consumes engine loads from a craft away from the frame anchor a
   REQUIRE(universe.controls().active_craft_id() == anchor_id);
 
   const auto &frames = universe.reference_frames();
-  PhysicsSession physics{
+  LocalPhysicsWorld physics{
       craft,
       frames,
       craft.orbit_state(),
