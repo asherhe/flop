@@ -22,6 +22,7 @@
 #include "flop/config/body_catalog.hpp"
 #include "flop/config/decode/resources.hpp"
 #include "flop/config/decode/save.hpp"
+#include "flop/math/utils.hpp"
 #include "flop/world/comoving_frame.hpp"
 
 namespace {
@@ -29,6 +30,7 @@ using namespace flop;
 using Clock = std::chrono::steady_clock;
 constexpr double LINEAR_SETTLED_METERS = 0.001;
 constexpr double ANGULAR_SETTLED_RAD = 0.001;
+constexpr double RAD_TO_DEG = 180 / std::numbers::pi;
 
 struct WeldProfile {
   std::string name;
@@ -47,6 +49,8 @@ struct Scenario {
   double coast_sec = 4;
   int substeps = app::ORBITAL_TEST_SUBSTEPS;
   int tick_hz = app::TickScheduler::SIMULATION_HZ;
+  std::optional<int> scaled_min_tick_hz;
+  std::optional<double> auto_steer_deg;
   std::vector<int> warps{1, 2, 5, 10, 20, 50, 100};
   std::vector<WeldProfile> welds{
       {"baseline", app::ORBITAL_TEST_BASELINE_WELD},
@@ -73,6 +77,18 @@ Scenario load_scenario(const YAML::Node &node) {
   scenario.coast_sec = node["coast_sec"].as<double>(scenario.coast_sec);
   scenario.substeps = node["substeps"].as<int>(scenario.substeps);
   scenario.tick_hz = node["tick_hz"].as<int>(scenario.tick_hz);
+  if (const auto rate = node["scaled_min_tick_hz"]) {
+    scenario.scaled_min_tick_hz = rate.as<int>();
+    if (*scenario.scaled_min_tick_hz <= 0 || *scenario.scaled_min_tick_hz > scenario.tick_hz) {
+      throw std::invalid_argument("Scaled tick rate must be between 1 and the base tick rate");
+    }
+  }
+  if (const auto heading = node["auto_steer_deg"]) {
+    scenario.auto_steer_deg = heading.as<double>();
+    if (!std::isfinite(*scenario.auto_steer_deg)) {
+      throw std::invalid_argument("Autosteer angle must be finite");
+    }
+  }
   scenario.warps = node["warps"].as<std::vector<int>>(scenario.warps);
   if (const auto colliders = node["colliders"]) scenario.colliders = colliders;
   if (const auto welds = node["welds"]) {
@@ -163,13 +179,16 @@ BenchmarkScene make_scene(const Scenario &scenario, const physics::WeldSettings 
 enum class StepMode { fixed, scaled };
 
 struct Measurement {
-  Vec2d velocity;
+  orbit::StateVectors state;
+  double tick_sec{};
   int ticks{};
   double wall_ms{};
   std::vector<double> frame_ms;
   physics::WeldSeparation peak{};
   double settle_sec{};
   double spin_after_pulse_rad_per_s{};
+  std::optional<double> heading_error_at_cutoff_deg;
+  std::optional<double> final_heading_error_deg;
   bool settled{true};
 };
 
@@ -182,9 +201,34 @@ Measurement measure(const Scenario &scenario, const WeldProfile &profile, StepMo
   const auto &physics = *universe.local_physics_world();
   const auto output_frame = craft.frame_id();
   const double base_tick_sec = 1.0 / scenario.tick_hz;
-  const int ticks_per_frame = mode == StepMode::fixed ? warp : 1;
-  const double tick_sec = mode == StepMode::fixed ? base_tick_sec : base_tick_sec * warp;
+  // Share each nominal frame evenly across as many ticks as the coarser rate needs.
+  const double requested_scaled_rate = scenario.scaled_min_tick_hz.value_or(0);
+  const int scaled_ticks =
+      std::max(1, static_cast<int>(std::ceil(warp * requested_scaled_rate / scenario.tick_hz)));
+  const int ticks_per_frame = mode == StepMode::fixed ? warp : scaled_ticks;
+  const double tick_sec =
+      mode == StepMode::fixed ? base_tick_sec : base_tick_sec * warp / ticks_per_frame;
   Measurement result;
+  result.tick_sec = tick_sec;
+
+  std::optional<double> heading_target;
+  if (scenario.auto_steer_deg) {
+    using Controls = world::ControlManager;
+    heading_target = craft.newtonian().angle_rad() + *scenario.auto_steer_deg / RAD_TO_DEG;
+    universe.controls().submit(Controls::SelectCraft{scene.id});
+    universe.controls().submit(Controls::ToggleAutoSteer{});
+    universe.controls().submit(Controls::AimAutoSteer{scene.id, *heading_target});
+    const auto commands = universe.controls().apply_commands();
+    if (std::ranges::any_of(commands, [](const auto &entry) {
+          return entry.status != Controls::Status::applied;
+        })) {
+      throw std::invalid_argument("The selected craft could not start autosteer");
+    }
+  }
+  const auto heading_error_deg = [&]() {
+    return std::abs(shortest_angle_delta(craft.newtonian().angle_rad(), *heading_target)) *
+           RAD_TO_DEG;
+  };
 
   // Split ticks at phase boundaries so both strategies get the same inputs in simulation time.
   const auto phase = [&](double duration, double throttle, double steering, bool settling) {
@@ -226,11 +270,15 @@ Measurement measure(const Scenario &scenario, const WeldProfile &profile, StepMo
   };
 
   phase(scenario.burn_sec, 1, 0, false);
-  phase(scenario.pulse_sec, 0, 1, false);
+  if (heading_target) result.heading_error_at_cutoff_deg = heading_error_deg();
+  phase(scenario.pulse_sec, 0, heading_target ? 0 : 1, false);
   result.spin_after_pulse_rad_per_s = craft.newtonian().angular_velocity_rad_per_s();
   phase(scenario.coast_sec, 0, 0, true);
-  result.velocity = universe.sample_live_craft(scene.id, output_frame)->state.velocity;
-  if (!is_finite(result.velocity)) throw std::runtime_error("Non-finite orbital velocity");
+  if (heading_target) result.final_heading_error_deg = heading_error_deg();
+  result.state = universe.sample_live_craft(scene.id, output_frame)->state;
+  if (!is_finite(result.state.position) || !is_finite(result.state.velocity)) {
+    throw std::runtime_error("Non-finite orbital state");
+  }
   std::ranges::sort(result.frame_ms);
   return result;
 }
@@ -244,7 +292,8 @@ int main(int argc, char **argv) try {
   const auto scenario = argc == 2 ? load_scenario(YAML::LoadFile(argv[1])) : Scenario{};
   std::cout << "weld,step_mode,warp,base_tick_hz,ticks,total_tick_ms,mean_frame_ms,p95_frame_ms,"
                "peak_weld_mm,peak_weld_deg,settled_after_sec,final_velocity_error_m_per_s,"
-               "spin_after_pulse_rad_per_s\n";
+               "spin_after_pulse_rad_per_s,outer_step_ms,final_position_error_m,"
+               "heading_error_at_cutoff_deg,final_heading_error_deg\n";
   bool failed = false;
   for (const auto &profile : scenario.welds) {
     const auto reference = measure(scenario, profile, StepMode::fixed, 1);
@@ -261,10 +310,15 @@ int main(int argc, char **argv) try {
                     << scenario.tick_hz << ',' << result.ticks << ',' << result.wall_ms << ','
                     << result.wall_ms / count << ',' << p95 << ','
                     << result.peak.linear_meters * 1000 << ','
-                    << result.peak.angular_rad * 180 / std::numbers::pi << ',';
+                    << result.peak.angular_rad * RAD_TO_DEG << ',';
           if (result.settled) std::cout << result.settle_sec;
-          std::cout << ',' << (result.velocity - reference.velocity).length() << ','
-                    << result.spin_after_pulse_rad_per_s << '\n';
+          std::cout << ',' << (result.state.velocity - reference.state.velocity).length() << ','
+                    << result.spin_after_pulse_rad_per_s << ',' << result.tick_sec * 1000 << ','
+                    << (result.state.position - reference.state.position).length() << ',';
+          if (result.heading_error_at_cutoff_deg) std::cout << *result.heading_error_at_cutoff_deg;
+          std::cout << ',';
+          if (result.final_heading_error_deg) std::cout << *result.final_heading_error_deg;
+          std::cout << '\n';
         } catch (const std::exception &error) {
           std::cerr << profile.name << ' ' << label << ' ' << warp << "x: " << error.what() << '\n';
           failed = true;
