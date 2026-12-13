@@ -9,7 +9,10 @@
 #include <utility>
 
 #include "flop/craft/instance_ids.hpp"
+#include "flop/craft/plugins/plugins.hpp"
 #include "flop/math/utils.hpp"
+#include "flop/physics/local_physics_world.hpp"
+#include "flop/world/comoving_frame.hpp"
 
 namespace flop::world {
 namespace {
@@ -160,6 +163,16 @@ orbit::FrameId root_frame_id(const orbit::RefFrameManager &frames) {
 }
 
 } // namespace
+
+struct Universe::LocalPhysics {
+  CraftId craft_id;
+  CraftId anchor_id;
+  int substeps;
+  ComovingFrame frame;
+  physics::LocalPhysicsWorld world;
+};
+
+Universe::~Universe() = default;
 
 Universe::Universe(
     std::vector<BodyConfig> configs, double initial_ut_sec, double gravitational_constant
@@ -367,6 +380,38 @@ craft::Craft *Universe::mutable_craft(CraftId id) noexcept {
   return found == craft_.end() ? nullptr : found->second.craft.get();
 }
 
+void Universe::enable_local_physics(
+    CraftId craft_id,
+    CraftId anchor_id,
+    std::span<const physics::PartColliders> colliders,
+    const physics::WeldSettings &weld,
+    const RecenterThresholds &thresholds,
+    int substeps
+) {
+  if (local_physics_) throw std::logic_error("Universe already has a local physics world");
+  if (substeps <= 0) throw std::invalid_argument("Local physics requires a positive substep count");
+
+  const auto &registered = craft(craft_id);
+  const auto anchor = sample_live_craft(anchor_id);
+  if (!anchor) throw std::out_of_range("Unknown local physics anchor");
+  const auto center = sample_live_craft(craft_id).value();
+  const orbit::OrbitState anchor_state{ut_sec_, anchor->state, anchor->output_frame_id};
+  const orbit::OrbitState center_state{ut_sec_, center.state, center.output_frame_id};
+  local_physics_.reset(new LocalPhysics{
+      craft_id,
+      anchor_id,
+      substeps,
+      ComovingFrame(anchor_state, thresholds),
+      physics::LocalPhysicsWorld(
+          registered, frames_, center_state, {anchor_state}, colliders, weld
+      ),
+  });
+}
+
+const physics::LocalPhysicsWorld *Universe::local_physics_world() const noexcept {
+  return local_physics_ ? &local_physics_->world : nullptr;
+}
+
 void Universe::publish_tick(double ut_sec) noexcept {
   for (auto &[id, entry] : craft_) {
     entry.published_seed = entry.craft->orbit_state();
@@ -389,10 +434,44 @@ TickResult Universe::tick(double dt_sec) {
     return {};
   }
 
+  std::optional<ComovingFrame::PreparedStep> frame_step;
+  std::vector<Vec2d> effective_accelerations;
+  if (local_physics_) {
+    auto &local = *local_physics_;
+    frame_step = local.frame.prepare_step(frames_, next_ut_sec);
+    if (!frame_step) {
+      return {
+          {},
+          BlockedTick{
+              local.craft_id,
+              next_ut_sec,
+              std::nullopt,
+              TickBlockReason::incomplete_coverage,
+              "Local physics frame did not reach the requested UT"
+          }
+      };
+    }
+    try {
+      effective_accelerations = local.world.effective_accelerations(frame_step->motion(), *this);
+    } catch (const std::domain_error &error) {
+      return {
+          {},
+          BlockedTick{
+              local.craft_id,
+              next_ut_sec,
+              std::nullopt,
+              TickBlockReason::invalid_trajectory,
+              error.what()
+          }
+      };
+    }
+  }
+
   std::vector<PreparedCraftStep> steps;
   std::vector<PreparedCrossing> crossings;
   steps.reserve(craft_order_.size());
   for (const auto id : craft_order_) {
+    if (local_physics_ && local_physics_->craft_id == id) continue;
     const auto &craft = *craft_.at(id).craft;
     const auto invalid_trajectory = [&](const std::exception &error) -> TickResult {
       return {
@@ -479,6 +558,62 @@ TickResult Universe::tick(double dt_sec) {
           }
       );
     }
+  }
+  if (local_physics_) {
+    auto &local = *local_physics_;
+    auto &registered = *craft_.at(local.craft_id).craft;
+    const auto &start = registered.orbit_state();
+    const auto start_state = registered.state_at(ut_sec_);
+    registered.tick_part_plugins({
+        ut_sec_,
+        dt_sec,
+        start.frame_id,
+        start_state,
+        controls_.pilot_locked(),
+        orbit::orbital_orientation(start_state),
+    });
+
+    std::vector<double> part_masses_kg;
+    part_masses_kg.reserve(registered.parts().size());
+    for (const auto &part : registered.parts()) {
+      part_masses_kg.push_back(registered.resources().part_mass_kg(part));
+    }
+
+    auto &newtonian = registered.newtonian();
+    const auto candidate = frame_step->motion().end();
+    local.world.step_in_frame(
+        local.craft_id,
+        newtonian.pending_part_loads(),
+        part_masses_kg,
+        effective_accelerations,
+        candidate,
+        local.substeps
+    );
+    newtonian.clear_part_loads();
+
+    const auto assembly = local.world.assembly_motion();
+    const auto solved =
+        candidate.from_local(frames_, assembly.center_of_mass, candidate.origin.frame_id);
+    const auto &anchor = craft(local.anchor_id);
+    const auto anchor_endpoint =
+        local.anchor_id == local.craft_id
+            ? solved
+            : orbit::OrbitState{next_ut_sec, anchor.state_at(next_ut_sec), anchor.frame_id()};
+    const auto committed_frame = local.frame.finish_step(std::move(*frame_step), anchor_endpoint);
+    local.world.finish_frame_step(*committed_frame);
+
+    const auto parts = registered.parts();
+    const auto command_part = std::ranges::find_if(parts, [](const craft::Part &part) {
+      return part.get_plugin<craft::plugin::CommandPlugin>() != nullptr;
+    });
+    const auto heading_index = command_part == parts.end() ? 0 : command_part - parts.begin();
+    const auto heading = local.world.part_state(heading_index);
+    newtonian.set_solved_attitude(
+        heading.pose.angle_rad - registered.parts()[heading_index].angle_rad,
+        heading.angular_velocity_rad_per_s,
+        assembly.angular_momentum_kg_m2_per_s
+    );
+    registered.install_orbit_seed(solved);
   }
   publish_tick(next_ut_sec);
   return result;

@@ -26,14 +26,14 @@ namespace flop::craft::plugin {
 // plugin so a reader never observes stale control within a step.
 enum class TickPhase : std::uint8_t { control, actuation };
 
-// Coasted orbital state supplied to every plugin before the endpoint impulse.
+// Orbital state for steering at the motion solver's actuation time.
 struct StepState {
   double ut_sec;
   double dt_sec;
   orbit::FrameId frame_id{};
   orbit::StateVectors state{};
   bool pilot_locked{};
-  // Sign of angular momentum in the frame reached at the endpoint.
+  // Sign of angular momentum in the supplied orbital frame.
   int orbital_orientation{};
 };
 

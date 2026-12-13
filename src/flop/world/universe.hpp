@@ -23,7 +23,15 @@
 #include "flop/world/craft_id.hpp"
 #include "flop/world/universe_context.hpp"
 
+namespace flop::physics {
+class LocalPhysicsWorld;
+struct PartColliders;
+struct WeldSettings;
+} // namespace flop::physics
+
 namespace flop::world {
+
+struct RecenterThresholds;
 
 struct CraftOrbitStamp {
   orbit::FrameId primary_frame_id;
@@ -101,7 +109,7 @@ public:
   Universe(Universe &&) = delete;
   Universe &operator=(const Universe &) = delete;
   Universe &operator=(Universe &&) = delete;
-  ~Universe() override = default;
+  ~Universe() override;
 
   [[nodiscard]] double ut_sec() const noexcept override { return ut_sec_; }
   [[nodiscard]] double gravitational_constant() const noexcept { return gravitational_constant_; }
@@ -177,12 +185,24 @@ public:
   [[nodiscard]] ControlManager &controls() noexcept { return controls_; }
   [[nodiscard]] const ControlManager &controls() const noexcept { return controls_; }
 
+  // Run one explicitly registered craft in a local world. The anchor may be a separate craft.
+  void enable_local_physics(
+      CraftId craft_id,
+      CraftId anchor_id,
+      std::span<const physics::PartColliders> colliders,
+      const physics::WeldSettings &weld,
+      const RecenterThresholds &thresholds,
+      int substeps
+  );
+  [[nodiscard]] const physics::LocalPhysicsWorld *local_physics_world() const noexcept;
+
   // Drain commands ordered by submission. A zero duration applies commands only.
-  // A positive duration preflights every coast, applies crossings and endpoint actuation,
-  // then publishes the new UT. If preflight blocks, drained commands stay applied.
+  // A positive duration preflights motion, advances craft, and publishes the new UT.
+  // If preflight blocks, drained commands stay applied.
   TickResult tick(double dt_sec);
 
 private:
+  struct LocalPhysics;
   struct CraftEntry {
     std::unique_ptr<craft::Craft> craft;
     orbit::OrbitState published_seed;
@@ -211,6 +231,7 @@ private:
   // next craft id to assign; increments on every add and is never reset
   std::uint64_t next_craft_id_{1};
   ControlManager controls_{*this};
+  std::unique_ptr<LocalPhysics> local_physics_;
 };
 
 } // namespace flop::world

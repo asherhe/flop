@@ -50,6 +50,11 @@ public:
   }
   void clear_part_loads() noexcept { accumulated_loads_.clear(); }
 
+  // Record the attitude and momentum supplied by the local solver.
+  void set_solved_attitude(
+      double angle_rad, double angular_velocity_rad_per_s, double angular_momentum_kg_m2_per_s
+  ) noexcept;
+
   // Coast the attitude using the inertia and angular momentum before actuation.
   void coast(double moment_of_inertia_kg_m2, double dt_sec) noexcept;
 

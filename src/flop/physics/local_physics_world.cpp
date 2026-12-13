@@ -160,12 +160,12 @@ LocalPhysicsWorld::LocalPhysicsWorld(
   if (craft_id_ == world::CraftId::invalid) {
     throw std::invalid_argument("A local physics world needs an assigned craft ID");
   }
-  if (frames.frame(frame_.origin.frame_id).parent || frame_.orientation_rad != 0 ||
-      frame_.angular_velocity_rad_per_s != 0) {
-    throw std::invalid_argument("A coasting physics world needs parallel root axes");
+  (void)frames.frame(frame_.origin.frame_id);
+  if (frame_.orientation_rad != 0 || frame_.angular_velocity_rad_per_s != 0) {
+    throw std::invalid_argument("A local physics world needs parallel nonrotating axes");
   }
   const auto parts = craft.parts();
-  if (parts.size() != colliders.size()) {
+  if (parts.empty() || parts.size() != colliders.size()) {
     throw std::invalid_argument("Collider definitions must match the installed parts");
   }
   const std::array tuning{
@@ -224,18 +224,43 @@ LocalPhysicsWorld::LocalPhysicsWorld(
 
 LocalPhysicsWorld::~LocalPhysicsWorld() = default;
 
+world::CoordState LocalPhysicsWorld::part_state(std::size_t part_index) const {
+  const auto body = solver_->bodies.at(part_index);
+  const auto rotation = b2Body_GetRotation(body);
+  return {
+      {from_solver(b2ToVec2(b2Body_GetPosition(body))), std::atan2(rotation.s, rotation.c)},
+      from_solver(b2Body_GetLocalPointVelocity(body, {})),
+      b2Body_GetAngularVelocity(body),
+  };
+}
+
 std::vector<world::CoordState> LocalPhysicsWorld::part_states() const {
   std::vector<world::CoordState> states;
   states.reserve(solver_->bodies.size());
-  for (const auto body : solver_->bodies) {
-    const auto rotation = b2Body_GetRotation(body);
-    states.push_back({
-        {from_solver(b2ToVec2(b2Body_GetPosition(body))), std::atan2(rotation.s, rotation.c)},
-        from_solver(b2Body_GetLocalPointVelocity(body, {})),
-        b2Body_GetAngularVelocity(body),
-    });
+  for (std::size_t index = 0; index < solver_->bodies.size(); ++index) {
+    states.push_back(part_state(index));
   }
   return states;
+}
+
+AssemblyMotion LocalPhysicsWorld::assembly_motion() const {
+  double total_mass_kg{};
+  Vec2d weighted_position;
+  Vec2d momentum;
+  double angular_momentum{};
+  for (const auto body : solver_->bodies) {
+    const double mass_kg = b2Body_GetMass(body);
+    const auto position = from_solver(b2ToVec2(b2Body_GetWorldCenter(body)));
+    const auto body_momentum = mass_kg * from_solver(b2Body_GetLinearVelocity(body));
+    total_mass_kg += mass_kg;
+    weighted_position += mass_kg * position;
+    momentum += body_momentum;
+    angular_momentum +=
+        position.cross(body_momentum) +
+        static_cast<double>(b2Body_GetRotationalInertia(body)) * b2Body_GetAngularVelocity(body);
+  }
+  const auto center = weighted_position / total_mass_kg;
+  return {{center, momentum / total_mass_kg}, angular_momentum - center.cross(momentum)};
 }
 
 double LocalPhysicsWorld::part_mass_kg(std::size_t part_index) const {
@@ -276,8 +301,13 @@ void LocalPhysicsWorld::apply_impulse_at_part_center(
 }
 
 void LocalPhysicsWorld::step(double dt_sec, int substeps) {
+  if (awaiting_frame_finish_) throw std::logic_error("Finish the preceding physics frame step");
   const float solver_dt_sec = checked_step_duration(dt_sec, substeps);
   b2World_Step(solver_->world, solver_dt_sec, substeps);
+  advance_coasting_frame(dt_sec);
+}
+
+void LocalPhysicsWorld::advance_coasting_frame(double dt_sec) {
   frame_.origin.epoch += dt_sec;
   frame_.origin.state.position += frame_.origin.state.velocity * dt_sec;
   frame_.origin_offset_meters += frame_.origin_offset_velocity_m_per_s * dt_sec;
@@ -290,13 +320,106 @@ void LocalPhysicsWorld::step(
     double dt_sec,
     int substeps
 ) {
+  if (awaiting_frame_finish_) throw std::logic_error("Finish the preceding physics frame step");
+  solve(craft_id, pending, part_masses_kg, {}, dt_sec, substeps);
+  advance_coasting_frame(dt_sec);
+}
+
+std::vector<Vec2d> LocalPhysicsWorld::effective_accelerations(
+    const world::CoordFrameStep &motion, const world::GravityField &gravity
+) const {
+  const auto begin = motion.begin();
+  if (begin.origin != frame_.origin || begin.orientation_rad != frame_.orientation_rad ||
+      begin.angular_velocity_rad_per_s != frame_.angular_velocity_rad_per_s ||
+      begin.origin_offset_meters != frame_.origin_offset_meters ||
+      begin.origin_offset_velocity_m_per_s != frame_.origin_offset_velocity_m_per_s) {
+    throw std::invalid_argument("Frame motion must start at the solver snapshot");
+  }
+  std::vector<Vec2d> accelerations;
+  accelerations.reserve(solver_->bodies.size());
+  for (const auto body : solver_->bodies) {
+    const orbit::StateVectors state{
+        from_solver(b2ToVec2(b2Body_GetWorldCenter(body))),
+        from_solver(b2Body_GetLinearVelocity(body)),
+    };
+    accelerations.push_back(
+        motion.effective_acceleration_m_per_s2(begin.origin.epoch, state, gravity)
+    );
+  }
+  return accelerations;
+}
+
+void LocalPhysicsWorld::step_in_frame(
+    world::CraftId craft_id,
+    std::span<const craft::PartLoad> pending,
+    std::span<const double> part_masses_kg,
+    std::span<const Vec2d> accelerations_m_per_s2,
+    const world::CoordFrameSnapshot &end,
+    int substeps
+) {
+  if (awaiting_frame_finish_) throw std::logic_error("Finish the preceding physics frame step");
+  if (accelerations_m_per_s2.size() != solver_->bodies.size() || end.orientation_rad != 0 ||
+      end.angular_velocity_rad_per_s != 0) {
+    throw std::invalid_argument("Frame step requires one acceleration per body and parallel axes");
+  }
+  solve(
+      craft_id,
+      pending,
+      part_masses_kg,
+      accelerations_m_per_s2,
+      end.origin.epoch - frame_.origin.epoch,
+      substeps
+  );
+  frame_ = end;
+  awaiting_frame_finish_ = true;
+}
+
+void LocalPhysicsWorld::finish_frame_step(const world::CoordFrameStep &step) {
+  const auto end = step.end();
+  if (!awaiting_frame_finish_) throw std::logic_error("No solved frame step to finish");
+  if (end.origin.epoch != frame_.origin.epoch || end.orientation_rad != 0 ||
+      end.angular_velocity_rad_per_s != 0) {
+    throw std::invalid_argument("Rebase must preserve the solver time and parallel axes");
+  }
+  if (const auto rebase = step.rebase()) {
+    // Parallel axes keep both rotation and spin unchanged.
+    struct RebasedBody {
+      b2Pos position;
+      b2Vec2 velocity;
+    };
+    std::vector<RebasedBody> rebased;
+    rebased.reserve(solver_->bodies.size());
+    for (const auto body : solver_->bodies) {
+      const auto position = from_solver(b2ToVec2(b2Body_GetPosition(body)));
+      const auto velocity = from_solver(b2Body_GetLinearVelocity(body));
+      const auto state = rebase->transform_motion({position, velocity});
+      rebased.push_back({b2ToPos(solver_vector(state.position)), solver_vector(state.velocity)});
+    }
+    for (std::size_t index = 0; index < rebased.size(); ++index) {
+      const auto body = solver_->bodies[index];
+      b2Body_SetTransform(body, rebased[index].position, b2Body_GetRotation(body));
+      b2Body_SetLinearVelocity(body, rebased[index].velocity);
+    }
+  }
+  frame_ = end;
+  awaiting_frame_finish_ = false;
+}
+
+void LocalPhysicsWorld::solve(
+    world::CraftId craft_id,
+    std::span<const craft::PartLoad> pending,
+    std::span<const double> part_masses_kg,
+    std::span<const Vec2d> accelerations_m_per_s2,
+    double dt_sec,
+    int substeps
+) {
   if (craft_id != craft_id_) {
     throw std::invalid_argument("Part loads must come from the craft bound to this world");
   }
   if (part_masses_kg.size() != solver_->bodies.size()) {
     throw std::invalid_argument("Loaded masses must match the bound part bodies");
   }
-  checked_step_duration(dt_sec, substeps);
+  const auto solver_dt_sec = checked_step_duration(dt_sec, substeps);
 
   struct SolverLoad {
     b2BodyId body;
@@ -329,6 +452,12 @@ void LocalPhysicsWorld::step(
     mass.mass = loaded_mass_kg;
     masses.push_back(mass);
   }
+  std::vector<b2Vec2> gravity_forces;
+  gravity_forces.reserve(accelerations_m_per_s2.size());
+  for (std::size_t index = 0; index < accelerations_m_per_s2.size(); ++index) {
+    gravity_forces.push_back(solver_vector(masses[index].mass * accelerations_m_per_s2[index]));
+  }
+
   for (std::size_t index = 0; index < part_masses_kg.size(); ++index) {
     const auto body = solver_->bodies[index];
     if (masses[index].mass != b2Body_GetMass(body)) {
@@ -343,7 +472,10 @@ void LocalPhysicsWorld::step(
       b2Body_ApplyTorque(load.body, load.torque_newton_meters, true);
     }
   }
-  step(dt_sec, substeps);
+  for (std::size_t index = 0; index < gravity_forces.size(); ++index) {
+    b2Body_ApplyForceToCenter(solver_->bodies[index], gravity_forces[index], true);
+  }
+  b2World_Step(solver_->world, solver_dt_sec, substeps);
 }
 
 } // namespace flop::physics

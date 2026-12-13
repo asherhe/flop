@@ -32,6 +32,11 @@ struct WeldSeparation {
   double angular_rad;
 };
 
+struct AssemblyMotion {
+  orbit::StateVectors center_of_mass;
+  double angular_momentum_kg_m2_per_s{};
+};
+
 // a coasting frame seeded from any reference sample in the orbital hierarchy
 [[nodiscard]] world::CoordFrameSnapshot coasting_frame(
     const orbit::RefFrameManager &frames, const orbit::OrbitState &reference
@@ -56,7 +61,9 @@ public:
   [[nodiscard]] const world::CoordFrameSnapshot &snapshot() const noexcept { return frame_; }
 
   // solved states at the authored part origins, in the craft's installation order
+  [[nodiscard]] world::CoordState part_state(std::size_t part_index) const;
   [[nodiscard]] std::vector<world::CoordState> part_states() const;
+  [[nodiscard]] AssemblyMotion assembly_motion() const;
   [[nodiscard]] double part_mass_kg(std::size_t part_index) const;
   [[nodiscard]] double part_inertia_kg_m2(std::size_t part_index) const;
   [[nodiscard]] std::vector<WeldSeparation> weld_separations() const;
@@ -74,11 +81,35 @@ public:
       int substeps
   );
 
+  // Sample gravity in the starting axes before actuation or solver mutation.
+  [[nodiscard]] std::vector<Vec2d> effective_accelerations(
+      const world::CoordFrameStep &motion, const world::GravityField &gravity
+  ) const;
+  void step_in_frame(
+      world::CraftId craft_id,
+      std::span<const craft::PartLoad> loads,
+      std::span<const double> part_masses_kg,
+      std::span<const Vec2d> accelerations_m_per_s2,
+      const world::CoordFrameSnapshot &end_before_rebase,
+      int substeps
+  );
+  void finish_frame_step(const world::CoordFrameStep &step);
+
 private:
+  void solve(
+      world::CraftId craft_id,
+      std::span<const craft::PartLoad> loads,
+      std::span<const double> part_masses_kg,
+      std::span<const Vec2d> accelerations_m_per_s2,
+      double dt_sec,
+      int substeps
+  );
+  void advance_coasting_frame(double dt_sec);
   struct Solver;
   world::CoordFrameSnapshot frame_;
   world::CraftId craft_id_;
   std::unique_ptr<Solver> solver_;
+  bool awaiting_frame_finish_{};
 };
 
 } // namespace flop::physics

@@ -102,6 +102,7 @@ private:
   friend class world::Universe;
 
   Vec2d step(const plugin::StepState &step);
+  void tick_part_plugins(const plugin::StepState &step);
 
   void publish_forecast(orbit::OrbitPatchSegments segments);
 

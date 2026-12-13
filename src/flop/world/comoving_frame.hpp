@@ -1,6 +1,7 @@
 #pragma once
 
 #include <optional>
+#include <utility>
 
 #include "flop/world/coord_frame.hpp"
 
@@ -22,13 +23,38 @@ struct ComovingFrameStep {
 // the caller supplies committed samples of the same attached object. between recenters,
 // the origin coasts on its own patched-conic trajectory in parallel axes.
 class ComovingFrame : public CoordFrame {
+  class Step;
+
 public:
+  class PreparedStep {
+  public:
+    PreparedStep(PreparedStep &&) noexcept = default;
+    PreparedStep &operator=(PreparedStep &&) noexcept = default;
+    [[nodiscard]] const CoordFrameStep &motion() const;
+
+  private:
+    friend class ComovingFrame;
+    PreparedStep(const ComovingFrame &owner, std::shared_ptr<Step> step) :
+        owner_(&owner), step_(std::move(step)) {}
+    const ComovingFrame *owner_;
+    std::shared_ptr<Step> step_;
+  };
+
   ComovingFrame(const orbit::OrbitState &attached_state, RecenterThresholds thresholds);
 
   [[nodiscard]] CoordFrameSnapshot snapshot() const override { return snapshot_; }
   [[nodiscard]] std::shared_ptr<const CoordFrameStep> last_step() const override {
     return last_step_;
   }
+
+  // predict the interval in the current frame without committing or recentering.
+  [[nodiscard]] std::optional<PreparedStep> prepare_step(
+      const orbit::RefFrameManager &frames, double end_ut_sec
+  ) const;
+  // finish with the tracked object's solved endpoint, returning the shared committed interval.
+  [[nodiscard]] std::shared_ptr<const CoordFrameStep> finish_step(
+      PreparedStep prepared, const orbit::OrbitState &attached_state
+  );
 
   // if the reference orbit has incomplete coverage, leave the frame at its previous UT
   [[nodiscard]] std::optional<ComovingFrameStep> advance(

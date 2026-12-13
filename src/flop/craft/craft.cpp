@@ -213,9 +213,7 @@ Vec2d Craft::step(double endpoint_ut, double dt_sec) {
   });
 }
 
-Vec2d Craft::step(const plugin::StepState &step) {
-  newtonian_.coast(mass_properties().moment_of_inertia_kg_m2, step.dt_sec);
-
+void Craft::tick_part_plugins(const plugin::StepState &step) {
   for (auto &part : parts_) {
     for (const auto &plugin : part.installed_plugins())
       plugin->reset_step();
@@ -231,6 +229,11 @@ Vec2d Craft::step(const plugin::StepState &step) {
   for (auto &part : parts_) {
     part.step_phase(*this, step, plugin::TickPhase::actuation);
   }
+}
+
+Vec2d Craft::step(const plugin::StepState &step) {
+  newtonian_.coast(mass_properties().moment_of_inertia_kg_m2, step.dt_sec);
+  tick_part_plugins(step);
 
   auto state = step.state;
   const Vec2d delta_v =
