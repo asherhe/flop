@@ -2,9 +2,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <stdexcept>
 #include <utility>
+
+#include "flop/world/coord_frame.hpp"
 
 namespace flop::world {
 
@@ -28,15 +31,49 @@ double ParticleSystem::sample_random(const std::array<double, 2> &range) {
   return std::uniform_real_distribution<double>(range[0], range[1])(random_);
 }
 
-void ExhaustCoreBehaviour::advance(std::span<Particle> particles, double dt_sec) const {
-  for (auto &particle : particles) {
+namespace {
+void advance_linear(std::span<Particle> particles, double dt_sec) {
+  for (auto &particle : particles)
     particle.position_meters += particle.velocity_m_per_s * dt_sec;
+}
+} // namespace
+
+void ExhaustCoreBehaviour::advance(
+    std::span<Particle> particles, double dt_sec, const CoordFrameStep *
+) const {
+  advance_linear(particles, dt_sec);
+}
+
+void ExhaustTrailBehaviour::advance(
+    std::span<Particle> particles, double dt_sec, const CoordFrameStep *frame_step
+) const {
+  if (!frame_step) throw std::invalid_argument("Exhaust trail requires a frame step");
+
+  const auto begin = frame_step->begin();
+  const auto end = frame_step->end();
+  const double elapsed = end.origin.epoch - begin.origin.epoch;
+  const double tolerance =
+      4 * std::numeric_limits<double>::epsilon() *
+      std::max({1.0, std::abs(begin.origin.epoch), std::abs(end.origin.epoch)});
+  if (std::abs(elapsed - dt_sec) > tolerance)
+    throw std::invalid_argument("Particle interval must match its frame step");
+
+  const auto rebase = frame_step->rebase();
+  advance_linear(particles, dt_sec);
+  for (auto &particle : particles) {
+    if (rebase) {
+      const auto motion =
+          rebase->transform_motion({particle.position_meters, particle.velocity_m_per_s});
+      particle.position_meters = motion.position;
+      particle.velocity_m_per_s = motion.velocity;
+      particle.angle_rad = rebase->transform_pose({{}, particle.angle_rad}).angle_rad;
+    }
   }
 }
 
-void ParticleSystem::advance_with(double dt_sec) {
+void ParticleSystem::advance_with(double dt_sec, const CoordFrameStep *frame_step) {
   if (!(dt_sec > 0.0) || !std::isfinite(dt_sec)) return;
-  behaviour_->advance(particles_, dt_sec);
+  behaviour_->advance(particles_, dt_sec, frame_step);
   for (auto &particle : particles_)
     particle.age_sec += dt_sec;
   std::erase_if(particles_, [](const auto &particle) {

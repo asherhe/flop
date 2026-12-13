@@ -41,18 +41,19 @@ private:
     world::PluginTarget target;
     ParticleEmitter emitter;
   };
-  struct CoreEmitter {
+  struct SystemEmitter {
     PluginTarget target;
     ParticleEmitter emitter;
     bool seen{};
   };
-  struct CoreGroup {
+  struct SystemGroup {
     CoordFrameHandle frame;
-    std::vector<CoreEmitter> emitters;
+    craft::plugin::ParticleBehaviourKind behaviour;
+    std::vector<SystemEmitter> emitters;
     ParticleSystem particles;
   };
   std::unordered_map<CraftId, std::shared_ptr<ComovingFrame>> comoving_frames_;
-  std::vector<CoreGroup> groups_;
+  std::vector<SystemGroup> groups_;
   ParticleMotion motion_;
   ParticleSystem particles_;
   std::optional<world::CoordFrameSnapshot> frame_;

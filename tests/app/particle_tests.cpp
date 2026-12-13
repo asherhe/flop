@@ -68,6 +68,54 @@ TEST_CASE("Exhaust core behavior advances nozzle-local particles and lifetime") 
   CHECK(particles.particles().empty());
 }
 
+TEST_CASE("Exhaust trail advances linearly and transforms the endpoint rebase") {
+  const flop::config::AssetResolver resolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT));
+  auto scene = flop::app::load_game_scene(resolver);
+  auto &world = *scene.universe;
+  const auto id = scene.craft.front();
+  const auto initial = world.sample_live_craft(id).value();
+  flop::world::ComovingFrame frame(
+      {initial.ut_sec, initial.state, initial.output_frame_id}, {1e-12, 1e-12}
+  );
+  auto config = std::make_shared<flop::craft::plugin::ParticleConfig>();
+  config->lifetime_sec = {10, 10};
+  config->rate_per_sec = {10, 10};
+  flop::world::ParticleSystem particles(1, std::make_unique<flop::world::ExhaustTrailBehaviour>());
+  flop::world::ParticleEmitter emitter{{3, 4}, {2, 1}, 0, 1, config};
+  particles.emit(emitter, 0.1);
+  REQUIRE(particles.particles().size() == 1);
+  const auto before = particles.particles().front();
+  CHECK_THROWS_AS(particles.advance_with(0.5), std::invalid_argument);
+  CHECK(particles.particles().front().position_meters == before.position_meters);
+
+  world.controls().submit(flop::world::ControlManager::SelectCraft{id});
+  world.controls().submit(flop::world::ControlManager::SetThrottle{1.0});
+  constexpr double dt = 0.5;
+  REQUIRE_FALSE(world.tick(dt).blocked);
+  const auto sample = world.sample_live_craft(id).value();
+  const auto update = frame.advance(
+      world.reference_frames(), {sample.ut_sec, sample.state, sample.output_frame_id}
+  );
+  REQUIRE(update);
+  const auto step = frame.last_step();
+  REQUIRE(step);
+  flop::orbit::StateVectors expected{
+      before.position_meters + before.velocity_m_per_s * dt, before.velocity_m_per_s
+  };
+  double expected_angle = before.angle_rad;
+  const auto rebase = step->rebase();
+  REQUIRE(rebase);
+  expected = rebase->transform_motion(expected);
+  expected_angle = rebase->transform_pose({{}, expected_angle}).angle_rad;
+  particles.advance_with(dt, step.get());
+  REQUIRE(particles.particles().size() == 1);
+  const auto &after = particles.particles().front();
+  CHECK(after.position_meters.approx(expected.position, 1e-10, 1e-10));
+  CHECK(after.velocity_m_per_s.approx(expected.velocity, 1e-10, 1e-10));
+  CHECK(after.angle_rad == Catch::Approx(expected_angle));
+  CHECK(after.age_sec == Catch::Approx(before.age_sec + dt));
+}
+
 TEST_CASE("Removing one emitter's particles preserves other emitters") {
   auto config = std::make_shared<flop::craft::plugin::ParticleConfig>();
   config->lifetime_sec = {10, 10};

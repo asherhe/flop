@@ -169,6 +169,13 @@ inline std::array<double, 2> decode_particle_range(const ConfigView &field) {
 }
 
 inline void apply_fields(craft::plugin::ParticleConfig &particle, MapReader &reader) {
+  reader.assign("behaviour", particle.behaviour, [](const ConfigView &field) {
+    const auto value = field.as<std::string>();
+    if (value == "particle:exhaust/core") return craft::plugin::ParticleBehaviourKind::exhaust_core;
+    if (value == "particle:exhaust/trail")
+      return craft::plugin::ParticleBehaviourKind::exhaust_trail;
+    field.fail(field.mark(), "Unknown particle behaviour");
+  });
   if (const auto material = reader.read("material")) {
     if (reader.mode() == ReadMode::create)
       particle.material = ConfigDecoder<MaterialOverrideConfig>::decode(*material);

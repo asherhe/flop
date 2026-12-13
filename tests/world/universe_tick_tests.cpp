@@ -782,6 +782,64 @@ TEST_CASE("Particle systems group emitters by nozzle and share the particle budg
   CHECK(after.front().position_meters.approx({0, 0}));
 }
 
+TEST_CASE("Nozzle core and comoving trails run together independently") {
+  Universe universe({crossing_root(), crossing_moon()}, resource_types());
+  auto ready = burn_craft();
+  ready.orbit->state = {{2000, 0}, {0, std::sqrt(1e8 / 2000)}};
+  auto &engine = std::get<EngineConfig>(ready.parts[1].plugins[0].values);
+  engine.particle_emitters = {"Core", "TrailA", "TrailB"};
+  flop::craft::plugin::ParticleConfig core;
+  core.lifetime_sec = {10, 10};
+  core.rate_per_sec = {100, 100};
+  core.start_speed_m_per_s = {4, 4};
+  auto trail = core;
+  trail.behaviour = flop::craft::plugin::ParticleBehaviourKind::exhaust_trail;
+  ready.parts[1].plugins.push_back({"Core", true, core});
+  ready.parts[1].plugins.push_back({"TrailA", true, trail});
+  ready.parts[1].plugins.push_back({"TrailB", true, trail});
+  const auto id = universe.add_craft(ready, craft_types());
+  universe.controls().submit(ControlManager::SelectCraft{id});
+  universe.controls().submit(ControlManager::SetThrottle{1.0});
+  REQUIRE_FALSE(universe.tick(0.1).blocked);
+  auto batches = universe.particles().batches();
+  REQUIRE(batches.size() == 2);
+  REQUIRE(batches[0].particles->particles().size() == 10);
+  REQUIRE(batches[1].particles->particles().size() == 20);
+  const auto trail_before = batches[1].particles->particles().front();
+  const auto *engine_plugin =
+      universe.craft(id).part("engine").get_plugin<flop::craft::plugin::EnginePlugin>();
+  REQUIRE(engine_plugin);
+  const auto nozzle = engine_plugin->nozzle_frame().lock();
+  REQUIRE(nozzle);
+  const auto spawn_transform = flop::world::CoordTransform::between(
+      universe.reference_frames(), nozzle->snapshot(), batches[1].frame
+  );
+  const auto spawn = spawn_transform.transform_state({{{}, 0}, {}, 0});
+  const auto relative_velocity = flop::Vec2d{0, 4}.rotate(spawn.pose.angle_rad);
+  CHECK(trail_before.velocity_m_per_s.approx(spawn.velocity_m_per_s + relative_velocity));
+  CHECK(trail_before.position_meters.approx(
+      spawn.pose.position_meters + relative_velocity * trail_before.age_sec
+  ));
+  const auto core_frame_angle = batches[0].frame.orientation_rad;
+  const auto trail_frame_angle = batches[1].frame.orientation_rad;
+  auto &craft = *universe.crafts().begin();
+  const auto angle = craft.newtonian().angle_rad();
+  craft.newtonian() = flop::craft::CraftNewtonian({angle + 0.5, 0});
+  universe.controls().submit(ControlManager::SetThrottle{0.0});
+  REQUIRE_FALSE(universe.tick(1e-6).blocked);
+  batches = universe.particles().batches();
+  REQUIRE(batches.size() == 2);
+  CHECK(batches[0].frame.orientation_rad == Approx(core_frame_angle + 0.5));
+  CHECK(batches[1].frame.orientation_rad == Approx(trail_frame_angle));
+  REQUIRE(batches[1].particles->particles().size() == 20);
+  const auto &trail_after = batches[1].particles->particles().front();
+  CHECK(trail_after.angle_rad == Approx(trail_before.angle_rad));
+  CHECK(trail_after.position_meters.approx(
+      trail_before.position_meters + trail_before.velocity_m_per_s * 1e-6, 1e-7, 1e-7
+  ));
+  CHECK(trail_after.age_sec == Approx(trail_before.age_sec + 1e-6));
+}
+
 TEST_CASE("Particle capacity is shared across nozzle frames") {
   Universe universe({crossing_root(), crossing_moon()}, resource_types());
   auto ready = burn_craft();

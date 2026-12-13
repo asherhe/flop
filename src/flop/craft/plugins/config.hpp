@@ -72,7 +72,10 @@ struct LightConfig {
   double z_offset_meters{};
 };
 
+enum class ParticleBehaviourKind { exhaust_core, exhaust_trail };
+
 struct ParticleConfig {
+  ParticleBehaviourKind behaviour{ParticleBehaviourKind::exhaust_core};
   Vec2d line_position_meters{};
   double line_width_meters{};
   // line lies on local x; its normal and central emission direction are local +y

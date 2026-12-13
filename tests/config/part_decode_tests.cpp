@@ -294,6 +294,25 @@ TEST_CASE("Particle plugin decodes ranges and rejects invalid overrides at their
   };
   auto particle = decode("");
   const auto &config = std::get<flop::craft::plugin::ParticleConfig>(particle.values);
+  CHECK(config.behaviour == flop::craft::plugin::ParticleBehaviourKind::exhaust_core);
+  auto trail = decode("behaviour: particle:exhaust/trail\n");
+  CHECK(
+      std::get<flop::craft::plugin::ParticleConfig>(trail.values).behaviour ==
+      flop::craft::plugin::ParticleBehaviourKind::exhaust_trail
+  );
+  flop::config::apply_part_plugin_fields(
+      trail,
+      ConfigView(
+          YAML::Load("behaviour: particle:exhaust/core"), "craft.yaml", "plugins.ParticlePlugin"
+      )
+  );
+  CHECK(
+      std::get<flop::craft::plugin::ParticleConfig>(trail.values).behaviour ==
+      flop::craft::plugin::ParticleBehaviourKind::exhaust_core
+  );
+  CHECK_THROWS_WITH(
+      decode("behaviour: unknown\n"), ContainsSubstring("[plugins.ParticlePlugin.behaviour]")
+  );
   CHECK(config.material.material_id == "material:particle");
   CHECK(config.rate_per_sec[0] == 300);
   CHECK(config.line_angle_rad == Catch::Approx(std::acos(-1.0)));

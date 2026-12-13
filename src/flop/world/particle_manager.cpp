@@ -130,7 +130,13 @@ void ParticleManager::step(const world::Universe &universe, double dt_sec) {
   });
   std::erase_if(groups_, [](const auto &group) { return !group.frame.lock(); });
   for (auto &group : groups_) {
-    group.particles.advance_with(dt_sec);
+    const auto frame = group.frame.lock();
+    if (!frame) continue;
+    if (group.behaviour == craft::plugin::ParticleBehaviourKind::exhaust_core) {
+      group.particles.advance_with(dt_sec);
+    } else if (const auto step = frame->last_step()) {
+      group.particles.advance_with(dt_sec, step.get());
+    }
     for (auto &emitter : group.emitters)
       emitter.seen = false;
   }
@@ -143,29 +149,53 @@ void ParticleManager::step(const world::Universe &universe, double dt_sec) {
         if (!particle) continue;
         const auto *engine = emitter_engine(part, plugin->id());
         if (!engine) continue;
-        const auto frame = engine->nozzle_frame();
-        if (!frame.lock()) continue;
-        auto group = std::ranges::find(groups_, frame, &CoreGroup::frame);
+        const auto nozzle_handle = engine->nozzle_frame();
+        const auto nozzle = nozzle_handle.lock();
+        if (!nozzle) continue;
+        const auto &config = particle->config();
+        const auto frame = config.behaviour == craft::plugin::ParticleBehaviourKind::exhaust_core
+                               ? nozzle_handle
+                               : comoving_frame(universe, id);
+        const auto motion_frame = frame.lock();
+        if (!motion_frame) continue;
+        auto group = std::ranges::find_if(groups_, [&](const auto &candidate) {
+          return candidate.frame == frame && candidate.behaviour == config.behaviour;
+        });
         if (group == groups_.end()) {
           if (!particle->enabled() || !(particle->emission_strength() > 0.0)) continue;
-          groups_.push_back({frame, {}, ParticleSystem(static_cast<unsigned>(groups_.size()))});
+          std::unique_ptr<const ParticleBehaviour> behaviour;
+          if (config.behaviour == craft::plugin::ParticleBehaviourKind::exhaust_core)
+            behaviour = std::make_unique<ExhaustCoreBehaviour>();
+          else behaviour = std::make_unique<ExhaustTrailBehaviour>();
+          groups_.push_back(
+              {frame,
+               config.behaviour,
+               {},
+               ParticleSystem(static_cast<unsigned>(groups_.size()), std::move(behaviour))}
+          );
           group = std::prev(groups_.end());
         }
         const PluginTarget target{id, part.part_id(), plugin->id()};
-        auto entry = std::ranges::find(group->emitters, target, &CoreEmitter::target);
+        auto entry = std::ranges::find(group->emitters, target, &SystemEmitter::target);
         if (entry == group->emitters.end()) {
           group->emitters.push_back({target, {}});
           entry = std::prev(group->emitters.end());
           entry->emitter.config = particle->emitter_config();
         }
         entry->seen = true;
-        const auto &config = particle->config();
-        entry->emitter.position_meters = config.line_position_meters;
-        entry->emitter.angle_rad = config.line_angle_rad;
+        const auto transform = CoordTransform::between(
+            universe.reference_frames(), nozzle->snapshot(), motion_frame->snapshot()
+        );
+        const auto spawn = transform.transform_state(
+            {{config.line_position_meters, config.line_angle_rad}, {}, 0}
+        );
+        entry->emitter.position_meters = spawn.pose.position_meters;
+        entry->emitter.velocity_m_per_s = spawn.velocity_m_per_s;
+        entry->emitter.angle_rad = spawn.pose.angle_rad;
         entry->emitter.strength = particle->enabled() ? particle->emission_strength() : 0.0;
         const auto before = group->particles.particles().size();
         const auto available = ParticleSystem::capacity - live_count;
-        group->particles.emit(entry->emitter, dt_sec, 0, before + available, config.line_angle_rad);
+        group->particles.emit(entry->emitter, dt_sec, 0, before + available, spawn.pose.angle_rad);
         live_count += group->particles.particles().size() - before;
       }
     }
