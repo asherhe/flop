@@ -244,7 +244,8 @@ RoutedInput InputRouter::route(
         if (!anchor) return;
         open_menu(
             {{drawable_point - *anchor,
-              {{edit ? "[N] Edit maneuver" : "[N] Add maneuver", InputKey::n}},
+              {edit ? ContextMenuRow{"[N] Edit maneuver", InputKey::n}
+                    : ContextMenuRow{"[N] Add maneuver", add_maneuver_shortcut}},
               {},
               map->camera_position_meters + map->projection.unproject(pick->target_pixels)},
              [pick = *pick](InputKey, const InputRouteContext &route, RoutedInput &) {

@@ -284,16 +284,26 @@ std::optional<ManeuverContextPick> ManeuverMap::context_pick(
       };
     }
   }
+  if (const auto placement = marker_placement(map, pointer, craft, universe.ut_sec()))
+    return ManeuverContextPick{*target, *placement};
+  return trajectory_pick(map, pointer, *target, planner, universe);
+}
+
+std::optional<ManeuverContextPick> ManeuverMap::trajectory_pick(
+    const PresentedMap &map,
+    Vec2d pointer,
+    Vec2d target,
+    const app::ManeuverPlanner &planner,
+    const world::Universe &universe
+) const {
   if (const auto label = map.label_at(pointer); label && std::holds_alternative<Focus>(*label))
     return {};
+  const auto craft = universe.controls().active_craft_id();
   const double now = universe.ut_sec();
-  if (const auto placement = marker_placement(map, pointer, craft, now))
-    return ManeuverContextPick{*target, *placement};
-
   const double radius = 18.0 * map.viewport.source.width / map.viewport.destination.width;
   const auto displayed = arc_candidates(
       map.maneuver.arcs,
-      *target,
+      target,
       now,
       radius,
       [](const auto &, double) { return true; },
@@ -304,7 +314,7 @@ std::optional<ManeuverContextPick> ManeuverMap::context_pick(
       true
   );
   if (displayed.empty()) return {};
-  const auto eligible = nearby_arcs(map.viewport, map.maneuver.arcs, *target, now, planner, craft);
+  const auto eligible = nearby_arcs(map.viewport, map.maneuver.arcs, target, now, planner, craft);
   const auto index = pointer_ && (*pointer_ - pointer).length() <= 2 ? candidate_index_ : 0;
   // Preserve the highlighted choice on overlapping arcs. A nearer unavailable point
   // still gets its own disabled action instead of silently snapping to a different point.
@@ -418,7 +428,7 @@ bool ManeuverMap::route(
         return true;
       }
     }
-    if (key->key == InputKey::n && map_accessible) {
+    if (key->key == add_maneuver_shortcut && map_accessible) {
       if (focus_) {
         focus_.reset();
         editor_.select({});
@@ -444,17 +454,9 @@ bool ManeuverMap::route(
             return true;
           }
         }
-        const auto picks = nearby_arcs(
-            map->viewport, map->maneuver.arcs, *target, universe.ut_sec(), planner, craft
-        );
-        if (!picks.empty()) {
-          const auto &pick = picks[candidate_index_ % picks.size()];
-          if (const auto site = placement_site(
-                  planner, universe, craft, pick.ut, pick.frame, pick.periodic_epoch, pick.source
-              )) {
-            focus_ = planner.add(craft, *site);
-            return true;
-          }
+        if (const auto pick = trajectory_pick(*map, *pointer_, *target, planner, universe)) {
+          invoke_context_action(*pick, planner, universe);
+          return true;
         }
       }
       if (const auto *node = planner.earliest(craft)) focus_ = node->id;

@@ -16,6 +16,8 @@ struct MapFrame;
 struct MapViewport;
 struct PresentedMap;
 
+inline constexpr auto add_maneuver_shortcut = platform::InputKey::n;
+
 struct ManeuverPlacement {
   world::CraftId craft;
   double ut;
@@ -87,6 +89,14 @@ public:
   [[nodiscard]] const app::ManeuverNode *draft() const { return drag_ ? &drag_->draft : nullptr; }
 
 private:
+  [[nodiscard]] std::optional<ManeuverContextPick> trajectory_pick(
+      const PresentedMap &map,
+      Vec2d pointer,
+      Vec2d target,
+      const app::ManeuverPlanner &planner,
+      const world::Universe &universe
+  ) const;
+
   [[nodiscard]] std::optional<std::variant<app::ManeuverId, app::ManeuverSite>>
   resolve_context_action(
       const ManeuverContextPick &pick,
