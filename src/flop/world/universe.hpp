@@ -66,6 +66,9 @@ struct AppliedDeltaV {
 
 using TickFact = std::variant<AppliedSOICrossing, AppliedDeltaV>;
 
+// Manual worlds keep authority until an explicit handoff. Event-driven worlds start on rails.
+enum class LocalPhysicsPolicy : std::uint8_t { manual, event_driven };
+
 enum class TickBlockReason : std::uint8_t {
   incomplete_coverage,
   unresolved_endpoint,
@@ -182,7 +185,6 @@ public:
   // the craft with the given id, or nullptr if there is none
   [[nodiscard]] const craft::Craft *find_craft(CraftId id) const noexcept override;
 
-  // true when any craft in the world currently has a nonzero persistent throttle. used to compute
   // submit simulation commands and apply held pilot input
   [[nodiscard]] ControlManager &controls() noexcept { return controls_; }
   [[nodiscard]] const ControlManager &controls() const noexcept { return controls_; }
@@ -194,7 +196,8 @@ public:
       std::span<const physics::PartColliders> colliders,
       const physics::WeldSettings &weld,
       const RecenterThresholds &thresholds,
-      int substeps
+      int substeps,
+      LocalPhysicsPolicy policy = LocalPhysicsPolicy::manual
   );
   // A handoff requires a continuous quiet window at committed simulation times.
   [[nodiscard]] bool can_return_to_rails(CraftId craft_id) const;
@@ -203,6 +206,7 @@ public:
   // Explicit warp handoff uses the committed aggregate even while the assembly flexes.
   bool return_to_rails_for_warp(CraftId craft_id);
   [[nodiscard]] const physics::LocalPhysicsWorld *local_physics_world() const noexcept;
+  [[nodiscard]] bool local_physics_authoritative(CraftId craft_id) const noexcept;
 
   // Drain commands ordered by submission. A zero duration applies commands only.
   // A positive duration preflights motion, advances craft, and publishes the new UT.

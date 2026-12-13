@@ -58,7 +58,7 @@ TEST_CASE("The first scene assembles bodies, visuals, and the saved craft") {
   CHECK(scene.universe->craft(scene.craft.front()).parts().size() == 3);
 }
 
-TEST_CASE("The opt-in flight scene starts its saved craft in real-time local physics") {
+TEST_CASE("The flight scene starts on rails with a full local physics shadow") {
   const AssetResolver resolver{std::filesystem::path(FLOP_TEST_ASSET_ROOT)};
   auto scene = load_game_scene(resolver, true);
   auto &universe = *scene.universe;
@@ -67,6 +67,7 @@ TEST_CASE("The opt-in flight scene starts its saved craft in real-time local phy
   const auto *physics = universe.local_physics_world();
   REQUIRE(physics);
   REQUIRE(physics->part_states().size() == 3);
+  CHECK_FALSE(universe.local_physics_authoritative(id));
   CHECK(std::isinf(flop::app::warp_ceiling(universe)));
   const auto &craft = universe.craft(id);
   const double starting_inertia = craft.mass_properties().moment_of_inertia_kg_m2;
@@ -76,6 +77,7 @@ TEST_CASE("The opt-in flight scene starts its saved craft in real-time local phy
   constexpr auto dt = flop::app::TickScheduler::REAL_TIME_STEP_SEC;
   REQUIRE_FALSE(universe.tick(dt).blocked);
   CHECK(physics->snapshot().origin.epoch == universe.ut_sec());
+  CHECK(universe.local_physics_authoritative(id));
   CHECK(physics->assembly_motion().center_of_mass.velocity.length() > 0.001);
 
   const auto loaded = craft.mass_properties();
@@ -185,6 +187,7 @@ TEST_CASE("The 20x warp gate uses the current physical commands") {
   CHECK(craft.control().throttle() == 0.3);
   REQUIRE(universe.local_physics_world());
   CHECK(universe.local_physics_world()->snapshot().origin.epoch == rails.ut_sec);
+  CHECK_FALSE(universe.local_physics_authoritative(id));
   CHECK(universe.sample_live_craft(id)->state == rails.state);
   CHECK(craft.find_auto_steer_command()->auto_steer_target_rad() == Catch::Approx(target));
 }

@@ -65,6 +65,7 @@ public:
   [[nodiscard]] std::vector<world::CoordState> part_states() const;
   [[nodiscard]] AssemblyMotion assembly_motion() const;
   [[nodiscard]] bool has_touching_contacts() const;
+  [[nodiscard]] bool had_contact_impulse() const;
   [[nodiscard]] double part_mass_kg(std::size_t part_index) const;
   [[nodiscard]] double part_inertia_kg_m2(std::size_t part_index) const;
   [[nodiscard]] std::span<const double> part_inertia_per_mass_m2() const noexcept;
@@ -96,6 +97,15 @@ public:
       int substeps
   );
   void finish_frame_step(const world::CoordFrameStep &step);
+
+  // Replace the solver state at the current frame snapshot, discarding cached impulses.
+  void reseed(
+      const craft::Craft &craft,
+      const orbit::RefFrameManager &frames,
+      const orbit::OrbitState &center_of_mass,
+      std::span<const PartColliders> colliders,
+      const WeldSettings &weld
+  );
 
 private:
   void solve(

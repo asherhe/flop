@@ -42,6 +42,7 @@ using flop::physics::WeldSeparation;
 using flop::world::BodyConfig;
 using flop::world::ControlManager;
 using flop::world::CraftId;
+using flop::world::LocalPhysicsPolicy;
 using flop::world::Universe;
 
 constexpr float DT_SEC = 1.0f / 60.0f;
@@ -537,6 +538,113 @@ TEST_CASE("Universe recenters a self-anchored Box2D craft after solving its load
   }
 }
 
+TEST_CASE("A physics event promotes the shadow without burning fuel twice") {
+  const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
+  auto universe = load_universe(resolver);
+  auto reference = load_universe(resolver);
+  auto &craft = load_craft(resolver, universe);
+  auto &control = load_craft(resolver, reference);
+  const auto id = static_cast<CraftId>(craft.runtime_id());
+  REQUIRE(id == static_cast<CraftId>(control.runtime_id()));
+  const auto colliders = orbital_test_colliders(craft);
+  universe.enable_local_physics(
+      id, id, colliders, WELD, {100, 10}, SUBSTEPS, LocalPhysicsPolicy::event_driven
+  );
+  reference.enable_local_physics(id, id, colliders, WELD, {100, 10}, SUBSTEPS);
+
+  const auto *shadow = universe.local_physics_world();
+  REQUIRE(shadow);
+  CHECK_FALSE(universe.local_physics_authoritative(id));
+  const auto *engine = craft.parts()[2].get_plugin<flop::craft::plugin::EnginePlugin>();
+  REQUIRE(engine);
+  const double fuel_mass_before = craft.resources().part_mass_kg(craft.parts()[1]);
+  const double expected_draw =
+      DT_SEC * engine->config().thrust_newtons / (engine->config().isp_sec * 9.8);
+  craft.control().set_throttle(1.0);
+  control.control().set_throttle(1.0);
+  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  REQUIRE_FALSE(reference.tick(DT_SEC).blocked);
+
+  CHECK(universe.local_physics_authoritative(id));
+  CHECK(universe.local_physics_world() == shadow);
+  CHECK(universe.sample_live_craft(id)->state == reference.sample_live_craft(id)->state);
+  CHECK(craft.newtonian().pending_part_loads().empty());
+  CHECK(
+      fuel_mass_before - craft.resources().part_mass_kg(craft.parts()[1]) ==
+      Approx(expected_draw).margin(1e-8)
+  );
+
+  craft.control().set_throttle(0.0);
+  CHECK(universe.local_physics_authoritative(id));
+  for (int step = 0; step < STEPS && universe.local_physics_authoritative(id); ++step) {
+    REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  }
+  CHECK_FALSE(universe.local_physics_authoritative(id));
+  CHECK(universe.local_physics_world() == shadow);
+  CHECK(shadow->snapshot().origin.epoch == universe.ut_sec());
+  const auto seed = craft.orbit_state();
+  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  CHECK_FALSE(universe.local_physics_authoritative(id));
+  CHECK(craft.orbit_state() == seed);
+}
+
+TEST_CASE("A drifting physics shadow is reseeded from the authoritative rails state") {
+  const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
+  auto universe = load_universe(resolver);
+  const auto id = universe.add_craft(
+      {
+          .name = "Fast spinner",
+          .orbit =
+              flop::craft::CraftOrbitState{
+                  "Hamswell",
+                  {{-1775017.64, 2763005.56}, {-4632.60, -2535.24}},
+                  0,
+              },
+          .initial_attitude = {0, 10000},
+          .parts = {{.type_id = "box", .id = "box", .name = "Box", .position_meters = {}}},
+      },
+      {{"box", "Box", 100, false, {}}}
+  );
+  const std::vector<PartColliders> colliders{{.polygons = {{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}}}};
+  universe.enable_local_physics(
+      id, id, colliders, WELD, {100, 10}, SUBSTEPS, LocalPhysicsPolicy::event_driven
+  );
+  const auto *shadow = universe.local_physics_world();
+  REQUIRE(shadow);
+  const auto &craft = universe.craft(id);
+  const auto seed = craft.orbit_state();
+  const auto expected = craft.state_at(DT_SEC);
+  LocalPhysicsWorld uncorrected(
+      craft, universe.reference_frames(), seed, shadow->snapshot(), colliders, WELD
+  );
+  uncorrected.step(DT_SEC, SUBSTEPS);
+
+  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  CHECK_FALSE(universe.local_physics_authoritative(id));
+  CHECK(universe.local_physics_world() == shadow);
+  CHECK(craft.orbit_state() == seed);
+  CHECK(universe.sample_live_craft(id)->state == expected);
+  CHECK(shadow->snapshot().origin.epoch == universe.ut_sec());
+  const auto rails_part = universe.sample_craft_parts(id, shadow->snapshot()).front();
+  CHECK(rails_part.pose.angle_rad == craft.newtonian().angle_rad());
+  const auto shadow_part = shadow->part_state(0);
+  CHECK(
+      std::abs(
+          flop::shortest_angle_delta(
+              uncorrected.part_state(0).pose.angle_rad, rails_part.pose.angle_rad
+          )
+      ) > 0.001
+  );
+  CHECK(
+      flop::shortest_angle_delta(shadow_part.pose.angle_rad, rails_part.pose.angle_rad) ==
+      Approx(0).margin(1e-6)
+  );
+  CHECK(
+      shadow_part.angular_velocity_rad_per_s ==
+      Approx(rails_part.angular_velocity_rad_per_s).margin(1e-4)
+  );
+}
+
 TEST_CASE("A settled Box2D craft returns to rails at the committed tick on request") {
   const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
   auto universe = load_universe(resolver);
@@ -720,6 +828,11 @@ TEST_CASE("A touching assembly cannot hand off to rails even when motion is sett
   const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
   auto universe = load_universe(resolver);
   bool touching = false;
+  auto policy = LocalPhysicsPolicy::manual;
+  SECTION("with a contact impulse while running in shadow") {
+    policy = LocalPhysicsPolicy::event_driven;
+    touching = true;
+  }
   SECTION("with touching colliders") {
     touching = true;
   }
@@ -728,7 +841,9 @@ TEST_CASE("A touching assembly cannot hand off to rails even when motion is sett
   }
 
   // Tiny overlap stays within the pose tolerance and isolates the contact check.
-  const double spacing = touching ? 1.9999 : 2.05;
+  const double spacing = policy == LocalPhysicsPolicy::event_driven ? 1.9
+                         : touching                                 ? 1.9999
+                                                                    : 2.05;
   const auto id = universe.add_craft(
       {
           .name = "Contact fixture",
@@ -749,7 +864,14 @@ TEST_CASE("A touching assembly cannot hand off to rails even when motion is sett
   );
   const PartColliders box{.polygons = {{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}}};
   const std::vector colliders{box, box};
-  universe.enable_local_physics(id, id, colliders, WELD, {100, 10}, SUBSTEPS);
+  universe.enable_local_physics(id, id, colliders, WELD, {100, 10}, SUBSTEPS, policy);
+  if (policy == LocalPhysicsPolicy::event_driven) {
+    CHECK_FALSE(universe.local_physics_authoritative(id));
+    REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+    CHECK(universe.local_physics_world()->had_contact_impulse());
+    CHECK(universe.local_physics_authoritative(id));
+    return;
+  }
   for (int index = 0; index < 30; ++index) {
     REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
   }

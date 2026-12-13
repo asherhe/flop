@@ -53,6 +53,11 @@ struct PreparedCraftStep {
   craft::plugin::StepState endpoint;
 };
 
+struct SolvedLocalMotion {
+  orbit::OrbitState center_of_mass;
+  double angular_momentum_kg_m2_per_s;
+};
+
 struct PreparedCrossing {
   CraftId id;
   orbit::FrameId from;
@@ -201,6 +206,10 @@ struct Universe::LocalPhysics {
   int substeps;
   ComovingFrame frame;
   physics::LocalPhysicsWorld world;
+  std::vector<physics::PartColliders> colliders;
+  physics::WeldSettings weld;
+  LocalPhysicsPolicy policy;
+  bool authoritative;
   std::optional<double> quiet_since_ut{};
 };
 
@@ -354,7 +363,7 @@ std::vector<CoordState> Universe::sample_craft_parts(
     throw std::invalid_argument("Part sampling requires a frame at committed UT");
   }
   const auto &registered = craft(id);
-  if (local_physics_ && local_physics_->craft_id == id) {
+  if (local_physics_authoritative(id)) {
     const auto &world = local_physics_->world;
     const auto transform = CoordTransform::between(frames_, world.snapshot(), frame);
     auto states = world.part_states();
@@ -432,7 +441,8 @@ void Universe::enable_local_physics(
     std::span<const physics::PartColliders> colliders,
     const physics::WeldSettings &weld,
     const RecenterThresholds &thresholds,
-    int substeps
+    int substeps,
+    LocalPhysicsPolicy policy
 ) {
   if (local_physics_) throw std::logic_error("Universe already has a local physics world");
   if (substeps <= 0) throw std::invalid_argument("Local physics requires a positive substep count");
@@ -452,14 +462,21 @@ void Universe::enable_local_physics(
       physics::LocalPhysicsWorld(
           *registered, frames_, center_state, {anchor_state}, colliders, weld
       ),
+      {colliders.begin(), colliders.end()},
+      weld,
+      policy,
+      policy == LocalPhysicsPolicy::manual,
   });
   const auto inertia_per_mass = local->world.part_inertia_per_mass_m2();
   registered->part_inertia_per_mass_m2_.assign(inertia_per_mass.begin(), inertia_per_mass.end());
+  if (!local->authoritative) {
+    registered->newtonian().coast(registered->mass_properties().moment_of_inertia_kg_m2, 0);
+  }
   local_physics_ = std::move(local);
 }
 
 bool Universe::can_return_to_rails(CraftId craft_id) const {
-  if (!local_physics_ || local_physics_->craft_id != craft_id ||
+  if (!local_physics_authoritative(craft_id) ||
       local_physics_->world.snapshot().origin.epoch != ut_sec_ || !local_physics_->quiet_since_ut ||
       ut_sec_ - *local_physics_->quiet_since_ut < RAILS_QUIET_SEC) {
     return false;
@@ -477,6 +494,11 @@ bool Universe::return_to_rails_for_warp(CraftId craft_id) {
   if (!local_physics_ || local_physics_->craft_id != craft_id ||
       local_physics_->world.snapshot().origin.epoch != ut_sec_) {
     return false;
+  }
+
+  if (!local_physics_->authoritative) {
+    local_physics_.reset();
+    return true;
   }
 
   auto &entry = craft_.at(craft_id);
@@ -501,6 +523,10 @@ bool Universe::return_to_rails_for_warp(CraftId craft_id) {
 
 const physics::LocalPhysicsWorld *Universe::local_physics_world() const noexcept {
   return local_physics_ ? &local_physics_->world : nullptr;
+}
+
+bool Universe::local_physics_authoritative(CraftId craft_id) const noexcept {
+  return local_physics_ && local_physics_->craft_id == craft_id && local_physics_->authoritative;
 }
 
 void Universe::publish_tick(double ut_sec) noexcept {
@@ -562,7 +588,7 @@ TickResult Universe::tick(double dt_sec) {
   std::vector<PreparedCrossing> crossings;
   steps.reserve(craft_order_.size());
   for (const auto id : craft_order_) {
-    if (local_physics_ && local_physics_->craft_id == id) continue;
+    if (local_physics_authoritative(id)) continue;
     const auto &craft = *craft_.at(id).craft;
     const auto invalid_trajectory = [&](const std::exception &error) -> TickResult {
       return {
@@ -620,39 +646,16 @@ TickResult Universe::tick(double dt_sec) {
     }
   }
 
-  // Preserve each same-UT chain and insertion order across craft for ties.
-  std::ranges::stable_sort(crossings, {}, [](const PreparedCrossing &crossing) {
-    return crossing.destination.epoch;
-  });
-
-  TickResult result;
-  for (const auto &crossing : crossings) {
-    auto &craft = *craft_.at(crossing.id).craft;
-    const auto &seed = crossing.destination;
-    craft.install_orbit_seed(seed);
-    result.facts.emplace_back(
-        AppliedSOICrossing{crossing.id, seed.epoch, crossing.from, seed.frame_id}
-    );
-  }
-  for (auto &step : steps) {
-    auto &craft = *craft_.at(step.id).craft;
-    const auto delta_v = craft.step(step.endpoint);
-    if (delta_v != Vec2d{}) {
-      result.facts.emplace_back(
-          AppliedDeltaV{
-              step.id,
-              next_ut_sec,
-              delta_v,
-              step.endpoint.frame_id,
-              step.endpoint.state,
-              craft.orbit_state().state
-          }
-      );
+  // Both backends are prepared before plugins consume resources or either state is published.
+  auto *local = local_physics_.get();
+  double rails_start_inertia{};
+  bool physics_event{};
+  std::optional<SolvedLocalMotion> physics_motion;
+  if (local) {
+    auto &registered = *craft_.at(local->craft_id).craft;
+    if (!local->authoritative) {
+      rails_start_inertia = registered.mass_properties().moment_of_inertia_kg_m2;
     }
-  }
-  if (local_physics_) {
-    auto &local = *local_physics_;
-    auto &registered = *craft_.at(local.craft_id).craft;
     const auto &start = registered.orbit_state();
     const auto start_state = registered.state_at(ut_sec_);
     registered.tick_part_plugins({
@@ -672,47 +675,112 @@ TickResult Universe::tick(double dt_sec) {
 
     auto &newtonian = registered.newtonian();
     const auto loads = newtonian.pending_part_loads();
-    const bool actuating =
-        registered.control().throttle() != 0 ||
-        std::ranges::any_of(loads, [](const craft::PartLoad &load) {
-          return load.force_in_part_newtons != Vec2d{} || load.torque_newton_meters != 0;
-        });
+    const bool applied_loads = std::ranges::any_of(loads, [](const craft::PartLoad &load) {
+      return load.force_in_part_newtons != Vec2d{} || load.torque_newton_meters != 0;
+    });
     const auto candidate = frame_step->motion().end();
-    local.world.step_in_frame(
-        local.craft_id, loads, part_masses_kg, effective_accelerations, candidate, local.substeps
+    local->world.step_in_frame(
+        local->craft_id, loads, part_masses_kg, effective_accelerations, candidate, local->substeps
     );
     newtonian.clear_part_loads();
-
-    const auto assembly = local.world.assembly_motion();
-    const auto solved =
-        candidate.from_local(frames_, assembly.center_of_mass, candidate.origin.frame_id);
-    const auto &anchor = craft(local.anchor_id);
-    const auto anchor_endpoint =
-        local.anchor_id == local.craft_id
-            ? solved
-            : orbit::OrbitState{next_ut_sec, anchor.state_at(next_ut_sec), anchor.frame_id()};
-    const auto committed_frame = local.frame.finish_step(std::move(*frame_step), anchor_endpoint);
-    local.world.finish_frame_step(*committed_frame);
-
-    const auto parts = registered.parts();
-    const auto command_part = std::ranges::find_if(parts, [](const craft::Part &part) {
-      return part.get_plugin<craft::plugin::CommandPlugin>() != nullptr;
-    });
-    const auto heading_index = command_part == parts.end() ? 0 : command_part - parts.begin();
-    const auto heading = local.world.part_state(heading_index);
-    newtonian.set_solved_attitude(
-        heading.pose.angle_rad - registered.parts()[heading_index].angle_rad,
-        heading.angular_velocity_rad_per_s,
-        assembly.angular_momentum_kg_m2_per_s
-    );
-    registered.install_orbit_seed(solved);
-    const bool quiet = !actuating && !local.world.has_touching_contacts() &&
-                       fits_rails_motion(registered, local.world, solved);
-    if (!quiet) {
-      local.quiet_since_ut.reset();
-    } else if (!local.quiet_since_ut) {
-      local.quiet_since_ut = next_ut_sec;
+    physics_event = applied_loads || local->world.had_contact_impulse();
+    if (local->authoritative || physics_event) {
+      const auto assembly = local->world.assembly_motion();
+      physics_motion = SolvedLocalMotion{
+          candidate.from_local(frames_, assembly.center_of_mass, candidate.origin.frame_id),
+          assembly.angular_momentum_kg_m2_per_s,
+      };
     }
+  }
+
+  // Preserve each same-UT chain and insertion order across craft for ties.
+  std::ranges::stable_sort(crossings, {}, [](const PreparedCrossing &crossing) {
+    return crossing.destination.epoch;
+  });
+
+  TickResult result;
+  for (const auto &crossing : crossings) {
+    if (physics_motion && crossing.id == local->craft_id) continue;
+    auto &craft = *craft_.at(crossing.id).craft;
+    const auto &seed = crossing.destination;
+    craft.install_orbit_seed(seed);
+    result.facts.emplace_back(
+        AppliedSOICrossing{crossing.id, seed.epoch, crossing.from, seed.frame_id}
+    );
+  }
+  for (auto &step : steps) {
+    auto &craft = *craft_.at(step.id).craft;
+    if (local && step.id == local->craft_id) {
+      if (!physics_motion) {
+        // Plugins already ran. With no applied loads, rails needs only the analytical coast.
+        craft.newtonian().coast(rails_start_inertia, dt_sec);
+        craft.newtonian().coast(craft.mass_properties().moment_of_inertia_kg_m2, 0);
+      }
+      continue;
+    }
+    const auto delta_v = craft.step(step.endpoint);
+    if (delta_v != Vec2d{}) {
+      result.facts.emplace_back(
+          AppliedDeltaV{
+              step.id,
+              next_ut_sec,
+              delta_v,
+              step.endpoint.frame_id,
+              step.endpoint.state,
+              craft.orbit_state().state
+          }
+      );
+    }
+  }
+  if (local) {
+    auto &registered = *craft_.at(local->craft_id).craft;
+    const auto &anchor = craft(local->anchor_id);
+    const auto anchor_endpoint =
+        physics_motion && local->anchor_id == local->craft_id
+            ? physics_motion->center_of_mass
+            : orbit::OrbitState{next_ut_sec, anchor.state_at(next_ut_sec), anchor.frame_id()};
+    const auto committed_frame = local->frame.finish_step(std::move(*frame_step), anchor_endpoint);
+    local->world.finish_frame_step(*committed_frame);
+
+    bool stays_authoritative = physics_motion.has_value();
+    if (physics_motion) {
+      const auto parts = registered.parts();
+      const auto command_part = std::ranges::find_if(parts, [](const craft::Part &part) {
+        return part.get_plugin<craft::plugin::CommandPlugin>() != nullptr;
+      });
+      const auto heading_index = command_part == parts.end() ? 0 : command_part - parts.begin();
+      const auto heading = local->world.part_state(heading_index);
+      auto &newtonian = registered.newtonian();
+      newtonian.set_solved_attitude(
+          heading.pose.angle_rad - registered.parts()[heading_index].angle_rad,
+          heading.angular_velocity_rad_per_s,
+          physics_motion->angular_momentum_kg_m2_per_s
+      );
+      registered.install_orbit_seed(physics_motion->center_of_mass);
+      const bool quiet =
+          !physics_event && !local->world.has_touching_contacts() &&
+          fits_rails_motion(registered, local->world, physics_motion->center_of_mass);
+      if (!quiet) {
+        local->quiet_since_ut.reset();
+      } else if (!local->quiet_since_ut) {
+        local->quiet_since_ut = next_ut_sec;
+      } else if (
+          local->policy == LocalPhysicsPolicy::event_driven &&
+          next_ut_sec - *local->quiet_since_ut >= RAILS_QUIET_SEC
+      ) {
+        newtonian.coast(registered.mass_properties().moment_of_inertia_kg_m2, 0);
+        stays_authoritative = false;
+        local->quiet_since_ut.reset();
+      }
+    } else {
+      const orbit::OrbitState rails_endpoint{
+          next_ut_sec, registered.state_at(next_ut_sec), registered.frame_id()
+      };
+      if (!fits_rails_motion(registered, local->world, rails_endpoint)) {
+        local->world.reseed(registered, frames_, rails_endpoint, local->colliders, local->weld);
+      }
+    }
+    local->authoritative = stays_authoritative;
   }
   publish_tick(next_ut_sec);
   return result;

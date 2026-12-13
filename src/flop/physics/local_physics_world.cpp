@@ -296,6 +296,22 @@ bool LocalPhysicsWorld::has_touching_contacts() const {
   });
 }
 
+bool LocalPhysicsWorld::had_contact_impulse() const {
+  std::vector<b2ContactData> contacts;
+  for (const auto body : solver_->bodies) {
+    const int capacity = b2Body_GetContactCapacity(body);
+    if (capacity == 0) continue;
+    contacts.resize(capacity);
+    const int count = b2Body_GetContactData(body, contacts.data(), capacity);
+    for (const auto &contact : std::span(contacts).first(count)) {
+      for (int index = 0; index < contact.manifold.pointCount; ++index) {
+        if (contact.manifold.points[index].totalNormalImpulse > 0) return true;
+      }
+    }
+  }
+  return false;
+}
+
 double LocalPhysicsWorld::part_mass_kg(std::size_t part_index) const {
   return b2Body_GetMass(solver_->bodies.at(part_index));
 }
@@ -440,6 +456,21 @@ void LocalPhysicsWorld::finish_frame_step(const world::CoordFrameStep &step) {
   }
   frame_ = end;
   awaiting_frame_finish_ = false;
+}
+
+void LocalPhysicsWorld::reseed(
+    const craft::Craft &craft,
+    const orbit::RefFrameManager &frames,
+    const orbit::OrbitState &center_of_mass,
+    std::span<const PartColliders> colliders,
+    const WeldSettings &weld
+) {
+  if (awaiting_frame_finish_ || static_cast<world::CraftId>(craft.runtime_id()) != craft_id_ ||
+      center_of_mass.epoch != frame_.origin.epoch) {
+    throw std::invalid_argument("Reseed requires the bound craft at the committed solver snapshot");
+  }
+  LocalPhysicsWorld replacement(craft, frames, center_of_mass, frame_, colliders, weld);
+  solver_.swap(replacement.solver_);
 }
 
 void LocalPhysicsWorld::solve(

@@ -24,7 +24,8 @@ void start_local_physics_preview(world::Universe &universe, world::CraftId id) {
       orbital_test_colliders(universe.craft(id)),
       ORBITAL_TEST_PREVIEW_WELD,
       {100, 10},
-      ORBITAL_TEST_SUBSTEPS
+      ORBITAL_TEST_SUBSTEPS,
+      world::LocalPhysicsPolicy::event_driven
   );
 }
 } // namespace
