@@ -17,6 +17,7 @@
 #include "flop/orbit/prediction/patched_conics.hpp"
 #include "flop/orbit/propagators/universal.hpp"
 #include "flop/orbit/ref_frame.hpp"
+#include "flop/world/coord_frame.hpp"
 #include "flop/world/universe_context.hpp"
 
 namespace flop::world {
@@ -80,6 +81,11 @@ public:
 
   // sample in the current orbit's frame, reusing the last evaluation when possible
   [[nodiscard]] orbit::StateVectors state_at(double ut_sec) const;
+
+  // sample the authored part origins in installation order at the committed frame UT
+  [[nodiscard]] std::vector<world::CoordState> sample_parts(
+      const orbit::OrbitState &center_of_mass, const world::CoordFrameSnapshot &frame
+  ) const;
 
   // frame the craft's orbit is currently expressed in
   [[nodiscard]] orbit::FrameId frame_id() const noexcept { return orbit_state_.frame_id; }

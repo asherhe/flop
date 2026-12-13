@@ -54,9 +54,7 @@ private:
   double integral_error_{};
 };
 
-// converts steering commands into torque about the craft's center of mass. it
-// reads the shared steering level and applies its rated torque scaled by that
-// level, so a steering command of magnitude one applies full rated torque.
+// applies the rated torque to its host part, scaled by the shared steering level
 class ReactionWheelPlugin : public PartPlugin {
 public:
   ReactionWheelPlugin(ReactionWheelConfig config, bool enabled) :
@@ -65,7 +63,7 @@ public:
   void tick(CraftContext &ctx, const StepState & /*step*/) override {
     const double steering = ctx.control().steering();
     if (steering != 0.0) {
-      ctx.newtonian().apply_torque(config_.torque_newton_meters * steering);
+      ctx.newtonian().apply_torque_at_part(part_index(), config_.torque_newton_meters * steering);
     }
   }
 

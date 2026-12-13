@@ -264,13 +264,16 @@ TEST_CASE("ReactionWheelPlugin applies torque scaled by the steering command") {
       MassProperties{100.0, {0, 0}, 40.0}
   );
 
+  const std::vector<Part> parts(1);
   ReactionWheelPlugin wheel(ReactionWheelConfig{8.0}, true);
 
   control.set_steering(1.0);
   wheel.tick(ctx, {0.0, 1.0});
   flop::orbit::StateVectors state{};
   // torque = 8 * 1 = 8 N*m; over I = 40, omega = L/I = 8*1/40 = 0.2 rad/s
-  CHECK(newtonian.apply_impulse(ctx.mass_properties(), state.velocity, 1.0) == flop::Vec2d{});
+  CHECK(
+      newtonian.apply_impulse(parts, ctx.mass_properties(), state.velocity, 1.0) == flop::Vec2d{}
+  );
   CHECK(newtonian.angular_velocity_rad_per_s() == Approx(0.2));
 }
 
@@ -282,11 +285,14 @@ TEST_CASE("ReactionWheelPlugin applies no torque when steering is neutral") {
       MassProperties{100.0, {0, 0}, 40.0}
   );
 
+  const std::vector<Part> parts(1);
   ReactionWheelPlugin wheel(ReactionWheelConfig{8.0}, true);
   control.set_steering(0.0);
   wheel.tick(ctx, {0.0, 1.0});
   flop::orbit::StateVectors state{};
-  CHECK(newtonian.apply_impulse(ctx.mass_properties(), state.velocity, 1.0) == flop::Vec2d{});
+  CHECK(
+      newtonian.apply_impulse(parts, ctx.mass_properties(), state.velocity, 1.0) == flop::Vec2d{}
+  );
   CHECK(newtonian.angular_velocity_rad_per_s() == Approx(0.0));
 }
 
@@ -321,7 +327,9 @@ TEST_CASE("EnginePlugin at full throttle thrusts and drains its propellant") {
   // full propellant: thrust is unscaled and directed along +y in craft space.
   // with no attitude rotation and mass 100 kg, dv = 1000/100 * 1 = 10 m/s +y.
   flop::orbit::StateVectors state{};
-  CHECK(newtonian.apply_impulse(ctx.mass_properties(), state.velocity, 1.0) != flop::Vec2d{});
+  CHECK(
+      newtonian.apply_impulse(parts, ctx.mass_properties(), state.velocity, 1.0) != flop::Vec2d{}
+  );
   CHECK(state.velocity.approx({0, 10}));
   CHECK(engine_of(parts).enabled());
 }
@@ -381,7 +389,9 @@ TEST_CASE("EnginePlugin flames out and disables when the tank is empty") {
   // no propellant to draw: the engine shuts itself down and applies no thrust
   CHECK_FALSE(engine_of(parts).enabled());
   flop::orbit::StateVectors state{};
-  CHECK(newtonian.apply_impulse(ctx.mass_properties(), state.velocity, 1.0) == flop::Vec2d{});
+  CHECK(
+      newtonian.apply_impulse(parts, ctx.mass_properties(), state.velocity, 1.0) == flop::Vec2d{}
+  );
 }
 
 TEST_CASE("EnginePlugin draws a propellant mixture in its configured ratio") {

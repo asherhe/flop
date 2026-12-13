@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstddef>
+#include <span>
 #include <vector>
 
 #include "flop/craft/resources.hpp"
@@ -8,6 +10,7 @@
 namespace flop::craft {
 
 struct CraftAttitudeConfig;
+class Part;
 
 // Rigid-body attitude and momentum, with loads accumulated for an endpoint impulse.
 class CraftNewtonian {
@@ -27,31 +30,33 @@ public:
     return angular_velocity_rad_per_s_;
   }
 
-  // accumulate a force, in newtons, applied at a point in craft space (meters).
-  // the point is kept so the torque arm can be resolved against the step's
-  // center-of-mass snapshot.
-  void apply_force(Vec2d force_newtons, Vec2d craft_position_meters);
-  // accumulate a pure torque about the center of mass, in newton-meters
-  void apply_torque(double torque_newton_meters);
+  // address the part by installation index. the point and force are both part-local
+  void apply_force_at_part(
+      std::size_t part_index, Vec2d point_in_part_meters, Vec2d force_in_part_newtons
+  );
+  void apply_torque_at_part(std::size_t part_index, double torque_newton_meters);
 
   // Coast the attitude using the inertia and angular momentum before actuation.
   void coast(double moment_of_inertia_kg_m2, double dt_sec) noexcept;
 
   // Apply the accumulated loads using the post-draw mass and coasted attitude.
   // Returns the actual change to velocity and clears the loads.
-  Vec2d apply_impulse(const MassProperties &mass, Vec2d &velocity, double dt_sec);
+  Vec2d apply_impulse(
+      std::span<const Part> parts, const MassProperties &mass, Vec2d &velocity, double dt_sec
+  );
 
 private:
-  struct AppliedForce {
-    Vec2d force_newtons;
-    Vec2d craft_position_meters;
+  struct PartLoad {
+    std::size_t part_index;
+    Vec2d point_in_part_meters;
+    Vec2d force_in_part_newtons;
+    double torque_newton_meters;
   };
 
   double angle_rad_{};
   double angular_momentum_kg_m2_per_s_{};
   double angular_velocity_rad_per_s_{};
-  std::vector<AppliedForce> accumulated_forces_;
-  double accumulated_torque_newton_meters_{};
+  std::vector<PartLoad> accumulated_loads_;
 };
 
 } // namespace flop::craft

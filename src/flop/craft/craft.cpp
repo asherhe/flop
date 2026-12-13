@@ -157,6 +157,26 @@ const orbit::UniversalPropagator &Craft::propagator() const {
   return *propagator_;
 }
 
+std::vector<world::CoordState> Craft::sample_parts(
+    const orbit::OrbitState &center_of_mass, const world::CoordFrameSnapshot &frame
+) const {
+  const auto mass = mass_properties();
+  const double inertia = mass.moment_of_inertia_kg_m2;
+  const double spin = inertia > 0.0 ? newtonian_.angular_momentum_kg_m2_per_s() / inertia : 0.0;
+  const world::CoordFrameSnapshot craft_frame{center_of_mass, newtonian_.angle_rad(), spin};
+  const auto transform =
+      world::CoordTransform::between(context_->reference_frames(), craft_frame, frame);
+
+  std::vector<world::CoordState> states;
+  states.reserve(parts_.size());
+  for (const auto &part : parts_) {
+    states.push_back(transform.transform_state(
+        {{part.position_meters - mass.center_of_mass_meters, part.angle_rad}, {}}
+    ));
+  }
+  return states;
+}
+
 orbit::StateVectors Craft::state_at(double ut_sec) const {
   if (native_orbit_sample_ && native_orbit_sample_->ut_sec == ut_sec &&
       native_orbit_sample_->seed_revision == seed_revision_) {
@@ -213,7 +233,8 @@ Vec2d Craft::step(const plugin::StepState &step) {
   }
 
   auto state = step.state;
-  const Vec2d delta_v = newtonian_.apply_impulse(mass_properties(), state.velocity, step.dt_sec);
+  const Vec2d delta_v =
+      newtonian_.apply_impulse(parts_, mass_properties(), state.velocity, step.dt_sec);
   if (delta_v != Vec2d{}) {
     install_orbit_seed({step.ut_sec, state, step.frame_id});
   }

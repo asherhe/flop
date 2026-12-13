@@ -34,7 +34,7 @@ private:
     ParticleEmitter emitter;
   };
   ParticleSystem particles_;
-  std::optional<world::LocalFrameSnapshot> frame_;
+  std::optional<world::CoordFrameSnapshot> frame_;
   std::vector<Entry> emitters_;
 };
 

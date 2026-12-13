@@ -77,14 +77,15 @@ std::optional<ComovingFrameStep> ComovingFrame::advance(
   const auto &primary = frames.frame(destination->orbit.frame_id);
   const auto state = orbit::UniversalPropagator(primary.gravitational_parameter, destination->orbit)
                          .state_at(end_ut_sec);
-  LocalFrameSnapshot next{{end_ut_sec, state, primary.id}};
+  CoordFrameSnapshot next{{end_ut_sec, state, primary.id}};
   const auto drift = next.to_local(frames, attached_state);
   ComovingFrameStep step{dt_sec, {-deviation.position, -deviation.velocity}, {}};
   if (drift.position.length() > thresholds_.position_meters ||
       drift.velocity.length() > thresholds_.velocity_m_per_s) {
-    step.rebase = orbit::StateVectors{-drift.position, -drift.velocity};
+    const CoordFrameSnapshot recentered{attached_state};
+    step.rebase = CoordTransform::between(frames, next, recentered);
     seed_ = attached_state;
-    next.origin = attached_state;
+    next = recentered;
   } else {
     seed_ = destination->orbit;
   }
