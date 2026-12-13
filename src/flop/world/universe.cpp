@@ -192,6 +192,45 @@ const CelestialBody &Universe::body(std::string_view name) const {
   return bodies_[static_cast<std::uint32_t>(*id) - 1];
 }
 
+Vec2d Universe::acceleration_m_per_s2(const GravityPoint &point) const {
+  if (!std::isfinite(point.anchor.epoch) || !is_finite(point.anchor.state.position) ||
+      !is_finite(point.offset_meters) || !frames_.has_frame(point.anchor.frame_id) ||
+      !frames_.has_frame(point.primary_frame_id))
+    throw std::invalid_argument("Invalid gravity query");
+  const CoordFrameSnapshot source{point.anchor};
+  const CoordFrameSnapshot primary{{point.anchor.epoch, {}, point.primary_frame_id}};
+  const auto relative =
+      CoordTransform::between(frames_, source, primary).transform_point(point.offset_meters);
+  const double radius_meters = relative.length();
+  if (!(radius_meters > 0.0) || !std::isfinite(radius_meters))
+    throw std::domain_error("Gravity requires a finite position away from the primary");
+  const double mu = frames_.frame(point.primary_frame_id).gravitational_parameter;
+  return (relative / radius_meters) * (-mu / radius_meters / radius_meters);
+}
+
+Vec2d Universe::differential_acceleration_m_per_s2(
+    const GravityPoint &point, Vec2d displacement_meters
+) const {
+  if (!is_finite(displacement_meters)) throw std::invalid_argument("Invalid gravity displacement");
+  const auto origin_gravity = acceleration_m_per_s2(point);
+  const CoordFrameSnapshot source{point.anchor};
+  const CoordFrameSnapshot primary{{point.anchor.epoch, {}, point.primary_frame_id}};
+  const auto position =
+      CoordTransform::between(frames_, source, primary).transform_point(point.offset_meters);
+  const double radius = position.length();
+  if (displacement_meters.length() > radius * 0.5) {
+    auto displaced = point;
+    displaced.offset_meters += displacement_meters;
+    return acceleration_m_per_s2(displaced) - origin_gravity;
+  }
+  const auto radial = position / radius;
+  const auto offset = displacement_meters / radius;
+  const double delta = offset.dot(2 * radial + offset);
+  const double change = std::expm1(-1.5 * std::log1p(delta));
+  const auto mu = frames_.frame(point.primary_frame_id).gravitational_parameter;
+  return (offset + (radial + offset) * change) * (-mu / radius / radius);
+}
+
 orbit::FrameId Universe::frame_id(std::string_view name) const {
   return body_frame_ids_[static_cast<std::uint32_t>(body(name).id()) - 1];
 }

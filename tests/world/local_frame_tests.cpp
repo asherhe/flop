@@ -98,3 +98,76 @@ TEST_CASE("A camera pan cancels an orbital offset before adding nearby detail") 
 
   CHECK(camera.to_local(frames, target).position.approx({1e-6, 0}));
 }
+
+TEST_CASE("Coordinate frame handles reference live frames without owning them") {
+  using flop::world::CoordFrame;
+  using flop::world::CoordFrameHandle;
+  struct TestFrame final : CoordFrame {
+    CoordFrameSnapshot state;
+    [[nodiscard]] CoordFrameSnapshot snapshot() const override { return state; }
+    [[nodiscard]] std::shared_ptr<const flop::world::CoordFrameStep> last_step() const override {
+      return {};
+    }
+  };
+
+  CoordFrameHandle retired;
+  const CoordFrameHandle empty;
+  CHECK_FALSE(empty.lock());
+  {
+    auto frame = std::make_shared<TestFrame>();
+    frame->state = {{1, {{2, 3}, {4, 5}}, {}}};
+    retired = CoordFrameHandle(frame);
+    const CoordFrameHandle same(frame);
+    CHECK(retired == same);
+    REQUIRE(retired.lock());
+    CHECK(retired.lock()->snapshot().origin.epoch == 1);
+    frame->state = {{2, {{6, 7}, {8, 9}}, {}}};
+    REQUIRE(retired.lock());
+    CHECK(retired.lock()->snapshot().origin.epoch == 2);
+    CHECK(retired.lock()->snapshot().origin.state.position == Vec2d{6, 7});
+    auto other = std::make_shared<TestFrame>();
+    CHECK_FALSE(CoordFrameHandle(other) == retired);
+  }
+  CHECK_FALSE(retired.lock());
+  CHECK_FALSE(retired == empty);
+  auto replacement = std::make_shared<TestFrame>();
+  CHECK_FALSE(CoordFrameHandle(replacement) == retired);
+}
+
+TEST_CASE("Fixed coordinate frames expose immutable no-correction steps") {
+  using flop::world::FixedCoordFrame;
+  using flop::world::GravityField;
+  using flop::world::GravityPoint;
+  struct UnexpectedGravity final : GravityField {
+    [[nodiscard]] Vec2d differential_acceleration_m_per_s2(
+        const GravityPoint &, Vec2d
+    ) const override {
+      throw std::runtime_error("fixed visual frames must not query gravity");
+    }
+    [[nodiscard]] Vec2d acceleration_m_per_s2(const GravityPoint &) const override {
+      throw std::runtime_error("fixed visual frames must not query gravity");
+    }
+  } gravity;
+  const RefFrameManager frames({{"Root", 1e14, {}, {}, 0}});
+  const auto root = frames.frame_id("Root");
+  const CoordFrameSnapshot initial{{1, {{100, 20}, {4, 5}}, root}};
+  const CoordFrameSnapshot next{{2, {{200, 20}, {4, 5}}, root}, 1.5};
+  FixedCoordFrame frame(initial);
+  CHECK_FALSE(frame.last_step());
+  frame.commit(next);
+  auto first = frame.last_step();
+  REQUIRE(first);
+  CHECK(first->begin().origin.epoch == 1);
+  CHECK(first->end().origin.epoch == 2);
+  CHECK_FALSE(first->rebase());
+  CHECK(first->effective_acceleration_m_per_s2(1.5, {{3, 4}, {5, 6}}, gravity) == Vec2d{});
+  CHECK_THROWS_AS(first->effective_acceleration_m_per_s2(3, {}, gravity), std::invalid_argument);
+  CHECK_THROWS_AS(frame.commit(initial), std::invalid_argument);
+  CHECK(frame.snapshot().origin.epoch == 2);
+  const CoordFrameSnapshot after{{3, {{300, 20}, {4, 5}}, root}};
+  const auto rebase = flop::world::CoordTransform::between(frames, after, after);
+  frame.commit(after, rebase);
+  CHECK(first->end().origin.epoch == 2);
+  REQUIRE(frame.last_step()->rebase());
+  CHECK(frame.last_step()->rebase()->transform_motion({}).position == Vec2d{});
+}

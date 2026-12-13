@@ -18,6 +18,7 @@
 #include "flop/world/body_id.hpp"
 #include "flop/world/celestial_body.hpp"
 #include "flop/world/control_manager.hpp"
+#include "flop/world/coord_frame.hpp"
 #include "flop/world/craft_access.hpp"
 #include "flop/world/craft_id.hpp"
 #include "flop/world/universe_context.hpp"
@@ -82,7 +83,7 @@ struct TickResult {
 // stored behind a stable owning pointer, so Universe must be constructed at its final address and
 // is neither copyable nor movable: relocating it would dangle those back-pointers. Universe is only
 // owns the control component; the caller orchestrates control and simulation steps.
-class Universe : public UniverseContext, public CraftAccess {
+class Universe : public UniverseContext, public CraftAccess, public GravityField {
 public:
   explicit Universe(
       std::vector<BodyConfig> configs,
@@ -104,6 +105,10 @@ public:
 
   [[nodiscard]] double ut_sec() const noexcept override { return ut_sec_; }
   [[nodiscard]] double gravitational_constant() const noexcept { return gravitational_constant_; }
+  [[nodiscard]] Vec2d acceleration_m_per_s2(const GravityPoint &point) const override;
+  [[nodiscard]] Vec2d differential_acceleration_m_per_s2(
+      const GravityPoint &point, Vec2d displacement_meters
+  ) const override;
   [[nodiscard]] const craft::ResourceRegistry &resources() const noexcept override {
     return resources_;
   }

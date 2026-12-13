@@ -7,6 +7,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include "flop/world/comoving_frame.hpp"
 #include "flop/world/universe.hpp"
 #include "flop/world/universe_context.hpp"
 
@@ -29,8 +30,14 @@ TEST_CASE("Resonant orbits resolve siblings and reject invalid references") {
   moon.orbit->resonance = flop::world::OrbitResonance{"child", 2};
   moon.tidal_locked = true;
   const Universe universe({moon, CHILD, ROOT});
-  CHECK(universe.body("moon").config().orbit->semimajor_axis_meters == Approx(4 * std::pow(2.0, 2.0 / 3.0)));
-  CHECK(universe.body("moon").config().day_length_sec == Approx(2 * 2 * std::numbers::pi * std::sqrt(64.0 / 100.0)));
+  CHECK(
+      universe.body("moon").config().orbit->semimajor_axis_meters ==
+      Approx(4 * std::pow(2.0, 2.0 / 3.0))
+  );
+  CHECK(
+      universe.body("moon").config().day_length_sec ==
+      Approx(2 * 2 * std::numbers::pi * std::sqrt(64.0 / 100.0))
+  );
   moon.orbit->resonance->body = "moon";
   CHECK_THROWS_WITH(Universe({ROOT, moon}), ContainsSubstring("Cyclic"));
   moon.orbit->resonance->body = "missing";
@@ -42,7 +49,10 @@ TEST_CASE("Tidally locked rotation periods are resolved from the parent orbit") 
   locked.tidal_locked = true;
   locked.day_length_sec = 0;
   const Universe universe({locked, ROOT});
-  CHECK(universe.body("child").config().day_length_sec == Approx(2 * std::numbers::pi * std::sqrt(64.0 / 100.0)));
+  CHECK(
+      universe.body("child").config().day_length_sec ==
+      Approx(2 * std::numbers::pi * std::sqrt(64.0 / 100.0))
+  );
   CHECK(universe.body("root").config().day_length_sec == 100);
   auto root = ROOT;
   root.tidal_locked = true;
@@ -263,4 +273,48 @@ TEST_CASE("Sun and Hamswell form a deterministic typed scenario") {
   CHECK(std::isfinite(later.position.x));
   universe.tick(3600);
   CHECK(universe.body_state("Hamswell", universe.ut_sec()).position.y == later.position.y);
+}
+
+TEST_CASE("Gravity queries use the selected primary and coordinate frame") {
+  const Universe universe({ROOT, CHILD});
+  const auto root = universe.frame_id("root");
+  const auto child = universe.frame_id("child");
+  const flop::world::GravityField &gravity = universe;
+  const auto root_gravity = gravity.acceleration_m_per_s2({{100, {{10, 0}, {}}, root}, {}, root});
+  CHECK(root_gravity.x == Approx(-1.0));
+  CHECK(root_gravity.y == Approx(0.0));
+  const auto child_from_root =
+      gravity.acceleration_m_per_s2({{100, {{5, 0}, {}}, root}, {}, child});
+  const auto child_local =
+      gravity.acceleration_m_per_s2({{100, {{0.5, 0}, {}}, child}, {0.5, 0}, child});
+  CHECK(child_from_root.x == Approx(-4.0));
+  CHECK(child_local.approx(child_from_root));
+  CHECK_THROWS_AS(
+      gravity.acceleration_m_per_s2({{100, {{}, {}}, child}, {}, child}), std::domain_error
+  );
+  CHECK_THROWS_AS(
+      gravity.acceleration_m_per_s2({{100, {{1, 0}, {}}, {}}, {}, child}), std::invalid_argument
+  );
+}
+
+TEST_CASE("Comoving frame steps retain precise differential gravity and snapshots") {
+  const Universe universe({ROOT});
+  const auto root = universe.frame_id("root");
+  const flop::orbit::OrbitState seed{0, {{1e12, 0}, {0, 1e-5}}, root};
+  const flop::world::GravityPoint point{seed, {}, root};
+  const auto delta = universe.differential_acceleration_m_per_s2(point, {1e-6, 0});
+  CHECK(delta.x == Approx(2e-40).epsilon(1e-12).margin(0));
+  flop::world::ComovingFrame frame(seed, {1e5, 1e5});
+  const flop::world::CoordFrame &live = frame;
+  CHECK_FALSE(live.last_step());
+  const flop::orbit::UniversalPropagator orbit(100, seed);
+  const auto committed = frame.advance(universe.reference_frames(), {1, orbit.state_at(1), root});
+  REQUIRE(committed);
+  auto step = live.last_step();
+  REQUIRE(step);
+  CHECK(step->begin().origin.epoch == 0);
+  CHECK(step->end().origin.epoch == 1);
+  const auto acceleration = step->effective_acceleration_m_per_s2(0.5, {{1e-6, 0}, {}}, universe);
+  CHECK(acceleration.x == Approx(2e-40).epsilon(1e-10).margin(0));
+  CHECK_THROWS_AS(step->effective_acceleration_m_per_s2(2, {}, universe), std::invalid_argument);
 }
