@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "flop/craft/instance_ids.hpp"
+#include "flop/craft/plugins/engine.hpp"
 #include "flop/math/utils.hpp"
 
 namespace flop::world {
@@ -375,6 +376,28 @@ void Universe::publish_tick(double ut_sec) noexcept {
   ut_sec_ = ut_sec;
 }
 
+void Universe::update_nozzle_frames() {
+  for (auto &craft : crafts()) {
+    const auto id = static_cast<CraftId>(craft.runtime_id());
+    const auto sample = sample_live_craft(id);
+    if (!sample) continue;
+    const orbit::OrbitState center{sample->ut_sec, sample->state, sample->output_frame_id};
+    const auto mass = craft.mass_properties();
+    const double spin =
+        mass.moment_of_inertia_kg_m2 > 0
+            ? craft.newtonian().angular_momentum_kg_m2_per_s() / mass.moment_of_inertia_kg_m2
+            : 0;
+    const CoordFrameSnapshot craft_frame{center, craft.newtonian().angle_rad(), spin};
+    for (const auto &part : craft.parts()) {
+      const FixedFrame mount{{part.position_meters - mass.center_of_mass_meters, part.angle_rad}};
+      const auto part_frame = mount.snapshot(craft_frame);
+      for (const auto &plugin : part.installed_plugins())
+        if (auto *engine = dynamic_cast<craft::plugin::EnginePlugin *>(plugin.get()))
+          engine->update_nozzle_frame(part_frame);
+    }
+  }
+}
+
 TickResult Universe::tick(double dt_sec) {
   if (!std::isfinite(dt_sec) || dt_sec < 0) {
     throw std::invalid_argument("Universe tick must be finite and nonnegative");
@@ -481,6 +504,7 @@ TickResult Universe::tick(double dt_sec) {
     }
   }
   publish_tick(next_ut_sec);
+  update_nozzle_frames();
   particles_.step(*this, dt_sec);
   return result;
 }

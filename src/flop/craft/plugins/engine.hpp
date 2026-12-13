@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -30,6 +31,11 @@ public:
 
   [[nodiscard]] const EngineConfig &config() const noexcept { return config_; }
   [[nodiscard]] bool drives_particle(const PluginId &id) const noexcept;
+  // called after a successful world tick, including when the engine is not firing
+  void update_nozzle_frame(const world::CoordFrameSnapshot &part_frame);
+  [[nodiscard]] world::CoordFrameHandle nozzle_frame() const noexcept {
+    return world::CoordFrameHandle(nozzle_frame_);
+  }
   // nozzle mount in part axes; the nozzle's positive y axis is the exhaust direction
   [[nodiscard]] world::CoordPose nozzle_pose() const noexcept {
     return {config_.nozzle_position_meters, config_.nozzle_angle_rad};
@@ -46,6 +52,7 @@ private:
   };
 
   EngineConfig config_;
+  std::shared_ptr<world::FixedCoordFrame> nozzle_frame_;
   std::vector<PluginId> particle_emitters_;
   std::vector<Propellant> propellants_;
   // total propellant mass consumed if the configured ratios are burned once

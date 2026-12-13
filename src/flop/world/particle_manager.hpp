@@ -26,8 +26,11 @@ public:
   void clear();
   [[nodiscard]] std::size_t emitter_count() const noexcept { return emitters_.size(); }
   [[nodiscard]] std::optional<CoordFrameSnapshot> particle_frame(std::size_t emitter_index) const {
-    return motion_ == ParticleMotion::comoving ? frame_
-                                               : std::optional{emitters_.at(emitter_index).frame};
+    if (motion_ == ParticleMotion::comoving) return frame_;
+    const auto &entry = emitters_.at(emitter_index);
+    const auto nozzle = entry.frame.lock();
+    if (!nozzle) return std::nullopt;
+    return FixedFrame{entry.emitter_mount}.snapshot(nozzle->snapshot());
   }
   [[nodiscard]] const ParticleSystem &system() const { return particles_; }
 
@@ -35,7 +38,8 @@ private:
   struct Entry {
     world::PluginTarget target;
     ParticleEmitter emitter;
-    world::CoordFrameSnapshot frame;
+    CoordFrameHandle frame;
+    CoordPose emitter_mount;
   };
   ParticleMotion motion_;
   ParticleSystem particles_;

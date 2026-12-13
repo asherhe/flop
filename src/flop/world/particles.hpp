@@ -54,6 +54,7 @@ public:
       std::unique_ptr<const ParticleBehaviour> behaviour = std::make_unique<ExhaustCoreBehaviour>()
   );
   void clear();
+  void remove_emitter_particles(std::size_t emitter_index);
   void advance(double dt_sec, const orbit::StateVectors &correction = {});
   void advance_with(double dt_sec);
   void emit(ParticleEmitter &emitter, double dt_sec, std::size_t emitter_index = 0);

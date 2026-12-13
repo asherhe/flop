@@ -37,6 +37,12 @@ bool EnginePlugin::drives_particle(const PluginId &id) const noexcept {
   return std::ranges::find(particle_emitters_, id) != particle_emitters_.end();
 }
 
+void EnginePlugin::update_nozzle_frame(const world::CoordFrameSnapshot &part_frame) {
+  const auto nozzle = world::FixedFrame{nozzle_pose()}.snapshot(part_frame);
+  if (!nozzle_frame_) nozzle_frame_ = std::make_shared<world::FixedCoordFrame>(nozzle);
+  else nozzle_frame_->commit(nozzle);
+}
+
 void EnginePlugin::clear_effect_strengths() noexcept {
   if (!has_part()) return;
   if (auto *light = part().get_plugin<LightPlugin>()) light->set_strength(0.0);

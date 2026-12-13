@@ -18,6 +18,12 @@ void ParticleSystem::clear() {
   particles_.clear();
 }
 
+void ParticleSystem::remove_emitter_particles(std::size_t emitter_index) {
+  std::erase_if(particles_, [emitter_index](const auto &particle) {
+    return particle.emitter_index == emitter_index;
+  });
+}
+
 double ParticleSystem::sample_random(const std::array<double, 2> &range) {
   return std::uniform_real_distribution<double>(range[0], range[1])(random_);
 }

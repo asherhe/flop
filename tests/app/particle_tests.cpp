@@ -68,6 +68,21 @@ TEST_CASE("Exhaust core behavior advances nozzle-local particles and lifetime") 
   CHECK(particles.particles().empty());
 }
 
+TEST_CASE("Removing one emitter's particles preserves other emitters") {
+  auto config = std::make_shared<flop::craft::plugin::ParticleConfig>();
+  config->lifetime_sec = {10, 10};
+  config->rate_per_sec = {10, 10};
+  flop::world::ParticleSystem particles(1);
+  flop::world::ParticleEmitter emitter{{}, {}, 0, 1, config};
+  particles.emit(emitter, 0.2, 0);
+  particles.emit(emitter, 0.2, 1);
+  REQUIRE(particles.particles().size() == 4);
+  particles.remove_emitter_particles(0);
+  REQUIRE(particles.particles().size() == 2);
+  for (const auto &particle : particles.particles())
+    CHECK(particle.emitter_index == 1);
+}
+
 TEST_CASE("line emitter emits along its rotated local positive y axis") {
   auto config = std::make_shared<flop::craft::plugin::ParticleConfig>();
   config->lifetime_sec = {1, 1};
@@ -152,6 +167,9 @@ TEST_CASE("Shipped engine plumes remain attached through motion and camera chang
   const auto &engine_part = plugin->part();
   const auto *engine = engine_part.get_plugin<flop::craft::plugin::EnginePlugin>();
   REQUIRE(engine);
+  const auto nozzle_handle = engine->nozzle_frame();
+  REQUIRE(nozzle_handle.lock());
+  CHECK(nozzle_handle.lock()->snapshot().origin.epoch == world.ut_sec());
   CHECK(engine->nozzle_pose().position_meters == flop::Vec2d{0, -0.75});
   CHECK(engine->nozzle_pose().angle_rad == Catch::Approx(std::numbers::pi));
   const auto &sample_particle = world.particles().system().particles().front();
@@ -203,6 +221,9 @@ TEST_CASE("Shipped engine plumes remain attached through motion and camera chang
 
   const auto first = particles.system().particles().front();
   advance_plume();
+  CHECK(engine->nozzle_frame() == nozzle_handle);
+  REQUIRE(nozzle_handle.lock());
+  CHECK(nozzle_handle.lock()->snapshot().origin.epoch == world.ut_sec());
   REQUIRE(particles.system().particles().size() > count);
   const auto &advanced = particles.system().particles().front();
   CHECK(advanced.age_sec == Catch::Approx(first.age_sec + dt_sec));
@@ -243,6 +264,8 @@ TEST_CASE("Shipped engine plumes remain attached through motion and camera chang
   }
   const double old_angle = craft.newtonian().angle_rad();
   craft.newtonian() = flop::craft::CraftNewtonian({old_angle + 0.5, 0});
+  world.controls().submit(flop::world::ControlManager::SetThrottle{0.0});
+  REQUIRE_FALSE(world.tick(1e-6).blocked);
   particles.step(world, 1e-6);
   const auto after_turn = camera.build_frame({world, scene.body_visuals, &particles});
   REQUIRE(after_turn.particles.size() == before_turn.particles.size());
@@ -388,4 +411,30 @@ TEST_CASE("Comoving particle path remains ballistic through recenters and camera
       Catch::Approx(before_focus.particles[0].center_pixels.y).margin(1e-4)
   );
   CHECK(particles.system().particles().front().age_sec == age_before_focus);
+}
+
+TEST_CASE("An engine nozzle frame remains identified until its owner is destroyed") {
+  const flop::config::AssetResolver resolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT));
+  auto scene = flop::app::load_game_scene(resolver);
+  const auto sample = scene.universe->sample_live_craft(scene.craft.front()).value();
+  flop::world::CoordFrameHandle handle;
+  {
+    auto engine = std::make_unique<flop::craft::plugin::EnginePlugin>(
+        flop::craft::plugin::EngineConfig{}, scene.universe->resources(), true
+    );
+    const flop::world::CoordFrameSnapshot part{
+        {sample.ut_sec, sample.state, sample.output_frame_id}
+    };
+    CHECK_FALSE(engine->nozzle_frame().lock());
+    engine->update_nozzle_frame(part);
+    handle = engine->nozzle_frame();
+    REQUIRE(handle.lock());
+    auto next = part;
+    next.origin.epoch += 1;
+    engine->set_enabled(false);
+    engine->update_nozzle_frame(next);
+    CHECK(engine->nozzle_frame() == handle);
+    CHECK(handle.lock()->snapshot().origin.epoch == next.origin.epoch);
+  }
+  CHECK_FALSE(handle.lock());
 }

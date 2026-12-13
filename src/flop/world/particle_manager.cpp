@@ -86,18 +86,11 @@ void ParticleManager::step(
 
 void ParticleManager::step(const world::Universe &universe, double dt_sec) {
   if (motion_ != ParticleMotion::nozzle || !(dt_sec > 0.0) || !std::isfinite(dt_sec)) return;
+  for (std::size_t index = 0; index < emitters_.size(); ++index)
+    if (!emitters_[index].frame.lock()) particles_.remove_emitter_particles(index);
   particles_.advance_with(dt_sec);
   for (const auto &craft : universe.crafts()) {
     const auto id = static_cast<world::CraftId>(craft.runtime_id());
-    const auto sample = universe.sample_live_craft(id);
-    if (!sample) continue;
-    const orbit::OrbitState center{sample->ut_sec, sample->state, sample->output_frame_id};
-    const auto mass = craft.mass_properties();
-    const auto spin =
-        mass.moment_of_inertia_kg_m2 > 0
-            ? craft.newtonian().angular_momentum_kg_m2_per_s() / mass.moment_of_inertia_kg_m2
-            : 0;
-    const world::CoordFrameSnapshot craft_frame{center, craft.newtonian().angle_rad(), spin};
     for (const auto &part : craft.parts()) {
       for (const auto &plugin : part.installed_plugins()) {
         const auto *particle = dynamic_cast<const craft::plugin::ParticlePlugin *>(plugin.get());
@@ -113,13 +106,9 @@ void ParticleManager::step(const world::Universe &universe, double dt_sec) {
           entry->emitter.config = particle->emitter_config();
         }
         const auto &config = particle->config();
-        const world::FixedFrame part_mount{
-            {part.position_meters - mass.center_of_mass_meters, part.angle_rad}
-        };
-        const world::FixedFrame nozzle_mount{engine->nozzle_pose()};
-        const world::FixedFrame emitter_mount{{config.line_position_meters, config.line_angle_rad}};
-        entry->frame =
-            emitter_mount.snapshot(nozzle_mount.snapshot(part_mount.snapshot(craft_frame)));
+        entry->frame = engine->nozzle_frame();
+        entry->emitter_mount = {config.line_position_meters, config.line_angle_rad};
+        if (!entry->frame.lock()) continue;
         entry->emitter.strength = particle->enabled() ? particle->emission_strength() : 0.0;
         particles_.emit(
             entry->emitter, dt_sec, static_cast<std::size_t>(entry - emitters_.begin())

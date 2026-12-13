@@ -196,6 +196,7 @@ private:
       const CraftEntry &entry, orbit::FrameId output_frame_id
   ) const;
   void publish_tick(double ut_sec) noexcept;
+  void update_nozzle_frames();
 
   // mutable lookup is available to the control component through CraftAccess
   [[nodiscard]] craft::Craft *mutable_craft(CraftId id) noexcept override;
