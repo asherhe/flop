@@ -21,6 +21,7 @@
 #include <windows.h>
 
 #include "flop/app/game_scene.hpp"
+#include "flop/app/tick_scheduler.hpp"
 #include "flop/orbit/prediction/encounter.hpp"
 #include "flop/orbit/prediction/patched_conics.hpp"
 #include "flop/orbit/ref_frame.hpp"
@@ -229,8 +230,15 @@ void shipped_scene() {
     const auto result = build_patches(frames, seed, begin, begin + duration, budget);
     return Outcome{result.searched_through, result.patches.size() - 1};
   };
-  run("shipped-patch-20ms", 10000, [&] { return forecast(0.02, DEFAULT_ENCOUNTER_STEP_LIMIT); });
-  run("shipped-patch-max-warp", 10000, [&] { return forecast(2e6, DEFAULT_ENCOUNTER_STEP_LIMIT); });
+  constexpr double tick_sec = app::TickScheduler::REAL_TIME_STEP_SEC;
+  run("shipped-patch-one-tick", 10000, [&] {
+    return forecast(tick_sec, DEFAULT_ENCOUNTER_STEP_LIMIT);
+  });
+  run("shipped-patch-max-warp", 10000, [&] {
+    return forecast(
+        tick_sec * app::TickScheduler::warp_ladder().back(), DEFAULT_ENCOUNTER_STEP_LIMIT
+    );
+  });
   run("shipped-patch-one-orbit", 10000, [&] { return forecast(period, 1024); });
   const auto target = frames.frame_id("Mozza");
   const auto &body = frames.frame(target).orbit_about_parent.value();

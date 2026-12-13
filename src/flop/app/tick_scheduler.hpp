@@ -35,7 +35,8 @@ struct FrameSchedule {
 class TickScheduler {
 public:
   // real seconds per fixed step, without warp
-  static constexpr double REAL_TIME_STEP_SEC = 0.02;
+  static constexpr int SIMULATION_HZ = 60;
+  static constexpr double REAL_TIME_STEP_SEC = 1.0 / SIMULATION_HZ;
   // most fixed steps run in one frame. excess time debt is dropped in case of extreme lag spikes
   static constexpr int MAX_CATCHUP_STEPS = 8;
 

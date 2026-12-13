@@ -1,4 +1,4 @@
-// TickScheduler: pause, single-step, the warp ladder and ceiling, the 20 ms
+// TickScheduler: pause, single-step, the warp ladder and ceiling, the 60 Hz
 // fixed-step accumulator, and the eight-step catch-up cap. The scheduler has no
 // SDL or Universe dependency; these drive it with plain real time, actions, and
 // a warp ceiling.
@@ -19,10 +19,10 @@ constexpr double NO_CEILING = 1e18;
 
 } // namespace
 
-TEST_CASE("A frame emits one fixed step per whole 20 ms of real time") {
+TEST_CASE("A frame emits one fixed step per sixtieth of a second of real time") {
   TickScheduler scheduler;
   // exactly three steps' worth of real time
-  const auto schedule = scheduler.advance(3 * STEP, {}, NO_CEILING);
+  const auto schedule = scheduler.advance(3.0 / 60, {}, NO_CEILING);
   CHECK(schedule.fixed_step_count == 3);
   CHECK(schedule.warp == 1.0);
   CHECK_FALSE(schedule.paused);
@@ -97,7 +97,7 @@ TEST_CASE("Warp climbs and descends the ladder and cancels to 1x") {
   CHECK(scheduler.advance(0.0, cancel, NO_CEILING).warp == 1.0);
 }
 
-TEST_CASE("Each fixed step advances simulation by 20 ms times the warp factor") {
+TEST_CASE("Each fixed step advances simulation by the 60 Hz tick times the warp factor") {
   TickScheduler scheduler;
   FrameActions up;
   up.warp_steps = 1;
@@ -107,8 +107,7 @@ TEST_CASE("Each fixed step advances simulation by 20 ms times the warp factor") 
   REQUIRE(scheduler.warp() == 20.0);
   const auto schedule = scheduler.advance(STEP, {}, NO_CEILING);
   REQUIRE(schedule.fixed_step_count == 1);
-  // a 20 ms real time step at 20x covers 0.4 s of simulation time
-  CHECK(schedule.warp * STEP == Approx(0.4));
+  CHECK(schedule.warp * STEP == Approx(20.0 / 60));
 }
 
 TEST_CASE("Warp increases stop at the powered ceiling") {

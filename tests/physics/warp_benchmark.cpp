@@ -27,7 +27,6 @@
 namespace {
 using namespace flop;
 using Clock = std::chrono::steady_clock;
-constexpr double TICK_SEC = app::TickScheduler::REAL_TIME_STEP_SEC;
 constexpr double LINEAR_SETTLED_METERS = 0.001;
 constexpr double ANGULAR_SETTLED_RAD = 0.001;
 
@@ -47,7 +46,8 @@ struct Scenario {
   double pulse_sec = 0.4;
   double coast_sec = 4;
   int substeps = app::ORBITAL_TEST_SUBSTEPS;
-  std::vector<int> warps{1, 2, 5, 10, 20};
+  int tick_hz = app::TickScheduler::SIMULATION_HZ;
+  std::vector<int> warps{1, 2, 5, 10, 20, 50, 100};
   std::vector<WeldProfile> welds{
       {"baseline", app::ORBITAL_TEST_BASELINE_WELD},
       {"stiffer", app::ORBITAL_TEST_PREVIEW_WELD},
@@ -72,6 +72,7 @@ Scenario load_scenario(const YAML::Node &node) {
   scenario.pulse_sec = node["pulse_sec"].as<double>(scenario.pulse_sec);
   scenario.coast_sec = node["coast_sec"].as<double>(scenario.coast_sec);
   scenario.substeps = node["substeps"].as<int>(scenario.substeps);
+  scenario.tick_hz = node["tick_hz"].as<int>(scenario.tick_hz);
   scenario.warps = node["warps"].as<std::vector<int>>(scenario.warps);
   if (const auto colliders = node["colliders"]) scenario.colliders = colliders;
   if (const auto welds = node["welds"]) {
@@ -84,13 +85,16 @@ Scenario load_scenario(const YAML::Node &node) {
       );
     }
   }
-  if (scenario.substeps <= 0 || scenario.welds.empty() || scenario.warps.empty() ||
+  if (scenario.substeps <= 0 || scenario.tick_hz <= 0 || scenario.welds.empty() ||
+      scenario.warps.empty() ||
       std::ranges::any_of(scenario.warps, [](int warp) { return warp <= 0; }) ||
       !std::isfinite(scenario.thrust_scale) || scenario.thrust_scale < 0 ||
       !std::isfinite(scenario.burn_sec) || scenario.burn_sec <= 0 ||
       !std::isfinite(scenario.pulse_sec) || scenario.pulse_sec < 0 ||
       !std::isfinite(scenario.coast_sec) || scenario.coast_sec <= 0) {
-    throw std::invalid_argument("Invalid benchmark duration, thrust scale, warp, or weld settings");
+    throw std::invalid_argument(
+        "Invalid benchmark duration, tick rate, thrust scale, warp, or weld settings"
+    );
   }
   return scenario;
 }
@@ -177,8 +181,9 @@ Measurement measure(const Scenario &scenario, const WeldProfile &profile, StepMo
       *std::ranges::find(parts, static_cast<std::uint64_t>(scene.id), &craft::Craft::runtime_id);
   const auto &physics = *universe.local_physics_world();
   const auto output_frame = craft.frame_id();
-  const double frame_sec = TICK_SEC * warp;
-  const double max_tick_sec = mode == StepMode::fixed ? TICK_SEC : frame_sec;
+  const double base_tick_sec = 1.0 / scenario.tick_hz;
+  const int ticks_per_frame = mode == StepMode::fixed ? warp : 1;
+  const double tick_sec = mode == StepMode::fixed ? base_tick_sec : base_tick_sec * warp;
   Measurement result;
 
   // Split ticks at phase boundaries so both strategies get the same inputs in simulation time.
@@ -186,35 +191,37 @@ Measurement measure(const Scenario &scenario, const WeldProfile &profile, StepMo
     craft.control().set_throttle(throttle);
     craft.control().set_steering(steering);
     constexpr double END_EPSILON_SEC = 1e-10;
-    for (double begin = 0; begin + END_EPSILON_SEC < duration; begin += frame_sec) {
-      const double end = std::min(begin + frame_sec, duration);
-      double frame_ms{};
-      for (double time = begin; time + END_EPSILON_SEC < end;) {
-        const double dt = std::min(max_tick_sec, end - time);
-        const auto start = Clock::now();
-        const auto tick = universe.tick(dt);
-        frame_ms += std::chrono::duration<double, std::milli>(Clock::now() - start).count();
-        if (tick.blocked) throw std::runtime_error(tick.blocked->detail);
-        ++result.ticks;
-        time += dt;
-        bool inside = true;
-        for (const auto &weld : physics.weld_separations()) {
-          if (!std::isfinite(weld.linear_meters) || !std::isfinite(weld.angular_rad)) {
-            throw std::runtime_error("Non-finite weld separation");
-          }
-          result.peak.linear_meters = std::max(result.peak.linear_meters, weld.linear_meters);
-          result.peak.angular_rad = std::max(result.peak.angular_rad, weld.angular_rad);
-          inside &= weld.linear_meters <= LINEAR_SETTLED_METERS &&
-                    weld.angular_rad <= ANGULAR_SETTLED_RAD;
+    double frame_ms{};
+    for (std::size_t index = 0;; ++index) {
+      const double time_left = duration - static_cast<double>(index) * tick_sec;
+      if (time_left <= END_EPSILON_SEC) break;
+      const double dt = time_left + END_EPSILON_SEC >= tick_sec ? tick_sec : time_left;
+      const double time = duration - time_left + dt;
+      const auto start = Clock::now();
+      const auto tick = universe.tick(dt);
+      frame_ms += std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+      if (tick.blocked) throw std::runtime_error(tick.blocked->detail);
+      ++result.ticks;
+      bool inside = true;
+      for (const auto &weld : physics.weld_separations()) {
+        if (!std::isfinite(weld.linear_meters) || !std::isfinite(weld.angular_rad)) {
+          throw std::runtime_error("Non-finite weld separation");
         }
-        if (settling) {
-          if (!inside) result.settle_sec = 0;
-          if (inside && !result.settled) result.settle_sec = time;
-        }
-        result.settled = inside;
+        result.peak.linear_meters = std::max(result.peak.linear_meters, weld.linear_meters);
+        result.peak.angular_rad = std::max(result.peak.angular_rad, weld.angular_rad);
+        inside &=
+            weld.linear_meters <= LINEAR_SETTLED_METERS && weld.angular_rad <= ANGULAR_SETTLED_RAD;
       }
-      result.wall_ms += frame_ms;
-      result.frame_ms.push_back(frame_ms);
+      if (settling) {
+        if (!inside) result.settle_sec = 0;
+        if (inside && !result.settled) result.settle_sec = time;
+      }
+      result.settled = inside;
+      if ((index + 1) % ticks_per_frame == 0 || time_left - dt <= END_EPSILON_SEC) {
+        result.wall_ms += frame_ms;
+        result.frame_ms.push_back(frame_ms);
+        frame_ms = 0;
+      }
     }
   };
 
@@ -235,7 +242,7 @@ int main(int argc, char **argv) try {
     return argc > 2 ? 2 : 0;
   }
   const auto scenario = argc == 2 ? load_scenario(YAML::LoadFile(argv[1])) : Scenario{};
-  std::cout << "weld,step_mode,warp,ticks,total_tick_ms,mean_frame_ms,p95_frame_ms,"
+  std::cout << "weld,step_mode,warp,base_tick_hz,ticks,total_tick_ms,mean_frame_ms,p95_frame_ms,"
                "peak_weld_mm,peak_weld_deg,settled_after_sec,final_velocity_error_m_per_s,"
                "spin_after_pulse_rad_per_s\n";
   bool failed = false;
@@ -251,8 +258,9 @@ int main(int argc, char **argv) try {
           const auto count = result.frame_ms.size();
           const auto p95 = result.frame_ms.at((95 * count + 99) / 100 - 1);
           std::cout << std::quoted(profile.name) << ',' << label << ',' << warp << ','
-                    << result.ticks << ',' << result.wall_ms << ',' << result.wall_ms / count << ','
-                    << p95 << ',' << result.peak.linear_meters * 1000 << ','
+                    << scenario.tick_hz << ',' << result.ticks << ',' << result.wall_ms << ','
+                    << result.wall_ms / count << ',' << p95 << ','
+                    << result.peak.linear_meters * 1000 << ','
                     << result.peak.angular_rad * 180 / std::numbers::pi << ',';
           if (result.settled) std::cout << result.settle_sec;
           std::cout << ',' << (result.velocity - reference.velocity).length() << ','

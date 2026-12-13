@@ -105,12 +105,12 @@ TEST_CASE("The local physics preview caps warp at 100x and repeats fixed univers
     REQUIRE_FALSE(universe.tick(batch.tick_sec).blocked);
     REQUIRE_FALSE(reference.tick(step).blocked);
   }
-  CHECK(universe.ut_sec() == Catch::Approx(2.0));
+  CHECK(universe.ut_sec() == Catch::Approx(100.0 / 60));
   CHECK(universe.sample_live_craft(id)->state == reference.sample_live_craft(id)->state);
 
   const auto rails = load_game_scene(resolver);
   const auto rails_batch = simulation_batch(*rails.universe, schedule.warp);
   CHECK(rails_batch.tick_count == 1);
-  CHECK(rails_batch.tick_sec == Catch::Approx(2.0));
+  CHECK(rails_batch.tick_sec == Catch::Approx(100.0 / 60));
   CHECK(pilot_locked_at_warp(*rails.universe, schedule.warp));
 }

@@ -18,7 +18,8 @@ burn_sec: 4
 pulse_sec: 0.4
 coast_sec: 4
 substeps: 4
-warps: [1, 2, 5, 10, 20]
+tick_hz: 60
+warps: [1, 2, 5, 10, 20, 50, 100]
 welds:
   baseline: [5, 4, 0.6, 0.6]
   stiffer: [8, 6, 1, 1]
@@ -36,6 +37,6 @@ colliders:
 
 When a collider map is supplied, include every part type in the selected craft. The bundled craft can use the preview's colliders by omitting the map.
 
-Each run starts fresh and applies full throttle, a steering pulse with throttle closed, then coast. Both strategies reproduce those phase boundaries in simulation time. `fixed` repeats 20 ms universe ticks within each simulated app frame. `scaled` uses one longer universe tick per frame, with the same number of Box2D substeps per tick. The benchmark measures simulation work inside `Universe::tick`. It excludes scene loading, measurement, rendering, and particles.
+Each run starts fresh and applies full throttle, a steering pulse with throttle closed, then coast. Both strategies reproduce those phase boundaries in simulation time. `fixed` repeats 1/60-second universe ticks within each simulated app frame. Set `tick_hz: 50` to compare against the previous 20 ms cadence. `scaled` uses one longer universe tick per frame, with the same number of Box2D substeps per tick. The benchmark measures simulation work inside `Universe::tick`. It excludes scene loading, measurement, rendering, and particles.
 
-CSV goes to stdout. The 95th-percentile frame cost groups the ticks needed to advance one nominal app frame at the requested warp. Weld peaks are sampled at each universe tick, so a coarse tick can miss a transient peak. Settling time runs from the end of the steering pulse to the first sample after which every weld stays within 1 mm and 0.001 rad. A blank value means the craft was still outside those bounds at the end. The spin column reports the craft heading rate at steering cutoff. Final orbital COM velocity error is measured against a fixed 1× run for the same scenario and weld profile.
+CSV goes to stdout and includes the base tick rate. The 95th-percentile frame cost groups the ticks needed to advance one nominal app frame at the requested warp. Weld peaks are sampled at each universe tick, so a coarse tick can miss a transient peak. Settling time runs from the end of the steering pulse to the first sample after which every weld stays within 1 mm and 0.001 rad. A blank value means the craft was still outside those bounds at the end. The spin column reports the craft heading rate at steering cutoff. Final orbital COM velocity error is measured against a fixed 1× run for the same scenario and weld profile.
