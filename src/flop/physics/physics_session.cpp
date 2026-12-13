@@ -31,27 +31,16 @@ b2Rot solver_rotation(double angle_rad) {
   return {solver_scalar(std::cos(angle_rad)), solver_scalar(std::sin(angle_rad))};
 }
 
-Vec2d from_solver(b2Vec2 value) {
-  return {value.x, value.y};
+float checked_step_duration(double dt_sec, int substeps) {
+  const float solver_dt_sec = solver_scalar(dt_sec);
+  if (solver_dt_sec <= 0 || substeps <= 0) {
+    throw std::invalid_argument("A physics step needs a positive duration and substep count");
+  }
+  return solver_dt_sec;
 }
 
-world::CoordFrameSnapshot coasting_frame(
-    const orbit::RefFrameManager &frames, const orbit::OrbitState &center_of_mass
-) {
-  auto root = center_of_mass.frame_id;
-  while (const auto parent = frames.frame(root).parent) {
-    root = *parent;
-  }
-
-  // keep the native COM state separate from the large offset of its primary
-  return {
-      .origin =
-          {center_of_mass.epoch,
-           frames.offset(center_of_mass.frame_id, root, center_of_mass.epoch),
-           root},
-      .origin_offset_meters = center_of_mass.state.position,
-      .origin_offset_velocity_m_per_s = center_of_mass.state.velocity,
-  };
+Vec2d from_solver(b2Vec2 value) {
+  return {value.x, value.y};
 }
 
 b2Polygon make_polygon(std::span<const Vec2d> vertices) {
@@ -123,6 +112,22 @@ Vec2d node_position(const craft::Part &part, std::string_view name) {
 
 } // namespace
 
+world::CoordFrameSnapshot coasting_frame(
+    const orbit::RefFrameManager &frames, const orbit::OrbitState &reference
+) {
+  auto root = reference.frame_id;
+  while (const auto parent = frames.frame(root).parent) {
+    root = *parent;
+  }
+
+  // keep the native reference state separate from the large offset of its primary
+  return {
+      .origin = {reference.epoch, frames.offset(reference.frame_id, root, reference.epoch), root},
+      .origin_offset_meters = reference.state.position,
+      .origin_offset_velocity_m_per_s = reference.state.velocity,
+  };
+}
+
 struct PhysicsSession::Solver {
   Solver() {
     auto definition = b2DefaultWorldDef();
@@ -146,9 +151,19 @@ PhysicsSession::PhysicsSession(
     const craft::Craft &craft,
     const orbit::RefFrameManager &frames,
     const orbit::OrbitState &center_of_mass,
+    const world::CoordFrameSnapshot &frame,
     std::span<const PartColliders> colliders,
     const WeldSettings &weld
-) : frame_(coasting_frame(frames, center_of_mass)), solver_(std::make_unique<Solver>()) {
+) :
+    frame_(frame), craft_id_(static_cast<world::CraftId>(craft.runtime_id())),
+    solver_(std::make_unique<Solver>()) {
+  if (craft_id_ == world::CraftId::invalid) {
+    throw std::invalid_argument("A physics session needs an assigned craft ID");
+  }
+  if (frames.frame(frame_.origin.frame_id).parent || frame_.orientation_rad != 0 ||
+      frame_.angular_velocity_rad_per_s != 0) {
+    throw std::invalid_argument("A coasting physics session needs parallel root axes");
+  }
   const auto parts = craft.parts();
   if (parts.size() != colliders.size()) {
     throw std::invalid_argument("Collider definitions must match the installed parts");
@@ -227,6 +242,10 @@ double PhysicsSession::part_mass_kg(std::size_t part_index) const {
   return b2Body_GetMass(solver_->bodies.at(part_index));
 }
 
+double PhysicsSession::part_inertia_kg_m2(std::size_t part_index) const {
+  return b2Body_GetRotationalInertia(solver_->bodies.at(part_index));
+}
+
 std::vector<WeldSeparation> PhysicsSession::weld_separations() const {
   std::vector<WeldSeparation> result;
   result.reserve(solver_->welds.size());
@@ -256,14 +275,75 @@ void PhysicsSession::apply_impulse_at_part_center(
   );
 }
 
-void PhysicsSession::step(float dt_sec, int substeps) {
-  if (!positive_finite(dt_sec) || substeps <= 0) {
-    throw std::invalid_argument("A physics step needs a positive duration and substep count");
-  }
-  b2World_Step(solver_->world, dt_sec, substeps);
+void PhysicsSession::step(double dt_sec, int substeps) {
+  const float solver_dt_sec = checked_step_duration(dt_sec, substeps);
+  b2World_Step(solver_->world, solver_dt_sec, substeps);
   frame_.origin.epoch += dt_sec;
   frame_.origin.state.position += frame_.origin.state.velocity * dt_sec;
   frame_.origin_offset_meters += frame_.origin_offset_velocity_m_per_s * dt_sec;
+}
+
+void PhysicsSession::step(
+    world::CraftId craft_id,
+    std::span<const craft::PartLoad> pending,
+    std::span<const double> part_masses_kg,
+    double dt_sec,
+    int substeps
+) {
+  if (craft_id != craft_id_) {
+    throw std::invalid_argument("Part loads must come from the craft bound to this session");
+  }
+  if (part_masses_kg.size() != solver_->bodies.size()) {
+    throw std::invalid_argument("Loaded masses must match the bound part bodies");
+  }
+  checked_step_duration(dt_sec, substeps);
+
+  struct SolverLoad {
+    b2BodyId body;
+    b2Vec2 force_newtons;
+    b2Pos point_meters;
+    float torque_newton_meters;
+  };
+  std::vector<SolverLoad> loads;
+  loads.reserve(pending.size());
+  for (const auto &load : pending) {
+    const auto body = solver_->bodies.at(load.part_index);
+    loads.push_back({
+        body,
+        b2Body_GetWorldVector(body, solver_vector(load.force_in_part_newtons)),
+        b2Body_GetWorldPoint(body, solver_vector(load.point_in_part_meters)),
+        solver_scalar(load.torque_newton_meters),
+    });
+  }
+
+  std::vector<b2MassData> masses;
+  masses.reserve(part_masses_kg.size());
+  for (std::size_t index = 0; index < part_masses_kg.size(); ++index) {
+    auto mass = b2Body_GetMassData(solver_->bodies[index]);
+    const auto loaded_mass_kg = solver_scalar(part_masses_kg[index]);
+    if (!positive_finite(loaded_mass_kg)) {
+      throw std::invalid_argument("A dynamic part needs positive mass after actuation");
+    }
+    mass.rotationalInertia =
+        solver_scalar(static_cast<double>(mass.rotationalInertia) * loaded_mass_kg / mass.mass);
+    mass.mass = loaded_mass_kg;
+    masses.push_back(mass);
+  }
+  for (std::size_t index = 0; index < part_masses_kg.size(); ++index) {
+    const auto body = solver_->bodies[index];
+    if (masses[index].mass != b2Body_GetMass(body)) {
+      b2Body_SetMassData(body, masses[index]);
+    }
+  }
+  for (const auto &load : loads) {
+    if (load.force_newtons.x != 0 || load.force_newtons.y != 0) {
+      b2Body_ApplyForce(load.body, load.force_newtons, load.point_meters, true);
+    }
+    if (load.torque_newton_meters != 0) {
+      b2Body_ApplyTorque(load.body, load.torque_newton_meters, true);
+    }
+  }
+  step(dt_sec, substeps);
 }
 
 } // namespace flop::physics
