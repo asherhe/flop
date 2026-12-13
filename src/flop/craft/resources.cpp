@@ -50,8 +50,13 @@ double CraftResources::part_mass_kg(const Part &part) const {
   return mass_kg;
 }
 
-MassProperties CraftResources::mass_properties(const CraftContext &ctx) const {
+MassProperties CraftResources::mass_properties(
+    const CraftContext &ctx, std::span<const double> part_inertia_per_mass_m2
+) const {
   const auto parts = ctx.parts();
+  if (!part_inertia_per_mass_m2.empty() && part_inertia_per_mass_m2.size() != parts.size()) {
+    throw std::invalid_argument("Part inertias must match the installed parts");
+  }
   std::vector<double> part_masses_kg;
   part_masses_kg.reserve(parts.size());
   double total_mass_kg = 0.0;
@@ -67,12 +72,13 @@ MassProperties CraftResources::mass_properties(const CraftContext &ctx) const {
   }
   const Vec2d center_of_mass = weighted_position / total_mass_kg;
 
-  // calculate inertia using COM
-  // TODO: account for moment of inertia of each part around its own COM
+  // Add each part's own inertia and its parallel-axis contribution.
   double moment_of_inertia_kg_m2 = 0.0;
   for (std::size_t index = 0; index < parts.size(); ++index) {
     const Vec2d offset = parts[index].position_meters - center_of_mass;
-    moment_of_inertia_kg_m2 += part_masses_kg[index] * offset.dot(offset);
+    const double own_inertia =
+        part_inertia_per_mass_m2.empty() ? 0 : part_inertia_per_mass_m2[index];
+    moment_of_inertia_kg_m2 += part_masses_kg[index] * (own_inertia + offset.dot(offset));
   }
   return {total_mass_kg, center_of_mass, moment_of_inertia_kg_m2};
 }

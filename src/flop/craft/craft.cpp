@@ -160,7 +160,14 @@ const orbit::UniversalPropagator &Craft::propagator() const {
 std::vector<world::CoordState> Craft::sample_parts(
     const orbit::OrbitState &center_of_mass, const world::CoordFrameSnapshot &frame
 ) const {
-  const auto mass = mass_properties();
+  return sample_parts(center_of_mass, frame, mass_properties());
+}
+
+std::vector<world::CoordState> Craft::sample_parts(
+    const orbit::OrbitState &center_of_mass,
+    const world::CoordFrameSnapshot &frame,
+    const MassProperties &mass
+) const {
   const double inertia = mass.moment_of_inertia_kg_m2;
   const double spin = inertia > 0.0 ? newtonian_.angular_momentum_kg_m2_per_s() / inertia : 0.0;
   const world::CoordFrameSnapshot craft_frame{center_of_mass, newtonian_.angle_rad(), spin};

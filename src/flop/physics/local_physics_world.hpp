@@ -67,6 +67,7 @@ public:
   [[nodiscard]] bool has_touching_contacts() const;
   [[nodiscard]] double part_mass_kg(std::size_t part_index) const;
   [[nodiscard]] double part_inertia_kg_m2(std::size_t part_index) const;
+  [[nodiscard]] std::span<const double> part_inertia_per_mass_m2() const noexcept;
   [[nodiscard]] std::vector<WeldSeparation> weld_separations() const;
 
   // a one-shot disturbance in solver axes

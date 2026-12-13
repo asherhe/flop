@@ -3,6 +3,7 @@
 // This is the SDL-free assembly the App drives; it is exercised headless here.
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 
 #include <catch2/catch_approx.hpp>
@@ -66,6 +67,8 @@ TEST_CASE("The opt-in flight scene starts its saved craft in real-time local phy
   REQUIRE(physics);
   REQUIRE(physics->part_states().size() == 3);
   CHECK(flop::app::warp_ceiling(universe) == 100.0);
+  const auto &craft = universe.craft(id);
+  const double starting_inertia = craft.mass_properties().moment_of_inertia_kg_m2;
 
   universe.controls().submit(flop::world::ControlManager::SelectCraft{id});
   universe.controls().submit(flop::world::ControlManager::SetThrottle{1});
@@ -73,6 +76,16 @@ TEST_CASE("The opt-in flight scene starts its saved craft in real-time local phy
   REQUIRE_FALSE(universe.tick(dt).blocked);
   CHECK(physics->snapshot().origin.epoch == universe.ut_sec());
   CHECK(physics->assembly_motion().center_of_mass.velocity.length() > 0.001);
+
+  const auto loaded = craft.mass_properties();
+  double expected_inertia{};
+  for (std::size_t index = 0; index < craft.parts().size(); ++index) {
+    const auto offset = craft.parts()[index].position_meters - loaded.center_of_mass_meters;
+    expected_inertia +=
+        physics->part_inertia_kg_m2(index) + physics->part_mass_kg(index) * offset.dot(offset);
+  }
+  CHECK(loaded.moment_of_inertia_kg_m2 < starting_inertia);
+  CHECK(loaded.moment_of_inertia_kg_m2 == Catch::Approx(expected_inertia).margin(0.001));
 }
 
 TEST_CASE("The local physics preview caps warp at 100x and repeats fixed universe ticks") {
@@ -132,14 +145,20 @@ TEST_CASE("Preview warp hands authority to rails only on an eligible request") {
   CHECK(blocked.warp == 1);
   REQUIRE(universe.local_physics_world());
 
-  // Brake the saved craft's initial spin and let it settle before trying again.
-  const double initial_momentum =
-      universe.local_physics_world()->assembly_motion().angular_momentum_kg_m2_per_s;
-  craft.newtonian().apply_torque_at_part(0, -initial_momentum / dt);
+  // The craft can coast into eligibility with its saved spin intact.
+  const auto initial_momentum = craft.newtonian().angular_momentum_kg_m2_per_s();
+  CHECK(
+      universe.local_physics_world()->assembly_motion().angular_momentum_kg_m2_per_s ==
+      Catch::Approx(initial_momentum).margin(0.01)
+  );
   for (int tick = 0; tick < 180; ++tick) {
     REQUIRE_FALSE(universe.tick(dt).blocked);
   }
   REQUIRE(universe.can_return_to_rails(id));
+  const auto initial_spin =
+      universe.local_physics_world()->part_state(0).angular_velocity_rad_per_s;
+  CHECK(std::abs(initial_spin) > 0.05);
+  const auto handoff_momentum = craft.newtonian().angular_momentum_kg_m2_per_s();
   const auto idle = schedule_scene_ticks(scene, scheduler, {}, 0);
   CHECK(idle.warp == 1);
   REQUIRE(universe.local_physics_world());
@@ -157,6 +176,8 @@ TEST_CASE("Preview warp hands authority to rails only on an eligible request") {
   CHECK_FALSE(universe.local_physics_world());
   CHECK(universe.ut_sec() == before.ut_sec);
   CHECK(universe.sample_live_craft(id)->state == before.state);
+  CHECK(craft.newtonian().angular_momentum_kg_m2_per_s() == handoff_momentum);
+  CHECK(craft.newtonian().angular_velocity_rad_per_s() == Catch::Approx(initial_spin).margin(1e-5));
 
   const auto batch = simulation_batch(universe, fast.warp);
   REQUIRE(batch.tick_count == 1);
@@ -170,4 +191,13 @@ TEST_CASE("Preview warp hands authority to rails only on an eligible request") {
   CHECK(universe.local_physics_world()->snapshot().origin.epoch == rails.ut_sec);
   CHECK(universe.sample_live_craft(id)->state == rails.state);
   CHECK(simulation_batch(universe, slow.warp).tick_count == 100);
+  CHECK(
+      universe.local_physics_world()->part_state(0).angular_velocity_rad_per_s ==
+      Catch::Approx(initial_spin).margin(1e-5)
+  );
+  REQUIRE_FALSE(universe.tick(dt).blocked);
+  CHECK(
+      craft.newtonian().angular_momentum_kg_m2_per_s() ==
+      Catch::Approx(handoff_momentum).margin(0.01)
+  );
 }

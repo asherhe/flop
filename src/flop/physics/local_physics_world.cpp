@@ -57,13 +57,36 @@ b2Polygon make_polygon(std::span<const Vec2d> vertices) {
   return b2MakePolygon(&hull, 0.0f);
 }
 
-b2BodyId create_body(
-    b2WorldId world, const world::CoordState &state, const PartColliders &colliders, float mass_kg
-) {
-  if (colliders.polygons.empty() || !positive_finite(mass_kg)) {
-    throw std::invalid_argument("A dynamic part needs a collider and positive mass");
+double inertia_per_mass_m2(std::span<const b2Polygon> polygons) {
+  double shape_mass_kg{};
+  double inertia_at_origin_kg_m2{};
+  for (const auto &polygon : polygons) {
+    const auto shape_mass = b2ComputePolygonMass(&polygon, 1.0f);
+    shape_mass_kg += shape_mass.mass;
+    inertia_at_origin_kg_m2 +=
+        shape_mass.rotationalInertia +
+        static_cast<double>(shape_mass.mass) * b2LengthSquared(shape_mass.center);
   }
+  if (!positive_finite(shape_mass_kg)) throw std::invalid_argument("Invalid part collider mass");
+  const double inertia = inertia_at_origin_kg_m2 / shape_mass_kg;
+  if (!positive_finite(inertia)) throw std::invalid_argument("Invalid part collider inertia");
+  return inertia;
+}
 
+b2MassData part_mass_data(float mass_kg, double inertia_per_mass_m2) {
+  const float inertia = solver_scalar(mass_kg * inertia_per_mass_m2);
+  if (!positive_finite(mass_kg) || !positive_finite(inertia)) {
+    throw std::invalid_argument("A dynamic part needs positive mass and inertia");
+  }
+  return {mass_kg, {}, inertia};
+}
+
+b2BodyId create_body(
+    b2WorldId world,
+    const world::CoordState &state,
+    std::span<const b2Polygon> polygons,
+    const b2MassData &mass
+) {
   auto body_def = b2DefaultBodyDef();
   body_def.type = b2_dynamicBody;
   body_def.position = b2ToPos(solver_vector(state.pose.position_meters));
@@ -78,26 +101,13 @@ b2BodyId create_body(
   auto shape_def = b2DefaultShapeDef();
   shape_def.updateBodyMass = false;
 
-  float shape_mass_kg{};
-  float inertia_at_origin_kg_m2{};
-  for (const auto &vertices : colliders.polygons) {
-    const auto polygon = make_polygon(vertices);
+  for (const auto &polygon : polygons) {
     if (!b2Shape_IsValid(b2CreatePolygonShape(body, &shape_def, &polygon))) {
       throw std::runtime_error("Could not create a Box2D part collider");
     }
-
-    const auto shape_mass = b2ComputePolygonMass(&polygon, 1.0f);
-    shape_mass_kg += shape_mass.mass;
-    inertia_at_origin_kg_m2 +=
-        shape_mass.rotationalInertia + shape_mass.mass * b2LengthSquared(shape_mass.center);
   }
 
-  // scale the shape inertia to the loaded mass and keep the COM at the authored origin
-  const float inertia_kg_m2 = inertia_at_origin_kg_m2 * (mass_kg / shape_mass_kg);
-  if (!positive_finite(inertia_kg_m2)) {
-    throw std::invalid_argument("Invalid part inertia");
-  }
-  b2Body_SetMassData(body, {mass_kg, {}, inertia_kg_m2});
+  b2Body_SetMassData(body, mass);
   return body;
 }
 
@@ -144,6 +154,7 @@ struct LocalPhysicsWorld::Solver {
 
   b2WorldId world;
   std::vector<b2BodyId> bodies;
+  std::vector<double> part_inertia_per_mass_m2;
   std::vector<b2JointId> welds;
 };
 
@@ -178,12 +189,27 @@ LocalPhysicsWorld::LocalPhysicsWorld(
     throw std::invalid_argument("Weld frequency and damping must be nonnegative and finite");
   }
 
-  const auto states = craft.sample_parts(center_of_mass, frame_);
+  std::vector<std::vector<b2Polygon>> part_polygons;
+  part_polygons.reserve(parts.size());
+  solver_->part_inertia_per_mass_m2.reserve(parts.size());
+  for (const auto &collider : colliders) {
+    auto &polygons = part_polygons.emplace_back();
+    polygons.reserve(collider.polygons.size());
+    for (const auto &vertices : collider.polygons)
+      polygons.push_back(make_polygon(vertices));
+    solver_->part_inertia_per_mass_m2.push_back(inertia_per_mass_m2(polygons));
+  }
+
+  const auto mass = craft.resources().mass_properties(craft, solver_->part_inertia_per_mass_m2);
+  const auto states = craft.sample_parts(center_of_mass, frame_, mass);
   solver_->bodies.reserve(parts.size());
   for (std::size_t index = 0; index < parts.size(); ++index) {
-    const float mass_kg = solver_scalar(craft.resources().part_mass_kg(parts[index]));
+    const auto body_mass = part_mass_data(
+        solver_scalar(craft.resources().part_mass_kg(parts[index])),
+        solver_->part_inertia_per_mass_m2[index]
+    );
     solver_->bodies.push_back(
-        create_body(solver_->world, states[index], colliders[index], mass_kg)
+        create_body(solver_->world, states[index], part_polygons[index], body_mass)
     );
   }
 
@@ -276,6 +302,10 @@ double LocalPhysicsWorld::part_mass_kg(std::size_t part_index) const {
 
 double LocalPhysicsWorld::part_inertia_kg_m2(std::size_t part_index) const {
   return b2Body_GetRotationalInertia(solver_->bodies.at(part_index));
+}
+
+std::span<const double> LocalPhysicsWorld::part_inertia_per_mass_m2() const noexcept {
+  return solver_->part_inertia_per_mass_m2;
 }
 
 std::vector<WeldSeparation> LocalPhysicsWorld::weld_separations() const {
@@ -449,15 +479,9 @@ void LocalPhysicsWorld::solve(
   std::vector<b2MassData> masses;
   masses.reserve(part_masses_kg.size());
   for (std::size_t index = 0; index < part_masses_kg.size(); ++index) {
-    auto mass = b2Body_GetMassData(solver_->bodies[index]);
-    const auto loaded_mass_kg = solver_scalar(part_masses_kg[index]);
-    if (!positive_finite(loaded_mass_kg)) {
-      throw std::invalid_argument("A dynamic part needs positive mass after actuation");
-    }
-    mass.rotationalInertia =
-        solver_scalar(static_cast<double>(mass.rotationalInertia) * loaded_mass_kg / mass.mass);
-    mass.mass = loaded_mass_kg;
-    masses.push_back(mass);
+    masses.push_back(part_mass_data(
+        solver_scalar(part_masses_kg[index]), solver_->part_inertia_per_mass_m2[index]
+    ));
   }
   std::vector<b2Vec2> gravity_forces;
   gravity_forces.reserve(accelerations_m_per_s2.size());

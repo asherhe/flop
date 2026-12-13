@@ -72,7 +72,7 @@ public:
   [[nodiscard]] CraftNewtonian &newtonian() noexcept override { return newtonian_; }
 
   [[nodiscard]] MassProperties mass_properties() const override {
-    return resources_.mass_properties(*this);
+    return resources_.mass_properties(*this, part_inertia_per_mass_m2_);
   }
 
   // Coast to the given endpoint, then run controls and actuators over dt_sec.
@@ -85,6 +85,12 @@ public:
   // sample the authored part origins in installation order at the committed frame UT
   [[nodiscard]] std::vector<world::CoordState> sample_parts(
       const orbit::OrbitState &center_of_mass, const world::CoordFrameSnapshot &frame
+  ) const;
+
+  [[nodiscard]] std::vector<world::CoordState> sample_parts(
+      const orbit::OrbitState &center_of_mass,
+      const world::CoordFrameSnapshot &frame,
+      const MassProperties &mass
   ) const;
 
   // frame the craft's orbit is currently expressed in
@@ -122,6 +128,8 @@ private:
   std::uint64_t seed_revision_{};
   orbit::OrbitForecast forecast_;
   std::vector<Part> parts_;
+  // Collider inertia per unit mass in installation order, retained for rails.
+  std::vector<double> part_inertia_per_mass_m2_;
   CraftControl control_;
   CraftResources resources_;
   CraftNewtonian newtonian_;

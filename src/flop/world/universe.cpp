@@ -443,21 +443,25 @@ void Universe::enable_local_physics(
   if (local_physics_) throw std::logic_error("Universe already has a local physics world");
   if (substeps <= 0) throw std::invalid_argument("Local physics requires a positive substep count");
 
-  const auto &registered = craft(craft_id);
+  auto *registered = mutable_craft(craft_id);
+  if (!registered) throw std::out_of_range("Unknown local physics craft");
   const auto anchor = sample_live_craft(anchor_id);
   if (!anchor) throw std::out_of_range("Unknown local physics anchor");
   const auto center = sample_live_craft(craft_id).value();
   const orbit::OrbitState anchor_state{ut_sec_, anchor->state, anchor->output_frame_id};
   const orbit::OrbitState center_state{ut_sec_, center.state, center.output_frame_id};
-  local_physics_.reset(new LocalPhysics{
+  auto local = std::unique_ptr<LocalPhysics>(new LocalPhysics{
       craft_id,
       anchor_id,
       substeps,
       ComovingFrame(anchor_state, thresholds),
       physics::LocalPhysicsWorld(
-          registered, frames_, center_state, {anchor_state}, colliders, weld
+          *registered, frames_, center_state, {anchor_state}, colliders, weld
       ),
   });
+  const auto inertia_per_mass = local->world.part_inertia_per_mass_m2();
+  registered->part_inertia_per_mass_m2_.assign(inertia_per_mass.begin(), inertia_per_mass.end());
+  local_physics_ = std::move(local);
 }
 
 bool Universe::can_return_to_rails(CraftId craft_id) const {
