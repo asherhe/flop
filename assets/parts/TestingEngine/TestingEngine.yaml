@@ -40,6 +40,10 @@ plugins:
       NTO: 1.5
       Hydrazine: 1.0
 
+    screen_shake:
+      factor: 8.0
+      frequency_hz: 12.0
+
     flicker_speed: 12.8
     flicker_min: 0.7
     flicker_max: 1.9

@@ -10,6 +10,7 @@
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/craft/plugins/resource.hpp"
 #include "flop/view/particle_scene.hpp"
+#include "flop/view/screen_shake.hpp"
 #include "flop/view/text_format.hpp"
 #include "flop/world/coord_frame.hpp"
 
@@ -318,7 +319,45 @@ void CameraState::update(
 }
 
 OrthographicProjection CameraState::projection(Viewport drawable) const {
-  return {drawable, LENS_REFERENCE_HEIGHT / lens_span_meters, orientation_rad};
+  return {
+      drawable, LENS_REFERENCE_HEIGHT / lens_span_meters, orientation_rad, shake_offset_pixels_
+  };
+}
+
+void CameraState::advance_shake(
+    const world::Universe &universe, Viewport drawable, double real_elapsed
+) {
+  if (std::isfinite(real_elapsed) && real_elapsed > 0.0) shake_time_sec_ += real_elapsed;
+  const auto focus = focus_position(universe, anchor_);
+  const world::CoordFrameSnapshot camera_frame = world::FixedFrame{{position_meters, 0}}.snapshot(
+      {{universe.ut_sec(), {focus.position, focus.velocity}, focus.frame}}
+  );
+  std::vector<ScreenShakeSource> sources;
+  for (const auto &craft : universe.crafts()) {
+    for (const auto &part : craft.parts()) {
+      for (const auto &plugin : part.installed_plugins()) {
+        const auto *engine = dynamic_cast<const craft::plugin::EnginePlugin *>(plugin.get());
+        if (!engine || !engine->enabled() || !(engine->output_fraction() > 0)) continue;
+        const auto nozzle = engine->nozzle_frame().lock();
+        if (!nozzle) continue;
+        const auto transform = world::CoordTransform::between(
+            universe.reference_frames(), nozzle->snapshot(), camera_frame
+        );
+        auto seed = noise_seed(14695981039346656037ULL ^ craft.runtime_id(), part.id);
+        seed = noise_seed(seed, plugin->id().value());
+        sources.push_back(
+            {transform.transform_point({}),
+             engine->output_fraction(),
+             engine->config().screen_shake_factor,
+             engine->config().screen_shake_frequency_hz,
+             seed}
+        );
+      }
+    }
+  }
+  shake_offset_pixels_ = screen_shake_offset(
+      sources, drawable, LENS_REFERENCE_HEIGHT / lens_span_meters, shake_time_sec_
+  );
 }
 
 std::optional<Vec2d> CameraState::pick(Vec2d pixels, Viewport logical, Viewport drawable) const {

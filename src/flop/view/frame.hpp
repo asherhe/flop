@@ -41,6 +41,9 @@ struct CameraState {
 
   bool frame_focus(const Focus &object, const world::Universe &universe, Viewport viewport);
   void advance_focus(double real_elapsed);
+  // Update the flight presentation offset after the latest committed world tick.
+  void advance_shake(const world::Universe &universe, Viewport drawable, double real_elapsed);
+  [[nodiscard]] Vec2d shake_offset_pixels() const noexcept { return shake_offset_pixels_; }
 
   Vec2d position_meters{};
   double lens_span_meters{14.4};
@@ -71,6 +74,8 @@ private:
     double elapsed_sec{};
   };
 
+  Vec2d shake_offset_pixels_{};
+  double shake_time_sec_{};
   Focus anchor_;
   std::optional<FocusTween> focus_tween_;
 };

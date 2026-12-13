@@ -19,6 +19,7 @@
 #include "flop/view/map_viewport.hpp"
 #include "flop/view/orthographic_projection.hpp"
 #include "flop/view/planet_grid.hpp"
+#include "flop/view/screen_shake.hpp"
 #include "flop/view/ui_grid.hpp"
 
 TEST_CASE("Announcements hold, fade, and restart when replaced") {
@@ -3143,4 +3144,89 @@ TEST_CASE("Map forecasts find closest approach to the root from another frame") 
   const auto primary_events =
       forecast.update(world, view::Focus{std::string("Primary")}, {&path, 1}, 0.125);
   CHECK(primary_events.empty());
+}
+
+TEST_CASE("Engine shake combines source amplitudes and caps the resulting motion") {
+  using namespace flop;
+  using namespace flop::view;
+  const Viewport viewport{100, 100};
+  const ScreenShakeSource one{{0, 0}, 1, 1, 1, 123};
+  const std::array one_source{one};
+  const auto sample = screen_shake_offset(one_source, viewport, 10, 0.31, 100);
+  REQUIRE(sample.length() > 0);
+  auto half_output = one;
+  half_output.output_fraction = 0.5;
+  CHECK(screen_shake_offset(std::array{half_output}, viewport, 10, 0.31, 100)
+            .approx(sample * 0.5, 1e-12, 1e-12));
+  auto faster = one;
+  faster.frequency_hz = 2;
+  CHECK_FALSE(
+      screen_shake_offset(std::array{faster}, viewport, 10, 0.31, 100).approx(sample, 1e-12, 1e-12)
+  );
+  const std::array two_sources{one, one};
+  const auto added = screen_shake_offset(two_sources, viewport, 10, 0.31, 100);
+  CHECK(added.approx(sample * 2, 1e-12, 1e-12));
+  const auto capped = screen_shake_offset(two_sources, viewport, 10, 0.31, 1);
+  CHECK(capped.approx(sample * 0.5, 1e-12, 1e-12));
+  for (int i = 0; i < 100; ++i)
+    CHECK(screen_shake_offset(two_sources, viewport, 10, i * 0.037, 1).length() <= 1.0 + 1e-12);
+  auto muted = one;
+  muted.output_fraction = 0;
+  CHECK(screen_shake_offset(std::array{muted}, viewport, 10, 0.31) == Vec2d{});
+  auto distant = one;
+  distant.position_meters = {100, 0};
+  const auto far = screen_shake_offset(std::array{distant}, viewport, 10, 0.31, 100);
+  CHECK(far.length() < sample.length());
+  const auto zoomed_out = screen_shake_offset(one_source, viewport, 5, 0.31, 100);
+  CHECK(zoomed_out.length() == Catch::Approx(sample.length() / 4));
+  const Viewport tiny{1, 1};
+  auto near = one;
+  near.position_meters = {0.4, 0};
+  const auto close = screen_shake_offset(std::array{near}, tiny, 1e6, 0.31, 1000);
+  near.position_meters = {};
+  const auto center = screen_shake_offset(std::array{near}, tiny, 1e6, 0.31, 1000);
+  CHECK(close.approx(center, 1e-12, 1e-12));
+}
+
+TEST_CASE("Flight engine shake shifts scene projection and picking without moving the camera") {
+  auto scene = flop::app::load_game_scene(
+      flop::config::AssetResolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT))
+  );
+  auto &world = *scene.universe;
+  const auto id = scene.craft.front();
+  const flop::view::Viewport viewport{1280, 720};
+  flop::view::CameraState camera{id};
+  camera.advance_shake(world, viewport, 0.03);
+  CHECK(camera.shake_offset_pixels() == flop::Vec2d{});
+  world.controls().submit(flop::world::ControlManager::SelectCraft{id});
+  world.controls().submit(flop::world::ControlManager::SetThrottle{1.0});
+  REQUIRE_FALSE(world.tick(0.02).blocked);
+  const auto before = camera.build_frame({world, scene.body_visuals, &world.particles(), viewport});
+  const auto position = camera.position_meters;
+  camera.advance_shake(world, viewport, 0.037);
+  const auto offset = camera.shake_offset_pixels();
+  REQUIRE(offset.length() > 0);
+  CHECK(offset.length() <= flop::view::SCREEN_SHAKE_CAP_PIXELS);
+  CHECK(camera.position_meters == position);
+  const auto after = camera.build_frame({world, scene.body_visuals, &world.particles(), viewport});
+  REQUIRE_FALSE(before.sprites.empty());
+  REQUIRE(after.sprites.size() == before.sprites.size());
+  CHECK(
+      after.sprites[0].center_pixels.x ==
+      Catch::Approx(before.sprites[0].center_pixels.x + offset.x).margin(1e-4)
+  );
+  CHECK(
+      after.sprites[0].center_pixels.y ==
+      Catch::Approx(before.sprites[0].center_pixels.y + offset.y).margin(1e-4)
+  );
+  const auto picked = camera.pick(
+      {after.sprites[0].center_pixels.x, after.sprites[0].center_pixels.y}, viewport, viewport
+  );
+  REQUIRE(picked);
+  CHECK(picked->approx(after.sprites[0].camera_relative_meters + position, 0, 1e-4));
+  CHECK(after.hud.text.size() == before.hud.text.size());
+  world.controls().submit(flop::world::ControlManager::SetThrottle{0.0});
+  REQUIRE_FALSE(world.tick(0.02).blocked);
+  camera.advance_shake(world, viewport, 0.02);
+  CHECK(camera.shake_offset_pixels() == flop::Vec2d{});
 }

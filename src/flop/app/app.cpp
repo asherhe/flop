@@ -325,6 +325,7 @@ bool present_frame(
       );
     }
     state.views.map.camera.advance_focus(real_elapsed);
+    state.views.flight.camera.advance_shake(universe, drawable, real_elapsed);
     if (view_changed) {
       const auto &camera =
           input.active == view::ViewMode::map ? state.views.map.camera : state.views.flight.camera;
