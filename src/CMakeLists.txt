@@ -15,6 +15,7 @@ add_library(flop_core STATIC
     flop/config/body_catalog.cpp
     flop/config/decode/material.cpp
     flop/config/load.cpp
+    flop/input/pilot_control.cpp
     flop/orbit/ref_frame.cpp
     flop/orbit/state.cpp
     flop/orbit/prediction/encounter.cpp
@@ -22,6 +23,7 @@ add_library(flop_core STATIC
     flop/orbit/prediction/soi_escape.cpp
     flop/orbit/prediction/soi_intercept.cpp
     flop/orbit/propagators/universal.cpp
+    flop/physics/local_physics_world.cpp
     flop/view/auto_steer.cpp
     flop/view/frame.cpp
     flop/view/input_router.cpp
@@ -43,13 +45,12 @@ add_library(flop_core STATIC
 )
 target_include_directories(flop_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_features(flop_core PUBLIC cxx_std_20)
-target_link_libraries(flop_core PUBLIC yaml-cpp::yaml-cpp)
+target_link_libraries(flop_core PUBLIC yaml-cpp::yaml-cpp PRIVATE box2d::box2d)
 
 if(FLOP_BUILD_GAME)
     add_executable(flop
         flop/app/app.cpp
         flop/app/main.cpp
-        flop/input/pilot_control.cpp
         flop/platform/input_mapper.cpp
         flop/platform/sdl_platform.cpp
         flop/render/map_pass.cpp

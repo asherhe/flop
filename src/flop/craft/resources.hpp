@@ -29,9 +29,7 @@ struct MassProperties {
   double total_mass_kg;
   // mass-weighted average part position, in craft construction space. (0,0) when total_mass_kg == 0
   Vec2d center_of_mass_meters;
-  // rotational inertia about the center of mass, in kg*m^2, treating each part (dry mass plus its
-  // resources) as a point mass. zero when total_mass_kg == 0
-  // TODO: include inertia of each individual part in this computation
+  // rotational inertia about the center of mass, in kg*m^2. zero when total_mass_kg == 0
   double moment_of_inertia_kg_m2;
 };
 
@@ -49,7 +47,11 @@ public:
   // their contents. computed on demand each call; there is no cache yet. if
   // profiling later shows this on a hot path, drain operations can mark a dirty
   // flag instead.
-  [[nodiscard]] MassProperties mass_properties(const CraftContext &ctx) const;
+  // A supplied inertia per unit mass is about each part's authored origin.
+  [[nodiscard]] MassProperties mass_properties(
+      const CraftContext &ctx, std::span<const double> part_inertia_per_mass_m2 = {}
+  ) const;
+  [[nodiscard]] double part_mass_kg(const Part &part) const;
 
   // the amount of resource available to a part, summed over every enabled
   // container the part can reach for that resource. the reach mode is taken

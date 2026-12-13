@@ -1,0 +1,882 @@
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_message.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include "flop/app/orbital_test_physics.hpp"
+#include "flop/config/asset_path.hpp"
+#include "flop/config/decode/body.hpp"
+#include "flop/config/decode/part.hpp"
+#include "flop/config/decode/resources.hpp"
+#include "flop/config/decode/save.hpp"
+#include "flop/config/load.hpp"
+#include "flop/craft/craft.hpp"
+#include "flop/craft/plugins/plugins.hpp"
+#include "flop/math/utils.hpp"
+#include "flop/physics/local_physics_world.hpp"
+#include "flop/view/frame.hpp"
+#include "flop/world/comoving_frame.hpp"
+#include "flop/world/universe.hpp"
+
+namespace {
+
+using Catch::Approx;
+using flop::Vec2d;
+using flop::app::orbital_test_colliders;
+using flop::config::AssetPath;
+using flop::config::AssetResolver;
+using flop::config::load_config;
+using flop::craft::Craft;
+using flop::craft::PartTypeConfig;
+using flop::craft::ResourceTypeConfig;
+using flop::physics::LocalPhysicsWorld;
+using flop::physics::PartColliders;
+using flop::physics::WeldSeparation;
+using flop::world::BodyConfig;
+using flop::world::ControlManager;
+using flop::world::CraftId;
+using flop::world::LocalPhysicsPolicy;
+using flop::world::Universe;
+
+constexpr float DT_SEC = 1.0f / 60.0f;
+constexpr int SUBSTEPS = flop::app::ORBITAL_TEST_SUBSTEPS;
+constexpr int STEPS = 180;
+constexpr auto WELD = flop::app::ORBITAL_TEST_BASELINE_WELD;
+
+Universe load_universe(const AssetResolver &resolver) {
+  return Universe(
+      {
+          load_config<BodyConfig>(resolver, AssetPath("assets/celestialbodies/Sun/Sun.yaml")),
+          load_config<BodyConfig>(
+              resolver, AssetPath("assets/celestialbodies/Hamswell/Hamswell.yaml")
+          ),
+      },
+      load_config<std::vector<ResourceTypeConfig>>(resolver, AssetPath("assets/resources.yaml"))
+  );
+}
+
+Craft &load_craft(const AssetResolver &resolver, Universe &universe, Vec2d offset_meters = {}) {
+  std::vector<PartTypeConfig> types{
+      flop::config::load_part_type(resolver, "TestingCommandPod"),
+      flop::config::load_part_type(resolver, "TestingTank"),
+      flop::config::load_part_type(resolver, "TestingEngine"),
+  };
+  auto saved =
+      flop::config::load_save(resolver, AssetPath("assets/saves/orbital_test.yaml"), types);
+  REQUIRE(saved.size() == 1);
+  REQUIRE(saved.front().orbit);
+  saved.front().instantiate_ids = true;
+  saved.front().orbit->state.position += offset_meters;
+  saved.front().initial_attitude.angular_momentum_kg_m2_per_s = 0;
+  const auto id = universe.add_craft(std::move(saved.front()), std::move(types));
+  auto crafts = universe.crafts();
+  const auto selected =
+      std::ranges::find(crafts, static_cast<std::uint64_t>(id), &Craft::runtime_id);
+  REQUIRE(selected != crafts.end());
+  return *selected;
+}
+
+struct OrbitalCraftFixture {
+  const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
+  Universe universe = load_universe(resolver);
+  Craft &craft = load_craft(resolver, universe);
+  const std::vector<PartColliders> colliders = orbital_test_colliders(craft);
+  LocalPhysicsWorld physics{
+      craft,
+      universe.reference_frames(),
+      craft.orbit_state(),
+      flop::physics::coasting_frame(universe.reference_frames(), craft.orbit_state()),
+      colliders,
+      WELD,
+  };
+};
+
+struct AssemblySample {
+  double mass_kg{};
+  Vec2d center_of_mass_meters;
+  Vec2d momentum_kg_m_per_s;
+  double angular_momentum_kg_m2_per_s{};
+};
+
+AssemblySample sample_assembly(const LocalPhysicsWorld &physics) {
+  AssemblySample sample;
+  const auto states = physics.part_states();
+  for (std::size_t index = 0; index < states.size(); ++index) {
+    const auto &state = states[index];
+    REQUIRE(flop::is_finite(state.pose.position_meters));
+    REQUIRE(std::isfinite(state.pose.angle_rad));
+    REQUIRE(flop::is_finite(state.velocity_m_per_s));
+    REQUIRE(std::isfinite(state.angular_velocity_rad_per_s));
+
+    const double mass_kg = physics.part_mass_kg(index);
+    sample.mass_kg += mass_kg;
+    sample.center_of_mass_meters += mass_kg * state.pose.position_meters;
+    const Vec2d momentum = mass_kg * state.velocity_m_per_s;
+    sample.momentum_kg_m_per_s += momentum;
+    sample.angular_momentum_kg_m2_per_s +=
+        state.pose.position_meters.cross(momentum) +
+        physics.part_inertia_kg_m2(index) * state.angular_velocity_rad_per_s;
+  }
+  sample.center_of_mass_meters = sample.center_of_mass_meters / sample.mass_kg;
+  return sample;
+}
+
+WeldSeparation peak_separation(const LocalPhysicsWorld &physics) {
+  const auto welds = physics.weld_separations();
+  REQUIRE(welds.size() == 2);
+  WeldSeparation peak{};
+  for (const auto &weld : welds) {
+    REQUIRE(std::isfinite(weld.linear_meters));
+    REQUIRE(std::isfinite(weld.angular_rad));
+    peak.linear_meters = std::max(peak.linear_meters, weld.linear_meters);
+    peak.angular_rad = std::max(peak.angular_rad, weld.angular_rad);
+  }
+  return peak;
+}
+
+} // namespace
+
+TEST_CASE("The saved three-part craft coasts in Box2D without startup preload") {
+  OrbitalCraftFixture fixture;
+  auto &physics = fixture.physics;
+  const auto &frames = fixture.universe.reference_frames();
+  const auto &seed = fixture.craft.orbit_state();
+  const auto root = frames.frame_id("Sun");
+
+  CAPTURE(DT_SEC, SUBSTEPS, STEPS);
+  const auto expected = fixture.craft.sample_parts(seed, physics.snapshot());
+  const auto initial_states = physics.part_states();
+  REQUIRE(initial_states.size() == 3);
+  for (std::size_t index = 0; index < initial_states.size(); ++index) {
+    const auto &state = initial_states[index];
+    CHECK(state.pose.position_meters.approx(expected[index].pose.position_meters, 0, 1e-6));
+    CHECK(state.pose.angle_rad == Approx(expected[index].pose.angle_rad).margin(1e-6));
+    CHECK(state.velocity_m_per_s == Vec2d{});
+    CHECK(state.angular_velocity_rad_per_s == 0);
+  }
+
+  const auto initial = sample_assembly(physics);
+  CHECK(physics.part_mass_kg(1) > fixture.craft.parts()[1].dry_mass_kg);
+  CHECK(initial.mass_kg == Approx(fixture.craft.mass_properties().total_mass_kg));
+  CHECK(initial.center_of_mass_meters.length() < 1e-6);
+  CHECK(peak_separation(physics).linear_meters < 1e-6);
+  CHECK(physics.snapshot().origin.frame_id == root);
+
+  WeldSeparation peak{};
+  double peak_speed_m_per_s{};
+  for (int index = 0; index < STEPS; ++index) {
+    physics.step(DT_SEC, SUBSTEPS);
+    const auto current = peak_separation(physics);
+    peak.linear_meters = std::max(peak.linear_meters, current.linear_meters);
+    peak.angular_rad = std::max(peak.angular_rad, current.angular_rad);
+    for (const auto &part : physics.part_states()) {
+      peak_speed_m_per_s = std::max(peak_speed_m_per_s, part.velocity_m_per_s.length());
+    }
+  }
+
+  const auto final = sample_assembly(physics);
+  CHECK(peak.linear_meters < 1e-4);
+  CHECK(peak.angular_rad < 1e-4);
+  CHECK(peak_speed_m_per_s < 1e-4);
+  CHECK((final.center_of_mass_meters - initial.center_of_mass_meters).length() < 1e-5);
+
+  const double elapsed_sec = STEPS * static_cast<double>(DT_SEC);
+  CHECK(physics.snapshot().origin.epoch == Approx(seed.epoch + elapsed_sec));
+  const auto root_offset = frames.offset(seed.frame_id, root, seed.epoch);
+  const Vec2d velocity_m_per_s = seed.state.velocity + root_offset.velocity;
+  const auto absolute = physics.snapshot().from_local(
+      frames, {final.center_of_mass_meters, final.momentum_kg_m_per_s / final.mass_kg}, root
+  );
+  CHECK(absolute.state.velocity.approx(velocity_m_per_s, 0, 1e-5));
+  CHECK(absolute.state.position.approx(
+      seed.state.position + root_offset.position + velocity_m_per_s * elapsed_sec, 0, 5e-3
+  ));
+}
+
+TEST_CASE("The saved three-part craft's Box2D welds settle after a transverse disturbance") {
+  OrbitalCraftFixture fixture;
+  auto &physics = fixture.physics;
+  constexpr double IMPULSE_NEWTON_SEC = 480;
+  const auto states = physics.part_states();
+  const auto pod_to_tank = states[0].pose.position_meters - states[1].pose.position_meters;
+  const auto tank_to_engine = states[1].pose.position_meters - states[2].pose.position_meters;
+  const double ratio = pod_to_tank.length() / tank_to_engine.length();
+
+  // bend the assembly with a balanced set of impulses
+  const Vec2d transverse = Vec2d{IMPULSE_NEWTON_SEC, 0}.rotate(states[0].pose.angle_rad);
+  physics.apply_impulse_at_part_center(0, transverse);
+  physics.apply_impulse_at_part_center(1, -transverse * (1.0 + ratio));
+  physics.apply_impulse_at_part_center(2, transverse * ratio);
+  const auto initial = sample_assembly(physics);
+
+  CAPTURE(DT_SEC, SUBSTEPS, STEPS, IMPULSE_NEWTON_SEC);
+  const auto peak_before = peak_separation(physics);
+  WeldSeparation peak = peak_before;
+  double momentum_error_kg_m_per_s{};
+  for (int index = 0; index < STEPS; ++index) {
+    physics.step(DT_SEC, SUBSTEPS);
+    const auto current = peak_separation(physics);
+    peak.linear_meters = std::max(peak.linear_meters, current.linear_meters);
+    peak.angular_rad = std::max(peak.angular_rad, current.angular_rad);
+    const auto sample = sample_assembly(physics);
+    momentum_error_kg_m_per_s = std::max(
+        momentum_error_kg_m_per_s,
+        (sample.momentum_kg_m_per_s - initial.momentum_kg_m_per_s).length()
+    );
+  }
+
+  const auto settled = peak_separation(physics);
+  CHECK(peak.linear_meters > peak_before.linear_meters + 1e-4);
+  CHECK(peak.angular_rad > peak_before.angular_rad + 1e-4);
+  CHECK(peak.linear_meters < 0.1);
+  CHECK(peak.angular_rad < 0.15);
+  CHECK(settled.linear_meters < peak.linear_meters * 0.1);
+  CHECK(settled.angular_rad < peak.angular_rad * 0.1);
+  CHECK(momentum_error_kg_m_per_s < 1e-4 * IMPULSE_NEWTON_SEC);
+}
+
+namespace {
+
+std::vector<double> loaded_part_masses(const Craft &craft) {
+  std::vector<double> masses;
+  masses.reserve(craft.parts().size());
+  for (const auto &part : craft.parts()) {
+    masses.push_back(craft.resources().part_mass_kg(part));
+  }
+  return masses;
+}
+
+void step_with_actuators(Craft &craft, LocalPhysicsWorld &physics) {
+  const auto &seed = craft.orbit_state();
+  const flop::craft::plugin::StepState actuation{
+      physics.snapshot().origin.epoch,
+      DT_SEC,
+      seed.frame_id,
+      seed.state,
+      false,
+      flop::orbit::orbital_orientation(seed.state),
+  };
+
+  // run the existing plugin phases without advancing the rails model
+  for (auto &part : craft.mutable_parts()) {
+    for (const auto &plugin : part.installed_plugins()) {
+      plugin->reset_step();
+    }
+  }
+  craft.control().reset_steering();
+  using flop::craft::plugin::TickPhase;
+  for (const auto phase : {TickPhase::control, TickPhase::actuation}) {
+    for (auto &part : craft.mutable_parts()) {
+      part.step_phase(craft, actuation, phase);
+    }
+  }
+
+  auto &newtonian = craft.newtonian();
+  physics.step(
+      static_cast<CraftId>(craft.runtime_id()),
+      newtonian.pending_part_loads(),
+      loaded_part_masses(craft),
+      DT_SEC,
+      SUBSTEPS
+  );
+  newtonian.clear_part_loads();
+}
+
+} // namespace
+
+TEST_CASE("Box2D consumes engine loads from a craft away from the frame anchor and pilot focus") {
+  const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
+  auto universe = load_universe(resolver);
+  auto &anchor = load_craft(resolver, universe);
+  const Vec2d displacement_meters{24, -12};
+  auto &craft = load_craft(resolver, universe, displacement_meters);
+  const auto anchor_id = static_cast<CraftId>(anchor.runtime_id());
+  universe.controls().submit(ControlManager::SelectCraft{anchor_id});
+  (void)universe.controls().apply_commands();
+  REQUIRE(universe.controls().active_craft_id() == anchor_id);
+
+  const auto &frames = universe.reference_frames();
+  LocalPhysicsWorld physics{
+      craft,
+      frames,
+      craft.orbit_state(),
+      flop::physics::coasting_frame(frames, anchor.orbit_state()),
+      orbital_test_colliders(craft),
+      WELD,
+  };
+  const auto initial = sample_assembly(physics);
+  CHECK(initial.center_of_mass_meters.approx(displacement_meters, 0, 3e-6));
+  REQUIRE_THROWS_AS(
+      physics.step(anchor_id, {}, loaded_part_masses(anchor), DT_SEC, SUBSTEPS),
+      std::invalid_argument
+  );
+
+  constexpr std::size_t TANK = 1;
+  constexpr std::size_t ENGINE = 2;
+  const auto *engine = craft.parts()[ENGINE].get_plugin<flop::craft::plugin::EnginePlugin>();
+  REQUIRE(engine);
+  const auto &config = engine->config();
+  const double initial_tank_mass_kg = physics.part_mass_kg(TANK);
+  const double engine_angle_rad = physics.part_states()[ENGINE].pose.angle_rad;
+  const Vec2d impulse =
+      config.thrust_direction.rotate(engine_angle_rad) * (config.thrust_newtons * DT_SEC);
+
+  craft.control().set_throttle(1);
+  step_with_actuators(craft, physics);
+
+  const auto powered = sample_assembly(physics);
+  CHECK((powered.momentum_kg_m_per_s - initial.momentum_kg_m_per_s).approx(impulse, 1e-5, 0.01));
+  const double spent_kg = config.thrust_newtons * DT_SEC / (config.isp_sec * 9.8);
+  CHECK(physics.part_mass_kg(TANK) == Approx(initial_tank_mass_kg - spent_kg).margin(1e-3));
+  CHECK(
+      physics.part_mass_kg(TANK) ==
+      Approx(craft.resources().part_mass_kg(craft.parts()[TANK])).margin(1e-3)
+  );
+  CHECK(
+      physics.snapshot().origin_offset_velocity_m_per_s.approx(anchor.orbit_state().state.velocity)
+  );
+  CHECK(craft.newtonian().pending_part_loads().empty());
+
+  craft.control().set_throttle(0);
+  step_with_actuators(craft, physics);
+  const auto coasting = sample_assembly(physics);
+  CHECK(coasting.momentum_kg_m_per_s.approx(powered.momentum_kg_m_per_s, 1e-5, 0.01));
+  CHECK(coasting.mass_kg == powered.mass_kg);
+}
+
+TEST_CASE("Box2D applies part-local forces and torques to the addressed bodies") {
+  OrbitalCraftFixture fixture;
+  auto &craft = fixture.craft;
+  auto &physics = fixture.physics;
+  const auto initial = sample_assembly(physics);
+  const auto states = physics.part_states();
+
+  SECTION("an off-center load produces force and torque") {
+    constexpr std::size_t ENGINE = 2;
+    const Vec2d local_point_meters{0, 0.6};
+    const Vec2d local_force_newtons{4000, 0};
+    const auto &pose = states[ENGINE].pose;
+    const Vec2d point_meters = pose.position_meters + local_point_meters.rotate(pose.angle_rad);
+    const Vec2d impulse = local_force_newtons.rotate(pose.angle_rad) * DT_SEC;
+    craft.newtonian().apply_force_at_part(ENGINE, local_point_meters, local_force_newtons);
+
+    step_with_actuators(craft, physics);
+    const auto result = sample_assembly(physics);
+    CHECK((result.momentum_kg_m_per_s - initial.momentum_kg_m_per_s).approx(impulse, 1e-5, 0.01));
+    CHECK(
+        result.angular_momentum_kg_m2_per_s ==
+        Approx(initial.angular_momentum_kg_m2_per_s + point_meters.cross(impulse)).margin(0.1)
+    );
+    CHECK(craft.newtonian().pending_part_loads().empty());
+  }
+
+  SECTION("manual steering applies the installed wheel torque to the command pod") {
+    constexpr std::size_t POD = 0;
+    constexpr std::size_t ENGINE = 2;
+    const auto *wheel = craft.parts()[POD].get_plugin<flop::craft::plugin::ReactionWheelPlugin>();
+    REQUIRE(wheel);
+    craft.control().set_steering(1);
+
+    step_with_actuators(craft, physics);
+    const auto result = sample_assembly(physics);
+    const auto solved = physics.part_states();
+    CHECK(solved[POD].angular_velocity_rad_per_s > solved[ENGINE].angular_velocity_rad_per_s);
+    CHECK(result.momentum_kg_m_per_s.approx(initial.momentum_kg_m_per_s, 0, 0.01));
+    // the unmodeled rotor carries the opposite angular impulse
+    const double rotor_momentum = -wheel->config().torque_newton_meters * DT_SEC;
+    CHECK(
+        result.angular_momentum_kg_m2_per_s + rotor_momentum ==
+        Approx(initial.angular_momentum_kg_m2_per_s).margin(0.1)
+    );
+    CHECK(craft.newtonian().pending_part_loads().empty());
+  }
+}
+
+TEST_CASE("Universe advances a local physics craft and its separate rails anchor") {
+  const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
+  auto universe = load_universe(resolver);
+  auto &anchor = load_craft(resolver, universe);
+  auto &craft = load_craft(resolver, universe, {100, -80});
+  const auto id = static_cast<CraftId>(craft.runtime_id());
+  const auto anchor_id = static_cast<CraftId>(anchor.runtime_id());
+  universe.controls().submit(ControlManager::SelectCraft{anchor_id});
+  universe.enable_local_physics(
+      id, anchor_id, orbital_test_colliders(craft), WELD, {1e6, 1e6}, SUBSTEPS
+  );
+  const auto &physics = *universe.local_physics_world();
+  const auto initial_frame = physics.snapshot();
+  const auto initial = sample_assembly(physics);
+
+  SECTION("a zero tick applies commands and the first positive tick applies differential gravity") {
+    REQUIRE_FALSE(universe.tick(0).blocked);
+    CHECK(universe.controls().active_craft_id() == anchor_id);
+    CHECK(physics.snapshot().origin == initial_frame.origin);
+
+    Vec2d expected_impulse;
+    const auto states = physics.part_states();
+    for (std::size_t index = 0; index < states.size(); ++index) {
+      expected_impulse += physics.part_mass_kg(index) * DT_SEC *
+                          universe.differential_acceleration_m_per_s2(
+                              {initial_frame.origin, {}, initial_frame.origin.frame_id},
+                              states[index].pose.position_meters
+                          );
+    }
+
+    const auto rails_endpoint = anchor.state_at(DT_SEC);
+    REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+    const auto solved = sample_assembly(physics);
+    const auto impulse = solved.momentum_kg_m_per_s - initial.momentum_kg_m_per_s;
+    CHECK(expected_impulse.length() > 0.001);
+    CHECK(impulse.approx(expected_impulse, 0.001, 0.0001));
+    CHECK(universe.sample_live_craft(anchor_id)->state == rails_endpoint);
+    CHECK(physics.snapshot().origin.epoch == universe.ut_sec());
+    const auto published = universe.sample_live_craft(id).value();
+    const auto local = physics.snapshot().to_local(
+        universe.reference_frames(), {published.ut_sec, published.state, published.output_frame_id}
+    );
+    CHECK(local.position.approx(solved.center_of_mass_meters, 0, 1e-7));
+    CHECK(local.velocity.approx(solved.momentum_kg_m_per_s / solved.mass_kg, 0, 1e-10));
+  }
+
+  SECTION("a blocked rails preflight leaves the local solver and fuel untouched") {
+    const auto largest = std::numeric_limits<double>::max();
+    const auto &invalid = load_craft(resolver, universe, {largest, largest});
+    const double tank_mass = physics.part_mass_kg(1);
+    craft.control().set_throttle(1);
+    const auto result = universe.tick(DT_SEC);
+    REQUIRE(result.blocked);
+    CHECK(result.blocked->craft_id == static_cast<CraftId>(invalid.runtime_id()));
+    CHECK(universe.ut_sec() == initial_frame.origin.epoch);
+    CHECK(physics.snapshot().origin == initial_frame.origin);
+    CHECK(physics.assembly_motion().center_of_mass.velocity == Vec2d{});
+    CHECK(craft.resources().part_mass_kg(craft.parts()[1]) == Approx(tank_mass));
+    CHECK(craft.newtonian().pending_part_loads().empty());
+  }
+}
+
+TEST_CASE("Universe recenters a self-anchored Box2D craft after solving its loads") {
+  const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
+  auto tight = load_universe(resolver);
+  auto loose = load_universe(resolver);
+  auto &tight_craft = load_craft(resolver, tight);
+  auto &loose_craft = load_craft(resolver, loose);
+  const auto id = static_cast<CraftId>(tight_craft.runtime_id());
+
+  tight.enable_local_physics(
+      id, id, orbital_test_colliders(tight_craft), WELD, {1e6, 0.001}, SUBSTEPS
+  );
+  loose.enable_local_physics(
+      id, id, orbital_test_colliders(loose_craft), WELD, {1e6, 1e6}, SUBSTEPS
+  );
+  const auto &recentered = *tight.local_physics_world();
+  const auto &control = *loose.local_physics_world();
+  constexpr std::size_t TANK = 1;
+  constexpr std::size_t ENGINE = 2;
+  const auto *engine = tight_craft.parts()[ENGINE].get_plugin<flop::craft::plugin::EnginePlugin>();
+  REQUIRE(engine);
+  const auto &config = engine->config();
+  const double initial_tank_mass = recentered.part_mass_kg(TANK);
+  const auto check_equivalence = [&] {
+    const auto transform = flop::world::CoordTransform::between(
+        tight.reference_frames(), recentered.snapshot(), control.snapshot()
+    );
+    const auto parts = recentered.part_states();
+    std::vector<Vec2d> velocity_errors;
+    for (std::size_t index = 0; index < parts.size(); ++index) {
+      const auto rebased = transform.transform_state(parts[index]);
+      const auto expected = control.part_state(index);
+      CHECK(rebased.pose.position_meters.approx(expected.pose.position_meters, 0, 3e-6));
+      CHECK(rebased.pose.angle_rad == Approx(expected.pose.angle_rad).margin(2e-6));
+      CHECK(
+          rebased.angular_velocity_rad_per_s ==
+          Approx(expected.angular_velocity_rad_per_s).margin(2e-6)
+      );
+      const auto error = rebased.velocity_m_per_s - expected.velocity_m_per_s;
+      CHECK(error.length() < 3e-6);
+      velocity_errors.push_back(error);
+    }
+    const auto solved = tight.sample_live_craft(id).value();
+    const auto unrecentered = loose.sample_live_craft(id).value();
+    CHECK(solved.state.approx(unrecentered.state, 0, 3e-6));
+    return velocity_errors;
+  };
+
+  for (auto *craft : {&tight_craft, &loose_craft}) {
+    craft->control().set_throttle(1);
+    craft->newtonian().apply_torque_at_part(0, 400);
+  }
+  REQUIRE_FALSE(tight.tick(DT_SEC).blocked);
+  REQUIRE_FALSE(loose.tick(DT_SEC).blocked);
+  CHECK(tight.sample_live_craft(id)->state == recentered.snapshot().origin.state);
+  CHECK(recentered.assembly_motion().center_of_mass.velocity.length() < 2e-6);
+  CHECK(control.assembly_motion().center_of_mass.velocity.length() > 0.001);
+  CHECK(tight_craft.newtonian().pending_part_loads().empty());
+  const double spent_kg = config.thrust_newtons * DT_SEC / (config.isp_sec * 9.8);
+  CHECK(recentered.part_mass_kg(TANK) == Approx(initial_tank_mass - spent_kg).margin(1e-3));
+  CHECK(tight_craft.newtonian().angular_velocity_rad_per_s() != 0);
+  const auto initial_errors = check_equivalence();
+
+  tight_craft.control().set_throttle(0);
+  loose_craft.control().set_throttle(0);
+  REQUIRE_FALSE(tight.tick(DT_SEC).blocked);
+  REQUIRE_FALSE(loose.tick(DT_SEC).blocked);
+  const auto next_errors = check_equivalence();
+  for (std::size_t index = 0; index < next_errors.size(); ++index) {
+    // The engines are off. Compare each body's momentum change through the first
+    // post-rebase solve, including the weld impulse and the common gravity load.
+    const double impulse_difference =
+        recentered.part_mass_kg(index) * (next_errors[index] - initial_errors[index]).length();
+    CAPTURE(index, impulse_difference);
+    CHECK(impulse_difference < 0.01);
+  }
+}
+
+TEST_CASE("A physics event promotes the shadow without burning fuel twice") {
+  const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
+  auto universe = load_universe(resolver);
+  auto reference = load_universe(resolver);
+  auto &craft = load_craft(resolver, universe);
+  auto &control = load_craft(resolver, reference);
+  const auto id = static_cast<CraftId>(craft.runtime_id());
+  REQUIRE(id == static_cast<CraftId>(control.runtime_id()));
+  const auto colliders = orbital_test_colliders(craft);
+  universe.enable_local_physics(
+      id, id, colliders, WELD, {100, 10}, SUBSTEPS, LocalPhysicsPolicy::event_driven
+  );
+  reference.enable_local_physics(id, id, colliders, WELD, {100, 10}, SUBSTEPS);
+
+  const auto *shadow = universe.local_physics_world();
+  REQUIRE(shadow);
+  CHECK_FALSE(universe.local_physics_authoritative(id));
+  const auto *engine = craft.parts()[2].get_plugin<flop::craft::plugin::EnginePlugin>();
+  REQUIRE(engine);
+  const double fuel_mass_before = craft.resources().part_mass_kg(craft.parts()[1]);
+  const double expected_draw =
+      DT_SEC * engine->config().thrust_newtons / (engine->config().isp_sec * 9.8);
+  craft.control().set_throttle(1.0);
+  control.control().set_throttle(1.0);
+  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  REQUIRE_FALSE(reference.tick(DT_SEC).blocked);
+
+  CHECK(universe.local_physics_authoritative(id));
+  CHECK(universe.local_physics_world() == shadow);
+  CHECK(universe.sample_live_craft(id)->state == reference.sample_live_craft(id)->state);
+  CHECK(craft.newtonian().pending_part_loads().empty());
+  CHECK(
+      fuel_mass_before - craft.resources().part_mass_kg(craft.parts()[1]) ==
+      Approx(expected_draw).margin(1e-8)
+  );
+
+  craft.control().set_throttle(0.0);
+  CHECK(universe.local_physics_authoritative(id));
+  for (int step = 0; step < STEPS && universe.local_physics_authoritative(id); ++step) {
+    REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  }
+  CHECK_FALSE(universe.local_physics_authoritative(id));
+  CHECK(universe.local_physics_world() == shadow);
+  CHECK(shadow->snapshot().origin.epoch == universe.ut_sec());
+  const auto seed = craft.orbit_state();
+  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  CHECK_FALSE(universe.local_physics_authoritative(id));
+  CHECK(craft.orbit_state() == seed);
+}
+
+TEST_CASE("A drifting physics shadow is reseeded from the authoritative rails state") {
+  const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
+  auto universe = load_universe(resolver);
+  const auto id = universe.add_craft(
+      {
+          .name = "Fast spinner",
+          .orbit =
+              flop::craft::CraftOrbitState{
+                  "Hamswell",
+                  {{-1775017.64, 2763005.56}, {-4632.60, -2535.24}},
+                  0,
+              },
+          .initial_attitude = {0, 10000},
+          .parts = {{.type_id = "box", .id = "box", .name = "Box", .position_meters = {}}},
+      },
+      {{"box", "Box", 100, false, {}}}
+  );
+  const std::vector<PartColliders> colliders{{.polygons = {{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}}}};
+  universe.enable_local_physics(
+      id, id, colliders, WELD, {100, 10}, SUBSTEPS, LocalPhysicsPolicy::event_driven
+  );
+  const auto *shadow = universe.local_physics_world();
+  REQUIRE(shadow);
+  const auto &craft = universe.craft(id);
+  const auto seed = craft.orbit_state();
+  const auto expected = craft.state_at(DT_SEC);
+  LocalPhysicsWorld uncorrected(
+      craft, universe.reference_frames(), seed, shadow->snapshot(), colliders, WELD
+  );
+  uncorrected.step(DT_SEC, SUBSTEPS);
+
+  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  CHECK_FALSE(universe.local_physics_authoritative(id));
+  CHECK(universe.local_physics_world() == shadow);
+  CHECK(craft.orbit_state() == seed);
+  CHECK(universe.sample_live_craft(id)->state == expected);
+  CHECK(shadow->snapshot().origin.epoch == universe.ut_sec());
+  const auto rails_part = universe.sample_craft_parts(id, shadow->snapshot()).front();
+  CHECK(rails_part.pose.angle_rad == craft.newtonian().angle_rad());
+  const auto shadow_part = shadow->part_state(0);
+  CHECK(
+      std::abs(
+          flop::shortest_angle_delta(
+              uncorrected.part_state(0).pose.angle_rad, rails_part.pose.angle_rad
+          )
+      ) > 0.001
+  );
+  CHECK(
+      flop::shortest_angle_delta(shadow_part.pose.angle_rad, rails_part.pose.angle_rad) ==
+      Approx(0).margin(1e-6)
+  );
+  CHECK(
+      shadow_part.angular_velocity_rad_per_s ==
+      Approx(rails_part.angular_velocity_rad_per_s).margin(1e-4)
+  );
+}
+
+TEST_CASE("A settled Box2D craft returns to rails at the committed tick on request") {
+  const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
+  auto universe = load_universe(resolver);
+  auto &craft = load_craft(resolver, universe);
+  const auto id = static_cast<CraftId>(craft.runtime_id());
+  const auto colliders = orbital_test_colliders(craft);
+  CHECK_FALSE(universe.return_to_rails(id));
+  universe.enable_local_physics(id, id, colliders, WELD, {1e6, 0.001}, SUBSTEPS);
+  CHECK_FALSE(universe.return_to_rails(CraftId::invalid));
+  CHECK_FALSE(universe.can_return_to_rails(id));
+
+  craft.control().set_throttle(1);
+  craft.newtonian().apply_torque_at_part(0, 400);
+  CHECK_FALSE(universe.return_to_rails(id));
+  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  craft.control().set_throttle(0);
+  CHECK_FALSE(universe.can_return_to_rails(id));
+  CHECK_FALSE(universe.return_to_rails(id));
+  for (int index = 0; index < STEPS; ++index) {
+    REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  }
+
+  const auto *physics = universe.local_physics_world();
+  REQUIRE(physics);
+  const auto frame = physics->snapshot();
+  const auto solved_parts = physics->part_states();
+  const auto motion = physics->assembly_motion();
+  const auto solved = universe.sample_live_craft(id).value();
+  const auto heading = craft.newtonian().angle_rad();
+  REQUIRE(solved.ut_sec == universe.ut_sec());
+  REQUIRE(std::abs(motion.angular_momentum_kg_m2_per_s) > 1);
+  const auto rigid_parts =
+      craft.sample_parts({solved.ut_sec, solved.state, solved.output_frame_id}, frame);
+  const auto check_parts = [&](const std::vector<flop::world::CoordState> &parts) {
+    REQUIRE(parts.size() == solved_parts.size());
+    for (std::size_t index = 0; index < parts.size(); ++index) {
+      CAPTURE(index);
+      const auto &part = parts[index];
+      const auto &expected = solved_parts[index];
+      CHECK(part.pose.position_meters.approx(expected.pose.position_meters, 0, 2e-4));
+      CHECK(
+          std::abs(flop::shortest_angle_delta(part.pose.angle_rad, expected.pose.angle_rad)) < 2e-4
+      );
+      CHECK(part.velocity_m_per_s.approx(expected.velocity_m_per_s, 0, 0.002));
+      CHECK(
+          part.angular_velocity_rad_per_s ==
+          Approx(expected.angular_velocity_rad_per_s).margin(0.002)
+      );
+    }
+  };
+  check_parts(rigid_parts);
+
+  REQUIRE(universe.can_return_to_rails(id));
+  REQUIRE(universe.return_to_rails(id));
+  CHECK_FALSE(universe.local_physics_world());
+  CHECK_FALSE(universe.return_to_rails(id));
+  const auto rails = universe.sample_live_craft(id).value();
+  CHECK(rails.ut_sec == solved.ut_sec);
+  CHECK(rails.output_frame_id == solved.output_frame_id);
+  CHECK(rails.state == solved.state);
+  CHECK(craft.newtonian().angle_rad() == heading);
+  CHECK(
+      craft.newtonian().angular_momentum_kg_m2_per_s() ==
+      Approx(motion.angular_momentum_kg_m2_per_s)
+  );
+
+  universe.enable_local_physics(id, id, colliders, WELD, {1e6, 0.001}, SUBSTEPS);
+  const auto &restored = *universe.local_physics_world();
+  const auto transform =
+      flop::world::CoordTransform::between(universe.reference_frames(), restored.snapshot(), frame);
+  auto round_trip = restored.part_states();
+  for (auto &part : round_trip)
+    part = transform.transform_state(part);
+  check_parts(round_trip);
+
+  CHECK_FALSE(universe.can_return_to_rails(id));
+  for (int index = 0; index < 20; ++index) {
+    REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+    if (index < 15) CHECK_FALSE(universe.can_return_to_rails(id));
+  }
+  REQUIRE(universe.can_return_to_rails(id));
+
+  // Commands at committed UT can make a settled craft ineligible immediately.
+  craft.control().set_throttle(1);
+  CHECK_FALSE(universe.return_to_rails(id));
+  craft.control().set_throttle(0);
+  craft.newtonian().apply_torque_at_part(0, 1);
+  CHECK_FALSE(universe.can_return_to_rails(id));
+  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  CHECK_FALSE(universe.can_return_to_rails(id));
+  REQUIRE_FALSE(universe.tick(0).blocked);
+  CHECK_FALSE(universe.can_return_to_rails(id));
+  for (int index = 0; index < 20; ++index) {
+    REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  }
+  REQUIRE(universe.return_to_rails(id));
+  const auto coast = craft.state_at(universe.ut_sec() + DT_SEC);
+  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  CHECK(universe.sample_live_craft(id)->state == coast);
+}
+
+TEST_CASE("Flight sprites and mounted lights follow committed Box2D part poses") {
+  using namespace flop;
+  const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
+  auto universe = load_universe(resolver);
+  auto &craft = load_craft(resolver, universe);
+  const auto id = static_cast<CraftId>(craft.runtime_id());
+  universe.enable_local_physics(
+      id, id, orbital_test_colliders(craft), WELD, {1e6, 0.001}, SUBSTEPS
+  );
+  const auto &physics = *universe.local_physics_world();
+  constexpr std::size_t POD = 0;
+  auto *light = craft.mutable_parts()[POD].get_plugin<craft::plugin::LightPlugin>();
+  REQUIRE(light);
+  light->set_enabled(true);
+  craft.newtonian().apply_torque_at_part(POD, 40000);
+  craft.control().set_throttle(1);
+  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+
+  view::CameraState camera{id};
+  camera.position_meters = {0.4, -0.6};
+  camera.orientation_rad = 0.3;
+  const view::FrameBuildContext context{
+      universe, {{"Sun", "white", {}, {}, {}}, {"Hamswell", "white", {}, {}, {}}}
+  };
+  const auto sample = universe.sample_live_craft(id).value();
+  const orbit::OrbitState center{sample.ut_sec, sample.state, sample.output_frame_id};
+  const world::CoordFrameSnapshot camera_frame{
+      .origin = center,
+      .origin_offset_meters = camera.position_meters,
+  };
+  const auto transform =
+      world::CoordTransform::between(universe.reference_frames(), physics.snapshot(), camera_frame);
+  auto solved = physics.part_states();
+  for (auto &state : solved)
+    state = transform.transform_state(state);
+  const auto rigid = craft.sample_parts(center, camera_frame);
+  CHECK((solved.back().pose.position_meters - rigid.back().pose.position_meters).length() > 1e-4);
+
+  const auto projection = camera.projection(context.viewport);
+  const auto check_draw = [&](const std::vector<world::CoordState> &states) {
+    const auto draw = camera.build_frame(context);
+    CHECK(draw.ut_sec == universe.ut_sec());
+    REQUIRE(draw.sprites.size() == states.size());
+    for (std::size_t index = 0; index < states.size(); ++index) {
+      const auto &sprite = draw.sprites[index];
+      const auto &pose = states[index].pose;
+      CHECK(sprite.part == craft.parts()[index].part_id());
+      CHECK(sprite.camera_relative_meters.approx(pose.position_meters, 0, 1e-9));
+      CHECK(sprite.angle_rad == Approx(pose.angle_rad - camera.orientation_rad));
+      const auto pixels = projection.project(pose.position_meters);
+      CHECK(sprite.center_pixels.x == Approx(pixels.x).margin(1e-4));
+      CHECK(sprite.center_pixels.y == Approx(pixels.y).margin(1e-4));
+    }
+    const auto mounted = std::ranges::find(draw.lights, light->id(), &view::LightDraw::plugin);
+    REQUIRE(mounted != draw.lights.end());
+    const auto &pod = states[POD].pose;
+    const auto position =
+        pod.position_meters + light->config().light_position_meters.rotate(pod.angle_rad);
+    CHECK(mounted->camera_relative_meters.approx(position, 0, 1e-9));
+  };
+  check_draw(solved);
+  CHECK_FALSE(universe.return_to_rails(id));
+
+  craft.control().set_throttle(0);
+  // Remove the spin from the rendering disturbance before settling for handoff.
+  craft.newtonian().apply_torque_at_part(POD, -40000);
+  for (int index = 0; index < STEPS; ++index) {
+    REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  }
+  REQUIRE(universe.return_to_rails(id));
+  const auto rails = universe.sample_live_craft(id).value();
+  const orbit::OrbitState rails_center{rails.ut_sec, rails.state, rails.output_frame_id};
+  check_draw(craft.sample_parts(
+      rails_center, {.origin = rails_center, .origin_offset_meters = camera.position_meters}
+  ));
+}
+
+TEST_CASE("A touching assembly cannot hand off to rails even when motion is settled") {
+  using namespace flop;
+  const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
+  auto universe = load_universe(resolver);
+  bool touching = false;
+  auto policy = LocalPhysicsPolicy::manual;
+  SECTION("with a contact impulse while running in shadow") {
+    policy = LocalPhysicsPolicy::event_driven;
+    touching = true;
+  }
+  SECTION("with touching colliders") {
+    touching = true;
+  }
+  SECTION("with clearance between colliders") {
+    touching = false;
+  }
+
+  // Tiny overlap stays within the pose tolerance and isolates the contact check.
+  const double spacing = policy == LocalPhysicsPolicy::event_driven ? 1.9
+                         : touching                                 ? 1.9999
+                                                                    : 2.05;
+  const auto id = universe.add_craft(
+      {
+          .name = "Contact fixture",
+          .orbit =
+              craft::CraftOrbitState{
+                  "Hamswell",
+                  {{-1775017.64, 2763005.56}, {-4632.60, -2535.24}},
+                  0,
+              },
+          .initial_attitude = {},
+          .parts =
+              {
+                  {.type_id = "box", .id = "a", .name = "A", .position_meters = {}},
+                  {.type_id = "box", .id = "b", .name = "B", .position_meters = {spacing, 0}},
+              },
+      },
+      {{"box", "Box", 100, false, {}}}
+  );
+  const PartColliders box{.polygons = {{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}}};
+  const std::vector colliders{box, box};
+  universe.enable_local_physics(id, id, colliders, WELD, {100, 10}, SUBSTEPS, policy);
+  if (policy == LocalPhysicsPolicy::event_driven) {
+    CHECK_FALSE(universe.local_physics_authoritative(id));
+    REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+    CHECK(universe.local_physics_world()->had_contact_impulse());
+    CHECK(universe.local_physics_authoritative(id));
+    return;
+  }
+  for (int index = 0; index < 30; ++index) {
+    REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  }
+  REQUIRE(universe.local_physics_world());
+  CHECK(universe.local_physics_world()->has_touching_contacts() == touching);
+  CHECK(universe.can_return_to_rails(id) == !touching);
+  CHECK(universe.return_to_rails(id) == !touching);
+}

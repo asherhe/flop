@@ -430,7 +430,7 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
         shine_rgb = {color.r, color.g, color.b};
       }
     }
-    const auto states = craft.sample_parts(craft_center, view_frame);
+    const auto states = universe.sample_craft_parts(id, view_frame);
     const auto parts = craft.parts();
     for (std::size_t index = 0; index < parts.size(); ++index) {
       const auto &part = parts[index];

@@ -121,7 +121,7 @@ std::optional<AppState> App::setup(int argc, char **argv, int &exit_code) {
   AppState state;
   state.tonemap_preview = options->tonemap_preview;
   try {
-    state.scene = load_game_scene(options->assets);
+    state.scene = load_game_scene(options->assets, true);
   } catch (const std::exception &error) {
     std::fprintf(stderr, "flop: failed to load scene: %s\n", error.what());
     exit_code = 1;
@@ -210,28 +210,42 @@ std::optional<platform::FrameInput> gather_input(AppState &state) {
   return frame;
 }
 
-// command phase: commit pending commands at the current UT before scheduling.
-void apply_frame_commands(world::Universe &universe, const view::RoutedInput &input) {
-  world::ControlManager &univ_controls = universe.controls();
-  for (const auto &command : input.commands) {
-    univ_controls.submit(command);
-  }
-  if (univ_controls.has_pending()) universe.tick(0.0);
-}
-
-// schedule phase: turn elapsed real time plus scheduler input into a tick plan.
-// reads the warp ceiling, which depends on whether any craft is powered, so it
-// must run after the command phase has applied any absolute throttle change.
-FrameSchedule schedule_ticks(AppState &state, FrameActions actions, double real_dt) {
+bool run_simulation_tick(AppState &state, double sim_dt) {
   auto &universe = *state.scene.universe;
-  const auto schedule = state.scheduler.advance(real_dt, actions, warp_ceiling(universe));
-  universe.controls().set_pilot_locked(schedule.warp > POWERED_WARP_CEILING);
-  return schedule;
+  const auto burns = state.maneuvers.prepare_burns(universe);
+  const auto tick = universe.tick(sim_dt);
+  if (tick.blocked) {
+    const auto &failure = *tick.blocked;
+    std::fprintf(
+        stderr,
+        "flop: physics stopped at UT %.17g while stepping craft %llu to UT %.17g: %s\n",
+        universe.ut_sec(),
+        static_cast<unsigned long long>(failure.craft_id),
+        failure.requested_ut_sec,
+        failure.detail.c_str()
+    );
+    state.physics_blocked = true;
+    return false;
+  }
+  state.maneuvers.record_burns(burns, universe, tick);
+  state.maneuvers.update_maneuver_holds(universe);
+  if (state.comoving_frame) {
+    // the scene's initial craft anchors the frame independently of pilot and camera selection.
+    const auto sample = universe.sample_live_craft(state.scene.craft.front()).value();
+    const orbit::OrbitState attached{sample.ut_sec, sample.state, sample.output_frame_id};
+    if (!state.comoving_frame->advance(universe.reference_frames(), attached)) {
+      // restart the independent reference orbit at committed UT if it runs out.
+      state.comoving_frame.emplace(attached, FRAME_RECENTER_THRESHOLDS);
+    }
+  }
+  state.views.flight.particles.step(universe, sim_dt);
+  return true;
 }
 
 // sim phase: advance the world by schedule.fixed_step_count fixed steps.
 // apply held input only at warp rates that allow piloting.
-void run_fixed_steps(
+// Report completed ticks when the physics preview exhausts this frame's time budget.
+std::optional<int> run_fixed_steps(
     AppState &state, const input::PilotActions &pilot, const FrameSchedule &schedule
 ) {
   world::Universe &universe = *state.scene.universe;
@@ -242,12 +256,12 @@ void run_fixed_steps(
   const craft::Craft *active = universe.find_craft(active_id);
 
   const double real_dt = TickScheduler::REAL_TIME_STEP_SEC;
-  const double sim_dt = real_dt * schedule.warp;
-  auto &particles = state.views.flight.particles;
-  if (state.physics_blocked) {
-    return;
-  }
+  const auto batch = simulation_batch(schedule.warp);
+  if (state.physics_blocked) return std::nullopt;
 
+  constexpr auto PREVIEW_WORK_BUDGET = std::chrono::milliseconds(8);
+  const auto deadline = std::chrono::steady_clock::now() + PREVIEW_WORK_BUDGET;
+  int completed_ticks = 0;
   for (int step = 0; step < schedule.fixed_step_count; ++step) {
     if (!univ_controls.pilot_locked()) {
       const double current_throttle = active != nullptr ? active->control().throttle() : 0.0;
@@ -255,34 +269,16 @@ void run_fixed_steps(
       univ_controls.set_pilot_sample(state.pilot_control.sample());
       univ_controls.apply_pilot_sample();
     }
-    const auto burns = state.maneuvers.prepare_burns(universe);
-    const auto tick = universe.tick(sim_dt);
-    if (tick.blocked) {
-      const auto &failure = *tick.blocked;
-      std::fprintf(
-          stderr,
-          "flop: physics stopped at UT %.17g while stepping craft %llu to UT %.17g: %s\n",
-          universe.ut_sec(),
-          static_cast<unsigned long long>(failure.craft_id),
-          failure.requested_ut_sec,
-          failure.detail.c_str()
-      );
-      state.physics_blocked = true;
-      break;
-    }
-    state.maneuvers.record_burns(burns, universe, tick);
-    state.maneuvers.update_maneuver_holds(universe);
-    if (state.comoving_frame) {
-      // the scene's initial craft anchors the frame independently of pilot and camera selection.
-      const auto sample = universe.sample_live_craft(state.scene.craft.front()).value();
-      const orbit::OrbitState attached{sample.ut_sec, sample.state, sample.output_frame_id};
-      if (!state.comoving_frame->advance(universe.reference_frames(), attached)) {
-        // restart the independent reference orbit at committed UT if it runs out.
-        state.comoving_frame.emplace(attached, FRAME_RECENTER_THRESHOLDS);
+    for (int tick = 0; tick < batch.tick_count; ++tick) {
+      if (batch.tick_count > 1 && completed_ticks > 0 &&
+          std::chrono::steady_clock::now() >= deadline) {
+        return completed_ticks;
       }
+      if (!run_simulation_tick(state, batch.tick_sec)) return std::nullopt;
+      ++completed_ticks;
     }
-    particles.step(universe, sim_dt);
   }
+  return std::nullopt;
 }
 
 std::string_view focus_name(const world::Universe &universe, const view::Focus &focus) {
@@ -496,9 +492,8 @@ bool App::loop_once(AppState &state) {
   const double real_elapsed = std::chrono::duration<double>(now - state.last_time).count();
   state.last_time = now;
 
-  // the frame phase sequence. the order is load-bearing: commands apply before
-  // the schedule reads the warp ceiling and before the pilot integrates, and
-  // the sim phase runs before present reads the world.
+  // The scheduler accepts frame commands and chooses the warp regime before the simulation runs.
+  // Presentation reads the committed state after simulation.
   const std::optional<platform::FrameInput> frame = gather_input(state);
   if (!frame) {
     return false;
@@ -542,13 +537,27 @@ bool App::loop_once(AppState &state) {
   if (input.invalidate_map) presented.reset();
 
   state.scene.universe->controls().advance_auto_steer(real_elapsed);
-  apply_frame_commands(*state.scene.universe, input);
+  for (const auto &command : input.commands)
+    state.scene.universe->controls().submit(command);
+  const FrameSchedule schedule = schedule_scene_ticks(
+      state.scene, state.scheduler, input.scheduler, real_elapsed, input.pilot
+  );
   state.maneuvers.update_maneuver_holds(*state.scene.universe);
-  const FrameSchedule schedule = schedule_ticks(state, input.scheduler, real_elapsed);
-  run_fixed_steps(state, input.pilot, schedule);
+  const auto budget_limited_ticks = run_fixed_steps(state, input.pilot, schedule);
   if (schedule.warp_limited) {
     state.announcement.show(
-        std::format("Cannot warp past x{:g} while throttle is on!", POWERED_WARP_CEILING)
+        std::format(
+            "Release thrust and manual steering to warp above x{:g}.", CONTROLLABLE_WARP_LIMIT
+        )
+    );
+  } else if (budget_limited_ticks) {
+    const double completed_warp = double(*budget_limited_ticks) / schedule.fixed_step_count;
+    state.announcement.show(
+        std::format(
+            "Time Warp: x{:.0f} requested | x{:.0f} simulated this batch",
+            schedule.warp,
+            completed_warp
+        )
     );
   } else if (input.scheduler.warp_cancel || input.scheduler.warp_steps != 0) {
     state.announcement.show(std::format("Time Warp: x{:.0f}", schedule.warp));

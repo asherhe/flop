@@ -1,0 +1,333 @@
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <exception>
+#include <iomanip>
+#include <iostream>
+#include <memory>
+#include <numbers>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <variant>
+#include <vector>
+#include <yaml-cpp/yaml.h>
+
+#include "flop/app/game_scene.hpp"
+#include "flop/app/orbital_test_physics.hpp"
+#include "flop/app/tick_scheduler.hpp"
+#include "flop/config/body_catalog.hpp"
+#include "flop/config/decode/resources.hpp"
+#include "flop/config/decode/save.hpp"
+#include "flop/math/utils.hpp"
+#include "flop/world/comoving_frame.hpp"
+
+namespace {
+using namespace flop;
+using Clock = std::chrono::steady_clock;
+constexpr double LINEAR_SETTLED_METERS = 0.001;
+constexpr double ANGULAR_SETTLED_RAD = 0.001;
+constexpr double RAD_TO_DEG = 180 / std::numbers::pi;
+
+struct WeldProfile {
+  std::string name;
+  physics::WeldSettings settings;
+};
+
+struct Scenario {
+  std::string assets = FLOP_BENCHMARK_ASSET_ROOT;
+  std::string save = app::scene_save_path().address();
+  std::size_t craft_index{};
+  YAML::Node colliders;
+  double thrust_scale = 1;
+  std::optional<double> initial_angular_momentum_kg_m2_per_s;
+  double burn_sec = 4;
+  double pulse_sec = 0.4;
+  double coast_sec = 4;
+  int substeps = app::ORBITAL_TEST_SUBSTEPS;
+  int tick_hz = app::TickScheduler::SIMULATION_HZ;
+  std::optional<int> scaled_min_tick_hz;
+  std::optional<double> auto_steer_deg;
+  std::vector<int> warps{1, 2, 5, 10, 20, 50, 100};
+  std::vector<WeldProfile> welds{
+      {"baseline", app::ORBITAL_TEST_BASELINE_WELD},
+      {"stiffer", app::ORBITAL_TEST_PREVIEW_WELD},
+  };
+};
+
+Scenario load_scenario(const YAML::Node &node) {
+  Scenario scenario;
+  if (!node) return scenario;
+  if (!node.IsMap()) throw std::invalid_argument("Scenario must be a YAML mapping");
+  scenario.assets = node["assets"].as<std::string>(scenario.assets);
+  scenario.save = node["save"].as<std::string>(scenario.save);
+  scenario.craft_index = node["craft_index"].as<std::size_t>(scenario.craft_index);
+  scenario.thrust_scale = node["thrust_scale"].as<double>(scenario.thrust_scale);
+  if (const auto momentum = node["initial_angular_momentum_kg_m2_per_s"]) {
+    scenario.initial_angular_momentum_kg_m2_per_s = momentum.as<double>();
+    if (!std::isfinite(*scenario.initial_angular_momentum_kg_m2_per_s)) {
+      throw std::invalid_argument("Initial angular momentum must be finite");
+    }
+  }
+  scenario.burn_sec = node["burn_sec"].as<double>(scenario.burn_sec);
+  scenario.pulse_sec = node["pulse_sec"].as<double>(scenario.pulse_sec);
+  scenario.coast_sec = node["coast_sec"].as<double>(scenario.coast_sec);
+  scenario.substeps = node["substeps"].as<int>(scenario.substeps);
+  scenario.tick_hz = node["tick_hz"].as<int>(scenario.tick_hz);
+  if (const auto rate = node["scaled_min_tick_hz"]) {
+    scenario.scaled_min_tick_hz = rate.as<int>();
+    if (*scenario.scaled_min_tick_hz <= 0 || *scenario.scaled_min_tick_hz > scenario.tick_hz) {
+      throw std::invalid_argument("Scaled tick rate must be between 1 and the base tick rate");
+    }
+  }
+  if (const auto heading = node["auto_steer_deg"]) {
+    scenario.auto_steer_deg = heading.as<double>();
+    if (!std::isfinite(*scenario.auto_steer_deg)) {
+      throw std::invalid_argument("Autosteer angle must be finite");
+    }
+  }
+  scenario.warps = node["warps"].as<std::vector<int>>(scenario.warps);
+  if (const auto colliders = node["colliders"]) scenario.colliders = colliders;
+  if (const auto welds = node["welds"]) {
+    if (!welds.IsMap()) throw std::invalid_argument("Weld profiles must be a YAML mapping");
+    scenario.welds.clear();
+    for (const auto &entry : welds) {
+      const auto values = entry.second.as<std::array<float, 4>>();
+      scenario.welds.push_back(
+          {entry.first.as<std::string>(), {values[0], values[1], values[2], values[3]}}
+      );
+    }
+  }
+  if (scenario.substeps <= 0 || scenario.tick_hz <= 0 || scenario.welds.empty() ||
+      scenario.warps.empty() ||
+      std::ranges::any_of(scenario.warps, [](int warp) { return warp <= 0; }) ||
+      !std::isfinite(scenario.thrust_scale) || scenario.thrust_scale < 0 ||
+      !std::isfinite(scenario.burn_sec) || scenario.burn_sec <= 0 ||
+      !std::isfinite(scenario.pulse_sec) || scenario.pulse_sec < 0 ||
+      !std::isfinite(scenario.coast_sec) || scenario.coast_sec <= 0) {
+    throw std::invalid_argument(
+        "Invalid benchmark duration, tick rate, thrust scale, warp, or weld settings"
+    );
+  }
+  return scenario;
+}
+
+std::vector<physics::PartColliders> load_colliders(
+    const craft::Craft &craft, const YAML::Node &shapes
+) {
+  if (!shapes || shapes.IsNull()) return app::orbital_test_colliders(craft);
+  if (!shapes.IsMap()) throw std::invalid_argument("Colliders must be keyed by part type");
+  std::vector<physics::PartColliders> result;
+  for (const auto &part : craft.parts()) {
+    const auto definition = shapes[part.type_id];
+    if (!definition || !definition.IsSequence()) {
+      throw std::invalid_argument("Missing collider polygons for " + part.type_id);
+    }
+    auto &collider = result.emplace_back();
+    for (const auto &polygon : definition) {
+      auto &vertices = collider.polygons.emplace_back();
+      for (const auto &vertex : polygon) {
+        const auto xy = vertex.as<std::array<double, 2>>();
+        vertices.emplace_back(xy[0], xy[1]);
+      }
+    }
+  }
+  return result;
+}
+
+struct BenchmarkScene {
+  std::unique_ptr<world::Universe> universe;
+  world::CraftId id;
+};
+
+BenchmarkScene make_scene(const Scenario &scenario, const physics::WeldSettings &weld) {
+  const config::AssetResolver assets(scenario.assets);
+  auto catalog = config::load_body_catalog(assets);
+  std::vector<world::BodyConfig> bodies;
+  for (auto &definition : catalog)
+    bodies.push_back(std::move(definition.physical));
+  auto resources = config::load_config<std::vector<craft::ResourceTypeConfig>>(
+      assets, config::AssetPath("assets/resources.yaml")
+  );
+  auto universe = std::make_unique<world::Universe>(std::move(bodies), std::move(resources));
+  auto save = config::load_save(assets, config::AssetPath(scenario.save));
+  auto &selected = save.crafts.at(scenario.craft_index);
+  if (scenario.initial_angular_momentum_kg_m2_per_s) {
+    selected.initial_attitude.angular_momentum_kg_m2_per_s =
+        *scenario.initial_angular_momentum_kg_m2_per_s;
+  }
+  for (auto &part : selected.parts) {
+    for (auto &plugin : part.plugins) {
+      if (auto *engine = std::get_if<craft::plugin::EngineConfig>(&plugin.values)) {
+        engine->thrust_newtons *= scenario.thrust_scale;
+      }
+    }
+  }
+  std::vector<world::CraftId> ids;
+  for (auto &craft : save.crafts) {
+    ids.push_back(universe->add_craft(std::move(craft), save.part_types));
+  }
+  const auto id = ids.at(scenario.craft_index);
+  const auto colliders = load_colliders(universe->craft(id), scenario.colliders);
+  universe->enable_local_physics(id, id, colliders, weld, {100, 10}, scenario.substeps);
+  return {std::move(universe), id};
+}
+
+enum class StepMode { fixed, scaled };
+
+struct Measurement {
+  orbit::StateVectors state;
+  double tick_sec{};
+  int ticks{};
+  double wall_ms{};
+  std::vector<double> frame_ms;
+  physics::WeldSeparation peak{};
+  double settle_sec{};
+  double spin_after_pulse_rad_per_s{};
+  std::optional<double> heading_error_at_cutoff_deg;
+  std::optional<double> final_heading_error_deg;
+  bool settled{true};
+};
+
+Measurement measure(const Scenario &scenario, const WeldProfile &profile, StepMode mode, int warp) {
+  auto scene = make_scene(scenario, profile.settings);
+  auto &universe = *scene.universe;
+  auto parts = universe.crafts();
+  auto &craft =
+      *std::ranges::find(parts, static_cast<std::uint64_t>(scene.id), &craft::Craft::runtime_id);
+  const auto &physics = *universe.local_physics_world();
+  const auto output_frame = craft.frame_id();
+  const double base_tick_sec = 1.0 / scenario.tick_hz;
+  // Share each nominal frame evenly across as many ticks as the coarser rate needs.
+  const double requested_scaled_rate = scenario.scaled_min_tick_hz.value_or(0);
+  const int scaled_ticks =
+      std::max(1, static_cast<int>(std::ceil(warp * requested_scaled_rate / scenario.tick_hz)));
+  const int ticks_per_frame = mode == StepMode::fixed ? warp : scaled_ticks;
+  const double tick_sec =
+      mode == StepMode::fixed ? base_tick_sec : base_tick_sec * warp / ticks_per_frame;
+  Measurement result;
+  result.tick_sec = tick_sec;
+
+  std::optional<double> heading_target;
+  if (scenario.auto_steer_deg) {
+    using Controls = world::ControlManager;
+    heading_target = craft.newtonian().angle_rad() + *scenario.auto_steer_deg / RAD_TO_DEG;
+    universe.controls().submit(Controls::SelectCraft{scene.id});
+    universe.controls().submit(Controls::ToggleAutoSteer{});
+    universe.controls().submit(Controls::AimAutoSteer{scene.id, *heading_target});
+    const auto commands = universe.controls().apply_commands();
+    if (std::ranges::any_of(commands, [](const auto &entry) {
+          return entry.status != Controls::Status::applied;
+        })) {
+      throw std::invalid_argument("The selected craft could not start autosteer");
+    }
+  }
+  const auto heading_error_deg = [&]() {
+    return std::abs(shortest_angle_delta(craft.newtonian().angle_rad(), *heading_target)) *
+           RAD_TO_DEG;
+  };
+
+  // Split ticks at phase boundaries so both strategies get the same inputs in simulation time.
+  const auto phase = [&](double duration, double throttle, double steering, bool settling) {
+    craft.control().set_throttle(throttle);
+    craft.control().set_steering(steering);
+    constexpr double END_EPSILON_SEC = 1e-10;
+    double frame_ms{};
+    for (std::size_t index = 0;; ++index) {
+      const double time_left = duration - static_cast<double>(index) * tick_sec;
+      if (time_left <= END_EPSILON_SEC) break;
+      const double dt = time_left + END_EPSILON_SEC >= tick_sec ? tick_sec : time_left;
+      const double time = duration - time_left + dt;
+      const auto start = Clock::now();
+      const auto tick = universe.tick(dt);
+      frame_ms += std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+      if (tick.blocked) throw std::runtime_error(tick.blocked->detail);
+      ++result.ticks;
+      bool inside = true;
+      for (const auto &weld : physics.weld_separations()) {
+        if (!std::isfinite(weld.linear_meters) || !std::isfinite(weld.angular_rad)) {
+          throw std::runtime_error("Non-finite weld separation");
+        }
+        result.peak.linear_meters = std::max(result.peak.linear_meters, weld.linear_meters);
+        result.peak.angular_rad = std::max(result.peak.angular_rad, weld.angular_rad);
+        inside &=
+            weld.linear_meters <= LINEAR_SETTLED_METERS && weld.angular_rad <= ANGULAR_SETTLED_RAD;
+      }
+      if (settling) {
+        if (!inside) result.settle_sec = 0;
+        if (inside && !result.settled) result.settle_sec = time;
+      }
+      result.settled = inside;
+      if ((index + 1) % ticks_per_frame == 0 || time_left - dt <= END_EPSILON_SEC) {
+        result.wall_ms += frame_ms;
+        result.frame_ms.push_back(frame_ms);
+        frame_ms = 0;
+      }
+    }
+  };
+
+  phase(scenario.burn_sec, 1, 0, false);
+  if (heading_target) result.heading_error_at_cutoff_deg = heading_error_deg();
+  phase(scenario.pulse_sec, 0, heading_target ? 0 : 1, false);
+  result.spin_after_pulse_rad_per_s = craft.newtonian().angular_velocity_rad_per_s();
+  phase(scenario.coast_sec, 0, 0, true);
+  if (heading_target) result.final_heading_error_deg = heading_error_deg();
+  result.state = universe.sample_live_craft(scene.id, output_frame)->state;
+  if (!is_finite(result.state.position) || !is_finite(result.state.velocity)) {
+    throw std::runtime_error("Non-finite orbital state");
+  }
+  std::ranges::sort(result.frame_ms);
+  return result;
+}
+} // namespace
+
+int main(int argc, char **argv) try {
+  if (argc > 2 || (argc == 2 && std::string_view(argv[1]) == "--help")) {
+    std::cerr << "Usage: flop_physics_benchmark [scenario.yaml]\n";
+    return argc > 2 ? 2 : 0;
+  }
+  const auto scenario = argc == 2 ? load_scenario(YAML::LoadFile(argv[1])) : Scenario{};
+  std::cout << "weld,step_mode,warp,base_tick_hz,ticks,total_tick_ms,mean_frame_ms,p95_frame_ms,"
+               "peak_weld_mm,peak_weld_deg,settled_after_sec,final_velocity_error_m_per_s,"
+               "spin_after_pulse_rad_per_s,outer_step_ms,final_position_error_m,"
+               "heading_error_at_cutoff_deg,final_heading_error_deg\n";
+  bool failed = false;
+  for (const auto &profile : scenario.welds) {
+    const auto reference = measure(scenario, profile, StepMode::fixed, 1);
+    for (const int warp : scenario.warps) {
+      for (const auto mode : {StepMode::fixed, StepMode::scaled}) {
+        const char *label = mode == StepMode::fixed ? "fixed" : "scaled";
+        try {
+          const auto result = mode == StepMode::fixed && warp == 1
+                                  ? reference
+                                  : measure(scenario, profile, mode, warp);
+          const auto count = result.frame_ms.size();
+          const auto p95 = result.frame_ms.at((95 * count + 99) / 100 - 1);
+          std::cout << std::quoted(profile.name) << ',' << label << ',' << warp << ','
+                    << scenario.tick_hz << ',' << result.ticks << ',' << result.wall_ms << ','
+                    << result.wall_ms / count << ',' << p95 << ','
+                    << result.peak.linear_meters * 1000 << ','
+                    << result.peak.angular_rad * RAD_TO_DEG << ',';
+          if (result.settled) std::cout << result.settle_sec;
+          std::cout << ',' << (result.state.velocity - reference.state.velocity).length() << ','
+                    << result.spin_after_pulse_rad_per_s << ',' << result.tick_sec * 1000 << ','
+                    << (result.state.position - reference.state.position).length() << ',';
+          if (result.heading_error_at_cutoff_deg) std::cout << *result.heading_error_at_cutoff_deg;
+          std::cout << ',';
+          if (result.final_heading_error_deg) std::cout << *result.final_heading_error_deg;
+          std::cout << '\n';
+        } catch (const std::exception &error) {
+          std::cerr << profile.name << ' ' << label << ' ' << warp << "x: " << error.what() << '\n';
+          failed = true;
+        }
+      }
+    }
+  }
+  return failed ? 1 : 0;
+} catch (const std::exception &error) {
+  std::cerr << "flop_physics_benchmark: " << error.what() << '\n';
+  return 1;
+}

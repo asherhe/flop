@@ -48,27 +48,13 @@ void EnginePlugin::on_disabled() noexcept {
   clear_effect_strengths();
 }
 
-void EnginePlugin::tick(CraftContext &ctx, const StepState &step) {
-  const double throttle = ctx.control().throttle();
-  if (!(throttle > 0.0)) {
-    return;
-  }
-  // an engine with no isp or no usable propellant mixture can produce no
-  // meaningful flow; treat it as flamed out rather than dividing by zero
-  if (!(config_.isp_sec > 0.0) || !(mixture_mass_kg_ > 0.0)) {
-    set_enabled(false);
-    return;
-  }
+bool EnginePlugin::has_usable_mixture() const noexcept {
+  return config_.isp_sec > 0.0 && mixture_mass_kg_ > 0.0;
+}
 
-  Part &part = ctx.mutable_parts()[part_index()];
-
-  double thrust_newtons = config_.thrust_newtons * throttle;
-  const double propellant_mass_kg =
-      step.dt_sec * thrust_newtons / (config_.isp_sec * standard_gravity_m_per_s2);
-  double mixture_scale = propellant_mass_kg / mixture_mass_kg_;
-
-  // scale thrust by the propellant the engine can actually draw: the most
-  // limiting propellant caps the whole burn
+double EnginePlugin::available_propellant_fraction(
+    const CraftContext &ctx, double mixture_scale
+) const {
   double prop_factor = 1.0;
   for (const auto &propellant : propellants_) {
     const double required_units = mixture_scale * propellant.ratio;
@@ -78,7 +64,33 @@ void EnginePlugin::tick(CraftContext &ctx, const StepState &step) {
     const double available_units = ctx.resources().read(ctx, part_index(), propellant.resource_id);
     prop_factor = std::min(prop_factor, available_units / required_units);
   }
-  prop_factor = std::max(prop_factor, 0.0);
+  return std::max(prop_factor, 0.0);
+}
+
+bool EnginePlugin::requires_controllable_warp(
+    const CraftContext &ctx, const CraftControl &command
+) const {
+  return command.throttle() * config_.thrust_newtons > 0.0 && config_.thrust_direction != Vec2d{} &&
+         has_usable_mixture() && available_propellant_fraction(ctx, 1.0) > 0.0;
+}
+
+void EnginePlugin::tick(CraftContext &ctx, const StepState &step) {
+  const double throttle = ctx.control().throttle();
+  if (step.pilot_locked || !(throttle > 0.0)) return;
+
+  if (!has_usable_mixture()) {
+    set_enabled(false);
+    return;
+  }
+
+  Part &part = ctx.mutable_parts()[part_index()];
+  double thrust_newtons = config_.thrust_newtons * throttle;
+  const double propellant_mass_kg =
+      step.dt_sec * thrust_newtons / (config_.isp_sec * standard_gravity_m_per_s2);
+  double mixture_scale = propellant_mass_kg / mixture_mass_kg_;
+
+  // The most limiting propellant caps the whole burn.
+  const double prop_factor = available_propellant_fraction(ctx, mixture_scale);
   thrust_newtons *= prop_factor;
   mixture_scale *= prop_factor;
 

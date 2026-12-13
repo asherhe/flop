@@ -39,38 +39,46 @@ CraftResources::CraftResources(
     std::span<const Part> /*parts*/, const world::UniverseContext &context
 ) : registry_(&context.resources()) {}
 
-MassProperties CraftResources::mass_properties(const CraftContext &ctx) const {
-  const auto parts = ctx.parts();
-  std::vector<double> part_mass_kg(parts.size(), 0.0);
-  for (std::size_t index = 0; index < parts.size(); ++index) {
-    part_mass_kg[index] = parts[index].dry_mass_kg;
-    // add the live resource mass held on this part. disabled containers still
-    // hold their contents, so they are included here.
-    for (const auto *container :
-         containers_on<const Part, const plugin::ResourcePlugin>(parts[index])) {
-      for (const auto &slot : container->slots()) {
-        part_mass_kg[index] += slot.amount_units * registry_->at(slot.resource_id).kg_per_unit;
-      }
+double CraftResources::part_mass_kg(const Part &part) const {
+  double mass_kg = part.dry_mass_kg;
+  // disabled containers still hold their contents
+  for (const auto *container : containers_on<const Part, const plugin::ResourcePlugin>(part)) {
+    for (const auto &slot : container->slots()) {
+      mass_kg += slot.amount_units * registry_->at(slot.resource_id).kg_per_unit;
     }
   }
+  return mass_kg;
+}
 
+MassProperties CraftResources::mass_properties(
+    const CraftContext &ctx, std::span<const double> part_inertia_per_mass_m2
+) const {
+  const auto parts = ctx.parts();
+  if (!part_inertia_per_mass_m2.empty() && part_inertia_per_mass_m2.size() != parts.size()) {
+    throw std::invalid_argument("Part inertias must match the installed parts");
+  }
+  std::vector<double> part_masses_kg;
+  part_masses_kg.reserve(parts.size());
   double total_mass_kg = 0.0;
   Vec2d weighted_position{};
-  for (std::size_t index = 0; index < parts.size(); ++index) {
-    total_mass_kg += part_mass_kg[index];
-    weighted_position += part_mass_kg[index] * parts[index].position_meters;
+  for (const auto &part : parts) {
+    const double mass_kg = part_mass_kg(part);
+    part_masses_kg.push_back(mass_kg);
+    total_mass_kg += mass_kg;
+    weighted_position += mass_kg * part.position_meters;
   }
   if (total_mass_kg <= 0.0) {
     return {total_mass_kg, {}, 0.0};
   }
   const Vec2d center_of_mass = weighted_position / total_mass_kg;
 
-  // calculate inertia using COM
-  // TODO: account for moment of inertia of each part around its own COM
+  // Add each part's own inertia and its parallel-axis contribution.
   double moment_of_inertia_kg_m2 = 0.0;
   for (std::size_t index = 0; index < parts.size(); ++index) {
     const Vec2d offset = parts[index].position_meters - center_of_mass;
-    moment_of_inertia_kg_m2 += part_mass_kg[index] * offset.dot(offset);
+    const double own_inertia =
+        part_inertia_per_mass_m2.empty() ? 0 : part_inertia_per_mass_m2[index];
+    moment_of_inertia_kg_m2 += part_masses_kg[index] * (own_inertia + offset.dot(offset));
   }
   return {total_mass_kg, center_of_mass, moment_of_inertia_kg_m2};
 }

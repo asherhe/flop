@@ -239,7 +239,6 @@ TEST_CASE("The warp ceiling drops to the powered limit when a craft is burning")
   const CraftId id = universe.add_craft(burn_craft(), craft_types());
 
   // no craft powered yet: no ceiling
-  CHECK(universe.any_craft_powered() == false);
   CHECK(std::isinf(flop::app::warp_ceiling(universe)));
 
   // open the throttle on the craft
@@ -247,8 +246,14 @@ TEST_CASE("The warp ceiling drops to the powered limit when a craft is burning")
   controls.submit(ControlManager::SetThrottle{0.5});
   (void)controls.apply_commands();
 
-  CHECK(universe.any_craft_powered());
-  CHECK(flop::app::warp_ceiling(universe) == flop::app::POWERED_WARP_CEILING);
+  const auto before = tank_fuel(universe.craft(id));
+  CHECK(flop::app::warp_ceiling(universe) == flop::app::CONTROLLABLE_WARP_LIMIT);
+  CHECK(tank_fuel(universe.craft(id)) == before);
+
+  auto &craft = *universe.crafts().begin();
+  craft.part("engine").get_plugin<ResourcePlugin>()->find_slot("NTO")->amount_units = 0.0;
+  CHECK(craft.control().throttle() == 0.5);
+  CHECK(std::isinf(flop::app::warp_ceiling(universe)));
 }
 
 TEST_CASE("Inactive powered craft continues burning and limits warp") {
@@ -263,7 +268,7 @@ TEST_CASE("Inactive powered craft continues burning and limits warp") {
   const double before = tank_fuel(universe.craft(burning));
   universe.tick(0.4);
   CHECK(tank_fuel(universe.craft(burning)) < before);
-  CHECK(flop::app::warp_ceiling(universe) == flop::app::POWERED_WARP_CEILING);
+  CHECK(flop::app::warp_ceiling(universe) == flop::app::CONTROLLABLE_WARP_LIMIT);
 }
 
 TEST_CASE("World tick does not apply a held pilot sample") {

@@ -27,17 +27,16 @@ Vec2d central_gravity(double mu, Vec2d position_meters) {
   return (position_meters / radius_meters) * (-mu / radius_meters / radius_meters);
 }
 
-class ComovingCoordStep final : public CoordFrameStep {
+} // namespace
+
+class ComovingFrame::Step final : public CoordFrameStep {
 public:
-  ComovingCoordStep(
+  Step(
       CoordFrameSnapshot begin,
       CoordFrameSnapshot end,
-      std::optional<CoordTransform> rebase,
       orbit::OrbitPatchSegments trajectory,
       const orbit::RefFrameManager &frames
-  ) :
-      begin_(begin), end_(end), rebase_(std::move(rebase)), trajectory_(std::move(trajectory)),
-      frames_(frames) {}
+  ) : begin_(begin), end_(end), trajectory_(std::move(trajectory)), frames_(frames) {}
   [[nodiscard]] CoordFrameSnapshot begin() const override { return begin_; }
   [[nodiscard]] CoordFrameSnapshot end() const override { return end_; }
   [[nodiscard]] std::optional<CoordTransform> rebase() const override { return rebase_; }
@@ -55,13 +54,16 @@ public:
   }
 
 private:
+  friend class ComovingFrame;
   CoordFrameSnapshot begin_, end_;
   std::optional<CoordTransform> rebase_;
   orbit::OrbitPatchSegments trajectory_;
   orbit::RefFrameManager frames_;
 };
 
-} // namespace
+const CoordFrameStep &ComovingFrame::PreparedStep::motion() const {
+  return *step_;
+}
 
 ComovingFrame::ComovingFrame(
     const orbit::OrbitState &attached_state, RecenterThresholds thresholds
@@ -72,21 +74,62 @@ ComovingFrame::ComovingFrame(
   }
 }
 
-std::optional<ComovingFrameStep> ComovingFrame::advance(
-    const orbit::RefFrameManager &frames, const orbit::OrbitState &attached_state
-) try {
+std::optional<ComovingFrame::PreparedStep> ComovingFrame::prepare_step(
+    const orbit::RefFrameManager &frames, double end_ut_sec
+) const try {
   const double begin_ut_sec = snapshot_.origin.epoch;
-  const double end_ut_sec = attached_state.epoch;
-  const double dt_sec = end_ut_sec - begin_ut_sec;
-  if (!(dt_sec > 0) || !std::isfinite(dt_sec)) {
+  if (!std::isfinite(end_ut_sec - begin_ut_sec) || end_ut_sec <= begin_ut_sec) {
     throw std::invalid_argument("Comoving frame advance requires a later committed UT");
   }
-  const auto trajectory = orbit::build_patches(frames, seed_, begin_ut_sec, end_ut_sec);
+
+  auto trajectory = orbit::build_patches(frames, seed_, begin_ut_sec, end_ut_sec);
   const auto *destination = trajectory.patch_at(end_ut_sec);
   if (!destination) return std::nullopt;
 
+  const auto &primary = frames.frame(destination->orbit.frame_id);
+  const auto state = orbit::UniversalPropagator(primary.gravitational_parameter, destination->orbit)
+                         .state_at(end_ut_sec);
+  const CoordFrameSnapshot end{{end_ut_sec, state, primary.id}};
+  return PreparedStep(*this, std::make_shared<Step>(snapshot_, end, std::move(trajectory), frames));
+} catch (const std::domain_error &) {
+  return std::nullopt;
+} catch (const std::runtime_error &) {
+  return std::nullopt;
+}
+
+std::shared_ptr<const CoordFrameStep> ComovingFrame::finish_step(
+    PreparedStep prepared, const orbit::OrbitState &attached_state
+) {
+  if (prepared.owner_ != this || !prepared.step_ ||
+      prepared.step_->begin_.origin.epoch != snapshot_.origin.epoch ||
+      prepared.step_->end_.origin.epoch != attached_state.epoch) {
+    throw std::invalid_argument("Prepared frame step and anchor must match the current interval");
+  }
+
+  auto &step = *prepared.step_;
+  const auto drift = step.end_.to_local(step.frames_, attached_state);
+  if (drift.position.length() > thresholds_.position_meters ||
+      drift.velocity.length() > thresholds_.velocity_m_per_s) {
+    const CoordFrameSnapshot recentered{attached_state};
+    step.rebase_ = CoordTransform::between(step.frames_, step.end_, recentered);
+    step.end_ = recentered;
+    seed_ = attached_state;
+  } else {
+    seed_ = step.trajectory_.patch_at(attached_state.epoch)->orbit;
+  }
+  snapshot_ = step.end_;
+  last_step_ = std::move(prepared.step_);
+  return last_step_;
+}
+
+std::optional<ComovingFrameStep> ComovingFrame::advance(
+    const orbit::RefFrameManager &frames, const orbit::OrbitState &attached_state
+) try {
+  auto prepared = prepare_step(frames, attached_state.epoch);
+  if (!prepared) return std::nullopt;
+
   orbit::StateVectors deviation{};
-  for (const auto &patch : trajectory.patches) {
+  for (const auto &patch : prepared->step_->trajectory_.patches) {
     const double patch_dt_sec = patch.end_ut - patch.begin_ut;
     if (patch_dt_sec == 0) continue;
     const auto &primary = frames.frame(patch.orbit.frame_id);
@@ -109,26 +152,9 @@ std::optional<ComovingFrameStep> ComovingFrame::advance(
     }
   }
 
-  const auto &primary = frames.frame(destination->orbit.frame_id);
-  const auto state = orbit::UniversalPropagator(primary.gravitational_parameter, destination->orbit)
-                         .state_at(end_ut_sec);
-  CoordFrameSnapshot next{{end_ut_sec, state, primary.id}};
-  const auto drift = next.to_local(frames, attached_state);
-  ComovingFrameStep step{dt_sec, {-deviation.position, -deviation.velocity}, {}};
-  if (drift.position.length() > thresholds_.position_meters ||
-      drift.velocity.length() > thresholds_.velocity_m_per_s) {
-    const CoordFrameSnapshot recentered{attached_state};
-    step.rebase = CoordTransform::between(frames, next, recentered);
-    seed_ = attached_state;
-    next = recentered;
-  } else {
-    seed_ = destination->orbit;
-  }
-  auto committed_step =
-      std::make_shared<ComovingCoordStep>(snapshot_, next, step.rebase, trajectory, frames);
-  snapshot_ = next;
-  last_step_ = std::move(committed_step);
-  return step;
+  const double dt_sec = attached_state.epoch - snapshot_.origin.epoch;
+  const auto committed = finish_step(std::move(*prepared), attached_state);
+  return ComovingFrameStep{dt_sec, {-deviation.position, -deviation.velocity}, committed->rebase()};
 } catch (const std::domain_error &) {
   return std::nullopt;
 } catch (const std::runtime_error &) {

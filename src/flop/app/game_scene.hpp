@@ -1,10 +1,13 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <vector>
 
+#include "flop/app/tick_scheduler.hpp"
 #include "flop/config/asset_path.hpp"
 #include "flop/config/body_visual_config.hpp"
+#include "flop/input/pilot_control.hpp"
 #include "flop/world/craft_id.hpp"
 #include "flop/world/universe.hpp"
 
@@ -17,6 +20,7 @@ struct GameScene {
   std::unique_ptr<world::Universe> universe;
   std::vector<config::BodyVisualConfig> body_visuals;
   std::vector<world::CraftId> craft;
+  std::optional<world::CraftId> physics_preview_craft;
 };
 
 // the save loaded at startup. a later menu can choose among saves; for now the
@@ -27,6 +31,17 @@ struct GameScene {
 
 // Discover bodies and load resources, then load the save with its referenced
 // part types and add every craft to the Universe.
-[[nodiscard]] GameScene load_game_scene(const config::AssetResolver &resolver);
+[[nodiscard]] GameScene load_game_scene(
+    const config::AssetResolver &resolver, bool local_physics_preview = false
+);
+
+// Apply frame commands and select the motion regime at the committed UT.
+[[nodiscard]] FrameSchedule schedule_scene_ticks(
+    GameScene &scene,
+    TickScheduler &scheduler,
+    FrameActions actions,
+    double real_dt,
+    std::optional<input::PilotActions> pilot = std::nullopt
+);
 
 } // namespace flop::app

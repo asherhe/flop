@@ -44,6 +44,7 @@ add_executable(flop_app_tests
     app/tick_scheduler_tests.cpp
     app/trajectory_mesh_tests.cpp
     app/trajectory_path_tests.cpp
+    craft/box2d_craft_tests.cpp
     config/body_decode_tests.cpp
     config/body_orbit_decode_tests.cpp
     config/body_visual_decode_tests.cpp
@@ -60,7 +61,12 @@ target_include_directories(flop_app_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(flop_app_tests PRIVATE
     FLOP_TEST_ASSET_ROOT="${FLOP_ASSETS_DIR}")
 
-flop_add_gcc_runtime(flop_test_gcc_runtime flop_core_tests flop_app_tests)
+add_executable(flop_physics_benchmark EXCLUDE_FROM_ALL physics/warp_benchmark.cpp)
+target_link_libraries(flop_physics_benchmark PRIVATE flop_core)
+target_compile_definitions(flop_physics_benchmark PRIVATE
+    FLOP_BENCHMARK_ASSET_ROOT="${FLOP_ASSETS_DIR}")
+
+flop_add_gcc_runtime(flop_test_gcc_runtime flop_core_tests flop_app_tests flop_physics_benchmark)
 catch_discover_tests(flop_core_tests PROPERTIES LABELS core)
 catch_discover_tests(flop_app_tests PROPERTIES LABELS app)
 

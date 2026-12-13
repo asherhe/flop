@@ -23,7 +23,15 @@
 #include "flop/world/craft_id.hpp"
 #include "flop/world/universe_context.hpp"
 
+namespace flop::physics {
+class LocalPhysicsWorld;
+struct PartColliders;
+struct WeldSettings;
+} // namespace flop::physics
+
 namespace flop::world {
+
+struct RecenterThresholds;
 
 struct CraftOrbitStamp {
   orbit::FrameId primary_frame_id;
@@ -57,6 +65,9 @@ struct AppliedDeltaV {
 };
 
 using TickFact = std::variant<AppliedSOICrossing, AppliedDeltaV>;
+
+// Manual worlds keep authority until an explicit handoff. Event-driven worlds start on rails.
+enum class LocalPhysicsPolicy : std::uint8_t { manual, event_driven };
 
 enum class TickBlockReason : std::uint8_t {
   incomplete_coverage,
@@ -101,7 +112,7 @@ public:
   Universe(Universe &&) = delete;
   Universe &operator=(const Universe &) = delete;
   Universe &operator=(Universe &&) = delete;
-  ~Universe() override = default;
+  ~Universe() override;
 
   [[nodiscard]] double ut_sec() const noexcept override { return ut_sec_; }
   [[nodiscard]] double gravitational_constant() const noexcept { return gravitational_constant_; }
@@ -137,6 +148,12 @@ public:
   // sample in the craft's committed primary frame
   [[nodiscard]] std::optional<LiveOrbitSample> sample_live_craft(CraftId id) const;
 
+  // Installed part states in the supplied frame at committed UT.
+  // Uses the active motion backend for this craft.
+  [[nodiscard]] std::vector<CoordState> sample_craft_parts(
+      CraftId id, const CoordFrameSnapshot &frame
+  ) const;
+
   // build a craft from its configuration and take ownership of it, returning a stable id assigned
   // in increasing order and never reused during this world's lifetime. the craft is stored behind
   // an owning pointer, so adding more craft never relocates existing ones and outstanding ids and
@@ -168,21 +185,36 @@ public:
   // the craft with the given id, or nullptr if there is none
   [[nodiscard]] const craft::Craft *find_craft(CraftId id) const noexcept override;
 
-  // true when any craft in the world currently has a nonzero persistent throttle. used to compute
-  // the powered warp ceiling: switching away from a burning craft must not let warp exceed the
-  // powered limit, so the check spans all craft, not only the active one.
-  [[nodiscard]] bool any_craft_powered() const noexcept;
-
   // submit simulation commands and apply held pilot input
   [[nodiscard]] ControlManager &controls() noexcept { return controls_; }
   [[nodiscard]] const ControlManager &controls() const noexcept { return controls_; }
 
+  // Run one explicitly registered craft in a local world. The anchor may be a separate craft.
+  void enable_local_physics(
+      CraftId craft_id,
+      CraftId anchor_id,
+      std::span<const physics::PartColliders> colliders,
+      const physics::WeldSettings &weld,
+      const RecenterThresholds &thresholds,
+      int substeps,
+      LocalPhysicsPolicy policy = LocalPhysicsPolicy::manual
+  );
+  // A handoff requires a continuous quiet window at committed simulation times.
+  [[nodiscard]] bool can_return_to_rails(CraftId craft_id) const;
+  // Request a handoff at committed UT. Returns false while the craft is ineligible.
+  bool return_to_rails(CraftId craft_id);
+  // Explicit warp handoff uses the committed aggregate even while the assembly flexes.
+  bool return_to_rails_for_warp(CraftId craft_id);
+  [[nodiscard]] const physics::LocalPhysicsWorld *local_physics_world() const noexcept;
+  [[nodiscard]] bool local_physics_authoritative(CraftId craft_id) const noexcept;
+
   // Drain commands ordered by submission. A zero duration applies commands only.
-  // A positive duration preflights every coast, applies crossings and endpoint actuation,
-  // then publishes the new UT. If preflight blocks, drained commands stay applied.
+  // A positive duration preflights motion, advances craft, and publishes the new UT.
+  // If preflight blocks, drained commands stay applied.
   TickResult tick(double dt_sec);
 
 private:
+  struct LocalPhysics;
   struct CraftEntry {
     std::unique_ptr<craft::Craft> craft;
     orbit::OrbitState published_seed;
@@ -211,6 +243,7 @@ private:
   // next craft id to assign; increments on every add and is never reset
   std::uint64_t next_craft_id_{1};
   ControlManager controls_{*this};
+  std::unique_ptr<LocalPhysics> local_physics_;
 };
 
 } // namespace flop::world

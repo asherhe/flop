@@ -148,6 +148,15 @@ plugin::CommandPlugin *Craft::find_auto_steer_command() {
   return const_cast<plugin::CommandPlugin *>(std::as_const(*this).find_auto_steer_command());
 }
 
+bool Craft::requires_controllable_warp(const CraftControl &command) const {
+  for (const auto &part : parts_) {
+    for (const auto &plugin : part.installed_plugins()) {
+      if (plugin->enabled() && plugin->requires_controllable_warp(*this, command)) return true;
+    }
+  }
+  return false;
+}
+
 const orbit::UniversalPropagator &Craft::propagator() const {
   if (!propagator_.has_value()) {
     const double mu =
@@ -160,7 +169,14 @@ const orbit::UniversalPropagator &Craft::propagator() const {
 std::vector<world::CoordState> Craft::sample_parts(
     const orbit::OrbitState &center_of_mass, const world::CoordFrameSnapshot &frame
 ) const {
-  const auto mass = mass_properties();
+  return sample_parts(center_of_mass, frame, mass_properties());
+}
+
+std::vector<world::CoordState> Craft::sample_parts(
+    const orbit::OrbitState &center_of_mass,
+    const world::CoordFrameSnapshot &frame,
+    const MassProperties &mass
+) const {
   const double inertia = mass.moment_of_inertia_kg_m2;
   const double spin = inertia > 0.0 ? newtonian_.angular_momentum_kg_m2_per_s() / inertia : 0.0;
   const world::CoordFrameSnapshot craft_frame{center_of_mass, newtonian_.angle_rad(), spin};
@@ -213,9 +229,7 @@ Vec2d Craft::step(double endpoint_ut, double dt_sec) {
   });
 }
 
-Vec2d Craft::step(const plugin::StepState &step) {
-  newtonian_.coast(mass_properties().moment_of_inertia_kg_m2, step.dt_sec);
-
+void Craft::tick_part_plugins(const plugin::StepState &step) {
   for (auto &part : parts_) {
     for (const auto &plugin : part.installed_plugins())
       plugin->reset_step();
@@ -231,6 +245,11 @@ Vec2d Craft::step(const plugin::StepState &step) {
   for (auto &part : parts_) {
     part.step_phase(*this, step, plugin::TickPhase::actuation);
   }
+}
+
+Vec2d Craft::step(const plugin::StepState &step) {
+  newtonian_.coast(mass_properties().moment_of_inertia_kg_m2, step.dt_sec);
+  tick_part_plugins(step);
 
   auto state = step.state;
   const Vec2d delta_v =

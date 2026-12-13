@@ -25,6 +25,9 @@ public:
   EnginePlugin(EngineConfig config, const ResourceRegistry &registry, bool enabled);
 
   void tick(CraftContext &ctx, const StepState &step) override;
+  [[nodiscard]] bool requires_controllable_warp(
+      const CraftContext &ctx, const CraftControl &command
+  ) const override;
   void reset_step() override { clear_effect_strengths(); }
 
   [[nodiscard]] const EngineConfig &config() const noexcept { return config_; }
@@ -33,6 +36,10 @@ private:
   void on_enabled() noexcept override;
   void on_disabled() noexcept override;
   void clear_effect_strengths() noexcept;
+  [[nodiscard]] bool has_usable_mixture() const noexcept;
+  [[nodiscard]] double available_propellant_fraction(
+      const CraftContext &ctx, double mixture_scale
+  ) const;
   // one propellant in the mixture, with its ratio expressed in resource units
   struct Propellant {
     std::string resource_id;

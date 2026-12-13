@@ -22,6 +22,14 @@ void CraftNewtonian::apply_torque_at_part(std::size_t part_index, double torque_
   accumulated_loads_.push_back({part_index, {}, {}, torque_newton_meters});
 }
 
+void CraftNewtonian::set_solved_attitude(
+    double angle_rad, double angular_velocity_rad_per_s, double angular_momentum_kg_m2_per_s
+) noexcept {
+  angle_rad_ = wrap_angle(angle_rad);
+  angular_velocity_rad_per_s_ = angular_velocity_rad_per_s;
+  angular_momentum_kg_m2_per_s_ = angular_momentum_kg_m2_per_s;
+}
+
 void CraftNewtonian::coast(double moment_of_inertia_kg_m2, double dt_sec) noexcept {
   angular_velocity_rad_per_s_ =
       moment_of_inertia_kg_m2 > 0.0 ? angular_momentum_kg_m2_per_s_ / moment_of_inertia_kg_m2 : 0.0;

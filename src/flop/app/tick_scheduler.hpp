@@ -24,7 +24,7 @@ struct FrameSchedule {
   // warp selected when this frame was scheduled
   double warp{1.0};
   bool paused{false};
-  // a requested warp increase hit the powered ceiling
+  // a requested warp increase reached a limit
   bool warp_limited{};
   // real time seconds dropped this frame because the catch-up cap was hit. reported
   // for telemetry
@@ -35,7 +35,8 @@ struct FrameSchedule {
 class TickScheduler {
 public:
   // real seconds per fixed step, without warp
-  static constexpr double REAL_TIME_STEP_SEC = 0.02;
+  static constexpr int SIMULATION_HZ = 60;
+  static constexpr double REAL_TIME_STEP_SEC = 1.0 / SIMULATION_HZ;
   // most fixed steps run in one frame. excess time debt is dropped in case of extreme lag spikes
   static constexpr int MAX_CATCHUP_STEPS = 8;
 
@@ -48,11 +49,14 @@ public:
   // max_warp caps increases. the current selection only drops on user input
   FrameSchedule advance(double real_dt, FrameActions actions, double max_warp);
 
+  [[nodiscard]] double requested_warp(FrameActions actions) const noexcept;
+
   [[nodiscard]] bool paused() const noexcept { return paused_; }
   [[nodiscard]] double warp() const noexcept;
   [[nodiscard]] std::size_t warp_index() const noexcept { return warp_index_; }
 
 private:
+  [[nodiscard]] std::size_t requested_warp_index(FrameActions actions) const noexcept;
   bool paused_{false};
   std::size_t warp_index_{0};
   // real time seconds not yet consumed by a fixed step

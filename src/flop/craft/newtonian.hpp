@@ -12,6 +12,14 @@ namespace flop::craft {
 struct CraftAttitudeConfig;
 class Part;
 
+// a load addressed by installation index within one craft
+struct PartLoad {
+  std::size_t part_index;
+  Vec2d point_in_part_meters;
+  Vec2d force_in_part_newtons;
+  double torque_newton_meters;
+};
+
 // Rigid-body attitude and momentum, with loads accumulated for an endpoint impulse.
 class CraftNewtonian {
 public:
@@ -36,6 +44,17 @@ public:
   );
   void apply_torque_at_part(std::size_t part_index, double torque_newton_meters);
 
+  // a caller supplying another solver can consume the same part loads
+  [[nodiscard]] std::span<const PartLoad> pending_part_loads() const noexcept {
+    return accumulated_loads_;
+  }
+  void clear_part_loads() noexcept { accumulated_loads_.clear(); }
+
+  // Record the attitude and momentum supplied by the local solver.
+  void set_solved_attitude(
+      double angle_rad, double angular_velocity_rad_per_s, double angular_momentum_kg_m2_per_s
+  ) noexcept;
+
   // Coast the attitude using the inertia and angular momentum before actuation.
   void coast(double moment_of_inertia_kg_m2, double dt_sec) noexcept;
 
@@ -46,13 +65,6 @@ public:
   );
 
 private:
-  struct PartLoad {
-    std::size_t part_index;
-    Vec2d point_in_part_meters;
-    Vec2d force_in_part_newtons;
-    double torque_newton_meters;
-  };
-
   double angle_rad_{};
   double angular_momentum_kg_m2_per_s_{};
   double angular_velocity_rad_per_s_{};
