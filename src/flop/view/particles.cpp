@@ -30,7 +30,7 @@ void ParticleSystem::advance(double dt_sec, const orbit::StateVectors &correctio
   });
 }
 
-void ParticleSystem::emit(ParticleEmitter &emitter, double dt_sec) {
+void ParticleSystem::emit(ParticleEmitter &emitter, double dt_sec, std::size_t emitter_index) {
   if (!emitter.config || !(dt_sec > 0.0) || !std::isfinite(dt_sec) || !(emitter.strength > 0.0))
     return;
   const auto &config = *emitter.config;
@@ -67,7 +67,8 @@ void ParticleSystem::emit(ParticleEmitter &emitter, double dt_sec) {
          life,
          sample_random(config.start_size_meters),
          sample_random({0.0, 2.0 * std::numbers::pi}),
-         emitter.config}
+         emitter.config,
+         emitter_index}
     );
   }
 }

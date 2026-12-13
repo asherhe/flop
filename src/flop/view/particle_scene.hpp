@@ -11,13 +11,17 @@
 namespace flop::view {
 
 // bridges committed world ticks and transient presentation particles
+enum class ParticleMotion { nozzle, comoving };
+
 class ParticleScene {
 public:
+  explicit ParticleScene(ParticleMotion motion = ParticleMotion::nozzle) : motion_(motion) {}
   void step(
       const world::Universe &universe,
       const world::ComovingFrame &frame,
       const world::ComovingFrameStep &step
   );
+  void step(const world::Universe &universe, double dt_sec);
   void clear();
   void append_draw_data(
       FrameDrawData &frame,
@@ -32,7 +36,9 @@ private:
   struct Entry {
     world::PluginTarget target;
     ParticleEmitter emitter;
+    world::CoordFrameSnapshot frame;
   };
+  ParticleMotion motion_;
   ParticleSystem particles_;
   std::optional<world::CoordFrameSnapshot> frame_;
   std::vector<Entry> emitters_;
