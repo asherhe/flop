@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "flop/app/orbital_test_physics.hpp"
+#include "flop/app/warp_policy.hpp"
 #include "flop/config/body_catalog.hpp"
 #include "flop/config/decode/resources.hpp"
 #include "flop/config/decode/save.hpp"
@@ -14,6 +15,18 @@
 #include "flop/world/comoving_frame.hpp"
 
 namespace flop::app {
+namespace {
+void start_local_physics_preview(world::Universe &universe, world::CraftId id) {
+  universe.enable_local_physics(
+      id,
+      id,
+      orbital_test_colliders(universe.craft(id)),
+      ORBITAL_TEST_PREVIEW_WELD,
+      {100, 10},
+      ORBITAL_TEST_SUBSTEPS
+  );
+}
+} // namespace
 
 GameScene load_game_scene(const config::AssetResolver &resolver, bool local_physics_preview) {
   auto body_definitions = config::load_body_catalog(resolver);
@@ -43,17 +56,31 @@ GameScene load_game_scene(const config::AssetResolver &resolver, bool local_phys
     if (scene.craft.empty()) {
       throw std::invalid_argument("Local physics preview requires a craft");
     }
-    const auto id = scene.craft.front();
-    scene.universe->enable_local_physics(
-        id,
-        id,
-        orbital_test_colliders(scene.universe->craft(id)),
-        ORBITAL_TEST_PREVIEW_WELD,
-        {100, 10},
-        ORBITAL_TEST_SUBSTEPS
-    );
+    scene.physics_preview_craft = scene.craft.front();
+    start_local_physics_preview(*scene.universe, *scene.physics_preview_craft);
   }
   return scene;
+}
+
+FrameSchedule schedule_scene_ticks(
+    GameScene &scene, TickScheduler &scheduler, FrameActions actions, double real_dt
+) {
+  auto &universe = *scene.universe;
+  bool handoff_blocked = false;
+  if (const auto id = scene.physics_preview_craft) {
+    const bool high_warp = scheduler.requested_warp(actions) > LOCAL_PHYSICS_WARP_CEILING;
+    if (high_warp && universe.local_physics_world()) {
+      handoff_blocked = universe.any_craft_powered() || !universe.return_to_rails(*id);
+      if (handoff_blocked) actions.warp_steps = 0;
+    } else if (!high_warp && !universe.local_physics_world()) {
+      start_local_physics_preview(universe, *id);
+    }
+  }
+
+  auto schedule = scheduler.advance(real_dt, actions, warp_ceiling(universe));
+  schedule.warp_limited |= handoff_blocked;
+  universe.controls().set_pilot_locked(pilot_locked_at_warp(universe, schedule.warp));
+  return schedule;
 }
 
 } // namespace flop::app

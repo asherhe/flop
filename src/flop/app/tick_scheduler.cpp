@@ -27,6 +27,17 @@ double TickScheduler::warp() const noexcept {
   return WARP_LADDER.at(warp_index_);
 }
 
+std::size_t TickScheduler::requested_warp_index(FrameActions actions) const noexcept {
+  const int starting_index = actions.warp_cancel ? 0 : static_cast<int>(warp_index_);
+  return static_cast<std::size_t>(
+      std::clamp(starting_index + actions.warp_steps, 0, static_cast<int>(WARP_LADDER.size()) - 1)
+  );
+}
+
+double TickScheduler::requested_warp(FrameActions actions) const noexcept {
+  return WARP_LADDER[requested_warp_index(actions)];
+}
+
 FrameSchedule TickScheduler::advance(double real_dt, FrameActions actions, double max_warp) {
   // apply one-off actions first
   if (actions.toggle_pause) {
@@ -35,11 +46,7 @@ FrameSchedule TickScheduler::advance(double real_dt, FrameActions actions, doubl
   if (actions.warp_cancel) {
     warp_index_ = 0;
   }
-  const auto requested = static_cast<std::size_t>(std::clamp(
-      static_cast<int>(warp_index_) + actions.warp_steps,
-      0,
-      static_cast<int>(WARP_LADDER.size()) - 1
-  ));
+  const auto requested = requested_warp_index(actions);
   auto allowed = requested;
   while (allowed > warp_index_ && WARP_LADDER[allowed] > max_warp)
     --allowed;

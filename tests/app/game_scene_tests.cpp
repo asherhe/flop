@@ -114,3 +114,60 @@ TEST_CASE("The local physics preview caps warp at 100x and repeats fixed univers
   CHECK(rails_batch.tick_sec == Catch::Approx(100.0 / 60));
   CHECK(pilot_locked_at_warp(*rails.universe, schedule.warp));
 }
+
+TEST_CASE("Preview warp hands authority to rails only on an eligible request") {
+  using namespace flop::app;
+  const AssetResolver resolver{std::filesystem::path(FLOP_TEST_ASSET_ROOT)};
+  auto scene = load_game_scene(resolver, true);
+  auto &universe = *scene.universe;
+  auto craft_view = universe.crafts();
+  auto &craft = *craft_view.begin();
+  const auto id = scene.craft.front();
+  constexpr double dt = TickScheduler::REAL_TIME_STEP_SEC;
+  TickScheduler scheduler;
+
+  // A multi-rung request is rejected as a unit while the craft is ineligible.
+  const auto blocked = schedule_scene_ticks(scene, scheduler, {.warp_steps = 7}, 0);
+  CHECK(blocked.warp_limited);
+  CHECK(blocked.warp == 1);
+  REQUIRE(universe.local_physics_world());
+
+  // Brake the saved craft's initial spin and let it settle before trying again.
+  const double initial_momentum =
+      universe.local_physics_world()->assembly_motion().angular_momentum_kg_m2_per_s;
+  craft.newtonian().apply_torque_at_part(0, -initial_momentum / dt);
+  for (int tick = 0; tick < 180; ++tick) {
+    REQUIRE_FALSE(universe.tick(dt).blocked);
+  }
+  REQUIRE(universe.can_return_to_rails(id));
+  const auto idle = schedule_scene_ticks(scene, scheduler, {}, 0);
+  CHECK(idle.warp == 1);
+  REQUIRE(universe.local_physics_world());
+
+  craft.control().set_throttle(1);
+  CHECK(schedule_scene_ticks(scene, scheduler, {.warp_steps = 7}, 0).warp_limited);
+  REQUIRE(universe.local_physics_world());
+  craft.control().set_throttle(0);
+  const auto before = universe.sample_live_craft(id).value();
+  const auto fast = schedule_scene_ticks(scene, scheduler, {.warp_steps = 7}, dt);
+  CHECK_FALSE(fast.warp_limited);
+  REQUIRE(fast.warp == 300);
+  CHECK(fast.fixed_step_count == 1);
+  CHECK(universe.controls().pilot_locked());
+  CHECK_FALSE(universe.local_physics_world());
+  CHECK(universe.ut_sec() == before.ut_sec);
+  CHECK(universe.sample_live_craft(id)->state == before.state);
+
+  const auto batch = simulation_batch(universe, fast.warp);
+  REQUIRE(batch.tick_count == 1);
+  REQUIRE_FALSE(universe.tick(batch.tick_sec).blocked);
+  const auto rails = universe.sample_live_craft(id).value();
+  const auto slow = schedule_scene_ticks(scene, scheduler, {.warp_steps = -1}, dt);
+  CHECK(slow.warp == 100);
+  CHECK(slow.fixed_step_count == 1);
+  CHECK_FALSE(universe.controls().pilot_locked());
+  REQUIRE(universe.local_physics_world());
+  CHECK(universe.local_physics_world()->snapshot().origin.epoch == rails.ut_sec);
+  CHECK(universe.sample_live_craft(id)->state == rails.state);
+  CHECK(simulation_batch(universe, slow.warp).tick_count == 100);
+}

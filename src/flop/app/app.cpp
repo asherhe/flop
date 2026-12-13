@@ -227,16 +227,6 @@ void apply_frame_commands(world::Universe &universe, const view::RoutedInput &in
   if (univ_controls.has_pending()) universe.tick(0.0);
 }
 
-// schedule phase: turn elapsed real time plus scheduler input into a tick plan.
-// reads the warp ceiling, which depends on whether any craft is powered, so it
-// must run after the command phase has applied any absolute throttle change.
-FrameSchedule schedule_ticks(AppState &state, FrameActions actions, double real_dt) {
-  auto &universe = *state.scene.universe;
-  const auto schedule = state.scheduler.advance(real_dt, actions, warp_ceiling(universe));
-  universe.controls().set_pilot_locked(pilot_locked_at_warp(universe, schedule.warp));
-  return schedule;
-}
-
 bool run_simulation_tick(AppState &state, double sim_dt) {
   auto &universe = *state.scene.universe;
   const auto burns = state.maneuvers.prepare_burns(universe);
@@ -567,9 +557,12 @@ bool App::loop_once(AppState &state) {
   state.scene.universe->controls().advance_auto_steer(real_elapsed);
   apply_frame_commands(*state.scene.universe, input);
   state.maneuvers.update_maneuver_holds(*state.scene.universe);
-  const FrameSchedule schedule = schedule_ticks(state, input.scheduler, real_elapsed);
+  const FrameSchedule schedule =
+      schedule_scene_ticks(state.scene, state.scheduler, input.scheduler, real_elapsed);
   const auto budget_limited_ticks = run_fixed_steps(state, input.pilot, schedule);
-  if (budget_limited_ticks) {
+  if (schedule.warp_limited && state.scene.universe->local_physics_world()) {
+    state.announcement.show("Higher warp requires a settled craft with thrust off. Try again.");
+  } else if (budget_limited_ticks) {
     const double completed_warp = double(*budget_limited_ticks) / schedule.fixed_step_count;
     state.announcement.show(
         std::format(
@@ -577,10 +570,6 @@ bool App::loop_once(AppState &state) {
             schedule.warp,
             completed_warp
         )
-    );
-  } else if (schedule.warp_limited && state.scene.universe->local_physics_world()) {
-    state.announcement.show(
-        std::format("Local physics preview is limited to x{:g}.", LOCAL_PHYSICS_WARP_CEILING)
     );
   } else if (schedule.warp_limited) {
     state.announcement.show(

@@ -24,7 +24,7 @@ struct FrameSchedule {
   // warp selected when this frame was scheduled
   double warp{1.0};
   bool paused{false};
-  // a requested warp increase hit the powered ceiling
+  // a requested warp increase reached a limit
   bool warp_limited{};
   // real time seconds dropped this frame because the catch-up cap was hit. reported
   // for telemetry
@@ -49,11 +49,14 @@ public:
   // max_warp caps increases. the current selection only drops on user input
   FrameSchedule advance(double real_dt, FrameActions actions, double max_warp);
 
+  [[nodiscard]] double requested_warp(FrameActions actions) const noexcept;
+
   [[nodiscard]] bool paused() const noexcept { return paused_; }
   [[nodiscard]] double warp() const noexcept;
   [[nodiscard]] std::size_t warp_index() const noexcept { return warp_index_; }
 
 private:
+  [[nodiscard]] std::size_t requested_warp_index(FrameActions actions) const noexcept;
   bool paused_{false};
   std::size_t warp_index_{0};
   // real time seconds not yet consumed by a fixed step
