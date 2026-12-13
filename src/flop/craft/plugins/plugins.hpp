@@ -50,8 +50,8 @@ private:
   bool auto_steer_enabled_{};
   AutoSteerMode auto_steer_mode_{AutoSteerMode::manual};
   double auto_steer_target_rad_{};
-  std::optional<double> previous_error_;
-  double integral_error_{};
+  std::optional<double> previous_target_;
+  std::optional<double> previous_target_time_;
 };
 
 // applies the rated torque to its host part, scaled by the shared steering level
