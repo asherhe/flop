@@ -31,6 +31,8 @@ struct EngineConfig {
   double flicker_min{1.0};
   double flicker_max{1.0};
   std::vector<std::string> particle_emitters;
+  Vec2d nozzle_position_meters{};
+  double nozzle_angle_rad{};
 };
 
 struct ResourceConfig {

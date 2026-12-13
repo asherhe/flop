@@ -33,6 +33,10 @@ EnginePlugin::EnginePlugin(EngineConfig config, const ResourceRegistry &registry
   }
 }
 
+bool EnginePlugin::drives_particle(const PluginId &id) const noexcept {
+  return std::ranges::find(particle_emitters_, id) != particle_emitters_.end();
+}
+
 void EnginePlugin::clear_effect_strengths() noexcept {
   if (!has_part()) return;
   if (auto *light = part().get_plugin<LightPlugin>()) light->set_strength(0.0);

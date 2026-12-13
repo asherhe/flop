@@ -89,6 +89,33 @@ TEST_CASE("Shipped part types decode dry mass and attachment nodes") {
   CHECK(light_config.strength == 1.0);
 }
 
+TEST_CASE("Engine nozzle mount decodes and supports partial overrides") {
+  auto engine = flop::config::decode_part_plugin(
+      "EnginePlugin",
+      ConfigView(
+          YAML::Load(
+              "isp: 100\nthrust: 1\nthrust_dir: {x: 0, y: 1}\n"
+              "propellant_ratio: {NTO: 1}\nnozzle: {position: {x: 2, y: -3}, angle: 90}\n"
+          ),
+          "part.yaml"
+      )
+  );
+  const auto &initial = std::get<flop::craft::plugin::EngineConfig>(engine.values);
+  CHECK(initial.nozzle_position_meters == flop::Vec2d{2, -3});
+  CHECK(initial.nozzle_angle_rad == Catch::Approx(std::acos(-1.0) / 2));
+  flop::config::apply_part_plugin_fields(
+      engine, ConfigView(YAML::Load("nozzle: {angle: 180}"), "craft.yaml")
+  );
+  const auto &updated = std::get<flop::craft::plugin::EngineConfig>(engine.values);
+  CHECK(updated.nozzle_position_meters == flop::Vec2d{2, -3});
+  CHECK(updated.nozzle_angle_rad == Catch::Approx(std::acos(-1.0)));
+  CHECK_THROWS(
+      flop::config::apply_part_plugin_fields(
+          engine, ConfigView(YAML::Load("nozzle: {bad: 1}"), "craft.yaml")
+      )
+  );
+}
+
 TEST_CASE("light and engine flicker validation reports source fields") {
   auto light = flop::config::decode_part_plugin(
       "LightPlugin",

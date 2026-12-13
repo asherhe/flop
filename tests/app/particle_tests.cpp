@@ -148,6 +148,31 @@ TEST_CASE("Shipped engine plumes remain attached through motion and camera chang
 
   advance_plume();
   REQUIRE_FALSE(world.particles().system().particles().empty());
+  const auto &live_craft = world.craft(id);
+  const auto &engine_part = plugin->part();
+  const auto *engine = engine_part.get_plugin<flop::craft::plugin::EnginePlugin>();
+  REQUIRE(engine);
+  CHECK(engine->nozzle_pose().position_meters == flop::Vec2d{0, -0.75});
+  CHECK(engine->nozzle_pose().angle_rad == Catch::Approx(std::numbers::pi));
+  const auto &sample_particle = world.particles().system().particles().front();
+  const auto emitter_frame = world.particles().particle_frame(sample_particle.emitter_index);
+  REQUIRE(emitter_frame);
+  const auto center = sample_attached();
+  const auto mass = live_craft.mass_properties();
+  const auto spin =
+      mass.moment_of_inertia_kg_m2 > 0
+          ? live_craft.newtonian().angular_momentum_kg_m2_per_s() / mass.moment_of_inertia_kg_m2
+          : 0;
+  const flop::world::CoordFrameSnapshot craft_frame{
+      center, live_craft.newtonian().angle_rad(), spin
+  };
+  const flop::world::FixedFrame part_mount{
+      {engine_part.position_meters - mass.center_of_mass_meters, engine_part.angle_rad}
+  };
+  const auto expected_nozzle =
+      flop::world::FixedFrame{engine->nozzle_pose()}.snapshot(part_mount.snapshot(craft_frame));
+  CHECK(emitter_frame->origin_offset_meters.approx(expected_nozzle.origin_offset_meters));
+  CHECK(emitter_frame->orientation_rad == Catch::Approx(expected_nozzle.orientation_rad));
   const auto universe_age = world.particles().system().particles().front().age_sec;
   REQUIRE_FALSE(world.tick(0).blocked);
   CHECK(world.particles().system().particles().front().age_sec == universe_age);

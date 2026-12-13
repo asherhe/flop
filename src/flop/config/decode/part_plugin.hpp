@@ -70,6 +70,14 @@ inline void apply_fields(craft::plugin::EngineConfig &engine, MapReader &reader)
       result.push_back(item.nonempty_string());
     return result;
   });
+  if (const auto field = reader.read("nozzle")) {
+    MapReader nozzle(*field, reader.mode());
+    nozzle.assign("position", engine.nozzle_position_meters, decode_vec);
+    nozzle.assign("angle", engine.nozzle_angle_rad, [](const ConfigView &value) {
+      return value.checked_finite(value.as<double>() * std::numbers::pi / 180.0);
+    });
+    nozzle.finish("Unknown nozzle field");
+  }
   reader.ignore_mapping("plume");
   const auto nonnegative = [](const ConfigView &field) {
     const auto value = field.as<double>();

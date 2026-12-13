@@ -28,6 +28,9 @@ plugins:
   - id: engine
     type: EnginePlugin
     particle_emitters: [core]
+    nozzle:
+      position: { x: 0.0, y: -0.75 } # in part space
+      angle: 180.0 # nozzle local +y points out of the bell
     # isp: 316 # s
     isp: 1000 # ridiculously good isp for testing
     # thrust: 26.7 # kN
@@ -56,9 +59,9 @@ plugins:
     type: ParticlePlugin
     material:
       id: material:particle
-    line_pos: { x: 0.0, y: -0.75 }
+    line_pos: { x: 0.0, y: 0.0 } # relative to the engine nozzle
     line_width: 1.0
-    line_angle: 180.0 # degrees, local +y points out of the engine
+    line_angle: 0.0 # degrees relative to the nozzle
     spread_angle: 0.0
 
     # below are particle settings

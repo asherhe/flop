@@ -8,6 +8,17 @@
 #include "flop/world/universe.hpp"
 
 namespace flop::world {
+namespace {
+const craft::plugin::EnginePlugin *emitter_engine(
+    const craft::Part &part, const craft::PluginId &id
+) {
+  for (const auto &plugin : part.installed_plugins()) {
+    const auto *engine = dynamic_cast<const craft::plugin::EnginePlugin *>(plugin.get());
+    if (engine && engine->drives_particle(id)) return engine;
+  }
+  return nullptr;
+}
+} // namespace
 
 void ParticleManager::clear() {
   particles_.clear();
@@ -44,6 +55,8 @@ void ParticleManager::step(
       for (const auto &plugin : part.installed_plugins()) {
         const auto *particle = dynamic_cast<const craft::plugin::ParticlePlugin *>(plugin.get());
         if (!particle || !particle->enabled() || !(particle->emission_strength() > 0.0)) continue;
+        const auto *engine = emitter_engine(part, plugin->id());
+        if (!engine) continue;
         const world::PluginTarget target{id, part.part_id(), plugin->id()};
         auto entry = std::ranges::find(emitters_, target, &Entry::target);
         if (entry == emitters_.end()) {
@@ -52,12 +65,16 @@ void ParticleManager::step(
           entry->emitter.config = particle->emitter_config();
         }
         const auto &config = particle->config();
-        const auto arm = config.line_position_meters.rotate(part_state.pose.angle_rad);
+        const auto nozzle = engine->nozzle_pose();
+        const auto local =
+            nozzle.position_meters + config.line_position_meters.rotate(nozzle.angle_rad);
+        const auto arm = local.rotate(part_state.pose.angle_rad);
         entry->emitter.position_meters = part_state.pose.position_meters + arm;
         entry->emitter.velocity_m_per_s =
             part_state.velocity_m_per_s +
             arm.perpendicular() * part_state.angular_velocity_rad_per_s;
-        entry->emitter.angle_rad = part_state.pose.angle_rad + config.line_angle_rad;
+        entry->emitter.angle_rad =
+            part_state.pose.angle_rad + nozzle.angle_rad + config.line_angle_rad;
         entry->emitter.strength = particle->emission_strength();
         particles_.emit(
             entry->emitter, step.dt_sec, static_cast<std::size_t>(entry - emitters_.begin())
@@ -85,6 +102,8 @@ void ParticleManager::step(const world::Universe &universe, double dt_sec) {
       for (const auto &plugin : part.installed_plugins()) {
         const auto *particle = dynamic_cast<const craft::plugin::ParticlePlugin *>(plugin.get());
         if (!particle) continue;
+        const auto *engine = emitter_engine(part, plugin->id());
+        if (!engine) continue;
         const world::PluginTarget target{id, part.part_id(), plugin->id()};
         auto entry = std::ranges::find(emitters_, target, &Entry::target);
         if (entry == emitters_.end()) {
@@ -97,8 +116,10 @@ void ParticleManager::step(const world::Universe &universe, double dt_sec) {
         const world::FixedFrame part_mount{
             {part.position_meters - mass.center_of_mass_meters, part.angle_rad}
         };
-        const world::FixedFrame nozzle_mount{{config.line_position_meters, config.line_angle_rad}};
-        entry->frame = nozzle_mount.snapshot(part_mount.snapshot(craft_frame));
+        const world::FixedFrame nozzle_mount{engine->nozzle_pose()};
+        const world::FixedFrame emitter_mount{{config.line_position_meters, config.line_angle_rad}};
+        entry->frame =
+            emitter_mount.snapshot(nozzle_mount.snapshot(part_mount.snapshot(craft_frame)));
         entry->emitter.strength = particle->enabled() ? particle->emission_strength() : 0.0;
         particles_.emit(
             entry->emitter, dt_sec, static_cast<std::size_t>(entry - emitters_.begin())

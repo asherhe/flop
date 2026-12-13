@@ -7,6 +7,7 @@
 #include "flop/craft/plugins/config.hpp"
 #include "flop/craft/plugins/part_plugin.hpp"
 #include "flop/math/vec2.hpp"
+#include "flop/world/coord_frame.hpp"
 
 namespace flop::craft {
 class ResourceRegistry;
@@ -28,6 +29,11 @@ public:
   void reset_step() override { clear_effect_strengths(); }
 
   [[nodiscard]] const EngineConfig &config() const noexcept { return config_; }
+  [[nodiscard]] bool drives_particle(const PluginId &id) const noexcept;
+  // nozzle mount in part axes; the nozzle's positive y axis is the exhaust direction
+  [[nodiscard]] world::CoordPose nozzle_pose() const noexcept {
+    return {config_.nozzle_position_meters, config_.nozzle_angle_rad};
+  }
 
 private:
   void on_enabled() noexcept override;
