@@ -27,6 +27,8 @@ struct GameScene {
 
 // Discover bodies and load resources, then load the save with its referenced
 // part types and add every craft to the Universe.
-[[nodiscard]] GameScene load_game_scene(const config::AssetResolver &resolver);
+[[nodiscard]] GameScene load_game_scene(
+    const config::AssetResolver &resolver, bool local_physics_preview = false
+);
 
 } // namespace flop::app

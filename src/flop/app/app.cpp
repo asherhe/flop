@@ -49,10 +49,12 @@ constexpr world::RecenterThresholds FRAME_RECENTER_THRESHOLDS{
 struct StartupOptions {
   config::AssetResolver assets;
   bool tonemap_preview;
+  bool local_physics_preview;
 };
 
 std::optional<StartupOptions> startup_options(int argc, char **argv) {
   bool tonemap_preview = false;
+  bool local_physics_preview = false;
   std::optional<fs::path> explicit_root;
   for (int i = 1; i < argc; ++i) {
     const std::string_view arg = argv[i];
@@ -63,6 +65,8 @@ std::optional<StartupOptions> startup_options(int argc, char **argv) {
       explicit_root = fs::path(argv[++i]);
     } else if (arg == "--tonemap-preview") {
       tonemap_preview = true;
+    } else if (arg == "--local-physics-preview") {
+      local_physics_preview = true;
     }
   }
   fs::path base;
@@ -71,7 +75,11 @@ std::optional<StartupOptions> startup_options(int argc, char **argv) {
   } else {
     base = fs::current_path();
   }
-  return StartupOptions{config::AssetResolver::from_startup(base, explicit_root), tonemap_preview};
+  return StartupOptions{
+      config::AssetResolver::from_startup(base, explicit_root),
+      tonemap_preview,
+      local_physics_preview
+  };
 }
 
 void update_solar_exposure(AppState &state) {
@@ -121,7 +129,7 @@ std::optional<AppState> App::setup(int argc, char **argv, int &exit_code) {
   AppState state;
   state.tonemap_preview = options->tonemap_preview;
   try {
-    state.scene = load_game_scene(options->assets);
+    state.scene = load_game_scene(options->assets, options->local_physics_preview);
   } catch (const std::exception &error) {
     std::fprintf(stderr, "flop: failed to load scene: %s\n", error.what());
     exit_code = 1;

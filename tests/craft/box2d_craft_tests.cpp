@@ -10,6 +10,7 @@
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "flop/app/orbital_test_physics.hpp"
 #include "flop/config/asset_path.hpp"
 #include "flop/config/decode/body.hpp"
 #include "flop/config/decode/part.hpp"
@@ -28,6 +29,7 @@ namespace {
 
 using Catch::Approx;
 using flop::Vec2d;
+using flop::app::orbital_test_colliders;
 using flop::config::AssetPath;
 using flop::config::AssetResolver;
 using flop::config::load_config;
@@ -37,16 +39,15 @@ using flop::craft::ResourceTypeConfig;
 using flop::physics::LocalPhysicsWorld;
 using flop::physics::PartColliders;
 using flop::physics::WeldSeparation;
-using flop::physics::WeldSettings;
 using flop::world::BodyConfig;
 using flop::world::ControlManager;
 using flop::world::CraftId;
 using flop::world::Universe;
 
 constexpr float DT_SEC = 1.0f / 60.0f;
-constexpr int SUBSTEPS = 4;
+constexpr int SUBSTEPS = flop::app::ORBITAL_TEST_SUBSTEPS;
 constexpr int STEPS = 180;
-constexpr WeldSettings WELD{5.0f, 4.0f, 0.6f, 0.6f};
+constexpr auto WELD = flop::app::ORBITAL_TEST_WELD;
 
 Universe load_universe(const AssetResolver &resolver) {
   return Universe(
@@ -81,26 +82,11 @@ Craft &load_craft(const AssetResolver &resolver, Universe &universe, Vec2d offse
   return *selected;
 }
 
-std::vector<PartColliders> test_colliders(const Craft &craft) {
-  REQUIRE(craft.parts().size() == 3);
-  REQUIRE(craft.parts()[0].type_id == "TestingCommandPod");
-  REQUIRE(craft.parts()[1].type_id == "TestingTank");
-  REQUIRE(craft.parts()[2].type_id == "TestingEngine");
-  return {
-      {.polygons = {{{-0.95, -1}, {0.95, -1}, {0.55, 1}, {-0.55, 1}}}},
-      {.polygons = {{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}}},
-      {.polygons = {
-           {{-0.75, 0.1}, {0.75, 0.1}, {0.75, 0.75}, {-0.75, 0.75}},
-           {{-1, -0.75}, {1, -0.75}, {0.4, 0.1}, {-0.4, 0.1}},
-       }},
-  };
-}
-
 struct OrbitalCraftFixture {
   const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
   Universe universe = load_universe(resolver);
   Craft &craft = load_craft(resolver, universe);
-  const std::vector<PartColliders> colliders = test_colliders(craft);
+  const std::vector<PartColliders> colliders = orbital_test_colliders(craft);
   LocalPhysicsWorld physics{
       craft,
       universe.reference_frames(),
@@ -321,7 +307,7 @@ TEST_CASE("Box2D consumes engine loads from a craft away from the frame anchor a
       frames,
       craft.orbit_state(),
       flop::physics::coasting_frame(frames, anchor.orbit_state()),
-      test_colliders(craft),
+      orbital_test_colliders(craft),
       WELD,
   };
   const auto initial = sample_assembly(physics);
@@ -420,7 +406,9 @@ TEST_CASE("Universe advances a local physics craft and its separate rails anchor
   const auto id = static_cast<CraftId>(craft.runtime_id());
   const auto anchor_id = static_cast<CraftId>(anchor.runtime_id());
   universe.controls().submit(ControlManager::SelectCraft{anchor_id});
-  universe.enable_local_physics(id, anchor_id, test_colliders(craft), WELD, {1e6, 1e6}, SUBSTEPS);
+  universe.enable_local_physics(
+      id, anchor_id, orbital_test_colliders(craft), WELD, {1e6, 1e6}, SUBSTEPS
+  );
   const auto &physics = *universe.local_physics_world();
   const auto initial_frame = physics.snapshot();
   const auto initial = sample_assembly(physics);
@@ -480,8 +468,12 @@ TEST_CASE("Universe recenters a self-anchored Box2D craft after solving its load
   auto &loose_craft = load_craft(resolver, loose);
   const auto id = static_cast<CraftId>(tight_craft.runtime_id());
 
-  tight.enable_local_physics(id, id, test_colliders(tight_craft), WELD, {1e6, 0.001}, SUBSTEPS);
-  loose.enable_local_physics(id, id, test_colliders(loose_craft), WELD, {1e6, 1e6}, SUBSTEPS);
+  tight.enable_local_physics(
+      id, id, orbital_test_colliders(tight_craft), WELD, {1e6, 0.001}, SUBSTEPS
+  );
+  loose.enable_local_physics(
+      id, id, orbital_test_colliders(loose_craft), WELD, {1e6, 1e6}, SUBSTEPS
+  );
   const auto &recentered = *tight.local_physics_world();
   const auto &control = *loose.local_physics_world();
   constexpr std::size_t TANK = 1;
@@ -550,7 +542,7 @@ TEST_CASE("A settled Box2D craft returns to rails at the committed tick on reque
   auto universe = load_universe(resolver);
   auto &craft = load_craft(resolver, universe);
   const auto id = static_cast<CraftId>(craft.runtime_id());
-  const auto colliders = test_colliders(craft);
+  const auto colliders = orbital_test_colliders(craft);
   CHECK_FALSE(universe.return_to_rails(id));
   universe.enable_local_physics(id, id, colliders, WELD, {1e6, 0.001}, SUBSTEPS);
   CHECK_FALSE(universe.return_to_rails(CraftId::invalid));
@@ -628,7 +620,9 @@ TEST_CASE("Flight sprites and mounted lights follow committed Box2D part poses")
   auto universe = load_universe(resolver);
   auto &craft = load_craft(resolver, universe);
   const auto id = static_cast<CraftId>(craft.runtime_id());
-  universe.enable_local_physics(id, id, test_colliders(craft), WELD, {1e6, 0.001}, SUBSTEPS);
+  universe.enable_local_physics(
+      id, id, orbital_test_colliders(craft), WELD, {1e6, 0.001}, SUBSTEPS
+  );
   const auto &physics = *universe.local_physics_world();
   constexpr std::size_t POD = 0;
   auto *light = craft.mutable_parts()[POD].get_plugin<craft::plugin::LightPlugin>();

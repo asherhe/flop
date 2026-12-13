@@ -8,7 +8,10 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "flop/app/game_scene.hpp"
+#include "flop/app/tick_scheduler.hpp"
+#include "flop/app/warp_policy.hpp"
 #include "flop/config/asset_path.hpp"
+#include "flop/physics/local_physics_world.hpp"
 
 namespace {
 using flop::app::load_game_scene;
@@ -21,6 +24,7 @@ TEST_CASE("The first scene assembles bodies, visuals, and the saved craft") {
   const auto scene = load_game_scene(resolver);
 
   REQUIRE(scene.universe != nullptr);
+  CHECK_FALSE(scene.universe->local_physics_world());
   const auto bodies = scene.universe->bodies();
   const auto folder_count = std::ranges::count_if(
       std::filesystem::directory_iterator(asset_root / "celestialbodies"),
@@ -49,4 +53,23 @@ TEST_CASE("The first scene assembles bodies, visuals, and the saved craft") {
   CHECK(scene.universe->craft_count() == 1);
   CHECK(scene.universe->craft(scene.craft.front()).name() == "Orbital Test Craft");
   CHECK(scene.universe->craft(scene.craft.front()).parts().size() == 3);
+}
+
+TEST_CASE("The opt-in flight scene starts its saved craft in real-time local physics") {
+  const AssetResolver resolver{std::filesystem::path(FLOP_TEST_ASSET_ROOT)};
+  auto scene = load_game_scene(resolver, true);
+  auto &universe = *scene.universe;
+  REQUIRE(scene.craft.size() == 1);
+  const auto id = scene.craft.front();
+  const auto *physics = universe.local_physics_world();
+  REQUIRE(physics);
+  REQUIRE(physics->part_states().size() == 3);
+  CHECK(flop::app::warp_ceiling(universe) == 1.0);
+
+  universe.controls().submit(flop::world::ControlManager::SelectCraft{id});
+  universe.controls().submit(flop::world::ControlManager::SetThrottle{1});
+  constexpr auto dt = flop::app::TickScheduler::REAL_TIME_STEP_SEC;
+  REQUIRE_FALSE(universe.tick(dt).blocked);
+  CHECK(physics->snapshot().origin.epoch == universe.ut_sec());
+  CHECK(physics->assembly_motion().center_of_mass.velocity.length() > 0.001);
 }
