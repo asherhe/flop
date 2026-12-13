@@ -546,12 +546,15 @@ TEST_CASE("A settled Box2D craft returns to rails at the committed tick on reque
   CHECK_FALSE(universe.return_to_rails(id));
   universe.enable_local_physics(id, id, colliders, WELD, {1e6, 0.001}, SUBSTEPS);
   CHECK_FALSE(universe.return_to_rails(CraftId::invalid));
+  CHECK_FALSE(universe.can_return_to_rails(id));
 
   craft.control().set_throttle(1);
   craft.newtonian().apply_torque_at_part(0, 400);
   CHECK_FALSE(universe.return_to_rails(id));
   REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
   craft.control().set_throttle(0);
+  CHECK_FALSE(universe.can_return_to_rails(id));
+  CHECK_FALSE(universe.return_to_rails(id));
   for (int index = 0; index < STEPS; ++index) {
     REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
   }
@@ -586,6 +589,7 @@ TEST_CASE("A settled Box2D craft returns to rails at the committed tick on reque
   };
   check_parts(rigid_parts);
 
+  REQUIRE(universe.can_return_to_rails(id));
   REQUIRE(universe.return_to_rails(id));
   CHECK_FALSE(universe.local_physics_world());
   CHECK_FALSE(universe.return_to_rails(id));
@@ -608,6 +612,26 @@ TEST_CASE("A settled Box2D craft returns to rails at the committed tick on reque
     part = transform.transform_state(part);
   check_parts(round_trip);
 
+  CHECK_FALSE(universe.can_return_to_rails(id));
+  for (int index = 0; index < 20; ++index) {
+    REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+    if (index < 15) CHECK_FALSE(universe.can_return_to_rails(id));
+  }
+  REQUIRE(universe.can_return_to_rails(id));
+
+  // Commands at committed UT can make a settled craft ineligible immediately.
+  craft.control().set_throttle(1);
+  CHECK_FALSE(universe.return_to_rails(id));
+  craft.control().set_throttle(0);
+  craft.newtonian().apply_torque_at_part(0, 1);
+  CHECK_FALSE(universe.can_return_to_rails(id));
+  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  CHECK_FALSE(universe.can_return_to_rails(id));
+  REQUIRE_FALSE(universe.tick(0).blocked);
+  CHECK_FALSE(universe.can_return_to_rails(id));
+  for (int index = 0; index < 20; ++index) {
+    REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  }
   REQUIRE(universe.return_to_rails(id));
   const auto coast = craft.state_at(universe.ut_sec() + DT_SEC);
   REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
@@ -675,7 +699,62 @@ TEST_CASE("Flight sprites and mounted lights follow committed Box2D part poses")
     CHECK(mounted->camera_relative_meters.approx(position, 0, 1e-9));
   };
   check_draw(solved);
+  CHECK_FALSE(universe.return_to_rails(id));
 
+  craft.control().set_throttle(0);
+  // Remove the spin from the rendering disturbance before settling for handoff.
+  craft.newtonian().apply_torque_at_part(POD, -40000);
+  for (int index = 0; index < STEPS; ++index) {
+    REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  }
   REQUIRE(universe.return_to_rails(id));
-  check_draw(rigid);
+  const auto rails = universe.sample_live_craft(id).value();
+  const orbit::OrbitState rails_center{rails.ut_sec, rails.state, rails.output_frame_id};
+  check_draw(craft.sample_parts(
+      rails_center, {.origin = rails_center, .origin_offset_meters = camera.position_meters}
+  ));
+}
+
+TEST_CASE("A touching assembly cannot hand off to rails even when motion is settled") {
+  using namespace flop;
+  const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
+  auto universe = load_universe(resolver);
+  bool touching = false;
+  SECTION("with touching colliders") {
+    touching = true;
+  }
+  SECTION("with clearance between colliders") {
+    touching = false;
+  }
+
+  // Tiny overlap stays within the pose tolerance and isolates the contact check.
+  const double spacing = touching ? 1.9999 : 2.05;
+  const auto id = universe.add_craft(
+      {
+          .name = "Contact fixture",
+          .orbit =
+              craft::CraftOrbitState{
+                  "Hamswell",
+                  {{-1775017.64, 2763005.56}, {-4632.60, -2535.24}},
+                  0,
+              },
+          .initial_attitude = {},
+          .parts =
+              {
+                  {.type_id = "box", .id = "a", .name = "A", .position_meters = {}},
+                  {.type_id = "box", .id = "b", .name = "B", .position_meters = {spacing, 0}},
+              },
+      },
+      {{"box", "Box", 100, false, {}}}
+  );
+  const PartColliders box{.polygons = {{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}}};
+  const std::vector colliders{box, box};
+  universe.enable_local_physics(id, id, colliders, WELD, {100, 10}, SUBSTEPS);
+  for (int index = 0; index < 30; ++index) {
+    REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  }
+  REQUIRE(universe.local_physics_world());
+  CHECK(universe.local_physics_world()->has_touching_contacts() == touching);
+  CHECK(universe.can_return_to_rails(id) == !touching);
+  CHECK(universe.return_to_rails(id) == !touching);
 }

@@ -263,6 +263,13 @@ AssemblyMotion LocalPhysicsWorld::assembly_motion() const {
   return {{center, momentum / total_mass_kg}, angular_momentum - center.cross(momentum)};
 }
 
+bool LocalPhysicsWorld::has_touching_contacts() const {
+  return std::ranges::any_of(solver_->bodies, [](b2BodyId body) {
+    b2ContactData contact;
+    return b2Body_GetContactData(body, &contact, 1) > 0;
+  });
+}
+
 double LocalPhysicsWorld::part_mass_kg(std::size_t part_index) const {
   return b2Body_GetMass(solver_->bodies.at(part_index));
 }

@@ -200,8 +200,9 @@ public:
       const RecenterThresholds &thresholds,
       int substeps
   );
-  // Request a handoff at committed UT. The caller decides when the assembly has settled.
-  // Returns false if the craft is outside local physics or has a pending step or loads.
+  // A handoff requires a continuous quiet window at committed simulation times.
+  [[nodiscard]] bool can_return_to_rails(CraftId craft_id) const;
+  // Request a handoff at committed UT. Returns false while the craft is ineligible.
   bool return_to_rails(CraftId craft_id);
   [[nodiscard]] const physics::LocalPhysicsWorld *local_physics_world() const noexcept;
 

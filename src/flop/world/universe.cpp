@@ -17,6 +17,37 @@
 namespace flop::world {
 namespace {
 
+constexpr double RAILS_QUIET_SEC = 0.25;
+constexpr double RAILS_POSITION_ERROR_METERS = 0.001;
+constexpr double RAILS_ANGLE_ERROR_RAD = 0.001;
+constexpr double RAILS_VELOCITY_ERROR_M_PER_S = 0.01;
+constexpr double RAILS_SPIN_ERROR_RAD_PER_S = 0.01;
+
+bool fits_rails_motion(
+    const craft::Craft &craft,
+    const physics::LocalPhysicsWorld &world,
+    const orbit::OrbitState &center_of_mass
+) {
+  const auto rigid = craft.sample_parts(center_of_mass, world.snapshot());
+  for (std::size_t index = 0; index < rigid.size(); ++index) {
+    const auto actual = world.part_state(index);
+    const auto &expected = rigid[index];
+    const bool within_tolerance =
+        (actual.pose.position_meters - expected.pose.position_meters).length() <=
+            RAILS_POSITION_ERROR_METERS &&
+        std::abs(shortest_angle_delta(actual.pose.angle_rad, expected.pose.angle_rad)) <=
+            RAILS_ANGLE_ERROR_RAD &&
+        (actual.velocity_m_per_s - expected.velocity_m_per_s).length() <=
+            RAILS_VELOCITY_ERROR_M_PER_S &&
+        std::abs(actual.angular_velocity_rad_per_s - expected.angular_velocity_rad_per_s) <=
+            RAILS_SPIN_ERROR_RAD_PER_S;
+    if (!within_tolerance) {
+      return false;
+    }
+  }
+  return true;
+}
+
 struct PreparedCraftStep {
   CraftId id;
   craft::plugin::StepState endpoint;
@@ -170,6 +201,7 @@ struct Universe::LocalPhysics {
   int substeps;
   ComovingFrame frame;
   physics::LocalPhysicsWorld world;
+  std::optional<double> quiet_since_ut{};
 };
 
 Universe::~Universe() = default;
@@ -428,16 +460,23 @@ void Universe::enable_local_physics(
   });
 }
 
-bool Universe::return_to_rails(CraftId craft_id) {
+bool Universe::can_return_to_rails(CraftId craft_id) const {
   if (!local_physics_ || local_physics_->craft_id != craft_id ||
-      local_physics_->world.snapshot().origin.epoch != ut_sec_) {
+      local_physics_->world.snapshot().origin.epoch != ut_sec_ || !local_physics_->quiet_since_ut ||
+      ut_sec_ - *local_physics_->quiet_since_ut < RAILS_QUIET_SEC) {
     return false;
   }
+  const auto &registered = craft(craft_id);
+  return registered.control().throttle() == 0 && registered.control().manual_steering() == 0 &&
+         registered.newtonian().pending_part_loads().empty();
+}
+
+bool Universe::return_to_rails(CraftId craft_id) {
+  if (!can_return_to_rails(craft_id)) return false;
 
   auto &entry = craft_.at(craft_id);
   auto &craft = *entry.craft;
   auto &newtonian = craft.newtonian();
-  if (!newtonian.pending_part_loads().empty()) return false;
 
   // The tick publishes the solved COM before narrowing the rebased part states.
   const auto sample = sample_craft_orbit(entry, entry.published_seed.frame_id);
@@ -627,14 +666,15 @@ TickResult Universe::tick(double dt_sec) {
     }
 
     auto &newtonian = registered.newtonian();
+    const auto loads = newtonian.pending_part_loads();
+    const bool actuating =
+        registered.control().throttle() != 0 ||
+        std::ranges::any_of(loads, [](const craft::PartLoad &load) {
+          return load.force_in_part_newtons != Vec2d{} || load.torque_newton_meters != 0;
+        });
     const auto candidate = frame_step->motion().end();
     local.world.step_in_frame(
-        local.craft_id,
-        newtonian.pending_part_loads(),
-        part_masses_kg,
-        effective_accelerations,
-        candidate,
-        local.substeps
+        local.craft_id, loads, part_masses_kg, effective_accelerations, candidate, local.substeps
     );
     newtonian.clear_part_loads();
 
@@ -661,6 +701,13 @@ TickResult Universe::tick(double dt_sec) {
         assembly.angular_momentum_kg_m2_per_s
     );
     registered.install_orbit_seed(solved);
+    const bool quiet = !actuating && !local.world.has_touching_contacts() &&
+                       fits_rails_motion(registered, local.world, solved);
+    if (!quiet) {
+      local.quiet_since_ut.reset();
+    } else if (!local.quiet_since_ut) {
+      local.quiet_since_ut = next_ut_sec;
+    }
   }
   publish_tick(next_ut_sec);
   return result;

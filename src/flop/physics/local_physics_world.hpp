@@ -64,6 +64,7 @@ public:
   [[nodiscard]] world::CoordState part_state(std::size_t part_index) const;
   [[nodiscard]] std::vector<world::CoordState> part_states() const;
   [[nodiscard]] AssemblyMotion assembly_motion() const;
+  [[nodiscard]] bool has_touching_contacts() const;
   [[nodiscard]] double part_mass_kg(std::size_t part_index) const;
   [[nodiscard]] double part_inertia_kg_m2(std::size_t part_index) const;
   [[nodiscard]] std::vector<WeldSeparation> weld_separations() const;
