@@ -46,6 +46,28 @@ TEST_CASE("particles reuse capacity and advance with a frame correction") {
   CHECK(particles.particles().empty());
 }
 
+TEST_CASE("Exhaust core behavior advances nozzle-local particles and lifetime") {
+  auto config = std::make_shared<flop::craft::plugin::ParticleConfig>();
+  config->lifetime_sec = {2, 2};
+  config->rate_per_sec = {10, 10};
+  config->start_speed_m_per_s = {4, 4};
+  flop::world::ParticleSystem particles(1);
+  flop::world::ParticleEmitter emitter{{}, {}, 0, 1, config};
+  particles.emit(emitter, 0.1);
+  REQUIRE(particles.particles().size() == 1);
+  const auto before = particles.particles().front();
+  particles.advance_with(0);
+  CHECK(particles.particles().front().age_sec == before.age_sec);
+  particles.advance_with(0.5);
+  REQUIRE(particles.particles().size() == 1);
+  const auto &after = particles.particles().front();
+  CHECK(after.position_meters.approx(before.position_meters + before.velocity_m_per_s * 0.5));
+  CHECK(after.velocity_m_per_s == before.velocity_m_per_s);
+  CHECK(after.age_sec == Catch::Approx(before.age_sec + 0.5));
+  particles.advance_with(2);
+  CHECK(particles.particles().empty());
+}
+
 TEST_CASE("line emitter emits along its rotated local positive y axis") {
   auto config = std::make_shared<flop::craft::plugin::ParticleConfig>();
   config->lifetime_sec = {1, 1};

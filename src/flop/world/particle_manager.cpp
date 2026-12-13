@@ -69,7 +69,7 @@ void ParticleManager::step(
 
 void ParticleManager::step(const world::Universe &universe, double dt_sec) {
   if (motion_ != ParticleMotion::nozzle || !(dt_sec > 0.0) || !std::isfinite(dt_sec)) return;
-  particles_.advance(dt_sec);
+  particles_.advance_with(dt_sec);
   for (const auto &craft : universe.crafts()) {
     const auto id = static_cast<world::CraftId>(craft.runtime_id());
     const auto sample = universe.sample_live_craft(id);

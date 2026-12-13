@@ -3,10 +3,14 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <stdexcept>
+#include <utility>
 
 namespace flop::world {
 
-ParticleSystem::ParticleSystem(unsigned seed) : random_(seed) {
+ParticleSystem::ParticleSystem(unsigned seed, std::unique_ptr<const ParticleBehaviour> behaviour) :
+    behaviour_(std::move(behaviour)), random_(seed) {
+  if (!behaviour_) throw std::invalid_argument("Particle behavior is required");
   particles_.reserve(capacity);
 }
 
@@ -16,6 +20,22 @@ void ParticleSystem::clear() {
 
 double ParticleSystem::sample_random(const std::array<double, 2> &range) {
   return std::uniform_real_distribution<double>(range[0], range[1])(random_);
+}
+
+void ExhaustCoreBehaviour::advance(std::span<Particle> particles, double dt_sec) const {
+  for (auto &particle : particles) {
+    particle.position_meters += particle.velocity_m_per_s * dt_sec;
+  }
+}
+
+void ParticleSystem::advance_with(double dt_sec) {
+  if (!(dt_sec > 0.0) || !std::isfinite(dt_sec)) return;
+  behaviour_->advance(particles_, dt_sec);
+  for (auto &particle : particles_)
+    particle.age_sec += dt_sec;
+  std::erase_if(particles_, [](const auto &particle) {
+    return particle.age_sec >= particle.lifetime_sec;
+  });
 }
 
 void ParticleSystem::advance(double dt_sec, const orbit::StateVectors &correction) {
