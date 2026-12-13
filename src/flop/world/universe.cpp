@@ -481,6 +481,7 @@ TickResult Universe::tick(double dt_sec) {
     }
   }
   publish_tick(next_ut_sec);
+  particles_.step(*this, dt_sec);
   return result;
 }
 

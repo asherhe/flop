@@ -21,6 +21,7 @@
 #include "flop/world/coord_frame.hpp"
 #include "flop/world/craft_access.hpp"
 #include "flop/world/craft_id.hpp"
+#include "flop/world/particle_manager.hpp"
 #include "flop/world/universe_context.hpp"
 
 namespace flop::world {
@@ -177,6 +178,8 @@ public:
   [[nodiscard]] ControlManager &controls() noexcept { return controls_; }
   [[nodiscard]] const ControlManager &controls() const noexcept { return controls_; }
 
+  [[nodiscard]] const ParticleManager &particles() const noexcept { return particles_; }
+
   // Drain commands ordered by submission. A zero duration applies commands only.
   // A positive duration preflights every coast, applies crossings and endpoint actuation,
   // then publishes the new UT. If preflight blocks, drained commands stay applied.
@@ -211,6 +214,7 @@ private:
   // next craft id to assign; increments on every add and is never reset
   std::uint64_t next_craft_id_{1};
   ControlManager controls_{*this};
+  ParticleManager particles_;
 };
 
 } // namespace flop::world

@@ -515,7 +515,8 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
   }
 
   if (context.particles) {
-    context.particles->append_draw_data(
+    append_particle_draw_data(
+        *context.particles,
         result,
         projection,
         universe.reference_frames(),

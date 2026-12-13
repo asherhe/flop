@@ -9,7 +9,7 @@
 #include "flop/craft/plugins/config.hpp"
 #include "flop/orbit/state.hpp"
 
-namespace flop::view {
+namespace flop::world {
 
 struct ParticleEmitter {
   Vec2d position_meters;
@@ -47,4 +47,4 @@ private:
   [[nodiscard]] double sample_random(const std::array<double, 2> &range);
 };
 
-} // namespace flop::view
+} // namespace flop::world

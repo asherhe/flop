@@ -18,11 +18,10 @@
 
 namespace flop::view {
 
-class ParticleScene;
 struct FrameBuildContext {
   const world::Universe &universe;
   const std::vector<config::BodyVisualConfig> &body_visuals;
-  const ParticleScene *particles{};
+  const world::ParticleManager *particles{};
   Viewport viewport{1280, 720};
   std::optional<Vec2d> maneuver_direction{};
 };

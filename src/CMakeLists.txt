@@ -32,7 +32,8 @@ add_library(flop_core STATIC
     flop/view/map_sweep.cpp
     flop/view/map_viewport.cpp
     flop/view/particle_scene.cpp
-    flop/view/particles.cpp
+    flop/world/particles.cpp
+    flop/world/particle_manager.cpp
     flop/view/trajectory_mesh.cpp
     flop/view/trajectory_path.cpp
     flop/world/control_manager.cpp

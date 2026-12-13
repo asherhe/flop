@@ -243,7 +243,6 @@ void run_fixed_steps(
 
   const double real_dt = TickScheduler::REAL_TIME_STEP_SEC;
   const double sim_dt = real_dt * schedule.warp;
-  auto &particles = state.views.flight.particles;
   if (state.physics_blocked) {
     return;
   }
@@ -281,7 +280,6 @@ void run_fixed_steps(
         state.comoving_frame.emplace(attached, FRAME_RECENTER_THRESHOLDS);
       }
     }
-    particles.step(universe, sim_dt);
   }
 }
 
@@ -369,7 +367,11 @@ bool present_frame(
     const auto build_flight = [&] {
       auto &flight = state.views.flight;
       auto draw_data = flight.camera.build_frame(
-          {universe, state.scene.body_visuals, &flight.particles, drawable, maneuver_direction()}
+          {universe,
+           state.scene.body_visuals,
+           &universe.particles(),
+           drawable,
+           maneuver_direction()}
       );
       draw_data.post_process = flight.post_process;
       draw_data.hud.auto_steer_appearance = appearance;

@@ -701,6 +701,37 @@ TEST_CASE("Incomplete coverage for one craft blocks all coast and actuation") {
   CHECK(distant_craft.control().throttle() == 0.75);
 }
 
+TEST_CASE("A blocked universe tick leaves existing particles unchanged") {
+  Universe universe({crossing_root(), crossing_moon()}, resource_types());
+  auto ready = burn_craft();
+  ready.orbit->state = {{2000, 0}, {0, std::sqrt(1e8 / 2000)}};
+  auto &engine = std::get<EngineConfig>(ready.parts[1].plugins[0].values);
+  engine.particle_emitters = {"ParticlePlugin"};
+  flop::craft::plugin::ParticleConfig plume;
+  plume.lifetime_sec = {10, 10};
+  plume.rate_per_sec = {100, 100};
+  ready.parts[1].plugins.push_back({"ParticlePlugin", true, plume});
+  const auto id = universe.add_craft(ready, craft_types());
+  universe.controls().submit(ControlManager::SelectCraft{id});
+  universe.controls().submit(ControlManager::SetThrottle{0.5});
+  REQUIRE_FALSE(universe.tick(0.1).blocked);
+  const auto &before = universe.particles().system().particles();
+  REQUIRE_FALSE(before.empty());
+  const auto count = before.size();
+  const auto particle = before.front();
+
+  auto distant = approaching_craft(10000);
+  constexpr double radius = 10000.01;
+  distant.orbit->state = {{0, radius}, {-std::sqrt(1e8 / radius), 0}};
+  (void)universe.add_craft(distant, craft_types());
+  const auto blocked = universe.tick(1e8);
+  REQUIRE(blocked.blocked);
+  const auto &after = universe.particles().system().particles();
+  REQUIRE(after.size() == count);
+  CHECK(after.front().age_sec == particle.age_sec);
+  CHECK(after.front().position_meters == particle.position_meters);
+}
+
 TEST_CASE("A grazing flyby commits the same crossing with split ticks and a warmed forecast") {
   constexpr double begin = -0x1p-9;
   constexpr double split = 0x1p-7;

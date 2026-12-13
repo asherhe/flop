@@ -9,7 +9,6 @@
 #include "flop/view/frame.hpp"
 #include "flop/view/map_scene.hpp"
 #include "flop/view/map_viewport.hpp"
-#include "flop/view/particle_scene.hpp"
 
 namespace flop::view {
 
@@ -17,7 +16,6 @@ enum class ViewMode : std::uint8_t { flight, map };
 
 struct FlightViewState {
   CameraState camera;
-  ParticleScene particles;
   PostProcessSettings post_process{.view_exposure_stops = 1.0f};
   SolarExposure solar_exposure;
 };

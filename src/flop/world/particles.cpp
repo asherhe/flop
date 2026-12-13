@@ -1,10 +1,10 @@
-#include "flop/view/particles.hpp"
+#include "flop/world/particles.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <numbers>
 
-namespace flop::view {
+namespace flop::world {
 
 ParticleSystem::ParticleSystem(unsigned seed) : random_(seed) {
   particles_.reserve(capacity);
@@ -73,4 +73,4 @@ void ParticleSystem::emit(ParticleEmitter &emitter, double dt_sec, std::size_t e
   }
 }
 
-} // namespace flop::view
+} // namespace flop::world

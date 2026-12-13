@@ -10,8 +10,8 @@
 #include "flop/craft/craft.hpp"
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/view/particle_scene.hpp"
-#include "flop/view/particles.hpp"
 #include "flop/world/control_manager.hpp"
+#include "flop/world/particles.hpp"
 
 TEST_CASE("particles reuse capacity and advance with a frame correction") {
   auto config = std::make_shared<flop::craft::plugin::ParticleConfig>();
@@ -19,12 +19,12 @@ TEST_CASE("particles reuse capacity and advance with a frame correction") {
   config->rate_per_sec = {10, 10};
   config->start_size_meters = {1, 1};
   config->start_speed_m_per_s = {0, 0};
-  flop::view::ParticleSystem particles(1);
-  flop::view::ParticleEmitter emitter{{0, 0}, {4, 0}, 0, 1, config};
+  flop::world::ParticleSystem particles(1);
+  flop::world::ParticleEmitter emitter{{0, 0}, {4, 0}, 0, 1, config};
   particles.emit(emitter, 0.25);
   REQUIRE(particles.particles().size() == 2);
-  flop::view::ParticleSystem repeat(1);
-  flop::view::ParticleEmitter same_emitter{{0, 0}, {4, 0}, 0, 1, config};
+  flop::world::ParticleSystem repeat(1);
+  flop::world::ParticleEmitter same_emitter{{0, 0}, {4, 0}, 0, 1, config};
   repeat.emit(same_emitter, 0.25);
   const double angle = particles.particles()[0].angle_rad;
   CHECK(angle >= 0);
@@ -41,7 +41,7 @@ TEST_CASE("particles reuse capacity and advance with a frame correction") {
   CHECK(particles.particles().empty());
   config->rate_per_sec = {100000, 100000};
   particles.emit(emitter, 1);
-  CHECK(particles.particles().size() == flop::view::ParticleSystem::capacity);
+  CHECK(particles.particles().size() == flop::world::ParticleSystem::capacity);
   particles.clear();
   CHECK(particles.particles().empty());
 }
@@ -51,8 +51,8 @@ TEST_CASE("line emitter emits along its rotated local positive y axis") {
   config->lifetime_sec = {1, 1};
   config->rate_per_sec = {1, 1};
   config->start_speed_m_per_s = {4, 4};
-  flop::view::ParticleSystem particles(1);
-  flop::view::ParticleEmitter emitter{{}, {}, std::numbers::pi / 2, 1, config};
+  flop::world::ParticleSystem particles(1);
+  flop::world::ParticleEmitter emitter{{}, {}, std::numbers::pi / 2, 1, config};
   particles.emit(emitter, 1);
   REQUIRE(particles.particles().size() == 1);
   CHECK(particles.particles()[0].velocity_m_per_s.x == Catch::Approx(-4));
@@ -64,8 +64,8 @@ TEST_CASE("particles born within a tick are aged and distributed along the plume
   config->lifetime_sec = {1, 1};
   config->rate_per_sec = {1000, 1000};
   config->start_speed_m_per_s = {10, 10};
-  flop::view::ParticleSystem particles(7);
-  flop::view::ParticleEmitter emitter{{0, 0}, {25, 0}, 0, 1, config};
+  flop::world::ParticleSystem particles(7);
+  flop::world::ParticleEmitter emitter{{0, 0}, {25, 0}, 0, 1, config};
   particles.emit(emitter, 0.02);
   REQUIRE(particles.particles().size() == 20);
   double first_age = particles.particles().front().age_sec;
@@ -90,8 +90,8 @@ TEST_CASE("particle births that expire during a large tick are discarded") {
   auto config = std::make_shared<flop::craft::plugin::ParticleConfig>();
   config->lifetime_sec = {0.1, 0.1};
   config->rate_per_sec = {100, 100};
-  flop::view::ParticleSystem particles(5);
-  flop::view::ParticleEmitter emitter{{}, {}, 0, 1, config};
+  flop::world::ParticleSystem particles(5);
+  flop::world::ParticleEmitter emitter{{}, {}, 0, 1, config};
   particles.emit(emitter, 1);
   REQUIRE_FALSE(particles.particles().empty());
   CHECK(particles.particles().size() < 100);
@@ -112,7 +112,7 @@ TEST_CASE("Shipped engine plumes remain attached through motion and camera chang
   world.controls().submit(flop::world::ControlManager::SelectCraft{id});
   world.controls().submit(flop::world::ControlManager::SetThrottle{1.0});
   (void)world.controls().apply_commands();
-  flop::view::ParticleScene particles;
+  flop::world::ParticleManager particles;
   const auto sample_attached = [&] {
     const auto sample = world.sample_live_craft(id).value();
     return flop::orbit::OrbitState{sample.ut_sec, sample.state, sample.output_frame_id};
@@ -125,9 +125,16 @@ TEST_CASE("Shipped engine plumes remain attached through motion and camera chang
   };
 
   advance_plume();
+  REQUIRE_FALSE(world.particles().system().particles().empty());
+  const auto universe_age = world.particles().system().particles().front().age_sec;
+  REQUIRE_FALSE(world.tick(0).blocked);
+  CHECK(world.particles().system().particles().front().age_sec == universe_age);
   REQUIRE_FALSE(particles.system().particles().empty());
   const auto count = particles.system().particles().size();
   flop::view::CameraState camera{focus};
+  const auto world_draw = camera.build_frame({world, scene.body_visuals, &world.particles()});
+  CHECK(world_draw.particles.size() == world.particles().system().particles().size());
+  REQUIRE_FALSE(world_draw.particles.empty());
   const auto frame = camera.build_frame({world, scene.body_visuals, &particles});
   REQUIRE(frame.particles.size() == count);
   for (const auto &draw : frame.particles)
@@ -260,7 +267,7 @@ TEST_CASE("Comoving particle path remains ballistic through recenters and camera
   world.controls().submit(flop::world::ControlManager::SelectCraft{id});
   world.controls().submit(flop::world::ControlManager::SetThrottle{1.0});
   (void)world.controls().apply_commands();
-  flop::view::ParticleScene particles(flop::view::ParticleMotion::comoving);
+  flop::world::ParticleManager particles(flop::world::ParticleMotion::comoving);
   const auto sample_attached = [&] {
     const auto sample = world.sample_live_craft(id).value();
     return flop::orbit::OrbitState{sample.ut_sec, sample.state, sample.output_frame_id};
