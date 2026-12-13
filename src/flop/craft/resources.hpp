@@ -50,6 +50,7 @@ public:
   // profiling later shows this on a hot path, drain operations can mark a dirty
   // flag instead.
   [[nodiscard]] MassProperties mass_properties(const CraftContext &ctx) const;
+  [[nodiscard]] double part_mass_kg(const Part &part) const;
 
   // the amount of resource available to a part, summed over every enabled
   // container the part can reach for that resource. the reach mode is taken

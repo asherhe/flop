@@ -1,0 +1,269 @@
+#include "flop/physics/physics_session.hpp"
+
+#include <algorithm>
+#include <array>
+#include <box2d/box2d.h>
+#include <box2d/math_functions.h>
+#include <cmath>
+#include <limits>
+#include <stdexcept>
+#include <string_view>
+
+#include "flop/craft/craft.hpp"
+#include "flop/math/utils.hpp"
+
+namespace flop::physics {
+namespace {
+
+float solver_scalar(double value) {
+  if (!std::isfinite(value) || std::abs(value) > std::numeric_limits<float>::max()) {
+    throw std::invalid_argument("Value outside Box2D's numeric range");
+  }
+  return static_cast<float>(value);
+}
+
+b2Vec2 solver_vector(Vec2d value) {
+  return {solver_scalar(value.x), solver_scalar(value.y)};
+}
+
+b2Rot solver_rotation(double angle_rad) {
+  // match the angle used to place the parts before narrowing to solver precision
+  return {solver_scalar(std::cos(angle_rad)), solver_scalar(std::sin(angle_rad))};
+}
+
+Vec2d from_solver(b2Vec2 value) {
+  return {value.x, value.y};
+}
+
+world::CoordFrameSnapshot coasting_frame(
+    const orbit::RefFrameManager &frames, const orbit::OrbitState &center_of_mass
+) {
+  auto root = center_of_mass.frame_id;
+  while (const auto parent = frames.frame(root).parent) {
+    root = *parent;
+  }
+
+  // keep the native COM state separate from the large offset of its primary
+  return {
+      .origin =
+          {center_of_mass.epoch,
+           frames.offset(center_of_mass.frame_id, root, center_of_mass.epoch),
+           root},
+      .origin_offset_meters = center_of_mass.state.position,
+      .origin_offset_velocity_m_per_s = center_of_mass.state.velocity,
+  };
+}
+
+b2Polygon make_polygon(std::span<const Vec2d> vertices) {
+  if (vertices.size() < 3 || vertices.size() > B2_MAX_POLYGON_VERTICES) {
+    throw std::invalid_argument("Invalid part collider vertex count");
+  }
+
+  std::array<b2Vec2, B2_MAX_POLYGON_VERTICES> points;
+  std::ranges::transform(vertices, points.begin(), solver_vector);
+  const auto hull = b2ComputeHull(points.data(), static_cast<int>(vertices.size()));
+  if (hull.count == 0) {
+    throw std::invalid_argument("Degenerate part collider");
+  }
+  return b2MakePolygon(&hull, 0.0f);
+}
+
+b2BodyId create_body(
+    b2WorldId world, const world::CoordState &state, const PartColliders &colliders, float mass_kg
+) {
+  if (colliders.polygons.empty() || !positive_finite(mass_kg)) {
+    throw std::invalid_argument("A dynamic part needs a collider and positive mass");
+  }
+
+  auto body_def = b2DefaultBodyDef();
+  body_def.type = b2_dynamicBody;
+  body_def.position = b2ToPos(solver_vector(state.pose.position_meters));
+  body_def.rotation = solver_rotation(state.pose.angle_rad);
+  body_def.linearVelocity = solver_vector(state.velocity_m_per_s);
+  body_def.angularVelocity = solver_scalar(state.angular_velocity_rad_per_s);
+  const auto body = b2CreateBody(world, &body_def);
+  if (!b2Body_IsValid(body)) {
+    throw std::runtime_error("Could not create a Box2D part body");
+  }
+
+  auto shape_def = b2DefaultShapeDef();
+  shape_def.updateBodyMass = false;
+
+  float shape_mass_kg{};
+  float inertia_at_origin_kg_m2{};
+  for (const auto &vertices : colliders.polygons) {
+    const auto polygon = make_polygon(vertices);
+    if (!b2Shape_IsValid(b2CreatePolygonShape(body, &shape_def, &polygon))) {
+      throw std::runtime_error("Could not create a Box2D part collider");
+    }
+
+    const auto shape_mass = b2ComputePolygonMass(&polygon, 1.0f);
+    shape_mass_kg += shape_mass.mass;
+    inertia_at_origin_kg_m2 +=
+        shape_mass.rotationalInertia + shape_mass.mass * b2LengthSquared(shape_mass.center);
+  }
+
+  // scale the shape inertia to the loaded mass and keep the COM at the authored origin
+  const float inertia_kg_m2 = inertia_at_origin_kg_m2 * (mass_kg / shape_mass_kg);
+  if (!positive_finite(inertia_kg_m2)) {
+    throw std::invalid_argument("Invalid part inertia");
+  }
+  b2Body_SetMassData(body, {mass_kg, {}, inertia_kg_m2});
+  return body;
+}
+
+Vec2d node_position(const craft::Part &part, std::string_view name) {
+  const auto node =
+      std::ranges::find(part.attachment_nodes, name, &craft::AttachmentNodeConfig::name);
+  if (node == part.attachment_nodes.end()) {
+    throw std::invalid_argument("Unknown part attachment node");
+  }
+  return node->position_meters;
+}
+
+} // namespace
+
+struct PhysicsSession::Solver {
+  Solver() {
+    auto definition = b2DefaultWorldDef();
+    definition.gravity = {};
+    definition.enableSleep = false;
+    definition.workerCount = 0;
+    world = b2CreateWorld(&definition);
+    if (!b2World_IsValid(world)) {
+      throw std::runtime_error("Could not create a Box2D world");
+    }
+  }
+
+  ~Solver() { b2DestroyWorld(world); }
+
+  b2WorldId world;
+  std::vector<b2BodyId> bodies;
+  std::vector<b2JointId> welds;
+};
+
+PhysicsSession::PhysicsSession(
+    const craft::Craft &craft,
+    const orbit::RefFrameManager &frames,
+    const orbit::OrbitState &center_of_mass,
+    std::span<const PartColliders> colliders,
+    const WeldSettings &weld
+) : frame_(coasting_frame(frames, center_of_mass)), solver_(std::make_unique<Solver>()) {
+  const auto parts = craft.parts();
+  if (parts.size() != colliders.size()) {
+    throw std::invalid_argument("Collider definitions must match the installed parts");
+  }
+  const std::array tuning{
+      weld.linear_frequency_hz,
+      weld.angular_frequency_hz,
+      weld.linear_damping_ratio,
+      weld.angular_damping_ratio,
+  };
+  if (std::ranges::any_of(tuning, [](float value) { return !std::isfinite(value) || value < 0; })) {
+    throw std::invalid_argument("Weld frequency and damping must be nonnegative and finite");
+  }
+
+  const auto states = craft.sample_parts(center_of_mass, frame_);
+  solver_->bodies.reserve(parts.size());
+  for (std::size_t index = 0; index < parts.size(); ++index) {
+    const float mass_kg = solver_scalar(craft.resources().part_mass_kg(parts[index]));
+    solver_->bodies.push_back(
+        create_body(solver_->world, states[index], colliders[index], mass_kg)
+    );
+  }
+
+  for (std::size_t index = 0; index < parts.size(); ++index) {
+    const auto &part = parts[index];
+    for (const auto &attachment : part.attachments) {
+      const auto other = std::ranges::find(parts, attachment.attach_part_id, &craft::Part::id);
+      if (other == parts.end()) {
+        throw std::invalid_argument("Unknown part attachment target");
+      }
+      const auto other_index = static_cast<std::size_t>(other - parts.begin());
+      if (index >= other_index) continue; // each authored attachment is reciprocal
+
+      auto definition = b2DefaultWeldJointDef();
+      definition.base.bodyIdA = solver_->bodies[index];
+      definition.base.bodyIdB = solver_->bodies[other_index];
+      definition.base.localFrameA = {
+          solver_vector(node_position(part, attachment.node_name)), b2Rot_identity
+      };
+      definition.base.localFrameB = {
+          solver_vector(node_position(*other, attachment.attach_node_name)),
+          solver_rotation(part.angle_rad - other->angle_rad),
+      };
+      definition.base.collideConnected = false;
+      definition.linearHertz = weld.linear_frequency_hz;
+      definition.angularHertz = weld.angular_frequency_hz;
+      definition.linearDampingRatio = weld.linear_damping_ratio;
+      definition.angularDampingRatio = weld.angular_damping_ratio;
+
+      const auto id = b2CreateWeldJoint(solver_->world, &definition);
+      if (!b2Joint_IsValid(id)) {
+        throw std::runtime_error("Could not create a Box2D weld");
+      }
+      solver_->welds.push_back(id);
+    }
+  }
+}
+
+PhysicsSession::~PhysicsSession() = default;
+
+std::vector<world::CoordState> PhysicsSession::part_states() const {
+  std::vector<world::CoordState> states;
+  states.reserve(solver_->bodies.size());
+  for (const auto body : solver_->bodies) {
+    const auto rotation = b2Body_GetRotation(body);
+    states.push_back({
+        {from_solver(b2ToVec2(b2Body_GetPosition(body))), std::atan2(rotation.s, rotation.c)},
+        from_solver(b2Body_GetLocalPointVelocity(body, {})),
+        b2Body_GetAngularVelocity(body),
+    });
+  }
+  return states;
+}
+
+double PhysicsSession::part_mass_kg(std::size_t part_index) const {
+  return b2Body_GetMass(solver_->bodies.at(part_index));
+}
+
+std::vector<WeldSeparation> PhysicsSession::weld_separations() const {
+  std::vector<WeldSeparation> result;
+  result.reserve(solver_->welds.size());
+  for (const auto joint : solver_->welds) {
+    // measure the actual joint frames, including stretch permitted by the soft weld
+    const auto body_a = b2Joint_GetBodyA(joint);
+    const auto body_b = b2Joint_GetBodyB(joint);
+    const auto local_a = b2Joint_GetLocalFrameA(joint);
+    const auto local_b = b2Joint_GetLocalFrameB(joint);
+    const auto point_a = b2Body_GetWorldPoint(body_a, local_a.p);
+    const auto point_b = b2Body_GetWorldPoint(body_b, local_b.p);
+    const auto rotation_a = b2MulRot(b2Body_GetRotation(body_a), local_a.q);
+    const auto rotation_b = b2MulRot(b2Body_GetRotation(body_b), local_b.q);
+    result.push_back({
+        b2Length(b2SubPos(point_b, point_a)),
+        std::abs(b2RelativeAngle(rotation_a, rotation_b)),
+    });
+  }
+  return result;
+}
+
+void PhysicsSession::apply_impulse_at_part_center(
+    std::size_t part_index, Vec2d impulse_newton_sec
+) {
+  b2Body_ApplyLinearImpulseToCenter(
+      solver_->bodies.at(part_index), solver_vector(impulse_newton_sec), true
+  );
+}
+
+void PhysicsSession::step(float dt_sec, int substeps) {
+  if (!positive_finite(dt_sec) || substeps <= 0) {
+    throw std::invalid_argument("A physics step needs a positive duration and substep count");
+  }
+  b2World_Step(solver_->world, dt_sec, substeps);
+  frame_.origin.epoch += dt_sec;
+  frame_.origin.state.position += frame_.origin.state.velocity * dt_sec;
+  frame_.origin_offset_meters += frame_.origin_offset_velocity_m_per_s * dt_sec;
+}
+
+} // namespace flop::physics
