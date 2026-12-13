@@ -315,6 +315,26 @@ LiveOrbitSample Universe::sample_craft_orbit(
   };
 }
 
+std::vector<CoordState> Universe::sample_craft_parts(
+    CraftId id, const CoordFrameSnapshot &frame
+) const {
+  if (frame.origin.epoch != ut_sec_) {
+    throw std::invalid_argument("Part sampling requires a frame at committed UT");
+  }
+  const auto &registered = craft(id);
+  if (local_physics_ && local_physics_->craft_id == id) {
+    const auto &world = local_physics_->world;
+    const auto transform = CoordTransform::between(frames_, world.snapshot(), frame);
+    auto states = world.part_states();
+    for (auto &state : states)
+      state = transform.transform_state(state);
+    return states;
+  }
+
+  const auto sample = sample_live_craft(id).value();
+  return registered.sample_parts({sample.ut_sec, sample.state, sample.output_frame_id}, frame);
+}
+
 CraftId Universe::add_craft(
     craft::CraftConfig config, std::vector<craft::PartTypeConfig> part_types
 ) {

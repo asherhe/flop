@@ -145,6 +145,12 @@ public:
   // sample in the craft's committed primary frame
   [[nodiscard]] std::optional<LiveOrbitSample> sample_live_craft(CraftId id) const;
 
+  // Installed part states in the supplied frame at committed UT.
+  // Uses the active motion backend for this craft.
+  [[nodiscard]] std::vector<CoordState> sample_craft_parts(
+      CraftId id, const CoordFrameSnapshot &frame
+  ) const;
+
   // build a craft from its configuration and take ownership of it, returning a stable id assigned
   // in increasing order and never reused during this world's lifetime. the craft is stored behind
   // an owning pointer, so adding more craft never relocates existing ones and outstanding ids and

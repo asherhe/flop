@@ -20,6 +20,7 @@
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/math/utils.hpp"
 #include "flop/physics/local_physics_world.hpp"
+#include "flop/view/frame.hpp"
 #include "flop/world/comoving_frame.hpp"
 #include "flop/world/universe.hpp"
 
@@ -619,4 +620,68 @@ TEST_CASE("A settled Box2D craft returns to rails at the committed tick on reque
   const auto coast = craft.state_at(universe.ut_sec() + DT_SEC);
   REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
   CHECK(universe.sample_live_craft(id)->state == coast);
+}
+
+TEST_CASE("Flight sprites and mounted lights follow committed Box2D part poses") {
+  using namespace flop;
+  const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
+  auto universe = load_universe(resolver);
+  auto &craft = load_craft(resolver, universe);
+  const auto id = static_cast<CraftId>(craft.runtime_id());
+  universe.enable_local_physics(id, id, test_colliders(craft), WELD, {1e6, 0.001}, SUBSTEPS);
+  const auto &physics = *universe.local_physics_world();
+  constexpr std::size_t POD = 0;
+  auto *light = craft.mutable_parts()[POD].get_plugin<craft::plugin::LightPlugin>();
+  REQUIRE(light);
+  light->set_enabled(true);
+  craft.newtonian().apply_torque_at_part(POD, 40000);
+  craft.control().set_throttle(1);
+  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+
+  view::CameraState camera{id};
+  camera.position_meters = {0.4, -0.6};
+  camera.orientation_rad = 0.3;
+  const view::FrameBuildContext context{
+      universe, {{"Sun", "white", {}, {}, {}}, {"Hamswell", "white", {}, {}, {}}}
+  };
+  const auto sample = universe.sample_live_craft(id).value();
+  const orbit::OrbitState center{sample.ut_sec, sample.state, sample.output_frame_id};
+  const world::CoordFrameSnapshot camera_frame{
+      .origin = center,
+      .origin_offset_meters = camera.position_meters,
+  };
+  const auto transform =
+      world::CoordTransform::between(universe.reference_frames(), physics.snapshot(), camera_frame);
+  auto solved = physics.part_states();
+  for (auto &state : solved)
+    state = transform.transform_state(state);
+  const auto rigid = craft.sample_parts(center, camera_frame);
+  CHECK((solved.back().pose.position_meters - rigid.back().pose.position_meters).length() > 1e-4);
+
+  const auto projection = camera.projection(context.viewport);
+  const auto check_draw = [&](const std::vector<world::CoordState> &states) {
+    const auto draw = camera.build_frame(context);
+    CHECK(draw.ut_sec == universe.ut_sec());
+    REQUIRE(draw.sprites.size() == states.size());
+    for (std::size_t index = 0; index < states.size(); ++index) {
+      const auto &sprite = draw.sprites[index];
+      const auto &pose = states[index].pose;
+      CHECK(sprite.part == craft.parts()[index].part_id());
+      CHECK(sprite.camera_relative_meters.approx(pose.position_meters, 0, 1e-9));
+      CHECK(sprite.angle_rad == Approx(pose.angle_rad - camera.orientation_rad));
+      const auto pixels = projection.project(pose.position_meters);
+      CHECK(sprite.center_pixels.x == Approx(pixels.x).margin(1e-4));
+      CHECK(sprite.center_pixels.y == Approx(pixels.y).margin(1e-4));
+    }
+    const auto mounted = std::ranges::find(draw.lights, light->id(), &view::LightDraw::plugin);
+    REQUIRE(mounted != draw.lights.end());
+    const auto &pod = states[POD].pose;
+    const auto position =
+        pod.position_meters + light->config().light_position_meters.rotate(pod.angle_rad);
+    CHECK(mounted->camera_relative_meters.approx(position, 0, 1e-9));
+  };
+  check_draw(solved);
+
+  REQUIRE(universe.return_to_rails(id));
+  check_draw(rigid);
 }
