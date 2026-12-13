@@ -132,11 +132,8 @@ void ParticleManager::step(const world::Universe &universe, double dt_sec) {
   for (auto &group : groups_) {
     const auto frame = group.frame.lock();
     if (!frame) continue;
-    if (group.behaviour == craft::plugin::ParticleBehaviourKind::exhaust_core) {
-      group.particles.advance_with(dt_sec);
-    } else if (const auto step = frame->last_step()) {
-      group.particles.advance_with(dt_sec, step.get());
-    }
+    const auto step = frame->last_step();
+    group.particles.advance_with(dt_sec, step.get());
     for (auto &emitter : group.emitters)
       emitter.seen = false;
   }
@@ -153,9 +150,9 @@ void ParticleManager::step(const world::Universe &universe, double dt_sec) {
         const auto nozzle = nozzle_handle.lock();
         if (!nozzle) continue;
         const auto &config = particle->config();
-        const auto frame = config.behaviour == craft::plugin::ParticleBehaviourKind::exhaust_core
-                               ? nozzle_handle
-                               : comoving_frame(universe, id);
+        const bool trail =
+            engine->particle_role(plugin->id()) == craft::plugin::ParticleEmitterRole::trail;
+        const auto frame = trail ? comoving_frame(universe, id) : nozzle_handle;
         const auto motion_frame = frame.lock();
         if (!motion_frame) continue;
         auto group = std::ranges::find_if(groups_, [&](const auto &candidate) {
@@ -163,15 +160,8 @@ void ParticleManager::step(const world::Universe &universe, double dt_sec) {
         });
         if (group == groups_.end()) {
           if (!particle->enabled() || !(particle->emission_strength() > 0.0)) continue;
-          std::unique_ptr<const ParticleBehaviour> behaviour;
-          if (config.behaviour == craft::plugin::ParticleBehaviourKind::exhaust_core)
-            behaviour = std::make_unique<ExhaustCoreBehaviour>();
-          else behaviour = std::make_unique<ExhaustTrailBehaviour>();
           groups_.push_back(
-              {frame,
-               config.behaviour,
-               {},
-               ParticleSystem(static_cast<unsigned>(groups_.size()), std::move(behaviour))}
+              {frame, config.behaviour, {}, ParticleSystem(static_cast<unsigned>(groups_.size()))}
           );
           group = std::prev(groups_.end());
         }

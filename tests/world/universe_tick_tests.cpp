@@ -731,72 +731,19 @@ TEST_CASE("Particle comoving frames track their own craft and invalidate with th
   CHECK_FALSE(second_frame.lock());
 }
 
-TEST_CASE("Particle systems group emitters by nozzle and share the particle budget") {
-  Universe universe({crossing_root(), crossing_moon()}, resource_types());
-  auto ready = burn_craft();
-  ready.orbit->state = {{2000, 0}, {0, std::sqrt(1e8 / 2000)}};
-  auto &engine = std::get<EngineConfig>(ready.parts[1].plugins[0].values);
-  engine.particle_emitters = {"CoreA", "CoreB"};
-  flop::craft::plugin::ParticleConfig plume;
-  plume.lifetime_sec = {10, 10};
-  plume.rate_per_sec = {100, 100};
-  ready.parts[1].plugins.push_back({"CoreA", true, plume});
-  auto offset_plume = plume;
-  offset_plume.line_position_meters = {2, 3};
-  offset_plume.line_angle_rad = std::numbers::pi / 2;
-  offset_plume.start_speed_m_per_s = {2, 2};
-  ready.parts[1].plugins.push_back({"CoreB", true, offset_plume});
-  const auto first = universe.add_craft(ready, craft_types());
-  const auto second = universe.add_craft(ready, craft_types());
-  universe.controls().submit(ControlManager::SelectCraft{first});
-  universe.controls().submit(ControlManager::SetThrottle{1.0});
-  universe.controls().submit(ControlManager::SelectCraft{second});
-  universe.controls().submit(ControlManager::SetThrottle{1.0});
-  REQUIRE_FALSE(universe.tick(0.1).blocked);
-  const auto batches = universe.particles().batches();
-  REQUIRE(batches.size() == 2);
-  CHECK(batches[0].particles->particles().size() == 20);
-  CHECK(batches[1].particles->particles().size() == 20);
-  CHECK(universe.particles().particle_count() == 40);
-  const auto &first_batch = batches[0].particles->particles();
-  for (std::size_t i = 0; i < 10; ++i) {
-    CHECK(first_batch[i].position_meters.approx({0, 0}));
-    CHECK(first_batch[i].velocity_m_per_s.approx({0, 0}));
-  }
-  for (std::size_t i = 10; i < 20; ++i) {
-    CHECK(first_batch[i].velocity_m_per_s.approx({-2, 0}, 0, 1e-10));
-    CHECK(first_batch[i].position_meters.approx({2 - 2 * first_batch[i].age_sec, 3}, 0, 1e-10));
-  }
-  const auto first_age = first_batch.front().age_sec;
-  universe.controls().submit(
-      ControlManager::SetPluginEnabled{
-          {first, flop::craft::PartId{"engine"}, flop::craft::PluginId{"CoreA"}}, false
-      }
-  );
-  REQUIRE_FALSE(universe.tick(0.1).blocked);
-  const auto next_batches = universe.particles().batches();
-  REQUIRE(next_batches.size() == 2);
-  const auto &after = next_batches[0].particles->particles();
-  REQUIRE(after.size() == 30);
-  CHECK(after.front().age_sec == Approx(first_age + 0.1));
-  CHECK(after.front().position_meters.approx({0, 0}));
-}
-
 TEST_CASE("Nozzle core and comoving trails run together independently") {
   Universe universe({crossing_root(), crossing_moon()}, resource_types());
   auto ready = burn_craft();
   ready.orbit->state = {{2000, 0}, {0, std::sqrt(1e8 / 2000)}};
   auto &engine = std::get<EngineConfig>(ready.parts[1].plugins[0].values);
-  engine.particle_emitters = {"Core", "TrailA", "TrailB"};
+  engine.particle_emitters = {"Core", "TrailA"};
   flop::craft::plugin::ParticleConfig core;
   core.lifetime_sec = {10, 10};
   core.rate_per_sec = {100, 100};
   core.start_speed_m_per_s = {4, 4};
   auto trail = core;
-  trail.behaviour = flop::craft::plugin::ParticleBehaviourKind::exhaust_trail;
   ready.parts[1].plugins.push_back({"Core", true, core});
   ready.parts[1].plugins.push_back({"TrailA", true, trail});
-  ready.parts[1].plugins.push_back({"TrailB", true, trail});
   const auto id = universe.add_craft(ready, craft_types());
   universe.controls().submit(ControlManager::SelectCraft{id});
   universe.controls().submit(ControlManager::SetThrottle{1.0});
@@ -804,7 +751,7 @@ TEST_CASE("Nozzle core and comoving trails run together independently") {
   auto batches = universe.particles().batches();
   REQUIRE(batches.size() == 2);
   REQUIRE(batches[0].particles->particles().size() == 10);
-  REQUIRE(batches[1].particles->particles().size() == 20);
+  REQUIRE(batches[1].particles->particles().size() == 10);
   const auto trail_before = batches[1].particles->particles().front();
   const auto *engine_plugin =
       universe.craft(id).part("engine").get_plugin<flop::craft::plugin::EnginePlugin>();
@@ -831,13 +778,47 @@ TEST_CASE("Nozzle core and comoving trails run together independently") {
   REQUIRE(batches.size() == 2);
   CHECK(batches[0].frame.orientation_rad == Approx(core_frame_angle + 0.5));
   CHECK(batches[1].frame.orientation_rad == Approx(trail_frame_angle));
-  REQUIRE(batches[1].particles->particles().size() == 20);
+  REQUIRE(batches[1].particles->particles().size() == 10);
   const auto &trail_after = batches[1].particles->particles().front();
   CHECK(trail_after.angle_rad == Approx(trail_before.angle_rad));
   CHECK(trail_after.position_meters.approx(
       trail_before.position_meters + trail_before.velocity_m_per_s * 1e-6, 1e-7, 1e-7
   ));
   CHECK(trail_after.age_sec == Approx(trail_before.age_sec + 1e-6));
+}
+
+TEST_CASE("Compatible trail emitters share a frame without owning their particles") {
+  Universe universe({crossing_root(), crossing_moon()}, resource_types());
+  auto ready = burn_craft();
+  ready.orbit->state = {{2000, 0}, {0, std::sqrt(1e8 / 2000)}};
+  auto &first_engine = std::get<EngineConfig>(ready.parts[1].plugins[0].values);
+  first_engine.particle_emitters = {"", "TrailA"};
+  auto second_engine = first_engine;
+  second_engine.particle_emitters = {"", "TrailB"};
+  flop::craft::plugin::ParticleConfig plume;
+  plume.lifetime_sec = {10, 10};
+  plume.rate_per_sec = {100, 100};
+  ready.parts[1].plugins.push_back({"EnginePlugin", true, second_engine, "Engine2"});
+  ready.parts[1].plugins.push_back({"TrailA", true, plume});
+  ready.parts[1].plugins.push_back({"TrailB", true, plume});
+  const auto id = universe.add_craft(ready, craft_types());
+  universe.controls().submit(ControlManager::SelectCraft{id});
+  universe.controls().submit(ControlManager::SetThrottle{1.0});
+  REQUIRE_FALSE(universe.tick(0.1).blocked);
+  auto batches = universe.particles().batches();
+  REQUIRE(batches.size() == 1);
+  REQUIRE(batches[0].particles->particles().size() == 20);
+  const auto age = batches[0].particles->particles().front().age_sec;
+  universe.controls().submit(
+      ControlManager::SetPluginEnabled{
+          {id, flop::craft::PartId{"engine"}, flop::craft::PluginId{"TrailA"}}, false
+      }
+  );
+  REQUIRE_FALSE(universe.tick(0.1).blocked);
+  batches = universe.particles().batches();
+  REQUIRE(batches.size() == 1);
+  REQUIRE(batches[0].particles->particles().size() == 30);
+  CHECK(batches[0].particles->particles().front().age_sec == Approx(age + 0.1));
 }
 
 TEST_CASE("Particle capacity is shared across nozzle frames") {

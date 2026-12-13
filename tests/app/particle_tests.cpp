@@ -15,12 +15,11 @@
 
 namespace {
 void disable_trail(const flop::craft::plugin::ParticlePlugin &core) {
-  for (const auto &installed : core.part().installed_plugins()) {
-    auto *particle = dynamic_cast<flop::craft::plugin::ParticlePlugin *>(installed.get());
-    if (particle &&
-        particle->config().behaviour == flop::craft::plugin::ParticleBehaviourKind::exhaust_trail)
-      particle->set_enabled(false);
-  }
+  auto *engine = core.part().get_plugin<flop::craft::plugin::EnginePlugin>();
+  if (!engine || engine->config().particle_emitters.size() < 2) return;
+  auto *trail =
+      core.part().find_plugin(flop::craft::PluginId{engine->config().particle_emitters[1]});
+  if (trail) trail->set_enabled(false);
 }
 } // namespace
 
@@ -91,13 +90,12 @@ TEST_CASE("Exhaust trail advances linearly and transforms the endpoint rebase") 
   auto config = std::make_shared<flop::craft::plugin::ParticleConfig>();
   config->lifetime_sec = {10, 10};
   config->rate_per_sec = {10, 10};
-  flop::world::ParticleSystem particles(1, std::make_unique<flop::world::ExhaustTrailBehaviour>());
+  config->spin_rad_per_s = {2, 2};
+  flop::world::ParticleSystem particles(1, std::make_unique<flop::world::LinearQuadBehaviour>());
   flop::world::ParticleEmitter emitter{{3, 4}, {2, 1}, 0, 1, config};
   particles.emit(emitter, 0.1);
   REQUIRE(particles.particles().size() == 1);
   const auto before = particles.particles().front();
-  CHECK_THROWS_AS(particles.advance_with(0.5), std::invalid_argument);
-  CHECK(particles.particles().front().position_meters == before.position_meters);
 
   world.controls().submit(flop::world::ControlManager::SelectCraft{id});
   world.controls().submit(flop::world::ControlManager::SetThrottle{1.0});
@@ -113,7 +111,7 @@ TEST_CASE("Exhaust trail advances linearly and transforms the endpoint rebase") 
   flop::orbit::StateVectors expected{
       before.position_meters + before.velocity_m_per_s * dt, before.velocity_m_per_s
   };
-  double expected_angle = before.angle_rad;
+  double expected_angle = before.angle_rad + before.angular_velocity_rad_per_s * dt;
   const auto rebase = step->rebase();
   REQUIRE(rebase);
   expected = rebase->transform_motion(expected);
@@ -124,6 +122,7 @@ TEST_CASE("Exhaust trail advances linearly and transforms the endpoint rebase") 
   CHECK(after.position_meters.approx(expected.position, 1e-10, 1e-10));
   CHECK(after.velocity_m_per_s.approx(expected.velocity, 1e-10, 1e-10));
   CHECK(after.angle_rad == Catch::Approx(expected_angle));
+  CHECK(after.angular_velocity_rad_per_s == Catch::Approx(before.angular_velocity_rad_per_s));
   CHECK(after.age_sec == Catch::Approx(before.age_sec + dt));
 }
 
@@ -223,11 +222,11 @@ TEST_CASE("Shipped engine emits both the core and the trail") {
   CHECK_FALSE(batches[1].particles->particles().empty());
   CHECK(
       batches[0].particles->particles().front().config->behaviour ==
-      flop::craft::plugin::ParticleBehaviourKind::exhaust_core
+      flop::craft::plugin::ParticleBehaviourKind::linear_quad
   );
   CHECK(
       batches[1].particles->particles().front().config->behaviour ==
-      flop::craft::plugin::ParticleBehaviourKind::exhaust_trail
+      flop::craft::plugin::ParticleBehaviourKind::linear_quad
   );
   flop::view::CameraState camera{id};
   const auto draw = camera.build_frame({world, scene.body_visuals, &world.particles()});
@@ -542,4 +541,19 @@ TEST_CASE("An engine nozzle frame remains identified until its owner is destroye
     CHECK(handle.lock()->snapshot().origin.epoch == next.origin.epoch);
   }
   CHECK_FALSE(handle.lock());
+}
+
+TEST_CASE("Linear quad spin is sampled at emission and advances over its lifetime") {
+  auto config = std::make_shared<flop::craft::plugin::ParticleConfig>();
+  config->lifetime_sec = {10, 10};
+  config->rate_per_sec = {10, 10};
+  config->spin_rad_per_s = {2, 2};
+  flop::world::ParticleSystem system(1);
+  flop::world::ParticleEmitter emitter{{}, {}, 0, 1, config};
+  system.emit(emitter, 0.1);
+  REQUIRE(system.particles().size() == 1);
+  const auto before = system.particles().front();
+  CHECK(before.angular_velocity_rad_per_s == Catch::Approx(2));
+  system.advance_with(0.5);
+  CHECK(system.particles().front().angle_rad == Catch::Approx(before.angle_rad + 1));
 }

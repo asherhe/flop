@@ -32,29 +32,20 @@ struct Particle {
   double angle_rad{};
   std::shared_ptr<const craft::plugin::ParticleConfig> config;
   std::size_t emitter_index{};
+  double angular_velocity_rad_per_s{};
 };
 
 // one behavior advances a batch; the system owns lifetime and removal
 class ParticleBehaviour {
 public:
   virtual ~ParticleBehaviour() = default;
-  virtual void advance(
-      std::span<Particle> particles, double dt_sec, const CoordFrameStep *frame_step
-  ) const = 0;
+  virtual void advance(std::span<Particle> particles, double dt_sec) const = 0;
 };
 
-// linear nozzle-local motion for the attached engine exhaust core
-class ExhaustCoreBehaviour final : public ParticleBehaviour {
+// frame-independent constant-velocity quad motion
+class LinearQuadBehaviour final : public ParticleBehaviour {
 public:
-  void advance(std::span<Particle> particles, double dt_sec, const CoordFrameStep *) const override;
-};
-
-// independent exhaust motion represented in a comoving frame
-class ExhaustTrailBehaviour final : public ParticleBehaviour {
-public:
-  void advance(
-      std::span<Particle> particles, double dt_sec, const CoordFrameStep *frame_step
-  ) const override;
+  void advance(std::span<Particle> particles, double dt_sec) const override;
 };
 
 // transient visual particle state
@@ -63,7 +54,7 @@ public:
   static constexpr std::size_t capacity = 8192;
   explicit ParticleSystem(
       unsigned seed = 0,
-      std::unique_ptr<const ParticleBehaviour> behaviour = std::make_unique<ExhaustCoreBehaviour>()
+      std::unique_ptr<const ParticleBehaviour> behaviour = std::make_unique<LinearQuadBehaviour>()
   );
   void clear();
   void remove_emitter_particles(std::size_t emitter_index);

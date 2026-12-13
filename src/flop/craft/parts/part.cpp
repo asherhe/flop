@@ -62,6 +62,7 @@ void Part::install_plugins(const ResourceRegistry &registry, std::size_t part_in
     const auto *engine = std::get_if<plugin::EngineConfig>(&config.values);
     if (!engine) continue;
     for (const auto &target : engine->particle_emitters) {
+      if (target.empty()) continue;
       const PluginId id(target);
       if (!dynamic_cast<plugin::ParticlePlugin *>(find_plugin(id)))
         throw std::invalid_argument("Unknown or non-particle emitter ID: " + target);

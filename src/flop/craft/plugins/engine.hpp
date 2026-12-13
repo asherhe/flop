@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -15,6 +16,8 @@ class ResourceRegistry;
 } // namespace flop::craft
 
 namespace flop::craft::plugin {
+
+enum class ParticleEmitterRole { core, trail };
 
 // a rocket engine. while the throttle is open it burns its configured
 // propellant mixture at the rate the rocket equation demands, scales thrust
@@ -31,6 +34,7 @@ public:
 
   [[nodiscard]] const EngineConfig &config() const noexcept { return config_; }
   [[nodiscard]] bool drives_particle(const PluginId &id) const noexcept;
+  [[nodiscard]] std::optional<ParticleEmitterRole> particle_role(const PluginId &id) const noexcept;
   // called after a successful world tick, including when the engine is not firing
   void update_nozzle_frame(const world::CoordFrameSnapshot &part_frame);
   [[nodiscard]] world::CoordFrameHandle nozzle_frame() const noexcept {

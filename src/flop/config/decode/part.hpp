@@ -76,6 +76,7 @@ template <> struct ConfigDecoder<craft::PartTypeConfig> {
       const auto *engine = std::get_if<craft::plugin::EngineConfig>(&result.plugins[i].values);
       if (!engine) continue;
       for (const auto &id : engine->particle_emitters) {
+        if (id.empty()) continue;
         const auto found =
             std::ranges::find(result.plugins, id, &craft::plugin::PartPluginConfig::id);
         const auto source = entries.at(i).required("particle_emitters");

@@ -279,108 +279,106 @@ material:
   CHECK(std::get<flop::craft::plugin::SpriteConfig>(sprite.values).size_meters.y == 2.0);
 }
 
-TEST_CASE("Particle plugin decodes ranges and rejects invalid overrides at their source") {
-  const std::string fields =
-      "line_pos: {x: 0, y: -1}\nline_width: 1\nline_angle: 180\nspread_angle: 30\n"
-      "lifetime: [0.2, 0.3]\nrate: [300, 500]\n"
-      "start: {size: [0.1, 0.4], speed: [20, 30]}\n"
-      "life: {color: {color: {0: '#ffffff'}, alpha: {0: 0, 1: 1}, intensity: {0: 2}}, "
-      "size: {0: 1}}\n";
-  const auto decode = [&](const std::string &material) {
-    return flop::config::decode_part_plugin(
-        "ParticlePlugin",
-        ConfigView(YAML::Load(fields + material), "part.yaml", "plugins.ParticlePlugin")
-    );
-  };
-  auto particle = decode("");
+TEST_CASE("Particle plugin decodes nested emitter and particle properties") {
+  const std::string fields = R"(
+emitter:
+  line_pos: {x: 0, y: -1}
+  line_width: 1
+  line_angle: 180
+  spread_angle: 30
+  rate: [300, 500]
+  speed: [20, 30]
+  spin: [-90, 180]
+particle:
+  behaviour: particle:linear-quad
+  lifetime: [0.2, 0.3]
+  size:
+    start: [0.1, 0.4]
+    lifetime: {0: 1, 1: 0}
+  color:
+    lifetime:
+      color: {0: '#ffffff'}
+      alpha: {0: 0, 1: 1}
+      intensity: {0: 2}
+)";
+  auto particle = flop::config::decode_part_plugin(
+      "ParticlePlugin", ConfigView(YAML::Load(fields), "part.yaml", "plugins.ParticlePlugin")
+  );
   const auto &config = std::get<flop::craft::plugin::ParticleConfig>(particle.values);
-  CHECK(config.behaviour == flop::craft::plugin::ParticleBehaviourKind::exhaust_core);
-  auto trail = decode("behaviour: particle:exhaust/trail\n");
-  CHECK(
-      std::get<flop::craft::plugin::ParticleConfig>(trail.values).behaviour ==
-      flop::craft::plugin::ParticleBehaviourKind::exhaust_trail
-  );
-  flop::config::apply_part_plugin_fields(
-      trail,
-      ConfigView(
-          YAML::Load("behaviour: particle:exhaust/core"), "craft.yaml", "plugins.ParticlePlugin"
-      )
-  );
-  CHECK(
-      std::get<flop::craft::plugin::ParticleConfig>(trail.values).behaviour ==
-      flop::craft::plugin::ParticleBehaviourKind::exhaust_core
-  );
-  CHECK_THROWS_WITH(
-      decode("behaviour: unknown\n"), ContainsSubstring("[plugins.ParticlePlugin.behaviour]")
-  );
+  CHECK(config.behaviour == flop::craft::plugin::ParticleBehaviourKind::linear_quad);
   CHECK(config.material.material_id == "material:particle");
   CHECK(config.rate_per_sec[0] == 300);
   CHECK(config.line_angle_rad == Catch::Approx(std::acos(-1.0)));
   CHECK(config.start_speed_m_per_s[1] == 30);
+  CHECK(config.spin_rad_per_s[0] == Catch::Approx(-std::acos(-1.0) / 2));
+  CHECK(config.spin_rad_per_s[1] == Catch::Approx(std::acos(-1.0)));
   CHECK(config.color.evaluate(0).r == 1.0);
   CHECK(config.alpha.evaluate(1) == 1.0);
   CHECK(config.intensity.evaluate(0) == 2.0);
-  CHECK_THROWS_WITH(
-      flop::config::apply_part_plugin_fields(
-          particle,
-          ConfigView(YAML::Load("lifetime: [0, 1]"), "save.yaml", "plugins.ParticlePlugin")
-      ),
-      ContainsSubstring("[plugins.ParticlePlugin.lifetime]")
+  flop::config::apply_part_plugin_fields(
+      particle, ConfigView(YAML::Load("emitter: {speed: [5, 8]}"), "craft.yaml")
   );
+  CHECK(config.start_speed_m_per_s[0] == 5);
+  CHECK(config.rate_per_sec[0] == 300);
+  flop::config::apply_part_plugin_fields(
+      particle,
+      ConfigView(
+          YAML::Load(
+              "particle: {material: {id: material:particle/alternate, resources: {cbuffers: "
+              "{ParticleGeometry: {color: [1, 1, 1, 1]}}}}}"
+          ),
+          "craft.yaml"
+      )
+  );
+  CHECK(config.material.material_id == "material:particle/alternate");
+  CHECK(config.material.settings.resources.cbuffers.at("ParticleGeometry").contains("color"));
   CHECK_THROWS_WITH(
       flop::config::apply_part_plugin_fields(
           particle,
-          ConfigView(YAML::Load("spread_angle: -1"), "save.yaml", "plugins.ParticlePlugin")
+          ConfigView(
+              YAML::Load("particle: {color: {lifetime: {color: {0: '#GG0000'}}}}"),
+              "save.yaml",
+              "plugins.ParticlePlugin"
+          )
       ),
-      ContainsSubstring("[plugins.ParticlePlugin.spread_angle]")
+      ContainsSubstring("[plugins.ParticlePlugin.particle.color.lifetime.color.0]")
   );
   CHECK_THROWS_WITH(
       flop::config::apply_part_plugin_fields(
           particle,
           ConfigView(
-              YAML::Load(
-                  "life: {color: {color: {0: '#GG0000'}, alpha: {0: 1}, intensity: {0: 2}}, size: "
-                  "{0: 1}}"
-              ),
-              "save.yaml",
-              "plugins.ParticlePlugin"
+              YAML::Load("emitter: {spin: [10, -10]}"), "save.yaml", "plugins.ParticlePlugin"
           )
       ),
-      ContainsSubstring("[plugins.ParticlePlugin.life.color.color.0]")
+      ContainsSubstring("[plugins.ParticlePlugin.emitter.spin]")
   );
-
   CHECK_THROWS_WITH(
-      decode("material: {blend: opaque}\n"),
-      ContainsSubstring("[plugins.ParticlePlugin.material.id]")
+      flop::config::apply_part_plugin_fields(
+          particle,
+          ConfigView(
+              YAML::Load("particle: {lifetime: [0, 1]}"), "save.yaml", "plugins.ParticlePlugin"
+          )
+      ),
+      ContainsSubstring("[plugins.ParticlePlugin.particle.lifetime]")
   );
-  auto selected = decode(
-      "material:\n  id: material:particle/alternate\n"
-      "  resources: {cbuffers: {ParticleGeometry: {color: [1, 1, 1, 1]}}}\n"
+  CHECK_THROWS_WITH(
+      flop::config::apply_part_plugin_fields(
+          particle,
+          ConfigView(
+              YAML::Load("emitter: {spread_angle: -1}"), "save.yaml", "plugins.ParticlePlugin"
+          )
+      ),
+      ContainsSubstring("[plugins.ParticlePlugin.emitter.spread_angle]")
   );
-  const auto &material = std::get<flop::craft::plugin::ParticleConfig>(selected.values).material;
-  CHECK(material.material_id == "material:particle/alternate");
-  flop::config::apply_part_plugin_fields(
-      selected,
-      ConfigView(
-          YAML::Load(
-              "material:\n  blend: opaque\n"
-              "  resources: {cbuffers: {ParticleGeometry: {xy_axis: [1, 0, 0, 1]}}}\n"
-          ),
-          "craft.yaml"
-      )
+  CHECK_THROWS_WITH(
+      flop::config::apply_part_plugin_fields(
+          particle,
+          ConfigView(
+              YAML::Load("particle: {behaviour: wrong}"), "save.yaml", "plugins.ParticlePlugin"
+          )
+      ),
+      ContainsSubstring("[plugins.ParticlePlugin.particle.behaviour]")
   );
-  REQUIRE(material.settings.blend);
-  CHECK_FALSE(material.settings.blend->enabled);
-  CHECK(material.material_id == "material:particle/alternate");
-  const auto &cbuffers = material.settings.resources.cbuffers;
-  CHECK(cbuffers.at("ParticleGeometry").at("color").source_address == "part.yaml");
-  CHECK(cbuffers.at("ParticleGeometry").at("xy_axis").source_address == "craft.yaml");
-  flop::config::apply_part_plugin_fields(
-      selected, ConfigView(YAML::Load("material: {id: material:particle}"), "craft.yaml")
-  );
-  CHECK(material.material_id == "material:particle");
-  CHECK_FALSE(material.settings.blend);
-  CHECK(cbuffers.empty());
 }
 
 TEST_CASE("Standalone and embedded materials share settings validation") {
@@ -713,14 +711,25 @@ parts:
     flop::config::resolve_craft_plugins(config, view, {&part, 1});
     const auto &targets =
         std::get<plugin::EngineConfig>(config.parts[0].plugins[0].values).particle_emitters;
-    CHECK(targets == std::vector<std::string>{"core-1", "trail-1"});
+    CHECK(targets == std::array<std::string, 2>{"core-1", "trail-1"});
+  }
+  SECTION("a trail can be bound without a core") {
+    auto only_trail = part;
+    std::get<plugin::EngineConfig>(only_trail.plugins[0].values).particle_emitters = {"", "trail"};
+    const ConfigView view(YAML::Load(yaml), "craft.yaml");
+    auto config = ConfigDecoder<CraftConfig>::decode(view);
+    flop::config::resolve_craft_plugins(config, view, {&only_trail, 1});
+    const auto &targets =
+        std::get<plugin::EngineConfig>(config.parts[0].plugins[0].values).particle_emitters;
+    CHECK(targets[0].empty());
+    CHECK(targets[1] == "trail-1");
   }
   SECTION("missing target is diagnosed at the source") {
     const auto at = yaml.find("definition: engine}");
     yaml.replace(
         at,
         std::string("definition: engine}").size(),
-        "definition: engine, particle_emitters: [missing]}"
+        "definition: engine, particle_emitters: {core: missing}}"
     );
     const ConfigView view(YAML::Load(yaml), "craft.yaml");
     auto config = ConfigDecoder<CraftConfig>::decode(view);
@@ -734,7 +743,7 @@ parts:
     yaml.replace(
         at,
         std::string("definition: engine}").size(),
-        "definition: engine, particle_emitters: [engine-1]}"
+        "definition: engine, particle_emitters: {core: engine-1}}"
     );
     const ConfigView view(YAML::Load(yaml), "craft.yaml");
     auto config = ConfigDecoder<CraftConfig>::decode(view);
@@ -748,7 +757,7 @@ parts:
     yaml.replace(
         at,
         std::string("definition: engine}").size(),
-        "definition: engine, particle_emitters: [core-1, core-1]}"
+        "definition: engine, particle_emitters: {core: core-1, trail: core-1}}"
     );
     const ConfigView view(YAML::Load(yaml), "craft.yaml");
     auto config = ConfigDecoder<CraftConfig>::decode(view);

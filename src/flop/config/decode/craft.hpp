@@ -90,6 +90,7 @@ inline void resolve_craft_plugins(
     for (auto &plugin : part.plugins) {
       if (auto *engine = std::get_if<craft::plugin::EngineConfig>(&plugin.values)) {
         for (auto &target : engine->particle_emitters) {
+          if (target.empty()) continue;
           const auto found = instance_ids.find(target);
           if (found == instance_ids.end())
             entries.fail(entries.mark(), "Unknown particle emitter definition");
@@ -105,6 +106,7 @@ inline void resolve_craft_plugins(
       const auto *engine = std::get_if<craft::plugin::EngineConfig>(&part.plugins[p].values);
       if (!engine) continue;
       for (const auto &target : engine->particle_emitters) {
+        if (target.empty()) continue;
         const auto found =
             std::ranges::find(part.plugins, target, &craft::plugin::PartPluginConfig::id);
         if (found == part.plugins.end() ||

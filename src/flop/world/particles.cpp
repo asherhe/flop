@@ -31,51 +31,31 @@ double ParticleSystem::sample_random(const std::array<double, 2> &range) {
   return std::uniform_real_distribution<double>(range[0], range[1])(random_);
 }
 
-namespace {
-void advance_linear(std::span<Particle> particles, double dt_sec) {
-  for (auto &particle : particles)
-    particle.position_meters += particle.velocity_m_per_s * dt_sec;
-}
-} // namespace
-
-void ExhaustCoreBehaviour::advance(
-    std::span<Particle> particles, double dt_sec, const CoordFrameStep *
-) const {
-  advance_linear(particles, dt_sec);
-}
-
-void ExhaustTrailBehaviour::advance(
-    std::span<Particle> particles, double dt_sec, const CoordFrameStep *frame_step
-) const {
-  if (!frame_step) throw std::invalid_argument("Exhaust trail requires a frame step");
-
-  const auto begin = frame_step->begin();
-  const auto end = frame_step->end();
-  const double elapsed = end.origin.epoch - begin.origin.epoch;
-  const double tolerance =
-      4 * std::numeric_limits<double>::epsilon() *
-      std::max({1.0, std::abs(begin.origin.epoch), std::abs(end.origin.epoch)});
-  if (std::abs(elapsed - dt_sec) > tolerance)
-    throw std::invalid_argument("Particle interval must match its frame step");
-
-  const auto rebase = frame_step->rebase();
-  advance_linear(particles, dt_sec);
+void LinearQuadBehaviour::advance(std::span<Particle> particles, double dt_sec) const {
   for (auto &particle : particles) {
-    if (rebase) {
-      const auto motion =
-          rebase->transform_motion({particle.position_meters, particle.velocity_m_per_s});
-      particle.position_meters = motion.position;
-      particle.velocity_m_per_s = motion.velocity;
-      particle.angle_rad = rebase->transform_pose({{}, particle.angle_rad}).angle_rad;
-    }
+    particle.position_meters += particle.velocity_m_per_s * dt_sec;
+    particle.angle_rad += particle.angular_velocity_rad_per_s * dt_sec;
   }
 }
 
 void ParticleSystem::advance_with(double dt_sec, const CoordFrameStep *frame_step) {
   if (!(dt_sec > 0.0) || !std::isfinite(dt_sec)) return;
-  behaviour_->advance(particles_, dt_sec, frame_step);
-  for (auto &particle : particles_)
+  const auto rebase = frame_step ? frame_step->rebase() : std::nullopt;
+  behaviour_->advance(particles_, dt_sec);
+  for (auto &particle : particles_) {
+    if (rebase) {
+      const auto state = rebase->transform_state(
+          {{particle.position_meters, particle.angle_rad},
+           particle.velocity_m_per_s,
+           particle.angular_velocity_rad_per_s}
+      );
+      particle.position_meters = state.pose.position_meters;
+      particle.angle_rad = state.pose.angle_rad;
+      particle.velocity_m_per_s = state.velocity_m_per_s;
+      particle.angular_velocity_rad_per_s = state.angular_velocity_rad_per_s;
+    }
     particle.age_sec += dt_sec;
+  }
   std::erase_if(particles_, [](const auto &particle) {
     return particle.age_sec >= particle.lifetime_sec;
   });
@@ -86,6 +66,7 @@ void ParticleSystem::advance(double dt_sec, const orbit::StateVectors &correctio
   for (auto &particle : particles_) {
     particle.position_meters += particle.velocity_m_per_s * dt_sec + correction.position;
     particle.velocity_m_per_s += correction.velocity;
+    particle.angle_rad += particle.angular_velocity_rad_per_s * dt_sec;
     particle.age_sec += dt_sec;
   }
   std::erase_if(particles_, [](const auto &particle) {
@@ -129,6 +110,9 @@ void ParticleSystem::emit(
     // approximate the emitter's velocity and orientation as constant across the step.
     // its inherited motion cancels against its displacement when expressing the
     // particle position relative to the emitter's end-of-step position.
+    const double spin = config.spin_rad_per_s == std::array<double, 2>{}
+                            ? 0.0
+                            : sample_random(config.spin_rad_per_s);
     particles_.push_back(
         {emitter.position_meters + Vec2d{offset, 0}.rotate(emitter.angle_rad) +
              exhaust_velocity * age,
@@ -136,9 +120,10 @@ void ParticleSystem::emit(
          age,
          life,
          sample_random(config.start_size_meters),
-         sample_random({0.0, 2.0 * std::numbers::pi}) + sprite_angle_offset_rad,
+         sample_random({0.0, 2.0 * std::numbers::pi}) + sprite_angle_offset_rad + spin * age,
          emitter.config,
-         emitter_index}
+         emitter_index,
+         spin}
     );
   }
 }

@@ -27,7 +27,7 @@ plugins:
             color_space: linear
   - id: engine
     type: EnginePlugin
-    particle_emitters: [core, trail]
+    particle_emitters: { core: core, trail: trail }
     nozzle:
       position: { x: 0.0, y: -0.75 } # in part space
       angle: 180.0 # nozzle local +y points out of the bell
@@ -57,95 +57,80 @@ plugins:
 
   - id: core
     type: ParticlePlugin
-    behaviour: particle:exhaust/core
-    material:
-      id: material:particle
-    line_pos: { x: 0.0, y: 0.0 } # relative to the engine nozzle
-    line_width: 1.0
-    line_angle: 0.0 # degrees relative to the nozzle
-    spread_angle: 0.0
-
-    # below are particle settings
-
-    # how long each particle lasts for, in seconds
-    lifetime: [0.2, 0.3]
-    # emission rate of plume particles, in particles/s
-    rate: [300, 500]
-    # particle properties on start
-    start:
-      # particle size, m
-      size: [0.1, 0.4]
-      # particle speed, m/s
+    emitter:
+      line_pos: { x: 0.0, y: 0.0 } # nozzle-local
+      line_width: 1.0
+      line_angle: 0.0
+      spread_angle: 0.0
+      rate: [300, 500]
       speed: [20.0, 30.0]
-    # properties over time
-    life:
-      # gradient for particle color over its lifetime
-      color:
-        color:
-          0.00: "#FFFBBC"
-          0.37: "#FFBE5F"
-          0.66: "#A64D46"
-          0.87: "#677A8F"
-        alpha:
-          0.00: 1.00
-          0.81: 1.00
-          1.00: 0.00
-        intensity:
-          0.00: 3.00
-          0.70: 2.50
-          1.00: 1.00
-
+      spin: [0.0, 0.0] # degrees per simulation second
+    particle:
+      behaviour: particle:linear-quad
+      lifetime: [0.2, 0.3]
       size:
-        0.00: 0.00
-        0.02: 0.35
-        0.33: 0.96
-        0.76: 0.66
-        1.00: 0.00
+        start: [0.1, 0.4]
+        lifetime:
+          0.00: 0.00
+          0.02: 0.35
+          0.33: 0.96
+          0.76: 0.66
+          1.00: 0.00
+      color:
+        lifetime:
+          color:
+            0.00: "#FFFBBC"
+            0.37: "#FFBE5F"
+            0.66: "#A64D46"
+            0.87: "#677A8F"
+          alpha:
+            0.00: 1.00
+            0.81: 1.00
+            1.00: 0.00
+          intensity:
+            0.00: 3.00
+            0.70: 2.50
+            1.00: 1.00
+
+      material:
+        id: material:particle
 
   - id: trail
     type: ParticlePlugin
-    behaviour: particle:exhaust/trail
-    material:
-      id: material:particle
-    line_pos: { x: 0.0, y: 0.0 } # relative to the engine nozzle
-    line_width: 1.0
-    line_angle: 0.0 # degrees relative to the nozzle
-    spread_angle: 0.0
-
-    # below are particle settings
-
-    # how long each particle lasts for, in seconds
-    lifetime: [0.2, 0.3]
-    # emission rate of plume particles, in particles/s
-    rate: [300, 500]
-    # particle properties on start
-    start:
-      # particle size, m
-      size: [0.1, 0.4]
-      # particle speed, m/s
+    emitter:
+      line_pos: { x: 0.0, y: 0.0 } # nozzle-local
+      line_width: 1.0
+      line_angle: 0.0
+      spread_angle: 0.0
+      rate: [300, 500]
       speed: [20.0, 30.0]
-    # properties over time
-    life:
-      # gradient for particle color over its lifetime
-      color:
-        color:
-          0.00: "#FFFBBC"
-          0.37: "#FFBE5F"
-          0.66: "#A64D46"
-          0.87: "#677A8F"
-        alpha:
-          0.00: 1.00
-          0.81: 1.00
-          1.00: 0.00
-        intensity:
-          0.00: 3.00
-          0.70: 2.50
-          1.00: 1.00
-
+      spin: [0.0, 0.0] # degrees per simulation second
+    particle:
+      behaviour: particle:linear-quad
+      lifetime: [0.2, 0.3]
       size:
-        0.00: 0.00
-        0.02: 0.35
-        0.33: 0.96
-        0.76: 0.66
-        1.00: 0.00
+        start: [0.1, 0.4]
+        lifetime:
+          0.00: 0.00
+          0.02: 0.35
+          0.33: 0.96
+          0.76: 0.66
+          1.00: 0.00
+      color:
+        lifetime:
+          color:
+            0.00: "#FFFBBC"
+            0.37: "#FFBE5F"
+            0.66: "#A64D46"
+            0.87: "#677A8F"
+          alpha:
+            0.00: 1.00
+            0.81: 1.00
+            1.00: 0.00
+          intensity:
+            0.00: 3.00
+            0.70: 2.50
+            1.00: 1.00
 
+      material:
+        id: material:particle

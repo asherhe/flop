@@ -25,7 +25,7 @@ constexpr double standard_gravity_m_per_s2 = 9.8;
 EnginePlugin::EnginePlugin(EngineConfig config, const ResourceRegistry &registry, bool enabled) :
     PartPlugin(enabled), config_(std::move(config)) {
   for (const auto &id : config_.particle_emitters)
-    particle_emitters_.emplace_back(id);
+    if (!id.empty()) particle_emitters_.emplace_back(id);
   propellants_.reserve(config_.propellant_ratio.size());
   for (const auto &[resource_id, ratio] : config_.propellant_ratio) {
     propellants_.push_back({resource_id, ratio});
@@ -35,6 +35,13 @@ EnginePlugin::EnginePlugin(EngineConfig config, const ResourceRegistry &registry
 
 bool EnginePlugin::drives_particle(const PluginId &id) const noexcept {
   return std::ranges::find(particle_emitters_, id) != particle_emitters_.end();
+}
+
+std::optional<ParticleEmitterRole> EnginePlugin::particle_role(const PluginId &id) const noexcept {
+  const auto &bindings = config_.particle_emitters;
+  if (!bindings.empty() && bindings[0] == id.value()) return ParticleEmitterRole::core;
+  if (bindings.size() > 1 && bindings[1] == id.value()) return ParticleEmitterRole::trail;
+  return std::nullopt;
 }
 
 void EnginePlugin::update_nozzle_frame(const world::CoordFrameSnapshot &part_frame) {
