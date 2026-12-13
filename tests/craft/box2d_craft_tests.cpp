@@ -889,14 +889,30 @@ TEST_CASE("Craft effect frame survives independent physics and rails handoffs") 
   const auto id = static_cast<CraftId>(craft.runtime_id());
   const auto frame = universe.effect_frame(id);
   REQUIRE(frame.lock());
+  craft.control().set_throttle(1.0);
   REQUIRE_FALSE(universe.tick(0.1).blocked);
-  universe.enable_local_physics(id, id, orbital_test_colliders(craft), WELD, {100, 10}, SUBSTEPS);
+  auto batches = universe.particles().batches();
+  REQUIRE(batches.size() == 2);
+  REQUIRE_FALSE(batches[1].particles->particles().empty());
+  const auto trail_particle = batches[1].particles->particles().front();
+  // Physics recenters under thrust while the effect frame retains its own thresholds.
+  universe.enable_local_physics(
+      id, id, orbital_test_colliders(craft), WELD, {1e6, 0.001}, SUBSTEPS
+  );
   CHECK(frame == universe.effect_frame(id));
   CHECK(
       universe.local_physics_world()->snapshot().origin.epoch ==
       frame.lock()->snapshot().origin.epoch
   );
   REQUIRE_FALSE(universe.tick(0.1).blocked);
+  batches = universe.particles().batches();
+  REQUIRE(batches.size() == 2);
+  REQUIRE_FALSE(batches[1].particles->particles().empty());
+  CHECK(batches[1].particles->particles().front().age_sec == Approx(trail_particle.age_sec + 0.1));
+  const auto physics_velocity = universe.local_physics_world()->snapshot().origin.state.velocity;
+  const auto effect_velocity = frame.lock()->snapshot().origin.state.velocity;
+  CHECK((physics_velocity - effect_velocity).length() > 0.001);
+  craft.control().set_throttle(0.0);
   REQUIRE(frame.lock()->last_step());
   CHECK(frame.lock()->last_step()->end().origin.epoch == Approx(universe.ut_sec()));
   CHECK(
@@ -907,4 +923,8 @@ TEST_CASE("Craft effect frame survives independent physics and rails handoffs") 
   REQUIRE_FALSE(universe.tick(0.1).blocked);
   CHECK(frame == universe.effect_frame(id));
   CHECK(frame.lock()->snapshot().origin.epoch == Approx(universe.ut_sec()));
+  batches = universe.particles().batches();
+  REQUIRE(batches.size() == 2);
+  REQUIRE_FALSE(batches[1].particles->particles().empty());
+  CHECK(batches[1].particles->particles().front().age_sec == Approx(trail_particle.age_sec + 0.2));
 }

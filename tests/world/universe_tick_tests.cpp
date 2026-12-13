@@ -1,5 +1,6 @@
 // world stepping and explicit control handoff
 
+#include <algorithm>
 #include <cmath>
 #include <iterator>
 #include <limits>
@@ -824,6 +825,75 @@ TEST_CASE("Compatible trail emitters share a frame without owning their particle
   REQUIRE(batches.size() == 1);
   REQUIRE(batches[0].particles->particles().size() == 30);
   CHECK(batches[0].particles->particles().front().age_sec == Approx(age + 0.1));
+}
+
+TEST_CASE("Destroyed emitters preserve trails and isolate lost nozzle frames") {
+  Universe universe({crossing_root(), crossing_moon()}, resource_types());
+  auto ready = burn_craft();
+  ready.orbit->state = {{2000, 0}, {0, std::sqrt(1e8 / 2000)}};
+  auto &engine = std::get<EngineConfig>(ready.parts[1].plugins[0].values);
+  engine.particle_emitters = {"Core", "Trail"};
+  flop::craft::plugin::ParticleConfig plume;
+  plume.lifetime_sec = {0.5, 0.5};
+  plume.rate_per_sec = {100, 100};
+  ready.parts[1].plugins.push_back({"Core", true, plume});
+  ready.parts[1].plugins.push_back({"Trail", true, plume});
+  const auto first = universe.add_craft(ready, craft_types());
+  ready.orbit->state.position.x = 3000;
+  const auto second = universe.add_craft(ready, craft_types());
+  for (const auto id : {first, second}) {
+    universe.controls().submit(ControlManager::SelectCraft{id});
+    universe.controls().submit(ControlManager::SetThrottle{1.0});
+  }
+  REQUIRE_FALSE(universe.tick(0.1).blocked);
+  auto batches = universe.particles().batches();
+  REQUIRE(batches.size() == 4);
+  for (const auto &batch : batches)
+    REQUIRE(batch.particles->particles().size() == 10);
+  const auto trail_age = batches[1].particles->particles().front().age_sec;
+  std::weak_ptr<const flop::craft::plugin::ParticleConfig> trail_config =
+      batches[1].particles->particles().front().config;
+  const auto effect = universe.effect_frame(first);
+  const auto &first_engine =
+      *universe.craft(first).part("engine").get_plugin<flop::craft::plugin::EnginePlugin>();
+  const auto nozzle = first_engine.nozzle_frame();
+  const auto &second_engine =
+      *universe.craft(second).part("engine").get_plugin<flop::craft::plugin::EnginePlugin>();
+  const auto second_nozzle = second_engine.nozzle_frame();
+  REQUIRE(nozzle.lock());
+  REQUIRE(second_nozzle.lock());
+
+  // Reinstall the part without its engine and emitters, destroying their owners.
+  auto &part = (*universe.crafts().begin()).part("engine");
+  std::erase_if(part.plugins, [](const auto &plugin) {
+    return plugin.name == "EnginePlugin" || plugin.name == "Core" || plugin.name == "Trail";
+  });
+  part.install_plugins(universe.resources(), 1);
+  CHECK_FALSE(nozzle.lock());
+  REQUIRE(effect.lock());
+  REQUIRE(second_nozzle.lock());
+  CHECK_FALSE(trail_config.expired());
+  batches = universe.particles().batches();
+  REQUIRE(batches.size() == 3);
+  CHECK(batches.front().particles->particles().front().age_sec == trail_age);
+
+  // Pausing neither ages the surviving trail nor performs committed-tick cleanup.
+  REQUIRE_FALSE(universe.tick(0).blocked);
+  REQUIRE(universe.particles().batches().size() == 3);
+  CHECK(universe.particles().batches().front().particles->particles().front().age_sec == trail_age);
+
+  REQUIRE_FALSE(universe.tick(0.1).blocked);
+  batches = universe.particles().batches();
+  REQUIRE(batches.size() == 3);
+  REQUIRE(batches.front().particles->particles().size() == 10);
+  CHECK(batches.front().particles->particles().front().age_sec == Approx(trail_age + 0.1));
+  CHECK(batches[1].particles->particles().size() == 20);
+  CHECK(batches[2].particles->particles().size() == 20);
+  REQUIRE_FALSE(universe.tick(0.5).blocked);
+  CHECK(universe.particles().batches().size() == 2);
+  CHECK(trail_config.expired());
+  CHECK(effect.lock());
+  CHECK(second_nozzle.lock());
 }
 
 TEST_CASE("Particle capacity is shared across nozzle frames") {
