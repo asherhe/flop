@@ -59,37 +59,34 @@ plugins:
     type: ParticlePlugin
     emitter:
       line_pos: { x: 0.0, y: 0.0 } # nozzle-local
-      line_width: 1.0
+      line_width: 0.8
       line_angle: 0.0
-      spread_angle: 0.0
-      rate: [300, 500]
-      speed: [20.0, 30.0]
-      spin: [0.0, 0.0] # degrees per simulation second
+      spread_angle: 10.0
+      rate: [300, 400]
+      speed: [18.0, 25.0]
+      spin: [-450.0, 450.0] # degrees per simulation second
     particle:
       behaviour: particle:linear-quad
       lifetime: [0.2, 0.3]
       size:
-        start: [0.1, 0.4]
+        start: [0.2, 0.4]
         lifetime:
-          0.00: 0.00
-          0.02: 0.35
-          0.33: 0.96
+          0.00: 1.00
           0.76: 0.66
           1.00: 0.00
       color:
         lifetime:
           color:
             0.00: "#FFFBBC"
-            0.37: "#FFBE5F"
-            0.66: "#A64D46"
-            0.87: "#677A8F"
+            0.57: "#FFBE5F"
+            1.00: "#A63D36"
           alpha:
             0.00: 1.00
-            0.81: 1.00
+            0.91: 0.90
             1.00: 0.00
           intensity:
-            0.00: 3.00
-            0.70: 2.50
+            0.00: 2.50
+            0.80: 2.00
             1.00: 1.00
 
       material:
@@ -101,35 +98,34 @@ plugins:
       line_pos: { x: 0.0, y: 0.0 } # nozzle-local
       line_width: 1.0
       line_angle: 0.0
-      spread_angle: 0.0
-      rate: [300, 500]
-      speed: [20.0, 30.0]
-      spin: [0.0, 0.0] # degrees per simulation second
+      spread_angle: 30.0
+      rate: [100, 200]
+      speed: [8.0, 25.0]
+      spin: [-240.0, 240.0] # degrees per simulation second
     particle:
       behaviour: particle:linear-quad
-      lifetime: [0.2, 0.3]
+      lifetime: [0.3, 0.5]
       size:
         start: [0.1, 0.4]
         lifetime:
           0.00: 0.00
-          0.02: 0.35
-          0.33: 0.96
-          0.76: 0.66
+          0.33: 1.00
+          0.76: 0.96
           1.00: 0.00
       color:
         lifetime:
           color:
-            0.00: "#FFFBBC"
-            0.37: "#FFBE5F"
-            0.66: "#A64D46"
+            0.00: "#FFC338"
+            0.40: "#FF6B29"
+            0.66: "#BF4A16"
             0.87: "#677A8F"
           alpha:
             0.00: 1.00
-            0.81: 1.00
+            0.81: 0.92
             1.00: 0.00
           intensity:
-            0.00: 3.00
-            0.70: 2.50
+            0.00: 2.20
+            0.70: 1.80
             1.00: 1.00
 
       material:
