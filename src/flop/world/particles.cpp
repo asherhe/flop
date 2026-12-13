@@ -21,12 +21,6 @@ void ParticleSystem::clear() {
   particles_.clear();
 }
 
-void ParticleSystem::remove_emitter_particles(std::size_t emitter_index) {
-  std::erase_if(particles_, [emitter_index](const auto &particle) {
-    return particle.emitter_index == emitter_index;
-  });
-}
-
 double ParticleSystem::sample_random(const std::array<double, 2> &range) {
   return std::uniform_real_distribution<double>(range[0], range[1])(random_);
 }
@@ -61,23 +55,9 @@ void ParticleSystem::advance_with(double dt_sec, const CoordFrameStep *frame_ste
   });
 }
 
-void ParticleSystem::advance(double dt_sec, const orbit::StateVectors &correction) {
-  if (!(dt_sec > 0.0) || !std::isfinite(dt_sec)) return;
-  for (auto &particle : particles_) {
-    particle.position_meters += particle.velocity_m_per_s * dt_sec + correction.position;
-    particle.velocity_m_per_s += correction.velocity;
-    particle.angle_rad += particle.angular_velocity_rad_per_s * dt_sec;
-    particle.age_sec += dt_sec;
-  }
-  std::erase_if(particles_, [](const auto &particle) {
-    return particle.age_sec >= particle.lifetime_sec;
-  });
-}
-
 void ParticleSystem::emit(
     ParticleEmitter &emitter,
     double dt_sec,
-    std::size_t emitter_index,
     std::size_t max_live_particles,
     double sprite_angle_offset_rad
 ) {
@@ -122,7 +102,6 @@ void ParticleSystem::emit(
          sample_random(config.start_size_meters),
          sample_random({0.0, 2.0 * std::numbers::pi}) + sprite_angle_offset_rad + spin * age,
          emitter.config,
-         emitter_index,
          spin}
     );
   }

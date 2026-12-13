@@ -31,7 +31,6 @@ struct Particle {
   double start_size_meters{};
   double angle_rad{};
   std::shared_ptr<const craft::plugin::ParticleConfig> config;
-  std::size_t emitter_index{};
   double angular_velocity_rad_per_s{};
 };
 
@@ -57,14 +56,11 @@ public:
       std::unique_ptr<const ParticleBehaviour> behaviour = std::make_unique<LinearQuadBehaviour>()
   );
   void clear();
-  void remove_emitter_particles(std::size_t emitter_index);
-  void advance(double dt_sec, const orbit::StateVectors &correction = {});
   void advance_with(double dt_sec, const CoordFrameStep *frame_step = nullptr);
   // max_live_particles lets a manager share a capacity budget across systems
   void emit(
       ParticleEmitter &emitter,
       double dt_sec,
-      std::size_t emitter_index = 0,
       std::size_t max_live_particles = capacity,
       double sprite_angle_offset_rad = 0
   );

@@ -21,69 +21,8 @@ const craft::plugin::EnginePlugin *emitter_engine(
 } // namespace
 
 void ParticleManager::clear() {
-  particles_.clear();
   groups_.clear();
   comoving_frames_.clear();
-  frame_.reset();
-  emitters_.clear();
-}
-
-void ParticleManager::step(
-    const world::Universe &universe,
-    const world::ComovingFrame &frame,
-    const world::ComovingFrameStep &step
-) {
-  if (motion_ == ParticleMotion::nozzle) {
-    this->step(universe, step.dt_sec);
-    return;
-  }
-  auto correction = step.ballistic_correction;
-  if (step.rebase) {
-    const auto rebase = step.rebase->transform_motion({});
-    correction.position += rebase.position;
-    correction.velocity += rebase.velocity;
-  }
-  particles_.advance(step.dt_sec, correction);
-  frame_ = frame.snapshot();
-  for (const auto &craft : universe.crafts()) {
-    const auto id = static_cast<world::CraftId>(craft.runtime_id());
-    const auto sample = universe.sample_live_craft(id);
-    if (!sample) continue;
-    const orbit::OrbitState center{sample->ut_sec, sample->state, sample->output_frame_id};
-    const auto states = craft.sample_parts(center, *frame_);
-    std::size_t i = 0;
-    for (const auto &part : craft.parts()) {
-      const auto part_state = states[i++];
-      for (const auto &plugin : part.installed_plugins()) {
-        const auto *particle = dynamic_cast<const craft::plugin::ParticlePlugin *>(plugin.get());
-        if (!particle || !particle->enabled() || !(particle->emission_strength() > 0.0)) continue;
-        const auto *engine = emitter_engine(part, plugin->id());
-        if (!engine) continue;
-        const world::PluginTarget target{id, part.part_id(), plugin->id()};
-        auto entry = std::ranges::find(emitters_, target, &Entry::target);
-        if (entry == emitters_.end()) {
-          emitters_.push_back({target, {}});
-          entry = std::prev(emitters_.end());
-          entry->emitter.config = particle->emitter_config();
-        }
-        const auto &config = particle->config();
-        const auto nozzle = engine->nozzle_pose();
-        const auto local =
-            nozzle.position_meters + config.line_position_meters.rotate(nozzle.angle_rad);
-        const auto arm = local.rotate(part_state.pose.angle_rad);
-        entry->emitter.position_meters = part_state.pose.position_meters + arm;
-        entry->emitter.velocity_m_per_s =
-            part_state.velocity_m_per_s +
-            arm.perpendicular() * part_state.angular_velocity_rad_per_s;
-        entry->emitter.angle_rad =
-            part_state.pose.angle_rad + nozzle.angle_rad + config.line_angle_rad;
-        entry->emitter.strength = particle->emission_strength();
-        particles_.emit(
-            entry->emitter, step.dt_sec, static_cast<std::size_t>(entry - emitters_.begin())
-        );
-      }
-    }
-  }
 }
 
 CoordFrameHandle ParticleManager::comoving_frame(const Universe &universe, CraftId craft) {
@@ -99,7 +38,6 @@ CoordFrameHandle ParticleManager::comoving_frame(const Universe &universe, Craft
 }
 
 std::size_t ParticleManager::particle_count() const noexcept {
-  if (motion_ == ParticleMotion::comoving) return particles_.particles().size();
   std::size_t count = 0;
   for (const auto &group : groups_)
     count += group.particles.particles().size();
@@ -108,10 +46,6 @@ std::size_t ParticleManager::particle_count() const noexcept {
 
 std::vector<ParticleManager::Batch> ParticleManager::batches() const {
   std::vector<Batch> result;
-  if (motion_ == ParticleMotion::comoving) {
-    if (frame_) result.push_back({&particles_, *frame_});
-    return result;
-  }
   for (const auto &group : groups_) {
     if (const auto frame = group.frame.lock())
       result.push_back({&group.particles, frame->snapshot()});
@@ -120,7 +54,7 @@ std::vector<ParticleManager::Batch> ParticleManager::batches() const {
 }
 
 void ParticleManager::step(const world::Universe &universe, double dt_sec) {
-  if (motion_ != ParticleMotion::nozzle || !(dt_sec > 0.0) || !std::isfinite(dt_sec)) return;
+  if (!(dt_sec > 0.0) || !std::isfinite(dt_sec)) return;
   std::erase_if(comoving_frames_, [&](auto &entry) {
     const auto sample = universe.sample_live_craft(entry.first);
     if (!sample) return true;
@@ -185,7 +119,7 @@ void ParticleManager::step(const world::Universe &universe, double dt_sec) {
         entry->emitter.strength = particle->enabled() ? particle->emission_strength() : 0.0;
         const auto before = group->particles.particles().size();
         const auto available = ParticleSystem::capacity - live_count;
-        group->particles.emit(entry->emitter, dt_sec, 0, before + available, spawn.pose.angle_rad);
+        group->particles.emit(entry->emitter, dt_sec, before + available, spawn.pose.angle_rad);
         live_count += group->particles.particles().size() - before;
       }
     }

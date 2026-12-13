@@ -14,7 +14,6 @@
 #include "flop/view/announcement.hpp"
 #include "flop/view/input_router.hpp"
 #include "flop/view/view_state.hpp"
-#include "flop/world/comoving_frame.hpp"
 
 namespace flop::app {
 
@@ -28,7 +27,6 @@ struct AppState {
   // are non-movable and held behind pointers; the renderer claims the platform
   // window, so platform must outlive it (see teardown order in App::run).
   GameScene scene;
-  std::optional<world::ComovingFrame> comoving_frame;
   std::unique_ptr<platform::SDLPlatform> platform;
   std::unique_ptr<render::Renderer> renderer;
 

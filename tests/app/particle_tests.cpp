@@ -23,7 +23,7 @@ void disable_trail(const flop::craft::plugin::ParticlePlugin &core) {
 }
 } // namespace
 
-TEST_CASE("particles reuse capacity and advance with a frame correction") {
+TEST_CASE("particles reuse capacity and advance with linear motion") {
   auto config = std::make_shared<flop::craft::plugin::ParticleConfig>();
   config->lifetime_sec = {1, 1};
   config->rate_per_sec = {10, 10};
@@ -41,13 +41,13 @@ TEST_CASE("particles reuse capacity and advance with a frame correction") {
   CHECK(angle < 2.0 * std::numbers::pi);
   CHECK(repeat.particles()[0].angle_rad == angle);
   CHECK(emitter.remainder == Catch::Approx(0.5));
-  particles.advance(0.5, {{-1, 0}, {2, 3}});
+  particles.advance_with(0.5);
   CHECK(particles.particles()[0].angle_rad == angle);
-  CHECK(particles.particles()[0].position_meters.x == Catch::Approx(1));
-  CHECK(particles.particles()[0].velocity_m_per_s == flop::Vec2d{6, 3});
+  CHECK(particles.particles()[0].position_meters.x == Catch::Approx(2));
+  CHECK(particles.particles()[0].velocity_m_per_s == flop::Vec2d{4, 0});
   particles.emit(emitter, 0.05);
   CHECK(particles.particles().size() == 3);
-  particles.advance(1, {});
+  particles.advance_with(1);
   CHECK(particles.particles().empty());
   config->rate_per_sec = {100000, 100000};
   particles.emit(emitter, 1);
@@ -126,33 +126,22 @@ TEST_CASE("Exhaust trail advances linearly and transforms the endpoint rebase") 
   CHECK(after.age_sec == Catch::Approx(before.age_sec + dt));
 }
 
-TEST_CASE("Removing one emitter's particles preserves other emitters") {
-  auto config = std::make_shared<flop::craft::plugin::ParticleConfig>();
-  config->lifetime_sec = {10, 10};
-  config->rate_per_sec = {10, 10};
-  flop::world::ParticleSystem particles(1);
-  flop::world::ParticleEmitter emitter{{}, {}, 0, 1, config};
-  particles.emit(emitter, 0.2, 0);
-  particles.emit(emitter, 0.2, 1);
-  REQUIRE(particles.particles().size() == 4);
-  particles.remove_emitter_particles(0);
-  REQUIRE(particles.particles().size() == 2);
-  for (const auto &particle : particles.particles())
-    CHECK(particle.emitter_index == 1);
-}
-
 TEST_CASE("Particle emission respects a shared capacity budget") {
   auto config = std::make_shared<flop::craft::plugin::ParticleConfig>();
   config->lifetime_sec = {10, 10};
   config->rate_per_sec = {100, 100};
   flop::world::ParticleSystem particles(1);
   flop::world::ParticleEmitter emitter{{}, {}, 0, 1, config};
-  particles.emit(emitter, 0.1, 0, 3);
+  particles.emit(emitter, 0.1, 3);
   REQUIRE(particles.particles().size() == 3);
-  particles.emit(emitter, 0.1, 0, 2);
+  particles.emit(emitter, 0.1, 2);
   CHECK(particles.particles().size() == 3);
-  particles.emit(emitter, 0.1, 0, 5);
+  particles.emit(emitter, 0.1, 5);
   CHECK(particles.particles().size() == 5);
+  particles.advance_with(11);
+  REQUIRE(particles.particles().empty());
+  particles.emit(emitter, 0.1, 20);
+  CHECK(particles.particles().size() == 10); // previously dropped births are not queued
 }
 
 TEST_CASE("line emitter emits along its rotated local positive y axis") {
@@ -188,7 +177,7 @@ TEST_CASE("particles born within a tick are aged and distributed along the plume
     varied = varied || particle.age_sec != first_age;
   }
   CHECK(varied);
-  particles.advance(0.02, {});
+  particles.advance_with(0.02);
   for (const auto &particle : particles.particles()) {
     CHECK(particle.age_sec >= 0.02);
     CHECK(particle.position_meters.y == Catch::Approx(10 * particle.age_sec));
@@ -231,6 +220,21 @@ TEST_CASE("Shipped engine emits both the core and the trail") {
   flop::view::CameraState camera{id};
   const auto draw = camera.build_frame({world, scene.body_visuals, &world.particles()});
   CHECK(draw.particles.size() == world.particles().particle_count());
+  const auto sample = world.sample_live_craft(id).value();
+  camera.focus_on(world.reference_frames().frame(sample.output_frame_id).name);
+  camera.position_meters = sample.state.position;
+  const auto changed_focus = camera.build_frame({world, scene.body_visuals, &world.particles()});
+  REQUIRE(changed_focus.particles.size() == draw.particles.size());
+  for (std::size_t i = 0; i < draw.particles.size(); ++i) {
+    CHECK(
+        changed_focus.particles[i].center_pixels.x ==
+        Catch::Approx(draw.particles[i].center_pixels.x).margin(1e-4)
+    );
+    CHECK(
+        changed_focus.particles[i].center_pixels.y ==
+        Catch::Approx(draw.particles[i].center_pixels.y).margin(1e-4)
+    );
+  }
 }
 
 TEST_CASE("Shipped engine plumes remain attached through motion and camera changes") {
@@ -422,99 +426,6 @@ TEST_CASE("shipped engine light uses world time and remains stable between ticks
   CHECK(second != Catch::Approx(first));
   world.tick(0.02);
   CHECK(light->strength() != Catch::Approx(second));
-}
-
-TEST_CASE("Comoving particle path remains ballistic through recenters and camera changes") {
-  const flop::config::AssetResolver resolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT));
-  auto scene = flop::app::load_game_scene(resolver);
-  auto &world = *scene.universe;
-  const auto id = scene.craft.front();
-  const flop::view::Focus focus = id;
-  const auto *plugin = world.craft(id)
-                           .part("TestingEngine-604eacf0-ee32-4af6-acb9-a75cbb67eaca")
-                           .get_plugin<flop::craft::plugin::ParticlePlugin>();
-  REQUIRE(plugin);
-  disable_trail(*plugin);
-  world.controls().submit(flop::world::ControlManager::SelectCraft{id});
-  world.controls().submit(flop::world::ControlManager::SetThrottle{1.0});
-  (void)world.controls().apply_commands();
-  flop::world::ParticleManager particles(flop::world::ParticleMotion::comoving);
-  const auto sample_attached = [&] {
-    const auto sample = world.sample_live_craft(id).value();
-    return flop::orbit::OrbitState{sample.ut_sec, sample.state, sample.output_frame_id};
-  };
-  const auto &frames = world.reference_frames();
-  flop::world::ComovingFrame comoving(sample_attached(), {100, 1e-5});
-  constexpr double dt_sec = 0.02;
-  const auto advance_plume = [&] {
-    REQUIRE_FALSE(world.tick(dt_sec).blocked);
-    const auto step = comoving.advance(frames, sample_attached());
-    REQUIRE(step);
-    REQUIRE(step->rebase);
-    particles.step(world, comoving, *step);
-  };
-
-  advance_plume();
-  REQUIRE_FALSE(particles.batches().front().particles->particles().empty());
-  const auto count = particles.batches().front().particles->particles().size();
-  flop::view::CameraState camera{focus};
-  const auto frame = camera.build_frame({world, scene.body_visuals, &particles});
-  REQUIRE(frame.particles.size() == count);
-  for (const auto &draw : frame.particles)
-    CHECK(draw.config == plugin->emitter_config());
-  REQUIRE(frame.particles[0].config);
-  CHECK(frame.particles[0].config->material.material_id == "material:particle");
-  CHECK(frame.particles[0].size_pixels > 0);
-  CHECK(frame.particles[0].color[3] > 0);
-  CHECK(
-      frame.particles[0].angle_rad ==
-      Catch::Approx(particles.batches().front().particles->particles()[0].angle_rad)
-  );
-  camera.orientation_rad = std::numbers::pi / 2;
-  const auto turned = camera.build_frame({world, scene.body_visuals, &particles});
-  REQUIRE(turned.particles.size() == count);
-  const auto &original = frame.particles.front();
-  const auto &rotated = turned.particles.front();
-  const double center_x = frame.viewport.width * 0.5;
-  const double center_y = frame.viewport.height * 0.5;
-  CHECK(rotated.angle_rad == Catch::Approx(original.angle_rad - camera.orientation_rad));
-  CHECK(rotated.center_pixels.x == Catch::Approx(center_x + center_y - original.center_pixels.y));
-  CHECK(rotated.center_pixels.y == Catch::Approx(center_y + original.center_pixels.x - center_x));
-
-  const auto root = world.frame_id("Sun");
-  const auto first = particles.batches().front().particles->particles().front();
-  const auto before =
-      comoving.snapshot().from_local(frames, {first.position_meters, first.velocity_m_per_s}, root);
-  advance_plume();
-  REQUIRE(particles.batches().front().particles->particles().size() > count);
-  const auto &advanced = particles.batches().front().particles->particles().front();
-  const auto after = comoving.snapshot().from_local(
-      frames, {advanced.position_meters, advanced.velocity_m_per_s}, root
-  );
-  CHECK(advanced.age_sec == Catch::Approx(first.age_sec + dt_sec));
-  CHECK(after.state.velocity.approx(before.state.velocity, 0, 1e-8));
-  CHECK(
-      after.state.position.approx(before.state.position + before.state.velocity * dt_sec, 0, 3e-4)
-  );
-
-  const double age_before_focus = advanced.age_sec;
-  camera.orientation_rad = 0;
-  const auto before_focus = camera.build_frame({world, scene.body_visuals, &particles});
-  const auto attached = sample_attached();
-  camera.focus_on(frames.frame(attached.frame_id).name);
-  // keep the camera in the same physical place while switching anchors at fixed UT.
-  camera.position_meters = attached.state.position;
-  const auto body_focus = camera.build_frame({world, scene.body_visuals, &particles});
-  REQUIRE(body_focus.particles.size() == before_focus.particles.size());
-  CHECK(
-      body_focus.particles[0].center_pixels.x ==
-      Catch::Approx(before_focus.particles[0].center_pixels.x).margin(1e-4)
-  );
-  CHECK(
-      body_focus.particles[0].center_pixels.y ==
-      Catch::Approx(before_focus.particles[0].center_pixels.y).margin(1e-4)
-  );
-  CHECK(particles.batches().front().particles->particles().front().age_sec == age_before_focus);
 }
 
 TEST_CASE("An engine nozzle frame remains identified until its owner is destroyed") {

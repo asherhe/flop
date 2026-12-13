@@ -41,11 +41,6 @@ namespace {
 
 namespace fs = std::filesystem;
 
-constexpr world::RecenterThresholds FRAME_RECENTER_THRESHOLDS{
-    .position_meters = 1e4,
-    .velocity_m_per_s = 100,
-};
-
 struct StartupOptions {
   config::AssetResolver assets;
   bool tonemap_preview;
@@ -135,11 +130,6 @@ std::optional<AppState> App::setup(int argc, char **argv, int &exit_code) {
     const auto id = state.scene.craft.front();
     univ_controls.submit(world::ControlManager::SelectCraft{id});
     universe.tick(0.0);
-    const auto sample = universe.sample_live_craft(id).value();
-    state.comoving_frame.emplace(
-        orbit::OrbitState{sample.ut_sec, sample.state, sample.output_frame_id},
-        FRAME_RECENTER_THRESHOLDS
-    );
   }
 
   // shader registry is scaffolding: built here, moved into the renderer, then
@@ -271,15 +261,6 @@ void run_fixed_steps(
     }
     state.maneuvers.record_burns(burns, universe, tick);
     state.maneuvers.update_maneuver_holds(universe);
-    if (state.comoving_frame) {
-      // the scene's initial craft anchors the frame independently of pilot and camera selection.
-      const auto sample = universe.sample_live_craft(state.scene.craft.front()).value();
-      const orbit::OrbitState attached{sample.ut_sec, sample.state, sample.output_frame_id};
-      if (!state.comoving_frame->advance(universe.reference_frames(), attached)) {
-        // restart the independent reference orbit at committed UT if it runs out.
-        state.comoving_frame.emplace(attached, FRAME_RECENTER_THRESHOLDS);
-      }
-    }
   }
 }
 

@@ -3166,10 +3166,12 @@ TEST_CASE("Engine shake combines source amplitudes and caps the resulting motion
   const std::array two_sources{one, one};
   const auto added = screen_shake_offset(two_sources, viewport, 10, 0.31, 100);
   CHECK(added.approx(sample * 2, 1e-12, 1e-12));
-  const auto capped = screen_shake_offset(two_sources, viewport, 10, 0.31, 1);
-  CHECK(capped.approx(sample * 0.5, 1e-12, 1e-12));
+  // One source's uncapped amplitude at this viewport and zoom.
+  const double cap = SCREEN_SHAKE_REFERENCE_METERS * SCREEN_SHAKE_REFERENCE_METERS / 50.0;
+  const auto capped = screen_shake_offset(two_sources, viewport, 10, 0.31, cap);
+  CHECK(capped.approx(sample, 1e-12, 1e-12));
   for (int i = 0; i < 100; ++i)
-    CHECK(screen_shake_offset(two_sources, viewport, 10, i * 0.037, 1).length() <= 1.0 + 1e-12);
+    CHECK(screen_shake_offset(two_sources, viewport, 10, i * 0.037, cap).length() <= cap + 1e-12);
   auto muted = one;
   muted.output_fraction = 0;
   CHECK(screen_shake_offset(std::array{muted}, viewport, 10, 0.31) == Vec2d{});
