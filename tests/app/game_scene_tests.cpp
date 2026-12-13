@@ -13,6 +13,7 @@
 #include "flop/app/tick_scheduler.hpp"
 #include "flop/app/warp_policy.hpp"
 #include "flop/config/asset_path.hpp"
+#include "flop/craft/plugins/plugins.hpp"
 #include "flop/physics/local_physics_world.hpp"
 
 namespace {
@@ -66,7 +67,7 @@ TEST_CASE("The opt-in flight scene starts its saved craft in real-time local phy
   const auto *physics = universe.local_physics_world();
   REQUIRE(physics);
   REQUIRE(physics->part_states().size() == 3);
-  CHECK(flop::app::warp_ceiling(universe) == 100.0);
+  CHECK(std::isinf(flop::app::warp_ceiling(universe)));
   const auto &craft = universe.craft(id);
   const double starting_inertia = craft.mass_properties().moment_of_inertia_kg_m2;
 
@@ -88,7 +89,7 @@ TEST_CASE("The opt-in flight scene starts its saved craft in real-time local phy
   CHECK(loaded.moment_of_inertia_kg_m2 == Catch::Approx(expected_inertia).margin(0.001));
 }
 
-TEST_CASE("The local physics preview caps warp at 100x and repeats fixed universe ticks") {
+TEST_CASE("Controllable warp repeats fixed Universe ticks through 20x") {
   using namespace flop::app;
   const AssetResolver resolver{std::filesystem::path(FLOP_TEST_ASSET_ROOT)};
   auto scene = load_game_scene(resolver, true);
@@ -97,107 +98,133 @@ TEST_CASE("The local physics preview caps warp at 100x and repeats fixed univers
   auto &reference = *reference_scene.universe;
   constexpr double step = TickScheduler::REAL_TIME_STEP_SEC;
   TickScheduler scheduler;
-  const auto schedule = scheduler.advance(step, {.warp_steps = 6}, warp_ceiling(universe));
-  REQUIRE(schedule.fixed_step_count == 1);
-  CHECK_FALSE(schedule.warp_limited);
-  REQUIRE(schedule.warp == 100);
-  CHECK_FALSE(pilot_locked_at_warp(universe, schedule.warp));
-  const auto blocked = scheduler.advance(0, {.warp_steps = 1}, warp_ceiling(universe));
-  CHECK(blocked.warp_limited);
-  CHECK(blocked.warp == 100);
 
   const auto id = scene.craft.front();
   for (auto *world : {&universe, &reference}) {
     world->controls().submit(flop::world::ControlManager::SelectCraft{id});
     world->controls().submit(flop::world::ControlManager::SetThrottle{1});
   }
-  const auto batch = simulation_batch(universe, schedule.warp);
-  REQUIRE(batch.tick_count == 100);
+  const auto schedule = schedule_scene_ticks(scene, scheduler, {.warp_steps = 4}, step);
+  REQUIRE(schedule.fixed_step_count == 1);
+  CHECK_FALSE(schedule.warp_limited);
+  REQUIRE(schedule.warp == 20);
+  CHECK_FALSE(universe.controls().pilot_locked());
+  const auto batch = simulation_batch(schedule.warp);
+  REQUIRE(batch.tick_count == 20);
   REQUIRE(batch.tick_sec == step);
   for (int tick = 0; tick < batch.tick_count; ++tick) {
     REQUIRE_FALSE(universe.tick(batch.tick_sec).blocked);
     REQUIRE_FALSE(reference.tick(step).blocked);
   }
-  CHECK(universe.ut_sec() == Catch::Approx(100.0 / 60));
+  CHECK(universe.ut_sec() == Catch::Approx(20.0 / 60));
   CHECK(universe.sample_live_craft(id)->state == reference.sample_live_craft(id)->state);
-
-  const auto rails = load_game_scene(resolver);
-  const auto rails_batch = simulation_batch(*rails.universe, schedule.warp);
-  CHECK(rails_batch.tick_count == 1);
-  CHECK(rails_batch.tick_sec == Catch::Approx(100.0 / 60));
-  CHECK(pilot_locked_at_warp(*rails.universe, schedule.warp));
 }
 
-TEST_CASE("Preview warp hands authority to rails only on an eligible request") {
+TEST_CASE("The 20x warp gate uses the current physical commands") {
   using namespace flop::app;
+  using Controls = flop::world::ControlManager;
   const AssetResolver resolver{std::filesystem::path(FLOP_TEST_ASSET_ROOT)};
   auto scene = load_game_scene(resolver, true);
   auto &universe = *scene.universe;
-  auto craft_view = universe.crafts();
-  auto &craft = *craft_view.begin();
+  auto &controls = universe.controls();
   const auto id = scene.craft.front();
   constexpr double dt = TickScheduler::REAL_TIME_STEP_SEC;
+  constexpr FrameActions increase{.warp_steps = 1};
   TickScheduler scheduler;
+  controls.submit(Controls::SelectCraft{id});
+  REQUIRE(schedule_scene_ticks(scene, scheduler, {.warp_steps = 4}, 0).warp == 20);
 
-  // A multi-rung request is rejected as a unit while the craft is ineligible.
-  const auto blocked = schedule_scene_ticks(scene, scheduler, {.warp_steps = 7}, 0);
-  CHECK(blocked.warp_limited);
-  CHECK(blocked.warp == 1);
-  REQUIRE(universe.local_physics_world());
-
-  // The craft can coast into eligibility with its saved spin intact.
-  const auto initial_momentum = craft.newtonian().angular_momentum_kg_m2_per_s();
-  CHECK(
-      universe.local_physics_world()->assembly_motion().angular_momentum_kg_m2_per_s ==
-      Catch::Approx(initial_momentum).margin(0.01)
+  const auto turning = schedule_scene_ticks(
+      scene, scheduler, increase, 0, flop::input::PilotActions{.steering = 1.0}
   );
-  for (int tick = 0; tick < 180; ++tick) {
-    REQUIRE_FALSE(universe.tick(dt).blocked);
-  }
-  REQUIRE(universe.can_return_to_rails(id));
-  const auto initial_spin =
-      universe.local_physics_world()->part_state(0).angular_velocity_rad_per_s;
-  CHECK(std::abs(initial_spin) > 0.05);
-  const auto handoff_momentum = craft.newtonian().angular_momentum_kg_m2_per_s();
-  const auto idle = schedule_scene_ticks(scene, scheduler, {}, 0);
-  CHECK(idle.warp == 1);
-  REQUIRE(universe.local_physics_world());
+  CHECK(turning.warp_limited);
+  CHECK(turning.warp == 20);
+  CHECK_FALSE(controls.pilot_locked());
 
-  craft.control().set_throttle(1);
-  CHECK(schedule_scene_ticks(scene, scheduler, {.warp_steps = 7}, 0).warp_limited);
-  REQUIRE(universe.local_physics_world());
-  craft.control().set_throttle(0);
+  controls.submit(Controls::SetThrottle{1.0});
+  const auto burning = schedule_scene_ticks(scene, scheduler, increase, 0);
+  CHECK(burning.warp_limited);
+  CHECK(burning.warp == 20);
+  REQUIRE_FALSE(universe.tick(dt).blocked);
+  CHECK_FALSE(universe.can_return_to_rails(id));
+
+  controls.submit(Controls::SetThrottle{0.0});
+  controls.submit(Controls::ToggleAutoSteer{});
+  const auto &craft = universe.craft(id);
+  const double target = craft.newtonian().angle_rad() + 0.5;
+  controls.submit(Controls::AimAutoSteer{id, target});
   const auto before = universe.sample_live_craft(id).value();
-  const auto fast = schedule_scene_ticks(scene, scheduler, {.warp_steps = 7}, dt);
+  const double angle = craft.newtonian().angle_rad();
+  const double momentum = craft.newtonian().angular_momentum_kg_m2_per_s();
+  const auto fast = schedule_scene_ticks(scene, scheduler, increase, dt);
   CHECK_FALSE(fast.warp_limited);
-  REQUIRE(fast.warp == 300);
+  REQUIRE(fast.warp == 50);
   CHECK(fast.fixed_step_count == 1);
-  CHECK(universe.controls().pilot_locked());
+  CHECK(controls.pilot_locked());
   CHECK_FALSE(universe.local_physics_world());
   CHECK(universe.ut_sec() == before.ut_sec);
   CHECK(universe.sample_live_craft(id)->state == before.state);
-  CHECK(craft.newtonian().angular_momentum_kg_m2_per_s() == handoff_momentum);
-  CHECK(craft.newtonian().angular_velocity_rad_per_s() == Catch::Approx(initial_spin).margin(1e-5));
+  CHECK(craft.newtonian().angle_rad() == angle);
+  CHECK(craft.newtonian().angular_momentum_kg_m2_per_s() == momentum);
 
-  const auto batch = simulation_batch(universe, fast.warp);
+  controls.submit(Controls::SetThrottle{1});
+  REQUIRE(schedule_scene_ticks(scene, scheduler, {}, 0).warp == 50);
+  CHECK(craft.control().throttle() == 0);
+  const auto batch = simulation_batch(fast.warp);
   REQUIRE(batch.tick_count == 1);
+  CHECK(batch.tick_sec == Catch::Approx(50.0 / 60));
   REQUIRE_FALSE(universe.tick(batch.tick_sec).blocked);
+  CHECK(craft.newtonian().angular_momentum_kg_m2_per_s() == momentum);
+  CHECK(craft.find_auto_steer_command()->auto_steer_target_rad() == Catch::Approx(target));
+
   const auto rails = universe.sample_live_craft(id).value();
+  controls.submit(Controls::SetThrottle{0.3});
   const auto slow = schedule_scene_ticks(scene, scheduler, {.warp_steps = -1}, dt);
-  CHECK(slow.warp == 100);
-  CHECK(slow.fixed_step_count == 1);
-  CHECK_FALSE(universe.controls().pilot_locked());
+  REQUIRE(slow.warp == 20);
+  CHECK_FALSE(controls.pilot_locked());
+  CHECK(craft.control().throttle() == 0.3);
   REQUIRE(universe.local_physics_world());
   CHECK(universe.local_physics_world()->snapshot().origin.epoch == rails.ut_sec);
   CHECK(universe.sample_live_craft(id)->state == rails.state);
-  CHECK(simulation_batch(universe, slow.warp).tick_count == 100);
+  CHECK(craft.find_auto_steer_command()->auto_steer_target_rad() == Catch::Approx(target));
+}
+
+TEST_CASE("Fixed-tick autosteer follows the same trajectory at 1x and 20x") {
+  using namespace flop;
+  using namespace flop::app;
+  const AssetResolver resolver{std::filesystem::path(FLOP_TEST_ASSET_ROOT)};
+  auto normal = load_game_scene(resolver, true);
+  auto fast = load_game_scene(resolver, true);
+  const auto id = normal.craft.front();
+  constexpr auto dt = TickScheduler::REAL_TIME_STEP_SEC;
+  const double start_heading = normal.universe->craft(id).newtonian().angle_rad();
+  const double requested_heading = start_heading + 0.5;
+  for (auto *scene : {&normal, &fast}) {
+    using Controls = world::ControlManager;
+    auto &controls = scene->universe->controls();
+    controls.submit(Controls::SelectCraft{id});
+    controls.submit(Controls::ToggleAutoSteer{});
+    controls.submit(Controls::AimAutoSteer{id, requested_heading});
+    REQUIRE_FALSE(scene->universe->tick(0).blocked);
+    REQUIRE(scene->universe->craft(id).find_auto_steer_command()->auto_steer_enabled());
+  }
+
+  TickScheduler fast_scheduler;
+  const auto schedule = schedule_scene_ticks(fast, fast_scheduler, {.warp_steps = 4}, dt);
+  REQUIRE(schedule.warp == 20);
+  CHECK_FALSE(fast.universe->controls().pilot_locked());
+  const auto batch = simulation_batch(schedule.warp);
+  for (int index = 0; index < 5 * batch.tick_count; ++index) {
+    REQUIRE_FALSE(fast.universe->tick(batch.tick_sec).blocked);
+    REQUIRE_FALSE(normal.universe->tick(dt).blocked);
+  }
+
+  const auto &fixed_attitude = normal.universe->craft(id).newtonian();
+  const auto &warped_attitude = fast.universe->craft(id).newtonian();
+  CHECK(fast.universe->ut_sec() == normal.universe->ut_sec());
+  CHECK(warped_attitude.angle_rad() == fixed_attitude.angle_rad());
   CHECK(
-      universe.local_physics_world()->part_state(0).angular_velocity_rad_per_s ==
-      Catch::Approx(initial_spin).margin(1e-5)
+      warped_attitude.angular_velocity_rad_per_s() == fixed_attitude.angular_velocity_rad_per_s()
   );
-  REQUIRE_FALSE(universe.tick(dt).blocked);
-  CHECK(
-      craft.newtonian().angular_momentum_kg_m2_per_s() ==
-      Catch::Approx(handoff_momentum).margin(0.01)
-  );
+  CHECK(std::abs(warped_attitude.angle_rad() - requested_heading) < 0.15);
 }

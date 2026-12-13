@@ -183,10 +183,6 @@ public:
   [[nodiscard]] const craft::Craft *find_craft(CraftId id) const noexcept override;
 
   // true when any craft in the world currently has a nonzero persistent throttle. used to compute
-  // the powered warp ceiling: switching away from a burning craft must not let warp exceed the
-  // powered limit, so the check spans all craft, not only the active one.
-  [[nodiscard]] bool any_craft_powered() const noexcept;
-
   // submit simulation commands and apply held pilot input
   [[nodiscard]] ControlManager &controls() noexcept { return controls_; }
   [[nodiscard]] const ControlManager &controls() const noexcept { return controls_; }
@@ -204,6 +200,8 @@ public:
   [[nodiscard]] bool can_return_to_rails(CraftId craft_id) const;
   // Request a handoff at committed UT. Returns false while the craft is ineligible.
   bool return_to_rails(CraftId craft_id);
+  // Explicit warp handoff uses the committed aggregate even while the assembly flexes.
+  bool return_to_rails_for_warp(CraftId craft_id);
   [[nodiscard]] const physics::LocalPhysicsWorld *local_physics_world() const noexcept;
 
   // Drain commands ordered by submission. A zero duration applies commands only.

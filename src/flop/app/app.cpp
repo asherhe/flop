@@ -210,15 +210,6 @@ std::optional<platform::FrameInput> gather_input(AppState &state) {
   return frame;
 }
 
-// command phase: commit pending commands at the current UT before scheduling.
-void apply_frame_commands(world::Universe &universe, const view::RoutedInput &input) {
-  world::ControlManager &univ_controls = universe.controls();
-  for (const auto &command : input.commands) {
-    univ_controls.submit(command);
-  }
-  if (univ_controls.has_pending()) universe.tick(0.0);
-}
-
 bool run_simulation_tick(AppState &state, double sim_dt) {
   auto &universe = *state.scene.universe;
   const auto burns = state.maneuvers.prepare_burns(universe);
@@ -265,7 +256,7 @@ std::optional<int> run_fixed_steps(
   const craft::Craft *active = universe.find_craft(active_id);
 
   const double real_dt = TickScheduler::REAL_TIME_STEP_SEC;
-  const auto batch = simulation_batch(universe, schedule.warp);
+  const auto batch = simulation_batch(schedule.warp);
   if (state.physics_blocked) return std::nullopt;
 
   constexpr auto PREVIEW_WORK_BUDGET = std::chrono::milliseconds(8);
@@ -501,9 +492,8 @@ bool App::loop_once(AppState &state) {
   const double real_elapsed = std::chrono::duration<double>(now - state.last_time).count();
   state.last_time = now;
 
-  // the frame phase sequence. the order is load-bearing: commands apply before
-  // the schedule reads the warp ceiling and before the pilot integrates, and
-  // the sim phase runs before present reads the world.
+  // The scheduler accepts frame commands and chooses the warp regime before the simulation runs.
+  // Presentation reads the committed state after simulation.
   const std::optional<platform::FrameInput> frame = gather_input(state);
   if (!frame) {
     return false;
@@ -547,13 +537,19 @@ bool App::loop_once(AppState &state) {
   if (input.invalidate_map) presented.reset();
 
   state.scene.universe->controls().advance_auto_steer(real_elapsed);
-  apply_frame_commands(*state.scene.universe, input);
+  for (const auto &command : input.commands)
+    state.scene.universe->controls().submit(command);
+  const FrameSchedule schedule = schedule_scene_ticks(
+      state.scene, state.scheduler, input.scheduler, real_elapsed, input.pilot
+  );
   state.maneuvers.update_maneuver_holds(*state.scene.universe);
-  const FrameSchedule schedule =
-      schedule_scene_ticks(state.scene, state.scheduler, input.scheduler, real_elapsed);
   const auto budget_limited_ticks = run_fixed_steps(state, input.pilot, schedule);
-  if (schedule.warp_limited && state.scene.universe->local_physics_world()) {
-    state.announcement.show("Higher warp requires a settled craft with thrust off. Try again.");
+  if (schedule.warp_limited) {
+    state.announcement.show(
+        std::format(
+            "Release thrust and manual steering to warp above x{:g}.", CONTROLLABLE_WARP_LIMIT
+        )
+    );
   } else if (budget_limited_ticks) {
     const double completed_warp = double(*budget_limited_ticks) / schedule.fixed_step_count;
     state.announcement.show(
@@ -562,10 +558,6 @@ bool App::loop_once(AppState &state) {
             schedule.warp,
             completed_warp
         )
-    );
-  } else if (schedule.warp_limited) {
-    state.announcement.show(
-        std::format("Cannot warp past x{:g} while throttle is on!", POWERED_WARP_CEILING)
     );
   } else if (input.scheduler.warp_cancel || input.scheduler.warp_steps != 0) {
     state.announcement.show(std::format("Time Warp: x{:.0f}", schedule.warp));

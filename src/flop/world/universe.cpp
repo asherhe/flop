@@ -421,12 +421,6 @@ const craft::Craft *Universe::find_craft(CraftId id) const noexcept {
   return found == craft_.end() ? nullptr : found->second.craft.get();
 }
 
-bool Universe::any_craft_powered() const noexcept {
-  return std::ranges::any_of(craft_order_, [this](const CraftId id) {
-    return craft_.at(id).craft->control().throttle() > 0.0;
-  });
-}
-
 craft::Craft *Universe::mutable_craft(CraftId id) noexcept {
   const auto found = craft_.find(id);
   return found == craft_.end() ? nullptr : found->second.craft.get();
@@ -476,7 +470,14 @@ bool Universe::can_return_to_rails(CraftId craft_id) const {
 }
 
 bool Universe::return_to_rails(CraftId craft_id) {
-  if (!can_return_to_rails(craft_id)) return false;
+  return can_return_to_rails(craft_id) && return_to_rails_for_warp(craft_id);
+}
+
+bool Universe::return_to_rails_for_warp(CraftId craft_id) {
+  if (!local_physics_ || local_physics_->craft_id != craft_id ||
+      local_physics_->world.snapshot().origin.epoch != ut_sec_) {
+    return false;
+  }
 
   auto &entry = craft_.at(craft_id);
   auto &craft = *entry.craft;

@@ -15,6 +15,7 @@ add_library(flop_core STATIC
     flop/config/body_catalog.cpp
     flop/config/decode/material.cpp
     flop/config/load.cpp
+    flop/input/pilot_control.cpp
     flop/orbit/ref_frame.cpp
     flop/orbit/state.cpp
     flop/orbit/prediction/encounter.cpp
@@ -50,7 +51,6 @@ if(FLOP_BUILD_GAME)
     add_executable(flop
         flop/app/app.cpp
         flop/app/main.cpp
-        flop/input/pilot_control.cpp
         flop/platform/input_mapper.cpp
         flop/platform/sdl_platform.cpp
         flop/render/map_pass.cpp

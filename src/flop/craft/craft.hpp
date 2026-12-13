@@ -62,6 +62,8 @@ public:
   [[nodiscard]] const plugin::CommandPlugin *find_auto_steer_command() const;
   [[nodiscard]] plugin::CommandPlugin *find_auto_steer_command();
 
+  [[nodiscard]] bool requires_controllable_warp(const CraftControl &command) const;
+
   [[nodiscard]] const CraftControl &control() const noexcept override { return control_; }
   [[nodiscard]] CraftControl &control() noexcept override { return control_; }
 

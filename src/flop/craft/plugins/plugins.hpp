@@ -60,16 +60,26 @@ public:
   ReactionWheelPlugin(ReactionWheelConfig config, bool enabled) :
       PartPlugin(enabled), config_(config) {}
 
-  void tick(CraftContext &ctx, const StepState & /*step*/) override {
-    const double steering = ctx.control().steering();
-    if (steering != 0.0) {
-      ctx.newtonian().apply_torque_at_part(part_index(), config_.torque_newton_meters * steering);
+  void tick(CraftContext &ctx, const StepState &step) override {
+    const double torque = steering_torque(ctx.control().steering());
+    if (!step.pilot_locked && torque != 0.0) {
+      ctx.newtonian().apply_torque_at_part(part_index(), torque);
     }
+  }
+
+  [[nodiscard]] bool requires_controllable_warp(
+      const CraftContext &, const CraftControl &command
+  ) const override {
+    return steering_torque(command.manual_steering()) != 0.0;
   }
 
   [[nodiscard]] const ReactionWheelConfig &config() const noexcept { return config_; }
 
 private:
+  [[nodiscard]] double steering_torque(double steering) const noexcept {
+    return config_.torque_newton_meters * steering;
+  }
+
   ReactionWheelConfig config_;
 };
 

@@ -7,6 +7,7 @@
 #include "flop/app/tick_scheduler.hpp"
 #include "flop/config/asset_path.hpp"
 #include "flop/config/body_visual_config.hpp"
+#include "flop/input/pilot_control.hpp"
 #include "flop/world/craft_id.hpp"
 #include "flop/world/universe.hpp"
 
@@ -34,9 +35,13 @@ struct GameScene {
     const config::AssetResolver &resolver, bool local_physics_preview = false
 );
 
-// Select the preview's motion backend at the committed UT before scheduling simulation.
+// Apply frame commands and select the motion regime at the committed UT.
 [[nodiscard]] FrameSchedule schedule_scene_ticks(
-    GameScene &scene, TickScheduler &scheduler, FrameActions actions, double real_dt
+    GameScene &scene,
+    TickScheduler &scheduler,
+    FrameActions actions,
+    double real_dt,
+    std::optional<input::PilotActions> pilot = std::nullopt
 );
 
 } // namespace flop::app
