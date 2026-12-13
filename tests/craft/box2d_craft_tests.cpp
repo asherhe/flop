@@ -18,6 +18,7 @@
 #include "flop/config/load.hpp"
 #include "flop/craft/craft.hpp"
 #include "flop/craft/plugins/plugins.hpp"
+#include "flop/math/utils.hpp"
 #include "flop/physics/local_physics_world.hpp"
 #include "flop/world/comoving_frame.hpp"
 #include "flop/world/universe.hpp"
@@ -541,4 +542,81 @@ TEST_CASE("Universe recenters a self-anchored Box2D craft after solving its load
     CAPTURE(index, impulse_difference);
     CHECK(impulse_difference < 0.01);
   }
+}
+
+TEST_CASE("A settled Box2D craft returns to rails at the committed tick on request") {
+  const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
+  auto universe = load_universe(resolver);
+  auto &craft = load_craft(resolver, universe);
+  const auto id = static_cast<CraftId>(craft.runtime_id());
+  const auto colliders = test_colliders(craft);
+  CHECK_FALSE(universe.return_to_rails(id));
+  universe.enable_local_physics(id, id, colliders, WELD, {1e6, 0.001}, SUBSTEPS);
+  CHECK_FALSE(universe.return_to_rails(CraftId::invalid));
+
+  craft.control().set_throttle(1);
+  craft.newtonian().apply_torque_at_part(0, 400);
+  CHECK_FALSE(universe.return_to_rails(id));
+  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  craft.control().set_throttle(0);
+  for (int index = 0; index < STEPS; ++index) {
+    REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  }
+
+  const auto *physics = universe.local_physics_world();
+  REQUIRE(physics);
+  const auto frame = physics->snapshot();
+  const auto solved_parts = physics->part_states();
+  const auto motion = physics->assembly_motion();
+  const auto solved = universe.sample_live_craft(id).value();
+  const auto heading = craft.newtonian().angle_rad();
+  REQUIRE(solved.ut_sec == universe.ut_sec());
+  REQUIRE(std::abs(motion.angular_momentum_kg_m2_per_s) > 1);
+  const auto rigid_parts =
+      craft.sample_parts({solved.ut_sec, solved.state, solved.output_frame_id}, frame);
+  const auto check_parts = [&](const std::vector<flop::world::CoordState> &parts) {
+    REQUIRE(parts.size() == solved_parts.size());
+    for (std::size_t index = 0; index < parts.size(); ++index) {
+      CAPTURE(index);
+      const auto &part = parts[index];
+      const auto &expected = solved_parts[index];
+      CHECK(part.pose.position_meters.approx(expected.pose.position_meters, 0, 2e-4));
+      CHECK(
+          std::abs(flop::shortest_angle_delta(part.pose.angle_rad, expected.pose.angle_rad)) < 2e-4
+      );
+      CHECK(part.velocity_m_per_s.approx(expected.velocity_m_per_s, 0, 0.002));
+      CHECK(
+          part.angular_velocity_rad_per_s ==
+          Approx(expected.angular_velocity_rad_per_s).margin(0.002)
+      );
+    }
+  };
+  check_parts(rigid_parts);
+
+  REQUIRE(universe.return_to_rails(id));
+  CHECK_FALSE(universe.local_physics_world());
+  CHECK_FALSE(universe.return_to_rails(id));
+  const auto rails = universe.sample_live_craft(id).value();
+  CHECK(rails.ut_sec == solved.ut_sec);
+  CHECK(rails.output_frame_id == solved.output_frame_id);
+  CHECK(rails.state == solved.state);
+  CHECK(craft.newtonian().angle_rad() == heading);
+  CHECK(
+      craft.newtonian().angular_momentum_kg_m2_per_s() ==
+      Approx(motion.angular_momentum_kg_m2_per_s)
+  );
+
+  universe.enable_local_physics(id, id, colliders, WELD, {1e6, 0.001}, SUBSTEPS);
+  const auto &restored = *universe.local_physics_world();
+  const auto transform =
+      flop::world::CoordTransform::between(universe.reference_frames(), restored.snapshot(), frame);
+  auto round_trip = restored.part_states();
+  for (auto &part : round_trip)
+    part = transform.transform_state(part);
+  check_parts(round_trip);
+
+  REQUIRE(universe.return_to_rails(id));
+  const auto coast = craft.state_at(universe.ut_sec() + DT_SEC);
+  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  CHECK(universe.sample_live_craft(id)->state == coast);
 }

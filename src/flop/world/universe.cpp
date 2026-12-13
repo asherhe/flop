@@ -408,6 +408,33 @@ void Universe::enable_local_physics(
   });
 }
 
+bool Universe::return_to_rails(CraftId craft_id) {
+  if (!local_physics_ || local_physics_->craft_id != craft_id ||
+      local_physics_->world.snapshot().origin.epoch != ut_sec_) {
+    return false;
+  }
+
+  auto &entry = craft_.at(craft_id);
+  auto &craft = *entry.craft;
+  auto &newtonian = craft.newtonian();
+  if (!newtonian.pending_part_loads().empty()) return false;
+
+  // The tick publishes the solved COM before narrowing the rebased part states.
+  const auto sample = sample_craft_orbit(entry, entry.published_seed.frame_id);
+  const orbit::OrbitState seed{ut_sec_, sample.state, sample.output_frame_id};
+  const auto mu = frames_.frame(seed.frame_id).gravitational_parameter;
+  (void)orbit::UniversalPropagator(mu, seed);
+
+  const double inertia = craft.mass_properties().moment_of_inertia_kg_m2;
+  craft.install_orbit_seed(seed);
+  // Keep the published command heading and assembly momentum. Rails uses rigid inertia.
+  newtonian.coast(inertia, 0);
+  entry.published_seed = craft.orbit_state();
+  entry.published_seed_revision = craft.seed_revision();
+  local_physics_.reset();
+  return true;
+}
+
 const physics::LocalPhysicsWorld *Universe::local_physics_world() const noexcept {
   return local_physics_ ? &local_physics_->world : nullptr;
 }
