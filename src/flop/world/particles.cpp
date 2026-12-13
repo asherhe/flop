@@ -11,7 +11,7 @@ namespace flop::world {
 ParticleSystem::ParticleSystem(unsigned seed, std::unique_ptr<const ParticleBehaviour> behaviour) :
     behaviour_(std::move(behaviour)), random_(seed) {
   if (!behaviour_) throw std::invalid_argument("Particle behavior is required");
-  particles_.reserve(capacity);
+  particles_.reserve(128);
 }
 
 void ParticleSystem::clear() {
@@ -56,7 +56,13 @@ void ParticleSystem::advance(double dt_sec, const orbit::StateVectors &correctio
   });
 }
 
-void ParticleSystem::emit(ParticleEmitter &emitter, double dt_sec, std::size_t emitter_index) {
+void ParticleSystem::emit(
+    ParticleEmitter &emitter,
+    double dt_sec,
+    std::size_t emitter_index,
+    std::size_t max_live_particles,
+    double sprite_angle_offset_rad
+) {
   if (!emitter.config || !(dt_sec > 0.0) || !std::isfinite(dt_sec) || !(emitter.strength > 0.0))
     return;
   const auto &config = *emitter.config;
@@ -70,7 +76,8 @@ void ParticleSystem::emit(ParticleEmitter &emitter, double dt_sec, std::size_t e
   const double whole = std::floor(expected);
   emitter.remainder = expected - whole;
   const auto count = static_cast<std::size_t>(std::min(whole, static_cast<double>(capacity)));
-  for (std::size_t i = 0; i < count && particles_.size() < capacity; ++i) {
+  const auto limit = std::min(capacity, max_live_particles);
+  for (std::size_t i = 0; i < count && particles_.size() < limit; ++i) {
     const double life = sample_random(config.lifetime_sec);
     if (!(life > 0.0)) continue;
     // sample a birth time within this step; particles already expired are not kept
@@ -92,7 +99,7 @@ void ParticleSystem::emit(ParticleEmitter &emitter, double dt_sec, std::size_t e
          age,
          life,
          sample_random(config.start_size_meters),
-         sample_random({0.0, 2.0 * std::numbers::pi}),
+         sample_random({0.0, 2.0 * std::numbers::pi}) + sprite_angle_offset_rad,
          emitter.config,
          emitter_index}
     );

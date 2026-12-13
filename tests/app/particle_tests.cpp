@@ -83,6 +83,20 @@ TEST_CASE("Removing one emitter's particles preserves other emitters") {
     CHECK(particle.emitter_index == 1);
 }
 
+TEST_CASE("Particle emission respects a shared capacity budget") {
+  auto config = std::make_shared<flop::craft::plugin::ParticleConfig>();
+  config->lifetime_sec = {10, 10};
+  config->rate_per_sec = {100, 100};
+  flop::world::ParticleSystem particles(1);
+  flop::world::ParticleEmitter emitter{{}, {}, 0, 1, config};
+  particles.emit(emitter, 0.1, 0, 3);
+  REQUIRE(particles.particles().size() == 3);
+  particles.emit(emitter, 0.1, 0, 2);
+  CHECK(particles.particles().size() == 3);
+  particles.emit(emitter, 0.1, 0, 5);
+  CHECK(particles.particles().size() == 5);
+}
+
 TEST_CASE("line emitter emits along its rotated local positive y axis") {
   auto config = std::make_shared<flop::craft::plugin::ParticleConfig>();
   config->lifetime_sec = {1, 1};
@@ -162,7 +176,7 @@ TEST_CASE("Shipped engine plumes remain attached through motion and camera chang
   };
 
   advance_plume();
-  REQUIRE_FALSE(world.particles().system().particles().empty());
+  REQUIRE_FALSE(world.particles().batches().front().particles->particles().empty());
   const auto &live_craft = world.craft(id);
   const auto &engine_part = plugin->part();
   const auto *engine = engine_part.get_plugin<flop::craft::plugin::EnginePlugin>();
@@ -172,9 +186,7 @@ TEST_CASE("Shipped engine plumes remain attached through motion and camera chang
   CHECK(nozzle_handle.lock()->snapshot().origin.epoch == world.ut_sec());
   CHECK(engine->nozzle_pose().position_meters == flop::Vec2d{0, -0.75});
   CHECK(engine->nozzle_pose().angle_rad == Catch::Approx(std::numbers::pi));
-  const auto &sample_particle = world.particles().system().particles().front();
-  const auto emitter_frame = world.particles().particle_frame(sample_particle.emitter_index);
-  REQUIRE(emitter_frame);
+  const auto emitter_frame = world.particles().batches().front().frame;
   const auto center = sample_attached();
   const auto mass = live_craft.mass_properties();
   const auto spin =
@@ -189,16 +201,20 @@ TEST_CASE("Shipped engine plumes remain attached through motion and camera chang
   };
   const auto expected_nozzle =
       flop::world::FixedFrame{engine->nozzle_pose()}.snapshot(part_mount.snapshot(craft_frame));
-  CHECK(emitter_frame->origin_offset_meters.approx(expected_nozzle.origin_offset_meters));
-  CHECK(emitter_frame->orientation_rad == Catch::Approx(expected_nozzle.orientation_rad));
-  const auto universe_age = world.particles().system().particles().front().age_sec;
+  CHECK(emitter_frame.origin_offset_meters.approx(expected_nozzle.origin_offset_meters));
+  CHECK(emitter_frame.orientation_rad == Catch::Approx(expected_nozzle.orientation_rad));
+  const auto universe_age =
+      world.particles().batches().front().particles->particles().front().age_sec;
   REQUIRE_FALSE(world.tick(0).blocked);
-  CHECK(world.particles().system().particles().front().age_sec == universe_age);
-  REQUIRE_FALSE(particles.system().particles().empty());
-  const auto count = particles.system().particles().size();
+  CHECK(world.particles().batches().front().particles->particles().front().age_sec == universe_age);
+  REQUIRE_FALSE(particles.batches().front().particles->particles().empty());
+  const auto count = particles.batches().front().particles->particles().size();
   flop::view::CameraState camera{focus};
   const auto world_draw = camera.build_frame({world, scene.body_visuals, &world.particles()});
-  CHECK(world_draw.particles.size() == world.particles().system().particles().size());
+  CHECK(
+      world_draw.particles.size() ==
+      world.particles().batches().front().particles->particles().size()
+  );
   REQUIRE_FALSE(world_draw.particles.empty());
   const auto frame = camera.build_frame({world, scene.body_visuals, &particles});
   REQUIRE(frame.particles.size() == count);
@@ -219,13 +235,13 @@ TEST_CASE("Shipped engine plumes remain attached through motion and camera chang
   CHECK(rotated.center_pixels.x == Catch::Approx(center_x + center_y - original.center_pixels.y));
   CHECK(rotated.center_pixels.y == Catch::Approx(center_y + original.center_pixels.x - center_x));
 
-  const auto first = particles.system().particles().front();
+  const auto first = particles.batches().front().particles->particles().front();
   advance_plume();
   CHECK(engine->nozzle_frame() == nozzle_handle);
   REQUIRE(nozzle_handle.lock());
   CHECK(nozzle_handle.lock()->snapshot().origin.epoch == world.ut_sec());
-  REQUIRE(particles.system().particles().size() > count);
-  const auto &advanced = particles.system().particles().front();
+  REQUIRE(particles.batches().front().particles->particles().size() > count);
+  const auto &advanced = particles.batches().front().particles->particles().front();
   CHECK(advanced.age_sec == Catch::Approx(first.age_sec + dt_sec));
   CHECK(advanced.position_meters.approx(
       first.position_meters + first.velocity_m_per_s * dt_sec, 0, 1e-8
@@ -249,7 +265,7 @@ TEST_CASE("Shipped engine plumes remain attached through motion and camera chang
       body_focus.particles[0].center_pixels.y ==
       Catch::Approx(before_focus.particles[0].center_pixels.y).margin(1e-4)
   );
-  CHECK(particles.system().particles().front().age_sec == age_before_focus);
+  CHECK(particles.batches().front().particles->particles().front().age_sec == age_before_focus);
 
   // Existing plume samples rotate with the nozzle even after emission stops.
   camera.focus_on(id);
@@ -354,8 +370,8 @@ TEST_CASE("Comoving particle path remains ballistic through recenters and camera
   };
 
   advance_plume();
-  REQUIRE_FALSE(particles.system().particles().empty());
-  const auto count = particles.system().particles().size();
+  REQUIRE_FALSE(particles.batches().front().particles->particles().empty());
+  const auto count = particles.batches().front().particles->particles().size();
   flop::view::CameraState camera{focus};
   const auto frame = camera.build_frame({world, scene.body_visuals, &particles});
   REQUIRE(frame.particles.size() == count);
@@ -365,7 +381,10 @@ TEST_CASE("Comoving particle path remains ballistic through recenters and camera
   CHECK(frame.particles[0].config->material.material_id == "material:particle");
   CHECK(frame.particles[0].size_pixels > 0);
   CHECK(frame.particles[0].color[3] > 0);
-  CHECK(frame.particles[0].angle_rad == Catch::Approx(particles.system().particles()[0].angle_rad));
+  CHECK(
+      frame.particles[0].angle_rad ==
+      Catch::Approx(particles.batches().front().particles->particles()[0].angle_rad)
+  );
   camera.orientation_rad = std::numbers::pi / 2;
   const auto turned = camera.build_frame({world, scene.body_visuals, &particles});
   REQUIRE(turned.particles.size() == count);
@@ -378,12 +397,12 @@ TEST_CASE("Comoving particle path remains ballistic through recenters and camera
   CHECK(rotated.center_pixels.y == Catch::Approx(center_y + original.center_pixels.x - center_x));
 
   const auto root = world.frame_id("Sun");
-  const auto first = particles.system().particles().front();
+  const auto first = particles.batches().front().particles->particles().front();
   const auto before =
       comoving.snapshot().from_local(frames, {first.position_meters, first.velocity_m_per_s}, root);
   advance_plume();
-  REQUIRE(particles.system().particles().size() > count);
-  const auto &advanced = particles.system().particles().front();
+  REQUIRE(particles.batches().front().particles->particles().size() > count);
+  const auto &advanced = particles.batches().front().particles->particles().front();
   const auto after = comoving.snapshot().from_local(
       frames, {advanced.position_meters, advanced.velocity_m_per_s}, root
   );
@@ -410,7 +429,7 @@ TEST_CASE("Comoving particle path remains ballistic through recenters and camera
       body_focus.particles[0].center_pixels.y ==
       Catch::Approx(before_focus.particles[0].center_pixels.y).margin(1e-4)
   );
-  CHECK(particles.system().particles().front().age_sec == age_before_focus);
+  CHECK(particles.batches().front().particles->particles().front().age_sec == age_before_focus);
 }
 
 TEST_CASE("An engine nozzle frame remains identified until its owner is destroyed") {

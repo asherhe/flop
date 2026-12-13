@@ -22,6 +22,7 @@ const craft::plugin::EnginePlugin *emitter_engine(
 
 void ParticleManager::clear() {
   particles_.clear();
+  groups_.clear();
   frame_.reset();
   emitters_.clear();
 }
@@ -84,11 +85,36 @@ void ParticleManager::step(
   }
 }
 
+std::size_t ParticleManager::particle_count() const noexcept {
+  if (motion_ == ParticleMotion::comoving) return particles_.particles().size();
+  std::size_t count = 0;
+  for (const auto &group : groups_)
+    count += group.particles.particles().size();
+  return count;
+}
+
+std::vector<ParticleManager::Batch> ParticleManager::batches() const {
+  std::vector<Batch> result;
+  if (motion_ == ParticleMotion::comoving) {
+    if (frame_) result.push_back({&particles_, *frame_});
+    return result;
+  }
+  for (const auto &group : groups_) {
+    if (const auto frame = group.frame.lock())
+      result.push_back({&group.particles, frame->snapshot()});
+  }
+  return result;
+}
+
 void ParticleManager::step(const world::Universe &universe, double dt_sec) {
   if (motion_ != ParticleMotion::nozzle || !(dt_sec > 0.0) || !std::isfinite(dt_sec)) return;
-  for (std::size_t index = 0; index < emitters_.size(); ++index)
-    if (!emitters_[index].frame.lock()) particles_.remove_emitter_particles(index);
-  particles_.advance_with(dt_sec);
+  std::erase_if(groups_, [](const auto &group) { return !group.frame.lock(); });
+  for (auto &group : groups_) {
+    group.particles.advance_with(dt_sec);
+    for (auto &emitter : group.emitters)
+      emitter.seen = false;
+  }
+  std::size_t live_count = particle_count();
   for (const auto &craft : universe.crafts()) {
     const auto id = static_cast<world::CraftId>(craft.runtime_id());
     for (const auto &part : craft.parts()) {
@@ -97,25 +123,38 @@ void ParticleManager::step(const world::Universe &universe, double dt_sec) {
         if (!particle) continue;
         const auto *engine = emitter_engine(part, plugin->id());
         if (!engine) continue;
-        const world::PluginTarget target{id, part.part_id(), plugin->id()};
-        auto entry = std::ranges::find(emitters_, target, &Entry::target);
-        if (entry == emitters_.end()) {
+        const auto frame = engine->nozzle_frame();
+        if (!frame.lock()) continue;
+        auto group = std::ranges::find(groups_, frame, &CoreGroup::frame);
+        if (group == groups_.end()) {
           if (!particle->enabled() || !(particle->emission_strength() > 0.0)) continue;
-          emitters_.push_back({target, {}});
-          entry = std::prev(emitters_.end());
+          groups_.push_back({frame, {}, ParticleSystem(static_cast<unsigned>(groups_.size()))});
+          group = std::prev(groups_.end());
+        }
+        const PluginTarget target{id, part.part_id(), plugin->id()};
+        auto entry = std::ranges::find(group->emitters, target, &CoreEmitter::target);
+        if (entry == group->emitters.end()) {
+          group->emitters.push_back({target, {}});
+          entry = std::prev(group->emitters.end());
           entry->emitter.config = particle->emitter_config();
         }
+        entry->seen = true;
         const auto &config = particle->config();
-        entry->frame = engine->nozzle_frame();
-        entry->emitter_mount = {config.line_position_meters, config.line_angle_rad};
-        if (!entry->frame.lock()) continue;
+        entry->emitter.position_meters = config.line_position_meters;
+        entry->emitter.angle_rad = config.line_angle_rad;
         entry->emitter.strength = particle->enabled() ? particle->emission_strength() : 0.0;
-        particles_.emit(
-            entry->emitter, dt_sec, static_cast<std::size_t>(entry - emitters_.begin())
-        );
+        const auto before = group->particles.particles().size();
+        const auto available = ParticleSystem::capacity - live_count;
+        group->particles.emit(entry->emitter, dt_sec, 0, before + available, config.line_angle_rad);
+        live_count += group->particles.particles().size() - before;
       }
     }
   }
+  for (auto &group : groups_)
+    std::erase_if(group.emitters, [](const auto &entry) { return !entry.seen; });
+  std::erase_if(groups_, [](const auto &group) {
+    return group.emitters.empty() && group.particles.particles().empty();
+  });
 }
 
 } // namespace flop::world

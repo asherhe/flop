@@ -57,7 +57,14 @@ public:
   void remove_emitter_particles(std::size_t emitter_index);
   void advance(double dt_sec, const orbit::StateVectors &correction = {});
   void advance_with(double dt_sec);
-  void emit(ParticleEmitter &emitter, double dt_sec, std::size_t emitter_index = 0);
+  // max_live_particles lets a manager share a capacity budget across systems
+  void emit(
+      ParticleEmitter &emitter,
+      double dt_sec,
+      std::size_t emitter_index = 0,
+      std::size_t max_live_particles = capacity,
+      double sprite_angle_offset_rad = 0
+  );
   [[nodiscard]] const std::vector<Particle> &particles() const noexcept { return particles_; }
 
 private:

@@ -701,6 +701,81 @@ TEST_CASE("Incomplete coverage for one craft blocks all coast and actuation") {
   CHECK(distant_craft.control().throttle() == 0.75);
 }
 
+TEST_CASE("Particle systems group emitters by nozzle and share the particle budget") {
+  Universe universe({crossing_root(), crossing_moon()}, resource_types());
+  auto ready = burn_craft();
+  ready.orbit->state = {{2000, 0}, {0, std::sqrt(1e8 / 2000)}};
+  auto &engine = std::get<EngineConfig>(ready.parts[1].plugins[0].values);
+  engine.particle_emitters = {"CoreA", "CoreB"};
+  flop::craft::plugin::ParticleConfig plume;
+  plume.lifetime_sec = {10, 10};
+  plume.rate_per_sec = {100, 100};
+  ready.parts[1].plugins.push_back({"CoreA", true, plume});
+  auto offset_plume = plume;
+  offset_plume.line_position_meters = {2, 3};
+  offset_plume.line_angle_rad = std::numbers::pi / 2;
+  offset_plume.start_speed_m_per_s = {2, 2};
+  ready.parts[1].plugins.push_back({"CoreB", true, offset_plume});
+  const auto first = universe.add_craft(ready, craft_types());
+  const auto second = universe.add_craft(ready, craft_types());
+  universe.controls().submit(ControlManager::SelectCraft{first});
+  universe.controls().submit(ControlManager::SetThrottle{1.0});
+  universe.controls().submit(ControlManager::SelectCraft{second});
+  universe.controls().submit(ControlManager::SetThrottle{1.0});
+  REQUIRE_FALSE(universe.tick(0.1).blocked);
+  const auto batches = universe.particles().batches();
+  REQUIRE(batches.size() == 2);
+  CHECK(batches[0].particles->particles().size() == 20);
+  CHECK(batches[1].particles->particles().size() == 20);
+  CHECK(universe.particles().particle_count() == 40);
+  const auto &first_batch = batches[0].particles->particles();
+  for (std::size_t i = 0; i < 10; ++i) {
+    CHECK(first_batch[i].position_meters.approx({0, 0}));
+    CHECK(first_batch[i].velocity_m_per_s.approx({0, 0}));
+  }
+  for (std::size_t i = 10; i < 20; ++i) {
+    CHECK(first_batch[i].velocity_m_per_s.approx({-2, 0}, 0, 1e-10));
+    CHECK(first_batch[i].position_meters.approx({2 - 2 * first_batch[i].age_sec, 3}, 0, 1e-10));
+  }
+  const auto first_age = first_batch.front().age_sec;
+  universe.controls().submit(
+      ControlManager::SetPluginEnabled{
+          {first, flop::craft::PartId{"engine"}, flop::craft::PluginId{"CoreA"}}, false
+      }
+  );
+  REQUIRE_FALSE(universe.tick(0.1).blocked);
+  const auto next_batches = universe.particles().batches();
+  REQUIRE(next_batches.size() == 2);
+  const auto &after = next_batches[0].particles->particles();
+  REQUIRE(after.size() == 30);
+  CHECK(after.front().age_sec == Approx(first_age + 0.1));
+  CHECK(after.front().position_meters.approx({0, 0}));
+}
+
+TEST_CASE("Particle capacity is shared across nozzle frames") {
+  Universe universe({crossing_root(), crossing_moon()}, resource_types());
+  auto ready = burn_craft();
+  ready.orbit->state = {{2000, 0}, {0, std::sqrt(1e8 / 2000)}};
+  auto &engine = std::get<EngineConfig>(ready.parts[1].plugins[0].values);
+  engine.particle_emitters = {"Core"};
+  flop::craft::plugin::ParticleConfig plume;
+  plume.lifetime_sec = {10, 10};
+  plume.rate_per_sec = {100000, 100000};
+  ready.parts[1].plugins.push_back({"Core", true, plume});
+  const auto first = universe.add_craft(ready, craft_types());
+  const auto second = universe.add_craft(ready, craft_types());
+  universe.controls().submit(ControlManager::SelectCraft{first});
+  universe.controls().submit(ControlManager::SetThrottle{1.0});
+  universe.controls().submit(ControlManager::SelectCraft{second});
+  universe.controls().submit(ControlManager::SetThrottle{1.0});
+  REQUIRE_FALSE(universe.tick(0.1).blocked);
+  const auto batches = universe.particles().batches();
+  REQUIRE(batches.size() == 2);
+  CHECK(universe.particles().particle_count() == flop::world::ParticleSystem::capacity);
+  CHECK(batches[0].particles->particles().size() == flop::world::ParticleSystem::capacity);
+  CHECK(batches[1].particles->particles().empty());
+}
+
 TEST_CASE("A blocked universe tick leaves existing particles unchanged") {
   Universe universe({crossing_root(), crossing_moon()}, resource_types());
   auto ready = burn_craft();
@@ -715,7 +790,7 @@ TEST_CASE("A blocked universe tick leaves existing particles unchanged") {
   universe.controls().submit(ControlManager::SelectCraft{id});
   universe.controls().submit(ControlManager::SetThrottle{0.5});
   REQUIRE_FALSE(universe.tick(0.1).blocked);
-  const auto &before = universe.particles().system().particles();
+  const auto &before = universe.particles().batches().front().particles->particles();
   REQUIRE_FALSE(before.empty());
   const auto count = before.size();
   const auto particle = before.front();
@@ -726,7 +801,7 @@ TEST_CASE("A blocked universe tick leaves existing particles unchanged") {
   (void)universe.add_craft(distant, craft_types());
   const auto blocked = universe.tick(1e8);
   REQUIRE(blocked.blocked);
-  const auto &after = universe.particles().system().particles();
+  const auto &after = universe.particles().batches().front().particles->particles();
   REQUIRE(after.size() == count);
   CHECK(after.front().age_sec == particle.age_sec);
   CHECK(after.front().position_meters == particle.position_meters);
