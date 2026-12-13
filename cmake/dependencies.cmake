@@ -25,6 +25,19 @@ block()
 endblock()
 
 
+block()
+  set(BUILD_SHARED_LIBS OFF)
+  set(BOX2D_DOUBLE_PRECISION OFF)
+
+  FetchContent_Declare(
+      box2d
+      URL https://github.com/erincatto/box2d/archive/refs/tags/v3.2.0.tar.gz
+      URL_HASH SHA256=ffec747b27a2267016f8d0240d658c82d187fb2271fa0f69fcbe53fbc067180d
+  )
+  FetchContent_MakeAvailable(box2d)
+endblock()
+
+
 if(FLOP_BUILD_GAME)
     # stb_image is dual-licensed under MIT or public domain
     # compile png support only.

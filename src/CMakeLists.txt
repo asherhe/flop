@@ -43,7 +43,7 @@ add_library(flop_core STATIC
 )
 target_include_directories(flop_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_features(flop_core PUBLIC cxx_std_20)
-target_link_libraries(flop_core PUBLIC yaml-cpp::yaml-cpp)
+target_link_libraries(flop_core PUBLIC yaml-cpp::yaml-cpp PRIVATE box2d::box2d)
 
 if(FLOP_BUILD_GAME)
     add_executable(flop
