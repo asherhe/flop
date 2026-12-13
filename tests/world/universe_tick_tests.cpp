@@ -701,6 +701,36 @@ TEST_CASE("Incomplete coverage for one craft blocks all coast and actuation") {
   CHECK(distant_craft.control().throttle() == 0.75);
 }
 
+TEST_CASE("Particle comoving frames track their own craft and invalidate with their owner") {
+  Universe universe({crossing_root(), crossing_moon()}, resource_types());
+  auto ready = burn_craft();
+  ready.orbit->state = {{2000, 0}, {0, std::sqrt(1e8 / 2000)}};
+  const auto first = universe.add_craft(ready, craft_types());
+  ready.orbit->state.position.x = 3000;
+  const auto second = universe.add_craft(ready, craft_types());
+  flop::world::ParticleManager manager;
+  const auto first_frame = manager.comoving_frame(universe, first);
+  const auto again = manager.comoving_frame(universe, first);
+  const auto second_frame = manager.comoving_frame(universe, second);
+  REQUIRE(first_frame.lock());
+  REQUIRE(second_frame.lock());
+  CHECK(first_frame == again);
+  CHECK_FALSE(first_frame == second_frame);
+  CHECK_FALSE(manager.comoving_frame(universe, CraftId::invalid).lock());
+  CHECK(first_frame.lock()->snapshot().origin.epoch == universe.ut_sec());
+  REQUIRE_FALSE(universe.tick(0.1).blocked);
+  manager.step(universe, 0.1);
+  REQUIRE(first_frame.lock());
+  REQUIRE(second_frame.lock());
+  CHECK(first_frame.lock()->snapshot().origin.epoch == Approx(universe.ut_sec()));
+  CHECK(second_frame.lock()->snapshot().origin.epoch == Approx(universe.ut_sec()));
+  REQUIRE(first_frame.lock()->last_step());
+  CHECK(first_frame.lock()->last_step()->end().origin.epoch == Approx(universe.ut_sec()));
+  manager.clear();
+  CHECK_FALSE(first_frame.lock());
+  CHECK_FALSE(second_frame.lock());
+}
+
 TEST_CASE("Particle systems group emitters by nozzle and share the particle budget") {
   Universe universe({crossing_root(), crossing_moon()}, resource_types());
   auto ready = burn_craft();

@@ -1,9 +1,11 @@
 #pragma once
 
 #include <optional>
+#include <unordered_map>
 #include <vector>
 
 #include "flop/world/comoving_frame.hpp"
+#include "flop/world/craft_id.hpp"
 #include "flop/world/particles.hpp"
 #include "flop/world/plugin_target.hpp"
 
@@ -24,6 +26,9 @@ public:
   );
   void step(const world::Universe &universe, double dt_sec);
   void clear();
+  // An independently owned, craft-anchored frame for future trail systems.
+  // Returns an empty handle for an unavailable craft.
+  [[nodiscard]] CoordFrameHandle comoving_frame(const Universe &universe, CraftId craft);
   struct Batch {
     const ParticleSystem *particles;
     CoordFrameSnapshot frame;
@@ -46,6 +51,7 @@ private:
     std::vector<CoreEmitter> emitters;
     ParticleSystem particles;
   };
+  std::unordered_map<CraftId, std::shared_ptr<ComovingFrame>> comoving_frames_;
   std::vector<CoreGroup> groups_;
   ParticleMotion motion_;
   ParticleSystem particles_;

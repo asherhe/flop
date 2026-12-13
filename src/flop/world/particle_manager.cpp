@@ -23,6 +23,7 @@ const craft::plugin::EnginePlugin *emitter_engine(
 void ParticleManager::clear() {
   particles_.clear();
   groups_.clear();
+  comoving_frames_.clear();
   frame_.reset();
   emitters_.clear();
 }
@@ -85,6 +86,18 @@ void ParticleManager::step(
   }
 }
 
+CoordFrameHandle ParticleManager::comoving_frame(const Universe &universe, CraftId craft) {
+  if (const auto entry = comoving_frames_.find(craft); entry != comoving_frames_.end())
+    return CoordFrameHandle{entry->second};
+  const auto sample = universe.sample_live_craft(craft);
+  if (!sample) return {};
+  constexpr RecenterThresholds thresholds{1e4, 100};
+  const orbit::OrbitState anchor{sample->ut_sec, sample->state, sample->output_frame_id};
+  auto frame = std::make_shared<ComovingFrame>(anchor, thresholds);
+  comoving_frames_.emplace(craft, frame);
+  return CoordFrameHandle{frame};
+}
+
 std::size_t ParticleManager::particle_count() const noexcept {
   if (motion_ == ParticleMotion::comoving) return particles_.particles().size();
   std::size_t count = 0;
@@ -108,6 +121,13 @@ std::vector<ParticleManager::Batch> ParticleManager::batches() const {
 
 void ParticleManager::step(const world::Universe &universe, double dt_sec) {
   if (motion_ != ParticleMotion::nozzle || !(dt_sec > 0.0) || !std::isfinite(dt_sec)) return;
+  std::erase_if(comoving_frames_, [&](auto &entry) {
+    const auto sample = universe.sample_live_craft(entry.first);
+    if (!sample) return true;
+    const orbit::OrbitState anchor{sample->ut_sec, sample->state, sample->output_frame_id};
+    // A failed propagation invalidates the frame instead of publishing stale data.
+    return !entry.second->advance(universe.reference_frames(), anchor).has_value();
+  });
   std::erase_if(groups_, [](const auto &group) { return !group.frame.lock(); });
   for (auto &group : groups_) {
     group.particles.advance_with(dt_sec);
