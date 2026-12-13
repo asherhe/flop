@@ -48,6 +48,8 @@ void CommandPlugin::set_auto_steer_enabled(bool enabled, double current_angle_ra
   hold_transition_.reset();
   previous_target_.reset();
   previous_target_time_.reset();
+  braking_.reset();
+  capturing_ = false;
   if (enabled) set_auto_steer_target(current_angle_rad);
   else if (auto_steer_mode_ == AutoSteerMode::maneuver) set_auto_steer_mode(AutoSteerMode::manual);
 }
@@ -57,6 +59,8 @@ void CommandPlugin::set_auto_steer_mode(AutoSteerMode mode) noexcept {
   hold_transition_.reset();
   previous_target_.reset();
   previous_target_time_.reset();
+  braking_.reset();
+  capturing_ = false;
 }
 
 void CommandPlugin::select_auto_steer_hold(AutoSteerMode mode, double angle_rad) noexcept {
@@ -97,6 +101,8 @@ void CommandPlugin::track_maneuver_direction(std::optional<Vec2d> global_directi
 void CommandPlugin::set_auto_steer_target(double angle_rad) noexcept {
   if (!std::isfinite(angle_rad)) return;
   auto_steer_target_rad_ = wrap_angle(angle_rad);
+  braking_.reset();
+  capturing_ = false;
   previous_target_.reset();
   previous_target_time_.reset();
 }
@@ -112,6 +118,8 @@ void CommandPlugin::tick(CraftContext &ctx, const StepState &step) {
     }
   }
   if (step.pilot_locked) {
+    braking_.reset();
+    capturing_ = false;
     previous_target_.reset();
     previous_target_time_.reset();
     return;
@@ -119,6 +127,8 @@ void CommandPlugin::tick(CraftContext &ctx, const StepState &step) {
 
   auto &control = ctx.control();
   if (control.manual_steering() != 0.0) {
+    braking_.reset();
+    capturing_ = false;
     previous_target_.reset();
     previous_target_time_.reset();
     return;
@@ -128,6 +138,8 @@ void CommandPlugin::tick(CraftContext &ctx, const StepState &step) {
   const double inertia = ctx.mass_properties().moment_of_inertia_kg_m2;
   if (!positive_finite(torque) || !positive_finite(inertia) || !positive_finite(step.dt_sec)) {
     control.set_automatic_steering(0.0);
+    braking_.reset();
+    capturing_ = false;
     previous_target_.reset();
     previous_target_time_.reset();
     return;
@@ -162,31 +174,97 @@ void CommandPlugin::tick(CraftContext &ctx, const StepState &step) {
     return;
   }
 
-  // Beyond a half-turn of stopping distance, commit to detumbling: changing
-  // shortest-angle signs must never make a fast spin accelerate again.
+  // The capture region expands when one physics tick can cover a large angle.
+  const double capture_angle = std::max(0.1, 4.0 * acceleration * step.dt_sec * step.dt_sec);
+  const double gain = std::min(acceleration / capture_angle, 0.25 / (step.dt_sec * step.dt_sec));
+  const double capture_rate = std::sqrt(gain);
+  const auto capture_output = [&] {
+    return (gain * error - 2.0 * capture_rate * rate) / acceleration;
+  };
+
+  if (capturing_) {
+    if (std::abs(error) < 2.0 * capture_angle &&
+        rate * rate / (2.0 * acceleration) < capture_angle) {
+      control.set_automatic_steering(capture_output());
+      return;
+    }
+    capturing_ = false;
+  }
+
+  if (braking_) {
+    auto &plan = *braking_;
+    const double elapsed = step.ut_sec - plan.previous_time;
+    const double target_change = shortest_angle_delta(plan.previous_target, auto_steer_target_rad_);
+    if (!positive_finite(elapsed) || std::abs(target_change) > 0.5 ||
+        std::abs(acceleration / plan.acceleration - 1.0) > 0.05) {
+      braking_.reset();
+    } else {
+      // The coast uses this tick's measured spin; unlike shortest-angle
+      // subtraction this remains valid across repeated complete revolutions.
+      plan.remaining += target_change - ctx.newtonian().angular_velocity_rad_per_s() * elapsed;
+      plan.previous_target = auto_steer_target_rad_;
+      plan.previous_time = step.ut_sec;
+      const double along_rate = plan.direction * rate;
+      const double remaining = plan.direction * plan.remaining;
+      const double stopping_distance = along_rate * along_rate / (2.0 * acceleration);
+      if (along_rate <= acceleration * step.dt_sec && remaining > 0.0 &&
+          remaining < 2.0 * capture_angle) {
+        braking_.reset();
+        capturing_ = true;
+        control.set_automatic_steering(capture_output());
+        return;
+      } else if (along_rate <= 0.0) {
+        braking_.reset();
+      } else if (
+          remaining > 0.0 && remaining < capture_angle &&
+          along_rate <= remaining / (step.dt_sec + 1.0 / capture_rate)
+      ) {
+        braking_.reset();
+        capturing_ = true;
+        control.set_automatic_steering(capture_output());
+        return;
+      } else {
+        // A sustained, substantial shortfall signals an outside disturbance.
+        // The margin and consecutive samples avoid toggling at the boundary.
+        const double margin = std::max(0.15, 2.0 * along_rate * step.dt_sec);
+        if (remaining - stopping_distance > margin) ++plan.shortfall_ticks;
+        else plan.shortfall_ticks = 0;
+        if (plan.shortfall_ticks >= 3) {
+          braking_.reset();
+        } else {
+          control.set_automatic_steering(-plan.direction);
+          return;
+        }
+      }
+    }
+  }
+
   const double stopping = rate * std::abs(rate) / (2.0 * acceleration);
   if (std::abs(stopping) >= std::numbers::pi) {
     control.set_automatic_steering(-std::copysign(1.0, rate));
     return;
   }
 
-  // Bang-bang switching surface, softened close to capture. The rate feedback
-  // prevents discrete ticks from repeatedly switching at full wheel torque.
-  constexpr double capture_angle = 0.1;
-  const double capture_rate = std::sqrt(2.0 * acceleration * capture_angle);
-  double output;
-  if (std::abs(error) < capture_angle && std::abs(rate) < capture_rate) {
-    const double gain = std::min(acceleration / capture_angle, 0.25 / (step.dt_sec * step.dt_sec));
-    const double damping = 2.0 * std::sqrt(gain);
-    output = (gain * error - damping * rate) / acceleration;
-  } else {
-    // Start braking before the ideal switching boundary so the capture
-    // controller enters with enough time to settle without crossing. The
-    // extra tick accounts for the coast before the next control impulse.
-    const double braking_distance = 2.0 * stopping + rate * step.dt_sec;
-    output = std::copysign(1.0, error - braking_distance);
+  if (std::abs(error) < capture_angle &&
+      std::abs(rate) <= std::abs(error) / (step.dt_sec + 1.0 / capture_rate)) {
+    capturing_ = true;
+    control.set_automatic_steering(capture_output());
+    return;
   }
-  control.set_automatic_steering(output);
+
+  const double direction = std::copysign(1.0, error);
+  const double along_rate = direction * rate;
+  // Brake early enough to arrive at the capture boundary with a low rate.
+  const double braking_distance = along_rate > 0.0
+                                      ? along_rate * along_rate / (2.0 * acceleration) +
+                                            along_rate * step.dt_sec + 0.5 * capture_angle
+                                      : 0.0;
+  if (along_rate > 0.0 && braking_distance >= std::abs(error)) {
+    braking_ = BrakingPlan{direction, error, auto_steer_target_rad_, step.ut_sec, acceleration};
+    control.set_automatic_steering(-direction);
+  } else {
+    control.set_automatic_steering(direction);
+  }
 }
 
 } // namespace flop::craft::plugin

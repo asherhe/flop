@@ -376,13 +376,14 @@ TEST_CASE("A locked pilot cannot apply autosteer torque through the world tick")
 
   controls.set_pilot_locked(false);
   REQUIRE_FALSE(universe.tick(1.0).blocked);
-  CHECK(craft.control().steering() == 1.0);
-  CHECK(craft.newtonian().angular_momentum_kg_m2_per_s() == 40.0);
+  CHECK(craft.control().steering() > 0.0);
+  const double momentum_after_steering = craft.newtonian().angular_momentum_kg_m2_per_s();
+  CHECK(momentum_after_steering > 0.0);
 
   command->set_auto_steer_enabled(false, craft.newtonian().angle_rad());
   REQUIRE_FALSE(universe.tick(1.0).blocked);
   CHECK(craft.control().steering() == 0.0);
-  CHECK(craft.newtonian().angular_momentum_kg_m2_per_s() == 40.0);
+  CHECK(craft.newtonian().angular_momentum_kg_m2_per_s() == momentum_after_steering);
 }
 
 TEST_CASE("Autosteer configuration and hold tween remain available with the pilot locked") {

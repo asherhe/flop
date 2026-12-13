@@ -45,6 +45,15 @@ private:
     double elapsed_sec{};
   };
 
+  struct BrakingPlan {
+    double direction;
+    double remaining;
+    double previous_target;
+    double previous_time;
+    double acceleration;
+    int shortfall_ticks{};
+  };
+
   CommandConfig config_;
   std::optional<HoldTransition> hold_transition_;
   bool auto_steer_enabled_{};
@@ -52,6 +61,8 @@ private:
   double auto_steer_target_rad_{};
   std::optional<double> previous_target_;
   std::optional<double> previous_target_time_;
+  std::optional<BrakingPlan> braking_;
+  bool capturing_{};
 };
 
 // applies the rated torque to its host part, scaled by the shared steering level
