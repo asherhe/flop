@@ -30,7 +30,12 @@ struct EngineConfig {
   double flicker_speed{};
   double flicker_min{1.0};
   double flicker_max{1.0};
-  std::vector<std::string> particle_emitters;
+  // Fixed roles: index 0 is core, index 1 is trail; empty means unbound.
+  std::array<std::string, 2> particle_emitters{};
+  Vec2d nozzle_position_meters{};
+  double nozzle_angle_rad{};
+  double screen_shake_factor{1.0};
+  double screen_shake_frequency_hz{12.0};
 };
 
 struct ResourceConfig {
@@ -70,7 +75,10 @@ struct LightConfig {
   double z_offset_meters{};
 };
 
+enum class ParticleBehaviourKind { linear_quad };
+
 struct ParticleConfig {
+  ParticleBehaviourKind behaviour{ParticleBehaviourKind::linear_quad};
   Vec2d line_position_meters{};
   double line_width_meters{};
   // line lies on local x; its normal and central emission direction are local +y
@@ -80,6 +88,7 @@ struct ParticleConfig {
   std::array<double, 2> rate_per_sec{};
   std::array<double, 2> start_size_meters{};
   std::array<double, 2> start_speed_m_per_s{};
+  std::array<double, 2> spin_rad_per_s{};
   // as srgb
   KeyCurve<Color> color;
   KeyCurve<double> alpha;

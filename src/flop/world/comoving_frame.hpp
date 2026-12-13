@@ -42,6 +42,8 @@ public:
 
   ComovingFrame(const orbit::OrbitState &attached_state, RecenterThresholds thresholds);
 
+  void set_thresholds(RecenterThresholds thresholds);
+
   [[nodiscard]] CoordFrameSnapshot snapshot() const override { return snapshot_; }
   [[nodiscard]] std::shared_ptr<const CoordFrameStep> last_step() const override {
     return last_step_;

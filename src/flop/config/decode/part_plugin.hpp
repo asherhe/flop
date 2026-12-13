@@ -64,18 +64,32 @@ inline void apply_fields(craft::plugin::EngineConfig &engine, MapReader &reader)
   reader.assign(
       "propellant_ratio", engine.propellant_ratio, decode_map<double>, Required::on_create
   );
-  reader.assign("particle_emitters", engine.particle_emitters, [](const ConfigView &field) {
-    std::vector<std::string> result;
-    for (const auto &item : field.sequence())
-      result.push_back(item.nonempty_string());
-    return result;
-  });
+  if (const auto field = reader.read("particle_emitters")) {
+    MapReader bindings(*field, reader.mode());
+    bindings.assign("core", engine.particle_emitters[0], &ConfigView::nonempty_string);
+    bindings.assign("trail", engine.particle_emitters[1], &ConfigView::nonempty_string);
+    bindings.finish("Unknown particle emitter role");
+  }
+  if (const auto field = reader.read("nozzle")) {
+    MapReader nozzle(*field, reader.mode());
+    nozzle.assign("position", engine.nozzle_position_meters, decode_vec);
+    nozzle.assign("angle", engine.nozzle_angle_rad, [](const ConfigView &value) {
+      return value.checked_finite(value.as<double>() * std::numbers::pi / 180.0);
+    });
+    nozzle.finish("Unknown nozzle field");
+  }
   reader.ignore_mapping("plume");
   const auto nonnegative = [](const ConfigView &field) {
     const auto value = field.as<double>();
     if (value < 0.0) field.fail(field.mark(), "Expected a nonnegative value");
     return value;
   };
+  if (const auto field = reader.read("screen_shake")) {
+    MapReader shake(*field, reader.mode());
+    shake.assign("factor", engine.screen_shake_factor, nonnegative);
+    shake.assign("frequency_hz", engine.screen_shake_frequency_hz, nonnegative);
+    shake.finish("Unknown engine screen shake field");
+  }
   reader.assign("flicker_speed", engine.flicker_speed, nonnegative);
   reader.assign("flicker_min", engine.flicker_min, nonnegative);
   reader.assign("flicker_max", engine.flicker_max, nonnegative);
@@ -161,89 +175,117 @@ inline std::array<double, 2> decode_particle_range(const ConfigView &field) {
 }
 
 inline void apply_fields(craft::plugin::ParticleConfig &particle, MapReader &reader) {
-  if (const auto material = reader.read("material")) {
-    if (reader.mode() == ReadMode::create)
-      particle.material = ConfigDecoder<MaterialOverrideConfig>::decode(*material);
-    else apply_material_override(particle.material, *material);
+  if (const auto field = reader.read("emitter", Required::on_create)) {
+    MapReader emitter(*field, reader.mode());
+    emitter.assign("line_pos", particle.line_position_meters, decode_vec, Required::on_create);
+    emitter.assign(
+        "line_width", particle.line_width_meters, &ConfigView::positive_double, Required::on_create
+    );
+    emitter.assign("line_angle", particle.line_angle_rad, [](const ConfigView &v) {
+      return v.checked_finite(v.as<double>() * std::numbers::pi / 180.0);
+    });
+    emitter.assign(
+        "spread_angle",
+        particle.spread_angle_rad,
+        [](const ConfigView &v) {
+          const double angle = v.as<double>();
+          if (angle < 0 || angle > 180)
+            v.fail(v.mark(), "Spread angle must be between 0 and 180 degrees");
+          return angle * std::numbers::pi / 180.0;
+        },
+        Required::on_create
+    );
+    emitter.assign("rate", particle.rate_per_sec, decode_particle_range, Required::on_create);
+    emitter.assign(
+        "speed", particle.start_speed_m_per_s, decode_particle_range, Required::on_create
+    );
+    emitter.assign("spin", particle.spin_rad_per_s, [](const ConfigView &v) {
+      auto spin = decode_ordered_range(v);
+      for (auto &value : spin)
+        value = v.checked_finite(value * std::numbers::pi / 180.0);
+      return spin;
+    });
+    emitter.finish("Unknown particle emitter field");
   }
-  reader.assign("line_pos", particle.line_position_meters, decode_vec, Required::on_create);
-  reader.assign(
-      "line_width", particle.line_width_meters, &ConfigView::positive_double, Required::on_create
-  );
-
-  reader.assign("line_angle", particle.line_angle_rad, [](const ConfigView &field) {
-    return field.checked_finite(field.as<double>() * std::numbers::pi / 180.0);
-  });
-  reader.assign(
-      "spread_angle",
-      particle.spread_angle_rad,
-      [](const ConfigView &field) {
-        const double angle = field.as<double>();
-        if (angle < 0 || angle > 180)
-          field.fail(field.mark(), "Spread angle must be between 0 and 180 degrees");
-        return angle * std::numbers::pi / 180.0;
-      },
-      Required::on_create
-  );
-  reader.assign(
-      "lifetime",
-      particle.lifetime_sec,
-      [](const ConfigView &field) {
-        const auto value = decode_particle_range(field);
-        if (!(value[0] > 0)) field.fail(field.mark(), "Particle lifetime must be positive");
-        return value;
-      },
-      Required::on_create
-  );
-
-  reader.assign("rate", particle.rate_per_sec, decode_particle_range, Required::on_create);
-
-  auto start = std::pair{particle.start_size_meters, particle.start_speed_m_per_s};
-  reader.assign(
-      "start",
-      start,
-      [](const ConfigView &field) {
-        return std::pair{
-            decode_particle_range(field.required("size")),
-            decode_particle_range(field.required("speed"))
-        };
-      },
-      Required::on_create
-  );
-  particle.start_size_meters = start.first;
-  particle.start_speed_m_per_s = start.second;
-
-  auto life = particle;
-  reader.assign(
-      "life",
-      life,
-      [](const ConfigView &field) {
-        craft::plugin::ParticleConfig result;
-        const auto color = field.required("color");
+  if (const auto field = reader.read("particle", Required::on_create)) {
+    MapReader properties(*field, reader.mode());
+    properties.assign("behaviour", particle.behaviour, [](const ConfigView &v) {
+      if (v.as<std::string>() == "particle:linear-quad")
+        return craft::plugin::ParticleBehaviourKind::linear_quad;
+      v.fail(v.mark(), "Unknown particle behaviour");
+    });
+    properties.assign(
+        "lifetime",
+        particle.lifetime_sec,
+        [](const ConfigView &v) {
+          const auto range = decode_particle_range(v);
+          if (!(range[0] > 0)) v.fail(v.mark(), "Particle lifetime must be positive");
+          return range;
+        },
+        Required::on_create
+    );
+    if (const auto size = properties.read("size", Required::on_create)) {
+      MapReader size_reader(*size, reader.mode());
+      size_reader.assign(
+          "start", particle.start_size_meters, decode_particle_range, Required::on_create
+      );
+      size_reader.assign(
+          "lifetime",
+          particle.size,
+          [](const ConfigView &v) {
+            return decode_key_curve<double, SmoothInterpolation>(
+                v, &ConfigView::as<double>, [](double key, const ConfigView &source) {
+                  if (key < 0 || key > 1)
+                    source.fail(source.mark(), "Curve key must be between 0 and 1");
+                }
+            );
+          },
+          Required::on_create
+      );
+      size_reader.finish("Unknown particle size field");
+    }
+    if (const auto color = properties.read("color", Required::on_create)) {
+      MapReader color_reader(*color, reader.mode());
+      if (const auto life = color_reader.read("lifetime", Required::on_create)) {
+        MapReader curves(*life, reader.mode());
         const auto normalized = [](double key, const ConfigView &source) {
-          if (key < 0.0 || key > 1.0)
-            source.fail(source.mark(), "Curve key must be between 0 and 1");
+          if (key < 0 || key > 1) source.fail(source.mark(), "Curve key must be between 0 and 1");
         };
-        result.color = decode_key_curve<Color>(
-            color.required("color"), &ConfigDecoder<Color>::decode, normalized
+        curves.assign(
+            "color",
+            particle.color,
+            [&](const ConfigView &v) {
+              return decode_key_curve<Color>(v, &ConfigDecoder<Color>::decode, normalized);
+            },
+            Required::on_create
         );
-        result.alpha =
-            decode_key_curve<double>(color.required("alpha"), &ConfigView::as<double>, normalized);
-        result.intensity = decode_key_curve<double>(
-            color.required("intensity"), &ConfigView::as<double>, normalized
+        curves.assign(
+            "alpha",
+            particle.alpha,
+            [&](const ConfigView &v) {
+              return decode_key_curve<double>(v, &ConfigView::as<double>, normalized);
+            },
+            Required::on_create
         );
-        result.size = decode_key_curve<double, SmoothInterpolation>(
-            field.required("size"), &ConfigView::as<double>, normalized
+        curves.assign(
+            "intensity",
+            particle.intensity,
+            [&](const ConfigView &v) {
+              return decode_key_curve<double>(v, &ConfigView::as<double>, normalized);
+            },
+            Required::on_create
         );
-        return result;
-      },
-      Required::on_create
-  );
-
-  particle.color = std::move(life.color);
-  particle.alpha = std::move(life.alpha);
-  particle.intensity = std::move(life.intensity);
-  particle.size = std::move(life.size);
+        curves.finish("Unknown particle color curve");
+      }
+      color_reader.finish("Unknown particle color field");
+    }
+    if (const auto material = properties.read("material")) {
+      if (reader.mode() == ReadMode::create)
+        particle.material = ConfigDecoder<MaterialOverrideConfig>::decode(*material);
+      else apply_material_override(particle.material, *material);
+    }
+    properties.finish("Unknown particle field");
+  }
 }
 
 inline void apply_fields(

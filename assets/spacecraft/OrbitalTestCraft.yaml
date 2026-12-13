@@ -95,3 +95,5 @@ parts:
         definition: light
       - id: core-b2d36ed2-ffe5-4bf8-9f4f-e39e1a47a951
         definition: core
+      - id: trail-89102756-343b-4fc8-9c2e-f866b904afe4
+        definition: trail

@@ -68,10 +68,15 @@ const CoordFrameStep &ComovingFrame::PreparedStep::motion() const {
 ComovingFrame::ComovingFrame(
     const orbit::OrbitState &attached_state, RecenterThresholds thresholds
 ) : thresholds_(thresholds), seed_(attached_state), snapshot_{attached_state} {
+  set_thresholds(thresholds);
+}
+
+void ComovingFrame::set_thresholds(RecenterThresholds thresholds) {
   if (!(thresholds.position_meters > 0) || !std::isfinite(thresholds.position_meters) ||
       !(thresholds.velocity_m_per_s > 0) || !std::isfinite(thresholds.velocity_m_per_s)) {
     throw std::invalid_argument("Recenter thresholds must be finite and positive");
   }
+  thresholds_ = thresholds;
 }
 
 std::optional<ComovingFrame::PreparedStep> ComovingFrame::prepare_step(

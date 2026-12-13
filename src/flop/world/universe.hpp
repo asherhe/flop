@@ -21,6 +21,7 @@
 #include "flop/world/coord_frame.hpp"
 #include "flop/world/craft_access.hpp"
 #include "flop/world/craft_id.hpp"
+#include "flop/world/particle_manager.hpp"
 #include "flop/world/universe_context.hpp"
 
 namespace flop::physics {
@@ -207,6 +208,10 @@ public:
   bool return_to_rails_for_warp(CraftId craft_id);
   [[nodiscard]] const physics::LocalPhysicsWorld *local_physics_world() const noexcept;
   [[nodiscard]] bool local_physics_authoritative(CraftId craft_id) const noexcept;
+  [[nodiscard]] const ParticleManager &particles() const noexcept { return particles_; }
+
+  // Return the shared frame for an anchor, creating it at committed UT if needed.
+  [[nodiscard]] CoordFrameHandle comoving_frame(CraftId anchor);
 
   // Drain commands ordered by submission. A zero duration applies commands only.
   // A positive duration preflights motion, advances craft, and publishes the new UT.
@@ -225,6 +230,7 @@ private:
       const CraftEntry &entry, orbit::FrameId output_frame_id
   ) const;
   void publish_tick(double ut_sec) noexcept;
+  void update_nozzle_frames();
 
   // mutable lookup is available to the control component through CraftAccess
   [[nodiscard]] craft::Craft *mutable_craft(CraftId id) noexcept override;
@@ -243,7 +249,9 @@ private:
   // next craft id to assign; increments on every add and is never reset
   std::uint64_t next_craft_id_{1};
   ControlManager controls_{*this};
+  std::unordered_map<CraftId, std::shared_ptr<ComovingFrame>> comoving_frames_;
   std::unique_ptr<LocalPhysics> local_physics_;
+  ParticleManager particles_;
 };
 
 } // namespace flop::world

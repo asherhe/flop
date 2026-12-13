@@ -41,11 +41,6 @@ namespace {
 
 namespace fs = std::filesystem;
 
-constexpr world::RecenterThresholds FRAME_RECENTER_THRESHOLDS{
-    .position_meters = 1e4,
-    .velocity_m_per_s = 100,
-};
-
 struct StartupOptions {
   config::AssetResolver assets;
   bool tonemap_preview;
@@ -135,11 +130,6 @@ std::optional<AppState> App::setup(int argc, char **argv, int &exit_code) {
     const auto id = state.scene.craft.front();
     univ_controls.submit(world::ControlManager::SelectCraft{id});
     universe.tick(0.0);
-    const auto sample = universe.sample_live_craft(id).value();
-    state.comoving_frame.emplace(
-        orbit::OrbitState{sample.ut_sec, sample.state, sample.output_frame_id},
-        FRAME_RECENTER_THRESHOLDS
-    );
   }
 
   // shader registry is scaffolding: built here, moved into the renderer, then
@@ -229,16 +219,6 @@ bool run_simulation_tick(AppState &state, double sim_dt) {
   }
   state.maneuvers.record_burns(burns, universe, tick);
   state.maneuvers.update_maneuver_holds(universe);
-  if (state.comoving_frame) {
-    // the scene's initial craft anchors the frame independently of pilot and camera selection.
-    const auto sample = universe.sample_live_craft(state.scene.craft.front()).value();
-    const orbit::OrbitState attached{sample.ut_sec, sample.state, sample.output_frame_id};
-    if (!state.comoving_frame->advance(universe.reference_frames(), attached)) {
-      // restart the independent reference orbit at committed UT if it runs out.
-      state.comoving_frame.emplace(attached, FRAME_RECENTER_THRESHOLDS);
-    }
-  }
-  state.views.flight.particles.step(universe, sim_dt);
   return true;
 }
 
@@ -277,6 +257,7 @@ std::optional<int> run_fixed_steps(
       if (!run_simulation_tick(state, batch.tick_sec)) return std::nullopt;
       ++completed_ticks;
     }
+
   }
   return std::nullopt;
 }
@@ -323,6 +304,7 @@ bool present_frame(
       );
     }
     state.views.map.camera.advance_focus(real_elapsed);
+    state.views.flight.camera.advance_shake(universe, drawable, real_elapsed);
     if (view_changed) {
       const auto &camera =
           input.active == view::ViewMode::map ? state.views.map.camera : state.views.flight.camera;
@@ -365,7 +347,11 @@ bool present_frame(
     const auto build_flight = [&] {
       auto &flight = state.views.flight;
       auto draw_data = flight.camera.build_frame(
-          {universe, state.scene.body_visuals, &flight.particles, drawable, maneuver_direction()}
+          {universe,
+           state.scene.body_visuals,
+           &universe.particles(),
+           drawable,
+           maneuver_direction()}
       );
       draw_data.post_process = flight.post_process;
       draw_data.hud.auto_steer_appearance = appearance;

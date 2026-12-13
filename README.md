@@ -13,7 +13,10 @@ An ongoing C++ port of [asherhe/unity-orbit](https://github.com/asherhe/unity-or
 
 Part definitions list plugins with a local `id` and a required `type`. An
 engine may list local particle IDs in `particle_emitters`; omitting the field
-leaves it unbound. Craft designs and saves list plugin instances by generated
+leaves it unbound. `EnginePlugin.nozzle.position` and `nozzle.angle` specify the
+nozzle mount in part coordinates (angle in degrees, local +y points out of the bell).
+A bound `ParticlePlugin` samples `line_pos` and `line_angle` relative to that
+nozzle. The nozzle fields default to zero when omitted. Craft designs and saves list plugin instances by generated
 `id` and part-definition `definition`, followed by any overrides. Generated
 part and plugin IDs use a readable definition name plus a UUID. Placing a craft
 design creates new IDs and remaps its internal references; loading a save

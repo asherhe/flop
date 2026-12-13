@@ -25,7 +25,7 @@ constexpr double standard_gravity_m_per_s2 = 9.8;
 EnginePlugin::EnginePlugin(EngineConfig config, const ResourceRegistry &registry, bool enabled) :
     PartPlugin(enabled), config_(std::move(config)) {
   for (const auto &id : config_.particle_emitters)
-    particle_emitters_.emplace_back(id);
+    if (!id.empty()) particle_emitters_.emplace_back(id);
   propellants_.reserve(config_.propellant_ratio.size());
   for (const auto &[resource_id, ratio] : config_.propellant_ratio) {
     propellants_.push_back({resource_id, ratio});
@@ -33,7 +33,25 @@ EnginePlugin::EnginePlugin(EngineConfig config, const ResourceRegistry &registry
   }
 }
 
+bool EnginePlugin::drives_particle(const PluginId &id) const noexcept {
+  return std::ranges::find(particle_emitters_, id) != particle_emitters_.end();
+}
+
+std::optional<ParticleEmitterRole> EnginePlugin::particle_role(const PluginId &id) const noexcept {
+  const auto &bindings = config_.particle_emitters;
+  if (!bindings.empty() && bindings[0] == id.value()) return ParticleEmitterRole::core;
+  if (bindings.size() > 1 && bindings[1] == id.value()) return ParticleEmitterRole::trail;
+  return std::nullopt;
+}
+
+void EnginePlugin::update_nozzle_frame(const world::CoordFrameSnapshot &part_frame) {
+  const auto nozzle = world::FixedFrame{nozzle_pose()}.snapshot(part_frame);
+  if (!nozzle_frame_) nozzle_frame_ = std::make_shared<world::FixedCoordFrame>(nozzle);
+  else nozzle_frame_->commit(nozzle);
+}
+
 void EnginePlugin::clear_effect_strengths() noexcept {
+  output_fraction_ = 0.0;
   if (!has_part()) return;
   if (auto *light = part().get_plugin<LightPlugin>()) light->set_strength(0.0);
   for (const auto id : particle_emitters_)
@@ -96,6 +114,7 @@ void EnginePlugin::tick(CraftContext &ctx, const StepState &step) {
 
   const double output =
       config_.thrust_newtons > 0.0 ? thrust_newtons / config_.thrust_newtons : 0.0;
+  output_fraction_ = output;
   for (const auto id : particle_emitters_)
     if (auto *emitter = dynamic_cast<ParticlePlugin *>(part.find_plugin(id));
         emitter && emitter->enabled())

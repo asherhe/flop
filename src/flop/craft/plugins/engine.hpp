@@ -1,5 +1,7 @@
 #pragma once
 
+#include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -7,12 +9,15 @@
 #include "flop/craft/plugins/config.hpp"
 #include "flop/craft/plugins/part_plugin.hpp"
 #include "flop/math/vec2.hpp"
+#include "flop/world/coord_frame.hpp"
 
 namespace flop::craft {
 class ResourceRegistry;
 } // namespace flop::craft
 
 namespace flop::craft::plugin {
+
+enum class ParticleEmitterRole { core, trail };
 
 // a rocket engine. while the throttle is open it burns its configured
 // propellant mixture at the rate the rocket equation demands, scales thrust
@@ -31,6 +36,18 @@ public:
   void reset_step() override { clear_effect_strengths(); }
 
   [[nodiscard]] const EngineConfig &config() const noexcept { return config_; }
+  [[nodiscard]] double output_fraction() const noexcept { return output_fraction_; }
+  [[nodiscard]] bool drives_particle(const PluginId &id) const noexcept;
+  [[nodiscard]] std::optional<ParticleEmitterRole> particle_role(const PluginId &id) const noexcept;
+  // called after a successful world tick, including when the engine is not firing
+  void update_nozzle_frame(const world::CoordFrameSnapshot &part_frame);
+  [[nodiscard]] world::CoordFrameHandle nozzle_frame() const noexcept {
+    return world::CoordFrameHandle(nozzle_frame_);
+  }
+  // nozzle mount in part axes; the nozzle's positive y axis is the exhaust direction
+  [[nodiscard]] world::CoordPose nozzle_pose() const noexcept {
+    return {config_.nozzle_position_meters, config_.nozzle_angle_rad};
+  }
 
 private:
   void on_enabled() noexcept override;
@@ -47,10 +64,12 @@ private:
   };
 
   EngineConfig config_;
+  std::shared_ptr<world::FixedCoordFrame> nozzle_frame_;
   std::vector<PluginId> particle_emitters_;
   std::vector<Propellant> propellants_;
   // total propellant mass consumed if the configured ratios are burned once
   double mixture_mass_kg_{};
+  double output_fraction_{};
 };
 
 } // namespace flop::craft::plugin

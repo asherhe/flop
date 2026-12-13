@@ -27,7 +27,10 @@ plugins:
             color_space: linear
   - id: engine
     type: EnginePlugin
-    particle_emitters: [core]
+    particle_emitters: { core: core, trail: trail }
+    nozzle:
+      position: { x: 0.0, y: -0.75 } # in part space
+      angle: 180.0 # nozzle local +y points out of the bell
     # isp: 316 # s
     isp: 1000 # ridiculously good isp for testing
     # thrust: 26.7 # kN
@@ -36,6 +39,10 @@ plugins:
     propellant_ratio:
       NTO: 1.5
       Hydrazine: 1.0
+
+    screen_shake:
+      factor: 8.0
+      frequency_hz: 12.0
 
     flicker_speed: 12.8
     flicker_min: 0.7
@@ -54,47 +61,76 @@ plugins:
 
   - id: core
     type: ParticlePlugin
-    material:
-      id: material:particle
-    line_pos: { x: 0.0, y: -0.75 }
-    line_width: 1.0
-    line_angle: 180.0 # degrees, local +y points out of the engine
-    spread_angle: 0.0
-
-    # below are particle settings
-
-    # how long each particle lasts for, in seconds
-    lifetime: [0.2, 0.3]
-    # emission rate of plume particles, in particles/s
-    rate: [300, 500]
-    # particle properties on start
-    start:
-      # particle size, m
-      size: [0.1, 0.4]
-      # particle speed, m/s
-      speed: [20.0, 30.0]
-    # properties over time
-    life:
-      # gradient for particle color over its lifetime
-      color:
-        color:
-          0.00: "#FFFBBC"
-          0.37: "#FFBE5F"
-          0.66: "#A64D46"
-          0.87: "#677A8F"
-        alpha:
-          0.00: 1.00
-          0.81: 1.00
-          1.00: 0.00
-        intensity:
-          0.00: 3.00
-          0.70: 2.50
-          1.00: 1.00
-
+    emitter:
+      line_pos: { x: 0.0, y: 0.0 } # nozzle-local
+      line_width: 0.8
+      line_angle: 0.0
+      spread_angle: 10.0
+      rate: [300, 400]
+      speed: [18.0, 25.0]
+      spin: [-450.0, 450.0] # degrees per simulation second
+    particle:
+      behaviour: particle:linear-quad
+      lifetime: [0.2, 0.3]
       size:
-        0.00: 0.00
-        0.02: 0.35
-        0.33: 0.96
-        0.76: 0.66
-        1.00: 0.00
+        start: [0.2, 0.4]
+        lifetime:
+          0.00: 1.00
+          0.76: 0.66
+          1.00: 0.00
+      color:
+        lifetime:
+          color:
+            0.00: "#FFFBBC"
+            0.57: "#FFBE5F"
+            1.00: "#A63D36"
+          alpha:
+            0.00: 1.00
+            0.91: 0.90
+            1.00: 0.00
+          intensity:
+            0.00: 2.50
+            0.80: 2.00
+            1.00: 1.00
 
+      material:
+        id: material:particle
+
+  - id: trail
+    type: ParticlePlugin
+    emitter:
+      line_pos: { x: 0.0, y: 0.0 } # nozzle-local
+      line_width: 1.0
+      line_angle: 0.0
+      spread_angle: 30.0
+      rate: [100, 200]
+      speed: [8.0, 25.0]
+      spin: [-240.0, 240.0] # degrees per simulation second
+    particle:
+      behaviour: particle:linear-quad
+      lifetime: [0.3, 0.5]
+      size:
+        start: [0.1, 0.4]
+        lifetime:
+          0.00: 0.00
+          0.33: 1.00
+          0.76: 0.96
+          1.00: 0.00
+      color:
+        lifetime:
+          color:
+            0.00: "#FFC338"
+            0.40: "#FF6B29"
+            0.66: "#BF4A16"
+            0.87: "#677A8F"
+          alpha:
+            0.00: 1.00
+            0.81: 0.92
+            1.00: 0.00
+          intensity:
+            0.00: 2.20
+            0.70: 1.80
+            1.00: 1.00
+
+      material:
+        id: material:particle

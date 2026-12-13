@@ -47,7 +47,7 @@ inline void instantiate_craft_ids(CraftConfig &config) {
       plugin.id = plugins.at(plugin.id);
       if (auto *engine = std::get_if<plugin::EngineConfig>(&plugin.values))
         for (auto &id : engine->particle_emitters)
-          id = plugins.at(id);
+          if (!id.empty()) id = plugins.at(id);
     }
   }
   config.instantiate_ids = false;

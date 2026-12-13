@@ -332,6 +332,9 @@ TEST_CASE("EnginePlugin at full throttle thrusts and drains its propellant") {
   );
   CHECK(state.velocity.approx({0, 10}));
   CHECK(engine_of(parts).enabled());
+  CHECK(engine_of(parts).output_fraction() == Approx(1.0));
+  engine_of(parts).reset_step();
+  CHECK(engine_of(parts).output_fraction() == 0.0);
 }
 
 TEST_CASE("EnginePlugin scales thrust to the limiting propellant") {
@@ -362,6 +365,9 @@ TEST_CASE("EnginePlugin scales thrust to the limiting propellant") {
   CHECK(propellant_units(parts, "NTO") == Approx(0.0).margin(1e-9));
   // it still had propellant this step, so it stays enabled for the next
   CHECK(engine_of(parts).enabled());
+  CHECK(engine_of(parts).output_fraction() == Approx(0.25));
+  engine_of(parts).set_enabled(false);
+  CHECK(engine_of(parts).output_fraction() == 0.0);
 }
 
 TEST_CASE("EnginePlugin flames out and disables when the tank is empty") {
