@@ -15,6 +15,8 @@ namespace flop::craft::plugin {
 
 struct CommandConfig {
   bool auto_steerable{};
+  // Retained for loading existing part definitions; the braking controller
+  // no longer uses PID gains.
   double kp{3.54}, ki{0.12}, kd{3.12};
 };
 
