@@ -11,7 +11,7 @@
 #include "flop/craft/plugins/part_plugin.hpp"
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/craft/plugins/resource.hpp"
-#include "flop/world/local_frame.hpp"
+#include "flop/world/coord_frame.hpp"
 
 #include "support/stub_universe_context.hpp"
 
@@ -50,14 +50,14 @@ TEST_CASE("Craft samples part origins and spin in a moving frame before and afte
   const flop::testing::StubUniverseContext context(frames());
   const flop::craft::Craft craft(config, context, basic_types());
   const auto center = craft.orbit_state();
-  const flop::world::LocalFrameSnapshot frame{center, pi / 2, 0.5};
+  const flop::world::CoordFrameSnapshot frame{center, pi / 2, 0.5};
   const auto parts = craft.sample_parts(center, frame);
   REQUIRE(parts.size() == 2);
-  CHECK(parts[0].position_meters == flop::Vec2d{-2, 0});
-  CHECK(parts[1].position_meters == flop::Vec2d{2, 0});
+  CHECK(parts[0].pose.position_meters == flop::Vec2d{-2, 0});
+  CHECK(parts[1].pose.position_meters == flop::Vec2d{2, 0});
   CHECK(parts[0].velocity_m_per_s == flop::Vec2d{0, -3});
   CHECK(parts[1].velocity_m_per_s == flop::Vec2d{0, 3});
-  CHECK(parts[0].angle_rad == pi / 4);
+  CHECK(parts[0].pose.angle_rad == pi / 4);
   CHECK(parts[0].angular_velocity_rad_per_s == 1.5);
 
   auto rebased_frame = frame;
@@ -66,8 +66,8 @@ TEST_CASE("Craft samples part origins and spin in a moving frame before and afte
   const auto rebased_parts = craft.sample_parts(center, rebased_frame);
   for (std::size_t index = 0; index < parts.size(); ++index) {
     CHECK(
-        rebased_parts[index].position_meters.approx(
-            parts[index].position_meters + flop::Vec2d{8, 16}
+        rebased_parts[index].pose.position_meters.approx(
+            parts[index].pose.position_meters + flop::Vec2d{8, 16}
         )
     );
     CHECK(
@@ -75,7 +75,7 @@ TEST_CASE("Craft samples part origins and spin in a moving frame before and afte
             parts[index].velocity_m_per_s + flop::Vec2d{10, -1}
         )
     );
-    CHECK(rebased_parts[index].angle_rad == parts[index].angle_rad);
+    CHECK(rebased_parts[index].pose.angle_rad == parts[index].pose.angle_rad);
     CHECK(
         rebased_parts[index].angular_velocity_rad_per_s == parts[index].angular_velocity_rad_per_s
     );

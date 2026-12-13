@@ -76,9 +76,7 @@ TEST_CASE("Position and velocity drift independently trigger a comoving rebase")
   REQUIRE(step->rebase);
   CHECK(frame.snapshot().origin.state == attached.state);
   const StateVectors old_local{{2, 3}, {4, 5}};
-  const StateVectors rebased{
-      old_local.position + step->rebase->position, old_local.velocity + step->rebase->velocity
-  };
+  const auto rebased = step->rebase->transform_motion(old_local);
   const auto after = frame.snapshot().from_local(frames, rebased, root);
   CHECK(after.state.position.approx(coasting.state.position + old_local.position));
   CHECK(after.state.velocity.approx(coasting.state.velocity + old_local.velocity));

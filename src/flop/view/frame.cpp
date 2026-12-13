@@ -11,7 +11,7 @@
 #include "flop/craft/plugins/resource.hpp"
 #include "flop/view/particle_scene.hpp"
 #include "flop/view/text_format.hpp"
-#include "flop/world/local_frame.hpp"
+#include "flop/world/coord_frame.hpp"
 
 namespace flop::view {
 namespace {
@@ -354,10 +354,9 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
     return body.name() == "Sun";
   });
   const FramePosition focus = focus_position(universe, anchor_);
-  const world::LocalFrameSnapshot view_frame{
-      .origin = {result.ut_sec, {focus.position, focus.velocity}, focus.frame},
-      .origin_offset_meters = camera.position_meters,
-  };
+  const world::FixedFrame camera_mount{{camera.position_meters, 0.0}};
+  const auto view_frame =
+      camera_mount.snapshot({{result.ut_sec, {focus.position, focus.velocity}, focus.frame}});
 
   for (const auto &body : universe.bodies()) {
     const auto visual =
@@ -435,12 +434,12 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
     const auto parts = craft.parts();
     for (std::size_t index = 0; index < parts.size(); ++index) {
       const auto &part = parts[index];
-      const auto &state = states[index];
-      const Vec2d part_position = state.position_meters;
+      const auto &pose = states[index].pose;
+      const Vec2d part_position = pose.position_meters;
       for (const auto &plugin : part.installed_plugins()) {
         if (!plugin->enabled()) continue;
         if (const auto *sprite = dynamic_cast<const craft::plugin::SpritePlugin *>(plugin.get())) {
-          const double sprite_angle = state.angle_rad;
+          const double sprite_angle = pose.angle_rad;
           result.sprites.push_back({
               id,
               part.part_id(),
@@ -489,7 +488,7 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
               !std::isfinite(pixels_per_meter))
             continue;
 
-          const Vec2d pos = part_position + visual.light_position_meters.rotate(state.angle_rad);
+          const Vec2d pos = part_position + visual.light_position_meters.rotate(pose.angle_rad);
           const auto [x, y] = projection.project(pos);
           const double radius = visual.outer_radius_meters * pixels_per_meter;
           const double closest_x = std::clamp(x, 0.0, static_cast<double>(result.viewport.width));

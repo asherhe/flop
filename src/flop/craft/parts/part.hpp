@@ -20,14 +20,6 @@ enum class TickPhase : std::uint8_t;
 class CraftContext;
 class ResourceRegistry;
 
-// the motion of the authored part origin in the sampled frame
-struct PartState {
-  Vec2d position_meters;
-  Vec2d velocity_m_per_s;
-  double angle_rad;
-  double angular_velocity_rad_per_s;
-};
-
 // one installed part. the geometry and dry properties are a read-only
 // description fixed at assembly; the part additionally owns the runtime plugin
 // objects built from its authored plugin configuration and drives their

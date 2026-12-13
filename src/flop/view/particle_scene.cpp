@@ -23,8 +23,10 @@ void ParticleScene::step(
   auto correction = step.ballistic_correction;
   // both changes are applied to the endpoint, before spawning into the new coordinates.
   if (step.rebase) {
-    correction.position += step.rebase->position;
-    correction.velocity += step.rebase->velocity;
+    // comoving frames use parallel axes, so the transformed origin gives the shift and boost
+    const auto rebase = step.rebase->transform_motion({});
+    correction.position += rebase.position;
+    correction.velocity += rebase.velocity;
   }
   particles_.advance(step.dt_sec, correction);
   frame_ = frame.snapshot();

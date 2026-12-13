@@ -10,7 +10,6 @@
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/math/utils.hpp"
 #include "flop/orbit/propagators/universal.hpp"
-#include "flop/world/local_frame.hpp"
 
 namespace flop::craft {
 Craft::Craft(
@@ -156,26 +155,22 @@ const orbit::UniversalPropagator &Craft::propagator() const {
   return *propagator_;
 }
 
-std::vector<PartState> Craft::sample_parts(
-    const orbit::OrbitState &center_of_mass, const world::LocalFrameSnapshot &frame
+std::vector<world::CoordState> Craft::sample_parts(
+    const orbit::OrbitState &center_of_mass, const world::CoordFrameSnapshot &frame
 ) const {
-  const auto center = frame.to_local(context_->reference_frames(), center_of_mass);
   const auto mass = mass_properties();
   const double inertia = mass.moment_of_inertia_kg_m2;
   const double spin = inertia > 0.0 ? newtonian_.angular_momentum_kg_m2_per_s() / inertia : 0.0;
-  const double angle = newtonian_.angle_rad() - frame.orientation_rad;
-  const double angular_velocity = spin - frame.angular_velocity_rad_per_s;
+  const world::CoordFrameSnapshot craft_frame{center_of_mass, newtonian_.angle_rad(), spin};
+  const auto transform =
+      world::CoordTransform::between(context_->reference_frames(), craft_frame, frame);
 
-  std::vector<PartState> states;
+  std::vector<world::CoordState> states;
   states.reserve(parts_.size());
   for (const auto &part : parts_) {
-    const Vec2d arm = (part.position_meters - mass.center_of_mass_meters).rotate(angle);
-    states.push_back({
-        center.position + arm,
-        center.velocity + arm.perpendicular() * angular_velocity,
-        angle + part.angle_rad,
-        angular_velocity,
-    });
+    states.push_back(transform.transform_state(
+        {{part.position_meters - mass.center_of_mass_meters, part.angle_rad}, {}}
+    ));
   }
   return states;
 }

@@ -2,7 +2,7 @@
 
 #include <optional>
 
-#include "flop/world/local_frame.hpp"
+#include "flop/world/coord_frame.hpp"
 
 namespace flop::world {
 
@@ -15,8 +15,8 @@ struct ComovingFrameStep {
   double dt_sec;
   // add these to a ballistic state after advancing it with constant local velocity
   orbit::StateVectors ballistic_correction;
-  // add these at the endpoint to re-express that state in the recentered frame
-  std::optional<orbit::StateVectors> rebase;
+  // apply between endpoint snapshots after advancing stored state
+  std::optional<CoordTransform> rebase;
 };
 
 // the caller supplies committed samples of the same attached object. between recenters,
@@ -25,7 +25,7 @@ class ComovingFrame {
 public:
   ComovingFrame(const orbit::OrbitState &attached_state, RecenterThresholds thresholds);
 
-  [[nodiscard]] const LocalFrameSnapshot &snapshot() const { return snapshot_; }
+  [[nodiscard]] const CoordFrameSnapshot &snapshot() const { return snapshot_; }
 
   // if the reference orbit has incomplete coverage, leave the frame at its previous UT
   [[nodiscard]] std::optional<ComovingFrameStep> advance(
@@ -41,7 +41,7 @@ public:
 private:
   RecenterThresholds thresholds_;
   orbit::OrbitState seed_;
-  LocalFrameSnapshot snapshot_;
+  CoordFrameSnapshot snapshot_;
 };
 
 } // namespace flop::world
