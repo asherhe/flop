@@ -23,6 +23,7 @@
 #include "flop/math/utils.hpp"
 #include "flop/physics/local_physics_world.hpp"
 #include "flop/view/flight_view.hpp"
+#include "flop/view/map_scene.hpp"
 #include "flop/world/comoving_frame.hpp"
 #include "flop/world/universe.hpp"
 
@@ -977,6 +978,55 @@ TEST_CASE("A settled Box2D craft returns to rails at the committed tick on reque
   const auto coast = craft.state_at(universe.ut_sec() + DT_SEC);
   REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
   CHECK(universe.sample_live_craft(id)->state == coast);
+}
+
+TEST_CASE("Flight visibility follows the camera across local physics and rails") {
+  using namespace flop;
+  const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
+  auto universe = load_universe(resolver);
+  const auto &anchor = load_craft(resolver, universe);
+  const auto a = static_cast<CraftId>(anchor.runtime_id());
+  const auto b = static_cast<CraftId>(load_craft(resolver, universe, {12, 0}).runtime_id());
+  const auto c = static_cast<CraftId>(load_craft(resolver, universe, {1000, 0}).runtime_id());
+  const auto colliders = orbital_test_colliders(anchor);
+  universe.enable_local_physics(a, a, colliders, WELD, {100, 10}, SUBSTEPS);
+  universe.track_local_physics_craft(b, colliders, WELD);
+  universe.track_local_physics_craft(c, colliders, WELD);
+  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  REQUIRE(universe.local_physics_authoritative(a));
+  REQUIRE_FALSE(universe.local_physics_world()->contains(b));
+  REQUIRE_FALSE(universe.local_physics_world()->contains(c));
+
+  view::CameraState camera{a};
+  camera.lens_span_meters = 24;
+  const view::FlightBuildInputs context{
+      universe, a, {{"Sun", "white", {}, {}, {}}, {"Hamswell", "white", {}, {}, {}}}
+  };
+  const auto nearby = view::build_flight(camera, context);
+  CHECK(std::ranges::count(nearby.sprites, a, &view::SpriteDraw::craft) == 3);
+  CHECK(std::ranges::count(nearby.sprites, b, &view::SpriteDraw::craft) == 3);
+  CHECK(std::ranges::count(nearby.sprites, c, &view::SpriteDraw::craft) == 0);
+
+  camera.focus_on(c);
+  const auto distant = view::build_flight(camera, context);
+  REQUIRE(distant.sprites.size() == 3);
+  CHECK(std::ranges::count(distant.sprites, c, &view::SpriteDraw::craft) == 3);
+  REQUIRE_FALSE(universe.local_physics_world()->contains(c));
+
+  const double radius = world::interaction_radius_meters(universe.craft(c), colliders);
+  const auto check_zoom = [&] {
+    REQUIRE(universe.craft_interaction_radius_meters(c) == radius);
+    camera.lens_span_meters = 720 * radius / 1.01;
+    CHECK(view::build_flight(camera, context).sprites.size() == 9);
+    camera.lens_span_meters = 720 * radius / 0.99;
+    CHECK(view::build_flight(camera, context).sprites.empty());
+    const auto map = view::build_map_view({universe, a, camera, context.viewport, {}});
+    CHECK(map.draw.craft_symbols.size() == 3);
+  };
+  check_zoom();
+  REQUIRE(universe.return_to_rails_for_warp());
+  REQUIRE_FALSE(universe.local_physics_world());
+  check_zoom();
 }
 
 TEST_CASE("Flight sprites and mounted lights follow committed Box2D part poses") {

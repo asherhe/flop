@@ -16,6 +16,7 @@
 #include "flop/craft/config.hpp"
 #include "flop/craft/craft.hpp"
 #include "flop/craft/resource_registry.hpp"
+#include "flop/physics/part_colliders.hpp"
 #include "flop/world/body_id.hpp"
 #include "flop/world/celestial_body.hpp"
 #include "flop/world/command_router.hpp"
@@ -28,7 +29,6 @@
 
 namespace flop::physics {
 class LocalPhysicsWorld;
-struct PartColliders;
 struct WeldSettings;
 } // namespace flop::physics
 
@@ -193,6 +193,9 @@ public:
   // the craft with the given id, or nullptr if there is none
   [[nodiscard]] const craft::Craft *find_craft(CraftId id) const noexcept override;
 
+  // available once colliders have been installed, including after release to rails
+  [[nodiscard]] std::optional<double> craft_interaction_radius_meters(CraftId id) const;
+
   // compare committed motion and coasting forecasts without changing solver membership
   [[nodiscard]] CraftInteraction predict_craft_interaction(
       CraftId first,
@@ -259,6 +262,7 @@ private:
     std::unique_ptr<craft::Craft> craft;
     orbit::OrbitState published_seed;
     std::uint64_t published_seed_revision;
+    std::vector<physics::PartColliders> colliders{};
   };
 
   [[nodiscard]] LiveOrbitSample sample_craft_orbit(

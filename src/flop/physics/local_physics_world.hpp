@@ -6,6 +6,7 @@
 #include <span>
 #include <vector>
 
+#include "flop/physics/part_colliders.hpp"
 #include "flop/world/coord_frame.hpp"
 #include "flop/world/craft_id.hpp"
 
@@ -15,11 +16,6 @@ struct PartLoad;
 } // namespace flop::craft
 
 namespace flop::physics {
-
-// convex polygons expressed about an authored part origin
-struct PartColliders {
-  std::vector<std::vector<Vec2d>> polygons;
-};
 
 struct WeldSettings {
   float linear_frequency_hz;

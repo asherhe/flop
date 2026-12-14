@@ -2433,6 +2433,10 @@ TEST_CASE("Point lights use part and craft transforms and resolve linear color")
   zero.inner_radius_meters = 0;
   zero.outer_radius_meters = 0;
   config.parts[0].plugins.push_back({"ZeroLight", true, zero});
+  craft::plugin::SpriteConfig sprite;
+  sprite.size_meters = {2, 2};
+  sprite.pivot = {0.5, 0.5};
+  config.parts[0].plugins.push_back({"Sprite", true, sprite});
   const auto id = world.add_craft(config, {{"Pod", "Pod", 1, true, {}}});
   view::CameraState camera{id};
   camera.lens_span_meters = 72;
@@ -2469,6 +2473,14 @@ TEST_CASE("Point lights use part and craft transforms and resolve linear color")
   CHECK(zoomed.lights[0].z_offset_pixels == Catch::Approx(30));
   CHECK(zoomed.lights[0].color == draw.color);
   camera.lens_span_meters = 72;
+
+  // The part center is outside the right edge. First the sprite overlaps, then only its light.
+  camera.position_meters.x = -5.5;
+  CHECK(view::build_flight(camera, context).sprites.size() == 1);
+  camera.position_meters.x = -6.5;
+  const auto edge = view::build_flight(camera, context);
+  CHECK(edge.sprites.empty());
+  CHECK(edge.lights.size() == 1);
 
   camera.position_meters.x = -9;
   CHECK(flop::view::build_flight(camera, context).lights.size() == 1); // tangent to right edge
@@ -2539,12 +2551,13 @@ TEST_CASE("Sprite sunlight is local to each part and independent of the camera")
   CHECK(b.direction[0] == Catch::Approx(0).margin(1e-6));
   CHECK(b.direction[1] == Catch::Approx(-a.direction[0]).epsilon(1e-5));
   CHECK(b.direction[2] == Catch::Approx(a.direction[2]));
-  camera.position_meters = {12345, -6789};
+  camera.position_meters = {123, -67};
   camera.lens_span_meters = 360;
   camera.orientation_rad = 0.75;
   const auto moved = flop::view::build_flight(
       camera, {world, flop::world::CraftId::invalid, {{"Sun", "white", {}, {}, {}}}}
   );
+  REQUIRE(moved.sprites.size() == 2);
   CHECK(moved.sprites[0].sun.direction == a.direction);
   CHECK(moved.sprites[0].sun.color == a.color);
   CHECK(moved.sprites[0].planet_shine.color == frame.sprites[0].planet_shine.color);

@@ -50,6 +50,7 @@ std::optional<WarpStop> next_warp_stop(GameScene &scene, double end_ut_sec) {
   const auto anchor = *scene.physics_preview_craft;
   const double now = universe.ut_sec();
   const auto radius_of = [&](world::CraftId id) {
+    if (const auto radius = universe.craft_interaction_radius_meters(id)) return *radius;
     const auto &craft = universe.craft(id);
     return world::interaction_radius_meters(craft, orbital_test_colliders(craft));
   };

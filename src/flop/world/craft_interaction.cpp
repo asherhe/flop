@@ -5,7 +5,7 @@
 #include <stdexcept>
 
 #include "flop/orbit/prediction/encounter.hpp"
-#include "flop/physics/local_physics_world.hpp"
+#include "flop/physics/part_colliders.hpp"
 #include "flop/world/universe.hpp"
 
 namespace flop::world {
@@ -79,6 +79,12 @@ double interaction_radius_meters(
     }
   }
   return radius;
+}
+
+std::optional<double> Universe::craft_interaction_radius_meters(CraftId id) const {
+  const auto &entry = craft_.at(id);
+  if (entry.colliders.empty()) return {};
+  return interaction_radius_meters(*entry.craft, entry.colliders);
 }
 
 CraftInteraction Universe::predict_craft_interaction(

@@ -35,7 +35,6 @@ struct Universe::LocalPhysics {
   };
 
   struct Member {
-    std::vector<physics::PartColliders> colliders;
     physics::WeldSettings weld;
     LocalPhysicsPolicy policy;
     bool authoritative;
@@ -59,7 +58,7 @@ struct Universe::LocalPhysics {
   );
 
   void add(
-      craft::Craft &craft,
+      CraftEntry &entry,
       const orbit::OrbitState &center,
       std::span<const physics::PartColliders> colliders,
       const physics::WeldSettings &weld,
@@ -73,7 +72,7 @@ struct Universe::LocalPhysics {
   void finish(Universe &universe, Step &step, double next_ut_sec);
 
 private:
-  void commit(CraftId id, craft::Craft &registered, const Outcome &outcome, double next_ut_sec);
+  void commit(CraftId id, CraftEntry &entry, const Outcome &outcome, double next_ut_sec);
 };
 
 } // namespace flop::world
