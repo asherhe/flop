@@ -11,6 +11,12 @@
 
 namespace flop::world {
 
+// retain only rigid geometry during warp, without any Box2D bodies or joints
+struct Universe::WarpPhysics {
+  CraftId anchor_id;
+  std::map<CraftId, std::vector<physics::PartColliders>> colliders;
+};
+
 // coordinates the shared solver and each craft's handoff between physics and rails
 struct Universe::LocalPhysics {
   struct SolvedLocalMotion {

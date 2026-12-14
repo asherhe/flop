@@ -67,7 +67,15 @@ struct AppliedDeltaV {
   orbit::StateVectors after;
 };
 
-using TickFact = std::variant<AppliedSOICrossing, AppliedDeltaV>;
+// a high-warp rigid contact, separate from propulsive delta-v
+struct AppliedCraftCollision {
+  CraftId first;
+  CraftId second;
+  double ut_sec;
+  Vec2d impulse_on_second_newton_sec;
+};
+
+using TickFact = std::variant<AppliedSOICrossing, AppliedDeltaV, AppliedCraftCollision>;
 
 // manual assemblies keep authority until handoff. event-driven assemblies start on rails
 enum class LocalPhysicsPolicy : std::uint8_t { manual, event_driven };
@@ -244,6 +252,7 @@ public:
 
 private:
   struct LocalPhysics;
+  struct WarpPhysics;
   struct EncounterCache {
     std::uint64_t first_revision;
     std::uint64_t second_revision;
@@ -260,6 +269,8 @@ private:
       const CraftEntry &entry, orbit::OriginId output_origin_id
   ) const;
   void release_local_craft(CraftId id);
+  TickResult tick_interval(double dt_sec);
+  TickResult tick_warp(double end_ut_sec);
   void publish_tick(double ut_sec) noexcept;
   void update_nozzle_frames();
 
@@ -282,6 +293,7 @@ private:
   std::uint64_t next_craft_id_{1};
   CommandRouter controls_{*this};
   std::unique_ptr<LocalPhysics> local_physics_;
+  std::unique_ptr<WarpPhysics> warp_physics_;
   ParticleManager particles_;
 };
 

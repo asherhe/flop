@@ -57,6 +57,27 @@ b2Polygon make_polygon(std::span<const Vec2d> vertices) {
   return b2MakePolygon(&hull, 0.0f);
 }
 
+std::vector<b2Polygon> rigid_polygons(RigidProxy proxy, double coast_sec) {
+  const auto parts = proxy.craft.parts();
+  if (parts.size() != proxy.colliders.size())
+    throw std::invalid_argument("Missing rigid colliders");
+  const auto mass = proxy.craft.mass_properties();
+  const auto &motion = proxy.craft.newtonian();
+  const double spin = motion.angular_momentum_kg_m2_per_s() / mass.moment_of_inertia_kg_m2;
+  const double angle = motion.angle_rad() + spin * coast_sec;
+  std::vector<b2Polygon> polygons;
+  for (std::size_t i = 0; i < parts.size(); ++i) {
+    const auto &part = parts[i];
+    const auto offset = (part.position_meters - mass.center_of_mass_meters).rotate(angle);
+    const b2Transform transform{solver_vector(offset), solver_rotation(angle + part.angle_rad)};
+    for (const auto &polygon : proxy.colliders[i].polygons) {
+      const auto shape = make_polygon(polygon);
+      polygons.push_back(b2TransformPolygon(transform, &shape));
+    }
+  }
+  return polygons;
+}
+
 double inertia_per_mass_m2(std::span<const b2Polygon> polygons) {
   double shape_mass_kg{};
   double inertia_at_origin_kg_m2{};
@@ -384,6 +405,48 @@ struct SolverInputs {
 };
 
 } // namespace
+
+std::optional<RigidContact> cast_rigid_craft(
+    RigidProxy first,
+    RigidProxy second,
+    const orbit::StateVectors &relative,
+    double coast_sec,
+    double duration_sec
+) {
+  const auto left = rigid_polygons(first, coast_sec);
+  const auto right = rigid_polygons(second, coast_sec);
+  b2ShapeCastPairInput input{};
+  input.transform = {solver_vector(relative.position), solver_rotation(0)};
+  input.translationB = solver_vector(relative.velocity * duration_sec);
+  input.maxFraction = 1;
+  std::optional<RigidContact> first_hit;
+  for (const auto &a : left) {
+    input.proxyA = b2MakeProxy(a.vertices, a.count, 0);
+    for (const auto &b : right) {
+      input.proxyB = b2MakeProxy(b.vertices, b.count, 0);
+      const auto hit = b2CastShape(&input);
+      if (!hit.hit) continue;
+      auto transform = input.transform;
+      transform.p = b2MulAdd(transform.p, hit.fraction, input.translationB);
+      const auto contacts = b2CollidePolygons(&a, &b, transform);
+      auto normal = from_solver(hit.normal);
+      auto point = from_solver(hit.point);
+      if (contacts.pointCount > 0) {
+        // a cast starting in contact has no normal, and a flat face has two support points
+        normal = from_solver(contacts.normal);
+        point = {};
+        for (int i = 0; i < contacts.pointCount; ++i)
+          point += from_solver(contacts.points[i].point);
+        point = point / contacts.pointCount;
+      }
+      if (relative.velocity.dot(normal) >= 0) continue;
+      first_hit = RigidContact{hit.fraction * duration_sec, point, normal};
+      if (hit.fraction == 0) return first_hit;
+      input.maxFraction = hit.fraction;
+    }
+  }
+  return first_hit;
+}
 
 std::vector<double> collider_inertias_per_mass_m2(
     const craft::Craft &craft, std::span<const PartColliders> colliders, const WeldSettings &weld

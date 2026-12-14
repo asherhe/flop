@@ -10,6 +10,7 @@
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "flop/app/game.hpp"
 #include "flop/app/game_scene.hpp"
 #include "flop/app/orbital_test_physics.hpp"
 #include "flop/config/asset_path.hpp"
@@ -63,7 +64,12 @@ Universe load_universe(const AssetResolver &resolver) {
   );
 }
 
-Craft &load_craft(const AssetResolver &resolver, Universe &universe, Vec2d offset_meters = {}) {
+Craft &load_craft(
+    const AssetResolver &resolver,
+    Universe &universe,
+    Vec2d offset_meters = {},
+    Vec2d velocity_offset_m_per_s = {}
+) {
   std::vector<PartTypeConfig> types{
       flop::config::load_part_type(resolver, "TestingCommandPod"),
       flop::config::load_part_type(resolver, "TestingTank"),
@@ -75,6 +81,7 @@ Craft &load_craft(const AssetResolver &resolver, Universe &universe, Vec2d offse
   REQUIRE(saved.front().orbit);
   saved.front().instantiate_ids = true;
   saved.front().orbit->state.position += offset_meters;
+  saved.front().orbit->state.velocity += velocity_offset_m_per_s;
   saved.front().initial_attitude.angular_momentum_kg_m2_per_s = 0;
   const auto id = universe.add_craft(std::move(saved.front()), std::move(types));
   auto crafts = universe.crafts();
@@ -503,6 +510,34 @@ TEST_CASE("A neighbor can join and leave at committed UT without interrupting a 
     CHECK(universe.local_physics_authoritative(a));
     REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
   }
+}
+
+TEST_CASE(
+    "a high-warp rigid impact preserves the selected rate and the complete scheduled interval"
+) {
+  const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
+  flop::app::Game game;
+  game.scene = flop::app::load_game_scene(resolver, true);
+  auto &universe = *game.scene.universe;
+  const auto a = game.scene.craft.front();
+  const auto &other = load_craft(resolver, universe, {50, 0}, {-100, 0});
+  const auto b = static_cast<CraftId>(other.runtime_id());
+  universe.track_local_physics_craft(b, orbital_test_colliders(other), WELD);
+  const auto before = universe.craft(a).seed_revision();
+  constexpr double step = flop::app::TickScheduler::REAL_TIME_STEP_SEC;
+  const auto update = game.advance(step, {.warp_steps = 6}, {});
+  REQUIRE_FALSE(update.blocked);
+  CHECK(update.schedule.warp == 100);
+  CHECK_FALSE(update.schedule.warp_limited);
+  CHECK(game.scheduler.warp() == 100);
+  CHECK(universe.controls().pilot_locked());
+  CHECK(universe.ut_sec() == Approx(step * 100));
+  CHECK_FALSE(universe.local_physics_world());
+  REQUIRE(universe.craft(a).seed_revision() > before);
+  const auto endpoint = universe.sample_live_craft(b).value();
+  REQUIRE(game.advance(0, {.warp_cancel = true}, {}).schedule.warp == 1);
+  CHECK(universe.sample_live_craft(b)->state == endpoint.state);
+  CHECK(universe.local_physics_world());
 }
 
 TEST_CASE("returning from high warp restores tracking for every saved craft in the preview") {

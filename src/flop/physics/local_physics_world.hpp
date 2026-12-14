@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <map>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -20,6 +21,26 @@ namespace flop::physics {
 struct PartColliders {
   std::vector<std::vector<Vec2d>> polygons;
 };
+
+struct RigidProxy {
+  const craft::Craft &craft;
+  std::span<const PartColliders> colliders;
+};
+
+struct RigidContact {
+  double time_sec;
+  Vec2d point_from_first_meters;
+  Vec2d normal;
+};
+
+// sweep the two rigid assemblies at their predicted attitudes in parallel axes
+[[nodiscard]] std::optional<RigidContact> cast_rigid_craft(
+    RigidProxy first,
+    RigidProxy second,
+    const orbit::StateVectors &relative,
+    double coast_sec,
+    double duration_sec
+);
 
 struct WeldSettings {
   float linear_frequency_hz;

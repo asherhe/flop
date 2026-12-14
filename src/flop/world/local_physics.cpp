@@ -338,6 +338,7 @@ void Universe::enable_local_physics(
       std::make_unique<LocalPhysics>(anchor_id, substeps, origins_, anchor_state, thresholds);
   local->add(*registered, center_state, colliders, weld, policy);
   local_physics_ = std::move(local);
+  warp_physics_.reset();
 }
 
 void Universe::add_local_physics_craft(
@@ -403,6 +404,16 @@ bool Universe::return_to_rails(CraftId craft_id) {
 
 bool Universe::return_to_rails_for_warp() {
   if (!local_physics_ || local_physics_->world.snapshot().origin.epoch != ut_sec_) return false;
+  const auto &local = *local_physics_;
+  if (local.members.contains(local.anchor_id) && local.members.size() + local.waiting.size() > 1) {
+    auto warp = std::make_unique<WarpPhysics>();
+    warp->anchor_id = local.anchor_id;
+    for (const auto &[id, member] : local.members)
+      warp->colliders.emplace(id, member.colliders);
+    for (const auto &[id, member] : local.waiting)
+      warp->colliders.emplace(id, member.colliders);
+    warp_physics_ = std::move(warp);
+  }
   while (local_physics_)
     release_local_craft(local_physics_->members.begin()->first);
   return true;

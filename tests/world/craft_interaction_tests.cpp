@@ -277,6 +277,87 @@ TEST_CASE("a fast miss stays on rails and only valid, distinct craft can be trac
   CHECK(world.contains(third));
 }
 
+TEST_CASE("a warped coast catches a head-on crossing between clear endpoints") {
+  Pair pair({100, 0}, {-100, 0});
+  auto &universe = pair.universe;
+  pair.track();
+  REQUIRE(universe.return_to_rails_for_warp());
+  const auto first_before = universe.craft(pair.first).orbit_state();
+  const auto second_before = universe.craft(pair.second).orbit_state();
+  const auto tick = universe.tick(2);
+  REQUIRE_FALSE(tick.blocked);
+  REQUIRE(tick.facts.size() == 1);
+  const auto &hit = std::get<flop::world::AppliedCraftCollision>(tick.facts.front());
+  CHECK(hit.first == pair.first);
+  CHECK(hit.second == pair.second);
+  CHECK(hit.ut_sec == Approx(0.98).margin(0.001));
+  CHECK(hit.impulse_on_second_newton_sec.x == Approx(500).margin(0.1));
+  CHECK(universe.ut_sec() == 2);
+  CHECK_FALSE(universe.local_physics_world());
+  const auto a = universe.craft(pair.first).orbit_state();
+  const auto b = universe.craft(pair.second).orbit_state();
+  REQUIRE(a.epoch == hit.ut_sec);
+  REQUIRE(b.epoch == hit.ut_sec);
+  const auto mu = universe.orbital_origins().origin(a.origin_id).gravitational_parameter;
+  const auto before_a = flop::orbit::UniversalPropagator(mu, first_before).state_at(hit.ut_sec);
+  const auto before_b = flop::orbit::UniversalPropagator(mu, second_before).state_at(hit.ut_sec);
+  CHECK((a.state.velocity + b.state.velocity).approx(before_a.velocity + before_b.velocity));
+  CHECK((b.state.velocity - a.state.velocity).length() < 0.001);
+  CHECK(universe.sample_live_craft(pair.first)->state == universe.craft(pair.first).state_at(2));
+}
+
+TEST_CASE("warped bounding-circle overlap alone never changes an orbit") {
+  Pair pair({100, 2.5}, {-100, 0});
+  pair.track();
+  auto &universe = pair.universe;
+  REQUIRE(universe.return_to_rails_for_warp());
+  REQUIRE(pair.query(2, 2 * std::sqrt(2.)).encounter);
+  const auto a = universe.craft(pair.first).orbit_state();
+  const auto b = universe.craft(pair.second).orbit_state();
+  const auto tick = universe.tick(2);
+  REQUIRE_FALSE(tick.blocked);
+  CHECK(tick.facts.empty());
+  CHECK(universe.craft(pair.first).orbit_state() == a);
+  CHECK(universe.craft(pair.second).orbit_state() == b);
+  CHECK(universe.ut_sec() == 2);
+}
+
+TEST_CASE("warped contact handles an initially close pair and transfers off-center spin") {
+  Pair pair({2.2, 0.75}, {-20, 0});
+  pair.track();
+  auto &universe = pair.universe;
+  REQUIRE(universe.return_to_rails_for_warp());
+  const auto tick = universe.tick(0.04);
+  REQUIRE_FALSE(tick.blocked);
+  REQUIRE(tick.facts.size() == 1);
+  const auto &hit = std::get<flop::world::AppliedCraftCollision>(tick.facts.front());
+  CHECK(hit.ut_sec == Approx(0.01).margin(0.001));
+  const auto &a = universe.craft(pair.first);
+  const auto &b = universe.craft(pair.second);
+  const auto offset = b.orbit_state().state.position - a.orbit_state().state.position;
+  const double spin =
+      a.newtonian().angular_momentum_kg_m2_per_s() + b.newtonian().angular_momentum_kg_m2_per_s();
+  CHECK(std::abs(spin) > 1);
+  CHECK(spin == Approx(-offset.cross(hit.impulse_on_second_newton_sec)));
+}
+
+TEST_CASE("warped events are ordered by time and a hit invalidates later contacts") {
+  Pair pair({80, 0}, {-100, 0});
+  auto &universe = pair.universe;
+  pair.track();
+  const auto incoming = add(universe, pod({3e6, 40}, {0, 4900}));
+  universe.track_local_physics_craft(incoming, BOX, WELD);
+  REQUIRE(universe.return_to_rails_for_warp());
+  const auto before = universe.craft(pair.second).orbit_state();
+  const auto tick = universe.tick(1);
+  REQUIRE_FALSE(tick.blocked);
+  REQUIRE(tick.facts.size() == 1);
+  const auto &hit = std::get<flop::world::AppliedCraftCollision>(tick.facts.front());
+  CHECK(hit.second == incoming);
+  CHECK(hit.ut_sec == Approx(0.38).margin(0.001));
+  CHECK(universe.craft(pair.second).orbit_state() == before);
+}
+
 TEST_CASE("interaction queries reject invalid pairs and bounds") {
   Pair pair({100, 0}, {});
   CHECK_THROWS_AS(pair.query(-1), std::invalid_argument);

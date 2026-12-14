@@ -426,7 +426,12 @@ TickResult Universe::tick(double dt_sec) {
   if (dt_sec == 0) {
     return {};
   }
+  if (warp_physics_) return tick_warp(next_ut_sec);
+  return tick_interval(dt_sec);
+}
 
+TickResult Universe::tick_interval(double dt_sec) {
+  const double next_ut_sec = ut_sec_ + dt_sec;
   std::vector<PreparedCraftStep> steps;
   std::vector<PreparedCrossing> crossings;
   steps.reserve(craft_order_.size());
