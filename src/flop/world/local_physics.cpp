@@ -19,6 +19,25 @@ constexpr double RAILS_ANGLE_ERROR_RAD = 0.001;
 constexpr double RAILS_VELOCITY_ERROR_M_PER_S = 0.01;
 constexpr double RAILS_SPIN_ERROR_RAD_PER_S = 0.01;
 
+// Use the same entry lead and release hysteresis for ordinary ticks and anchor changes.
+bool needs_assembly(
+    Universe &universe,
+    CraftId anchor,
+    double anchor_radius,
+    CraftId id,
+    bool resident,
+    double horizon
+) {
+  const double radius = anchor_radius + universe.craft_interaction_radius_meters(id).value();
+  const double margin = resident ? RELEASE_MARGIN_METERS : 0;
+  const double forecast_end = std::ceil(horizon / ADMISSION_LEAD_SEC) * ADMISSION_LEAD_SEC;
+  const auto pair = universe.predict_craft_interaction(anchor, id, radius + margin, forecast_end);
+  // keep an existing shadow when the search could not clear the release interval
+  if (resident && !pair.complete && pair.searched_through_ut_sec <= horizon) return true;
+  return pair.within_baseline || (pair.encounter && pair.encounter->ut_sec <= horizon) ||
+         (pair.time_to_impact_sec && *pair.time_to_impact_sec <= horizon - universe.ut_sec());
+}
+
 bool fits_rails_motion(
     const craft::Craft &craft,
     const physics::LocalPhysicsWorld &world,
@@ -53,8 +72,8 @@ Universe::LocalPhysics::LocalPhysics(
     const orbit::OrbitState &state,
     const RecenterThresholds &thresholds
 ) :
-    anchor_id(anchor), substeps(count), frame(state, thresholds), world(origins, frame.snapshot()) {
-}
+    anchor_id(anchor), substeps(count), recenter(thresholds), frame(state, thresholds),
+    world(origins, frame.snapshot()) {}
 
 void Universe::LocalPhysics::add(
     CraftEntry &entry,
@@ -111,20 +130,10 @@ std::optional<BlockedTick> Universe::LocalPhysics::prepare(
     };
   }
   const double horizon = std::max(next_ut_sec, universe.ut_sec_ + ADMISSION_LEAD_SEC);
-  // extend coasting forecasts in batches while checking live motion on every tick
-  const double forecast_end = std::ceil(horizon / ADMISSION_LEAD_SEC) * ADMISSION_LEAD_SEC;
   std::optional<double> anchor_radius;
   const auto needed = [&](CraftId id) {
     if (!anchor_radius) anchor_radius = universe.craft_interaction_radius_meters(anchor_id).value();
-    const double radius = *anchor_radius + universe.craft_interaction_radius_meters(id).value();
-    const bool resident = world.contains(id);
-    const double margin = resident ? RELEASE_MARGIN_METERS : 0;
-    const auto pair =
-        universe.predict_craft_interaction(anchor_id, id, radius + margin, forecast_end);
-    // keep an existing shadow when the search could not clear the release interval
-    if (resident && !pair.complete && pair.searched_through_ut_sec <= horizon) return true;
-    return pair.within_baseline || (pair.encounter && pair.encounter->ut_sec <= horizon) ||
-           (pair.time_to_impact_sec && *pair.time_to_impact_sec <= horizon - universe.ut_sec_);
+    return needs_assembly(universe, anchor_id, *anchor_radius, id, world.contains(id), horizon);
   };
 
   std::vector<CraftId> entering;
@@ -371,6 +380,87 @@ void Universe::track_local_physics_craft(
   registered.newtonian().coast(registered.mass_properties().moment_of_inertia_kg_m2, 0);
 }
 
+std::optional<CraftId> Universe::local_physics_anchor() const noexcept {
+  if (!local_physics_) return {};
+  return local_physics_->anchor_id;
+}
+
+std::optional<CraftId> Universe::switch_local_physics_anchor(CraftId destination) {
+  if (!local_physics_ || !local_physics_->members.contains(local_physics_->anchor_id))
+    throw std::logic_error("Switching requires a self-anchored physics world");
+  auto &local = *local_physics_;
+  if (local.anchor_id == destination) return {};
+  if (!local.members.contains(destination) && !local.waiting.contains(destination))
+    throw std::invalid_argument("Destination is not tracked by local physics");
+
+  const double radius = craft_interaction_radius_meters(destination).value();
+  const auto needed = [&](CraftId id, bool resident) {
+    return id == destination ||
+           needs_assembly(*this, destination, radius, id, resident, ut_sec_ + ADMISSION_LEAD_SEC);
+  };
+  std::vector<CraftId> leaving;
+  for (const auto &[id, member] : local.members) {
+    if (needed(id, true)) continue;
+    if (!can_return_to_rails(id)) return id;
+    leaving.push_back(id);
+  }
+
+  // Keep solved poses, joints and contacts in place whenever the neighborhoods overlap.
+  // A disjoint destination needs its own origin before any positions narrow to float.
+  std::unique_ptr<LocalPhysics> replacement;
+  if (leaving.size() == local.members.size()) {
+    const auto center = sample_live_craft(destination).value();
+    replacement = std::make_unique<LocalPhysics>(
+        destination,
+        local.substeps,
+        origins_,
+        orbit::OrbitState{ut_sec_, center.state, center.output_origin_id},
+        local.recenter
+    );
+  }
+  auto &world = replacement ? replacement->world : local.world;
+  std::vector<CraftId> entering;
+  try {
+    for (const auto &[id, member] : local.waiting) {
+      if (!needed(id, false)) continue;
+      const auto center = sample_live_craft(id).value();
+      entering.push_back(id);
+      world.add_craft(
+          craft(id),
+          {ut_sec_, center.state, center.output_origin_id},
+          craft_.at(id).colliders,
+          member.weld
+      );
+    }
+  } catch (...) {
+    for (const auto id : entering)
+      if (world.contains(id)) world.remove_craft(id);
+    throw;
+  }
+
+  for (const auto id : leaving) {
+    publish_rails_motion(id);
+    local.world.remove_craft(id);
+    auto node = local.members.extract(id);
+    node.mapped() =
+        LocalPhysics::Member{node.mapped().weld, LocalPhysicsPolicy::event_driven, false, {}, true};
+    local.waiting.insert(std::move(node));
+  }
+  for (const auto id : entering)
+    local.members.insert(local.waiting.extract(id));
+  for (auto &[id, member] : local.members) {
+    member.automatic = id != destination;
+    if (member.automatic) member.policy = LocalPhysicsPolicy::event_driven;
+  }
+  local.anchor_id = destination;
+  if (replacement) {
+    replacement->members.swap(local.members);
+    replacement->waiting.swap(local.waiting);
+    local_physics_ = std::move(replacement);
+  }
+  return {};
+}
+
 bool Universe::can_return_to_rails(CraftId craft_id) const {
   if (!local_physics_ || local_physics_->world.snapshot().origin.epoch != ut_sec_) return false;
   const auto found = local_physics_->members.find(craft_id);
@@ -399,7 +489,7 @@ bool Universe::return_to_rails_for_warp() {
   return true;
 }
 
-void Universe::release_local_craft(CraftId craft_id) {
+void Universe::publish_rails_motion(CraftId craft_id) {
   if (local_physics_authoritative(craft_id)) {
     auto &entry = craft_.at(craft_id);
     auto &craft = *entry.craft;
@@ -418,6 +508,10 @@ void Universe::release_local_craft(CraftId craft_id) {
     entry.published_seed = craft.orbit_state();
     entry.published_seed_revision = craft.seed_revision();
   }
+}
+
+void Universe::release_local_craft(CraftId craft_id) {
+  publish_rails_motion(craft_id);
   local_physics_->world.remove_craft(craft_id);
   local_physics_->members.erase(craft_id);
   if (craft_id == local_physics_->anchor_id) {

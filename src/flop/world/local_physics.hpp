@@ -44,6 +44,7 @@ struct Universe::LocalPhysics {
 
   CraftId anchor_id;
   int substeps;
+  RecenterThresholds recenter;
   ComovingFrame frame;
   physics::LocalPhysicsWorld world;
   std::map<CraftId, Member> members;

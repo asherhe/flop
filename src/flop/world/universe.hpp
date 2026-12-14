@@ -232,6 +232,10 @@ public:
       std::vector<physics::PartColliders> colliders,
       const physics::WeldSettings &weld
   );
+  // Switch a tracked craft into the anchor role at committed UT. On rejection
+  // return the first craft that would have to leave physics but cannot.
+  [[nodiscard]] std::optional<CraftId> switch_local_physics_anchor(CraftId destination);
+  [[nodiscard]] std::optional<CraftId> local_physics_anchor() const noexcept;
   // a physical assembly needs a continuous quiet window before removal
   [[nodiscard]] bool can_return_to_rails(CraftId craft_id) const;
   // Request a handoff at committed UT. Returns false while the craft is ineligible.
@@ -269,6 +273,7 @@ private:
       const CraftEntry &entry, orbit::OriginId output_origin_id
   ) const;
   void release_local_craft(CraftId id);
+  void publish_rails_motion(CraftId id);
   void publish_tick(double ut_sec) noexcept;
   void update_nozzle_frames();
 

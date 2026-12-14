@@ -526,6 +526,78 @@ TEST_CASE("returning from high warp restores tracking for every saved craft in t
   CHECK_FALSE(world->contains(far_id));
 }
 
+TEST_CASE("Switching the physics anchor keeps overlapping assemblies and checks every eviction") {
+  const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
+  auto universe = load_universe(resolver);
+  auto &anchor = load_craft(resolver, universe);
+  const auto a = static_cast<CraftId>(anchor.runtime_id());
+  const auto colliders = orbital_test_colliders(anchor);
+  universe.enable_local_physics(
+      a, a, colliders, WELD, {100, 10}, SUBSTEPS, LocalPhysicsPolicy::event_driven
+  );
+  const auto track = [&](double offset) {
+    auto &craft = load_craft(resolver, universe, {offset, 0});
+    const auto id = static_cast<CraftId>(craft.runtime_id());
+    universe.track_local_physics_craft(id, colliders, WELD);
+    return id;
+  };
+  const auto b = track(6);
+  const auto distant = track(100000);
+  const auto companion = track(100006);
+  const auto *original = universe.local_physics_world();
+  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  REQUIRE(original->contains(b));
+  REQUIRE_FALSE(original->contains(distant));
+  const auto now = universe.ut_sec();
+  SECTION("nearby switch preserves a powered assembly, which blocks a later distant switch") {
+    anchor.control().set_throttle(1);
+    REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+    REQUIRE(universe.local_physics_authoritative(a));
+    const auto before = original->part_state(a, 1);
+    REQUIRE_FALSE(universe.switch_local_physics_anchor(b));
+    REQUIRE(universe.local_physics_world() == original);
+    CHECK(universe.local_physics_anchor() == b);
+    CHECK(universe.local_physics_authoritative(a));
+    CHECK(original->part_state(a, 1).pose.position_meters == before.pose.position_meters);
+    CHECK(original->part_state(a, 1).velocity_m_per_s == before.velocity_m_per_s);
+    REQUIRE(universe.can_return_to_rails(b));
+    CHECK(universe.switch_local_physics_anchor(distant) == a);
+    CHECK(universe.local_physics_anchor() == b);
+    CHECK_FALSE(original->contains(distant));
+    CHECK(original->contains(a));
+    REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+    CHECK(universe.local_physics_authoritative(a));
+  }
+  SECTION("a disjoint switch moves the origin and restores tracking in both directions") {
+    const auto seed = universe.craft(a).orbit_state();
+    const auto center = universe.sample_live_craft(distant).value().state;
+    REQUIRE_FALSE(universe.switch_local_physics_anchor(distant));
+    const auto *local = universe.local_physics_world();
+    REQUIRE(local);
+    CHECK(local->snapshot().origin.state == center);
+    CHECK(universe.ut_sec() == now);
+    CHECK(universe.craft(a).orbit_state() == seed);
+    CHECK_FALSE(local->contains(a));
+    CHECK_FALSE(local->contains(b));
+    CHECK(local->contains(distant));
+    CHECK(local->contains(companion));
+    REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+    REQUIRE_FALSE(universe.switch_local_physics_anchor(a));
+    REQUIRE(universe.local_physics_world()->contains(b));
+    CHECK_FALSE(universe.local_physics_world()->contains(companion));
+    CHECK_FALSE(universe.tick(DT_SEC).blocked);
+  }
+  SECTION("a blocked switch leaves the entire neighborhood intact") {
+    anchor.control().set_throttle(1);
+    CHECK(universe.switch_local_physics_anchor(distant) == a);
+    CHECK(universe.local_physics_anchor() == a);
+    REQUIRE(universe.local_physics_world() == original);
+    CHECK(original->contains(b));
+    CHECK_FALSE(original->contains(companion));
+    CHECK(universe.ut_sec() == now);
+  }
+}
+
 TEST_CASE("A shared contact promotes both participants and leaves a third craft on rails") {
   const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
   auto universe = load_universe(resolver);
