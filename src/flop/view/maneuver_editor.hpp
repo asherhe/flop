@@ -40,6 +40,7 @@ private:
     std::string text;
     std::size_t caret;
     bool replace;
+    std::uint64_t revision;
   };
 
   void begin(ManeuverField field, const app::ManeuverNode &node);

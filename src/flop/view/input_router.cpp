@@ -131,6 +131,7 @@ RoutedInput InputRouter::route(
   RoutedInput result;
   if (pilot_ != context.pilot) {
     pilot_ = context.pilot;
+    context_menu_.reset();
     held_ = {};
   }
   result.active = context.active;
@@ -143,6 +144,8 @@ RoutedInput InputRouter::route(
     map = nullptr;
     result.invalidate_map = true;
   }
+  if (context.maneuver_map && !context.can_edit_maneuvers())
+    context.maneuver_map->close_editor();
   if (!map && context.maneuver_map) {
     context.maneuver_map->cancel_drag();
     context.maneuver_map->clear_hover();
@@ -253,7 +256,7 @@ RoutedInput InputRouter::route(
   const auto open_at = [&](Vec2d pointer) {
     if (field_focused_ || capture_ || !pointer_over_map()) return;
     const auto drawable_point = map->to_drawable(pointer);
-    if (context.maneuver_map && context.maneuvers && context.universe) {
+    if (context.can_edit_maneuvers()) {
       if (const auto pick = context.maneuver_map->context_pick(
               *map, pointer, context.maneuvers->plan, *context.universe
           )) {
@@ -267,13 +270,13 @@ RoutedInput InputRouter::route(
               {},
               map->camera_position_meters + map->projection.unproject(pick->target_pixels)},
              [pick = *pick](InputKey, const InputRouteContext &route, RoutedInput &) {
-               return route.maneuver_map && route.maneuvers && route.universe &&
+               return route.can_edit_maneuvers() &&
                       route.maneuver_map->invoke_context_action(
                           pick, *route.maneuvers, *route.universe
                       );
              },
              [pick = *pick](InputKey, const InputRouteContext &route) {
-               return route.maneuver_map && route.maneuvers && route.universe &&
+               return route.can_edit_maneuvers() &&
                       route.maneuver_map->context_action_available(
                           pick, route.maneuvers->plan, *route.universe
                       );
@@ -399,8 +402,7 @@ RoutedInput InputRouter::route(
         context_menu_.reset();
     }
 
-    if (context.maneuver_map && context.maneuvers && context.universe && !field_focused_ &&
-        !capture_ && !auto_steer_capture_) {
+    if (context.can_edit_maneuvers() && !field_focused_ && !capture_ && !auto_steer_capture_) {
       if (const auto *motion = std::get_if<PointerMotion>(&event);
           motion && is_finite(motion->pixels))
         pointer_ = motion->pixels;

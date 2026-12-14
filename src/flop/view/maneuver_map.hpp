@@ -85,6 +85,12 @@ public:
       const world::Universe &universe, const std::optional<Focus> &target
   );
   void advance_drag(double real_dt_sec);
+  void close_editor() {
+    focus_.reset();
+    editor_.select({});
+    cancel_drag();
+    clear_hover();
+  }
   void cancel_drag() { drag_.reset(); }
   void clear_hover() { pointer_.reset(); }
   void cancel_editor_input() { editor_.cancel_input(); }

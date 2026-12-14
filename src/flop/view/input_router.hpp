@@ -28,6 +28,11 @@ struct InputRouteContext {
   std::optional<app::ManeuverInput> maneuvers{};
   const world::Universe *universe{};
   world::CraftId pilot{world::CraftId::invalid};
+
+  [[nodiscard]] bool can_edit_maneuvers() const {
+    return maneuver_map && maneuvers && universe && pilot != world::CraftId::invalid &&
+           pilot == maneuver_map->subject();
+  }
 };
 
 struct CameraGesture {

@@ -89,7 +89,8 @@ void ManeuverEditor::begin(ManeuverField field, const app::ManeuverNode &node) {
   const auto result = std::to_chars(buffer.data(), buffer.data() + buffer.size(), value);
   std::string text(buffer.data(), result.ptr);
   const auto size = text.size();
-  edit_ = Edit{field, std::move(text), size, true};
+  status_.clear();
+  edit_ = Edit{field, std::move(text), size, true, node.edit_revision};
 }
 
 bool ManeuverEditor::apply(
@@ -180,7 +181,10 @@ bool ManeuverEditor::key(
     if (!node.requested_time) status_.clear();
     break;
   case InputKey::enter:
-    if (const auto number = parse(edit.text)) {
+    if (edit.revision != node.edit_revision) {
+      edit_.reset();
+      status_ = "Maneuver changed. Edit again";
+    } else if (const auto number = parse(edit.text)) {
       if (apply(edit.field, *number, node, universe)) edit_.reset();
     } else {
       status_ = "Enter a finite number";
