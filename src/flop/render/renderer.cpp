@@ -906,7 +906,7 @@ std::optional<view::PresentedMap> Renderer::present_map(
   const auto viewport = map_viewport.with_drawable(drawable);
   std::optional<view::AutoSteerLayout> auto_steer;
   if (flight)
-    auto_steer = record_flight(frame.commands, frame.output, drawable, *flight, announcement);
+    auto_steer = record_flight(frame.commands, frame.output, drawable, *flight, {});
   const auto &editor = frame_data.maneuver.editor;
   auto labels = map_pass_->record(
       frame.commands,
@@ -917,9 +917,17 @@ std::optional<view::PresentedMap> Renderer::present_map(
       ui_pass(),
       editor && viewport.covers_drawable() ? &*editor : nullptr
   );
-  // The inset shares the map scene and its labels, but only the full map owns a HUD.
-  if (viewport.covers_drawable())
+  // Put announcements above either map presentation. The inset covers part of flight UI, so
+  // recording the announcement with flight would hide it under the map.
+  if (viewport.covers_drawable()) {
     auto_steer = record_hud(frame.commands, frame.output, drawable, map_hud, announcement);
+  } else {
+    // The inset shares the map scene and labels, but only the full map owns a HUD.
+    const view::HudDrawData no_hud{};
+    static_cast<void>(
+        record_hud(frame.commands, frame.output, drawable, no_hud, announcement, false)
+    );
+  }
   frame.submit();
   if (presented_auto_steer) *presented_auto_steer = std::move(auto_steer);
   return view::PresentedMap{
