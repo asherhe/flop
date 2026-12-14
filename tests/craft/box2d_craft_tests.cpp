@@ -10,6 +10,7 @@
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "flop/app/game_scene.hpp"
 #include "flop/app/orbital_test_physics.hpp"
 #include "flop/config/asset_path.hpp"
 #include "flop/config/decode/body.hpp"
@@ -502,6 +503,26 @@ TEST_CASE("A neighbor can join and leave at committed UT without interrupting a 
     CHECK(universe.local_physics_authoritative(a));
     REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
   }
+}
+
+TEST_CASE("returning from high warp restores tracking for every saved craft in the preview") {
+  const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
+  auto scene = flop::app::load_game_scene(resolver, true);
+  auto &universe = *scene.universe;
+  flop::app::TickScheduler scheduler;
+  REQUIRE(flop::app::schedule_scene_ticks(scene, scheduler, {.warp_steps = 5}, 0).warp == 50);
+  REQUIRE_FALSE(universe.local_physics_world());
+  const auto near_id = static_cast<CraftId>(load_craft(resolver, universe, {5, 0}).runtime_id());
+  const auto far_id = static_cast<CraftId>(load_craft(resolver, universe, {500, 0}).runtime_id());
+  REQUIRE_FALSE(universe.tick(1).blocked);
+  REQUIRE(flop::app::schedule_scene_ticks(scene, scheduler, {.warp_cancel = true}, 0).warp == 1);
+  const auto *world = universe.local_physics_world();
+  REQUIRE(world);
+  CHECK_FALSE(world->contains(near_id));
+  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  CHECK(world->contains(scene.craft.front()));
+  CHECK(world->contains(near_id));
+  CHECK_FALSE(world->contains(far_id));
 }
 
 TEST_CASE("A shared contact promotes both participants and leaves a third craft on rails") {

@@ -40,6 +40,7 @@ struct Universe::LocalPhysics {
     LocalPhysicsPolicy policy;
     bool authoritative;
     std::optional<double> quiet_since_ut{};
+    bool automatic{};
   };
 
   CraftId anchor_id;
@@ -47,6 +48,7 @@ struct Universe::LocalPhysics {
   ComovingFrame frame;
   physics::LocalPhysicsWorld world;
   std::map<CraftId, Member> members;
+  std::map<CraftId, Member> waiting;
 
   LocalPhysics(
       CraftId anchor,
@@ -65,8 +67,8 @@ struct Universe::LocalPhysics {
   );
 
   [[nodiscard]] std::optional<BlockedTick> prepare(
-      const Universe &universe, Step &step, double next_ut_sec
-  ) const;
+      Universe &universe, Step &step, double next_ut_sec
+  );
   void solve(Universe &universe, Step &step, double dt_sec);
   void finish(Universe &universe, Step &step, double next_ut_sec);
 

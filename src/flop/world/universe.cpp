@@ -427,14 +427,6 @@ TickResult Universe::tick(double dt_sec) {
     return {};
   }
 
-  auto *local = local_physics_.get();
-  LocalPhysics::Step physics_step;
-  if (local) {
-    if (auto blocked = local->prepare(*this, physics_step, next_ut_sec)) {
-      return {{}, std::move(blocked)};
-    }
-  }
-
   std::vector<PreparedCraftStep> steps;
   std::vector<PreparedCrossing> crossings;
   steps.reserve(craft_order_.size());
@@ -497,8 +489,15 @@ TickResult Universe::tick(double dt_sec) {
     }
   }
 
-  // Both backends are prepared before plugins consume resources or either state is published.
-  if (local) local->solve(*this, physics_step, dt_sec);
+  // validate all rails endpoints before changing shared solver membership
+  auto *local = local_physics_.get();
+  LocalPhysics::Step physics_step;
+  if (local) {
+    if (auto blocked = local->prepare(*this, physics_step, next_ut_sec)) {
+      return {{}, std::move(blocked)};
+    }
+    local->solve(*this, physics_step, dt_sec);
+  }
 
   // Preserve each same-UT chain and insertion order across craft for ties.
   std::ranges::stable_sort(crossings, {}, [](const PreparedCrossing &crossing) {

@@ -28,6 +28,11 @@ struct WeldSettings {
   float angular_damping_ratio;
 };
 
+// validate the assembly and derive its rails inertias without creating solver bodies
+[[nodiscard]] std::vector<double> collider_inertias_per_mass_m2(
+    const craft::Craft &craft, std::span<const PartColliders> colliders, const WeldSettings &weld
+);
+
 struct WeldSeparation {
   double linear_meters;
   double angular_rad;

@@ -143,18 +143,12 @@ struct CraftAssembly {
   [[nodiscard]] std::vector<WeldSeparation> weld_separations() const;
 };
 
-std::unique_ptr<CraftAssembly> make_assembly(
-    b2WorldId world_id,
+std::vector<double> prepare_colliders(
     const craft::Craft &craft,
-    const orbit::OrbitState &center_of_mass,
-    const world::CoordFrameSnapshot &frame,
     std::span<const PartColliders> colliders,
-    const WeldSettings &weld
+    const WeldSettings &weld,
+    std::vector<std::vector<b2Polygon>> &part_polygons
 ) {
-  if (center_of_mass.epoch != frame.origin.epoch) {
-    throw std::invalid_argument("Assembly and physics frame must have the same epoch");
-  }
-  auto assembly = std::make_unique<CraftAssembly>();
   const auto parts = craft.parts();
   if (parts.empty() || parts.size() != colliders.size()) {
     throw std::invalid_argument("Collider definitions must match the installed parts");
@@ -169,17 +163,34 @@ std::unique_ptr<CraftAssembly> make_assembly(
     throw std::invalid_argument("Weld frequency and damping must be nonnegative and finite");
   }
 
-  std::vector<std::vector<b2Polygon>> part_polygons;
+  std::vector<double> inertias;
   part_polygons.reserve(parts.size());
-  assembly->part_inertia_per_mass_m2.reserve(parts.size());
+  inertias.reserve(parts.size());
   for (const auto &collider : colliders) {
     auto &polygons = part_polygons.emplace_back();
     polygons.reserve(collider.polygons.size());
     for (const auto &vertices : collider.polygons)
       polygons.push_back(make_polygon(vertices));
-    assembly->part_inertia_per_mass_m2.push_back(inertia_per_mass_m2(polygons));
+    inertias.push_back(inertia_per_mass_m2(polygons));
   }
+  return inertias;
+}
 
+std::unique_ptr<CraftAssembly> make_assembly(
+    b2WorldId world_id,
+    const craft::Craft &craft,
+    const orbit::OrbitState &center_of_mass,
+    const world::CoordFrameSnapshot &frame,
+    std::span<const PartColliders> colliders,
+    const WeldSettings &weld
+) {
+  if (center_of_mass.epoch != frame.origin.epoch) {
+    throw std::invalid_argument("Assembly and physics frame must have the same epoch");
+  }
+  auto assembly = std::make_unique<CraftAssembly>();
+  const auto parts = craft.parts();
+  std::vector<std::vector<b2Polygon>> part_polygons;
+  assembly->part_inertia_per_mass_m2 = prepare_colliders(craft, colliders, weld, part_polygons);
   const auto mass = craft.resources().mass_properties(craft, assembly->part_inertia_per_mass_m2);
   const auto states = craft.sample_parts(center_of_mass, frame, mass);
   assembly->bodies.reserve(parts.size());
@@ -373,6 +384,13 @@ struct SolverInputs {
 };
 
 } // namespace
+
+std::vector<double> collider_inertias_per_mass_m2(
+    const craft::Craft &craft, std::span<const PartColliders> colliders, const WeldSettings &weld
+) {
+  std::vector<std::vector<b2Polygon>> polygons;
+  return prepare_colliders(craft, colliders, weld, polygons);
+}
 
 world::CoordFrameSnapshot coasting_frame(
     const orbit::OriginHierarchy &origins, const orbit::OrbitState &reference

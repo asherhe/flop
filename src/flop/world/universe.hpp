@@ -218,6 +218,12 @@ public:
       const physics::WeldSettings &weld,
       LocalPhysicsPolicy policy = LocalPhysicsPolicy::manual
   );
+  // track an event-driven neighbor for the lifetime of this self-anchored local world
+  void track_local_physics_craft(
+      CraftId craft_id,
+      std::vector<physics::PartColliders> colliders,
+      const physics::WeldSettings &weld
+  );
   // a physical assembly needs a continuous quiet window before removal
   [[nodiscard]] bool can_return_to_rails(CraftId craft_id) const;
   // Request a handoff at committed UT. Returns false while the craft is ineligible.
