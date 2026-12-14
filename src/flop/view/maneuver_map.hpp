@@ -12,16 +12,15 @@
 namespace flop::view {
 
 class CameraState;
-struct MapFrame;
+struct MapViewSnapshot;
 struct MapViewport;
 struct PresentedMap;
 
-inline constexpr auto add_maneuver_shortcut = platform::InputKey::n;
 
 struct ManeuverPlacement {
   world::CraftId craft;
   double ut;
-  orbit::FrameId frame;
+  orbit::OriginId origin_id;
   std::optional<double> periodic_epoch{};
   std::optional<ManeuverTrajectorySource> source{};
 };
@@ -33,13 +32,18 @@ struct ManeuverContextPick {
 
 class ManeuverMap {
 public:
+  explicit ManeuverMap(world::CraftId subject = world::CraftId::invalid) : subject_(subject) {}
+  [[nodiscard]] world::CraftId subject() const { return subject_; }
+  void set_subject(world::CraftId subject) {
+    if (subject != subject_) *this = ManeuverMap(subject);
+  }
   bool route(
       const platform::InputEvent &event,
       const PresentedMap *map,
       std::optional<Vec2d> pointer,
       bool map_accessible,
       app::ManeuverPlanner &planner,
-      world::Universe &universe,
+      const world::Universe &universe,
       bool editor_available = true
   );
 
@@ -52,18 +56,20 @@ public:
   [[nodiscard]] bool context_action_available(
       const ManeuverContextPick &pick,
       const app::ManeuverPlanner &planner,
-      world::Universe &universe
+      const world::Universe &universe
   ) const;
   bool invoke_context_action(
-      const ManeuverContextPick &pick, app::ManeuverPlanner &planner, world::Universe &universe
+      const ManeuverContextPick &pick,
+      app::ManeuverPlanner &planner,
+      const world::Universe &universe
   );
 
   [[nodiscard]] std::span<const TrajectoryPath> update_preview(
-      app::ManeuverPlanner &planner, world::Universe &universe
+      const app::ManeuverPlanner &planner, const world::Universe &universe
   );
 
   void draw(
-      MapFrame &frame,
+      MapViewSnapshot &frame,
       const MapViewport &viewport,
       const CameraState &camera,
       const app::ManeuverPlanner &planner,
@@ -78,7 +84,7 @@ public:
   }
 
   std::span<const MapEncounter> preview_encounters(
-      world::Universe &universe, const std::optional<Focus> &target
+      const world::Universe &universe, const std::optional<Focus> &target
   );
   void advance_drag(double real_dt_sec);
   void cancel_drag() { drag_.reset(); }
@@ -89,6 +95,7 @@ public:
   [[nodiscard]] const app::ManeuverNode *draft() const { return drag_ ? &drag_->draft : nullptr; }
 
 private:
+  world::CraftId subject_;
   [[nodiscard]] std::optional<ManeuverContextPick> trajectory_pick(
       const PresentedMap &map,
       Vec2d pointer,
@@ -101,22 +108,22 @@ private:
   resolve_context_action(
       const ManeuverContextPick &pick,
       const app::ManeuverPlanner &planner,
-      world::Universe &universe
+      const world::Universe &universe
   ) const;
 
   [[nodiscard]] std::optional<app::ManeuverSite> placement_site(
       const app::ManeuverPlanner &planner,
-      world::Universe &universe,
+      const world::Universe &universe,
       world::CraftId craft,
       double ut,
-      orbit::FrameId frame,
+      orbit::OriginId frame,
       std::optional<double> periodic_epoch,
       std::optional<ManeuverTrajectorySource> source
   ) const;
 
   struct Drag {
     app::ManeuverNode draft;
-    orbit::FrameId attachment;
+    orbit::OriginId attachment;
     Vec2d start;
     Vec2d direction;
     unsigned axis;

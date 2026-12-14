@@ -11,9 +11,9 @@ namespace flop::view {
 
 void append_particle_draw_data(
     const world::ParticleManager &manager,
-    FrameDrawData &frame,
+    FlightDrawData &frame,
     const OrthographicProjection &projection,
-    const orbit::RefFrameManager &frames,
+    const orbit::OriginHierarchy &origins,
     const orbit::OrbitState &focus,
     Vec2d camera_position
 ) {
@@ -21,9 +21,9 @@ void append_particle_draw_data(
   const auto camera = world::FixedFrame{{camera_position, 0}}.snapshot(focus_frame);
   for (const auto &batch : manager.batches()) {
     auto source = batch.frame;
-    if (!frames.has_frame(source.origin.frame_id)) continue;
+    if (!origins.has_origin(source.origin.origin_id)) continue;
     source.origin.epoch = focus.epoch;
-    const auto transform = world::CoordTransform::between(frames, source, camera);
+    const auto transform = world::CoordTransform::between(origins, source, camera);
     for (const auto &particle : batch.particles->particles()) {
       const auto &config = *particle.config;
       if (config.color.empty() || config.alpha.empty() || config.size.empty()) continue;

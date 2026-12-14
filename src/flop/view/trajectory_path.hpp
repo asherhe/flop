@@ -12,8 +12,8 @@
 
 namespace flop::orbit {
 struct OrbitPatchSegments;
-struct RefFrame;
-class RefFrameManager;
+struct Origin;
+class OriginHierarchy;
 } // namespace flop::orbit
 
 namespace flop::view {
@@ -30,12 +30,12 @@ struct TrajectoryMarker {
 };
 
 struct TrajectoryDisplacement {
-  orbit::FrameId attachment;
+  orbit::OriginId attachment;
   std::vector<Vec2d> offsets;
 };
 
 struct TrajectoryPath {
-  orbit::FrameId frame;
+  orbit::OriginId origin_id;
   std::vector<TrajectorySample> samples;
   bool closed;
   std::vector<TrajectoryMarker> markers{};
@@ -58,25 +58,25 @@ struct SampledTrajectories {
 
 // twice the largest planetary apoapsis, or zero when the root has no bound planets.
 [[nodiscard]] double solar_display_radius(
-    const orbit::RefFrameManager &frames, const orbit::RefFrame &root
+    const orbit::OriginHierarchy &origins, const orbit::Origin &root
 );
 
 // sample the verified portions at or after begin_ut, keeping each arc in its native frame.
 // a closed path represents one covered revolution, including the timed return to its start.
 [[nodiscard]] SampledTrajectories sample_trajectory_paths(
     const orbit::OrbitPatchSegments &coverage,
-    const orbit::RefFrameManager &frames,
+    const orbit::OriginHierarchy &origins,
     double begin_ut,
     double end_ut = std::numeric_limits<double>::infinity()
 );
 
 struct BodyOrbitPath {
-  orbit::FrameId body;
+  orbit::OriginId body;
   TrajectoryPath path;
 };
 
 // Sample one revolution of every authored body orbit in its parent's frame.
-[[nodiscard]] std::vector<BodyOrbitPath> sample_body_orbits(const orbit::RefFrameManager &frames);
+[[nodiscard]] std::vector<BodyOrbitPath> sample_body_orbits(const orbit::OriginHierarchy &origins);
 
 struct TrajectoryInterval {
   double begin_ut;
@@ -88,8 +88,8 @@ struct TrajectoryInterval {
 // given, receives the UT of every strip vertex.
 [[nodiscard]] std::vector<TrajectoryInterval> draw_trajectory_path(
     const TrajectoryPath &path,
-    const orbit::RefFrameManager &frames,
-    orbit::FrameId attachment,
+    const orbit::OriginHierarchy &origins,
+    orbit::OriginId attachment,
     Vec2d camera_relative_origin,
     const OrthographicProjection &projection,
     double width_pixels,
@@ -100,7 +100,7 @@ struct TrajectoryInterval {
 
 // A short arc on the live conic in travel order, ending at the committed state.
 [[nodiscard]] std::vector<TrajectorySample> sample_trajectory_lookback(
-    const orbit::RefFrameManager &frames, const orbit::OrbitState &live, double length_meters
+    const orbit::OriginHierarchy &origins, const orbit::OrbitState &live, double length_meters
 );
 
 } // namespace flop::view

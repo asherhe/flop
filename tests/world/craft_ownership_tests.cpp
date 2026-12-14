@@ -126,8 +126,8 @@ TEST_CASE("Universe rejects stale and never-assigned craft ids") {
   CHECK(universe.find_craft(future) == nullptr);
   CHECK(universe.find_craft(CraftId::invalid) == nullptr);
   CHECK_FALSE(universe.sample_live_craft(future));
-  CHECK_FALSE(universe.sample_live_craft(CraftId::invalid, universe.frame_id("Hamswell")));
-  CHECK_FALSE(universe.sample_live_craft(valid, flop::orbit::FrameId{}));
+  CHECK_FALSE(universe.sample_live_craft(CraftId::invalid, universe.origin_id("Hamswell")));
+  CHECK_FALSE(universe.sample_live_craft(valid, flop::orbit::OriginId{}));
   CHECK_THROWS_AS(universe.craft(future), std::out_of_range);
   CHECK_THROWS_AS(universe.craft(CraftId::invalid), std::out_of_range);
 }

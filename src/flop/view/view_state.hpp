@@ -6,7 +6,8 @@
 #include <optional>
 #include <vector>
 
-#include "flop/view/frame.hpp"
+#include "flop/view/flight_view.hpp"
+#include "flop/view/maneuver_map.hpp"
 #include "flop/view/map_scene.hpp"
 #include "flop/view/map_viewport.hpp"
 
@@ -15,6 +16,7 @@ namespace flop::view {
 enum class ViewMode : std::uint8_t { flight, map };
 
 struct FlightViewState {
+  world::CraftId subject{};
   CameraState camera;
   PostProcessSettings post_process{.view_exposure_stops = 1.0f};
   SolarExposure solar_exposure;
@@ -90,11 +92,13 @@ private:
 };
 
 struct MapViewState {
+  world::CraftId subject{};
   CameraState camera;
   MapPresentation presentation;
   // Map objects own their edge treatment. Fullscreen SMAA softens the planet grid.
   PostProcessSettings post_process{.antialiasing = false, .view_exposure_stops = 2.0f};
   SolarExposure solar_exposure;
+  ManeuverMap maneuvers;
   MapTrajectory trajectory;
   MapMarkerTracker marker_tracker;
   std::vector<BodyOrbitPath> body_orbits;

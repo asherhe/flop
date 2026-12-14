@@ -1,3 +1,16 @@
+# Ninja may reuse a configured compiler from a shell without MinGW on PATH.
+# GCC locates cc1plus itself, but Windows must also find its math and runtime
+# DLLs when compiling the tests and their dependencies.
+if(BUILD_TESTING AND MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    foreach(lang IN ITEMS C CXX)
+        get_filename_component(compiler_bin "${CMAKE_${lang}_COMPILER}" DIRECTORY)
+        foreach(step IN ITEMS COMPILER LINKER)
+            list(PREPEND CMAKE_${lang}_${step}_LAUNCHER
+                "${CMAKE_COMMAND}" -E env --modify "PATH=path_list_prepend:${compiler_bin}" --)
+        endforeach()
+    endforeach()
+endif()
+
 function(flop_add_gcc_runtime runtime_target executable)
     if(NOT MINGW OR NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         return()

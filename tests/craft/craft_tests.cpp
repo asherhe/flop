@@ -17,8 +17,8 @@
 
 namespace {
 
-flop::orbit::RefFrameManager frames() {
-  return flop::orbit::RefFrameManager(
+flop::orbit::OriginHierarchy origins() {
+  return flop::orbit::OriginHierarchy(
       {{"Hamswell", 8.82e13, {}, {}, std::numeric_limits<double>::infinity()}}
   );
 }
@@ -47,7 +47,7 @@ TEST_CASE("Craft samples part origins and spin in a moving frame before and afte
   config.parts.front().angle_rad = pi / 4;
   config.parts.push_back({"Pod", "pod_2", "Second pod", {2, 0}, 0, {}});
 
-  const flop::testing::StubUniverseContext context(frames());
+  const flop::testing::StubUniverseContext context(origins());
   const flop::craft::Craft craft(config, context, basic_types());
   const auto center = craft.orbit_state();
   const flop::world::CoordFrameSnapshot frame{center, pi / 2, 0.5};
@@ -84,13 +84,13 @@ TEST_CASE("Craft samples part origins and spin in a moving frame before and afte
 
 TEST_CASE("Craft owns its resolved orbital state and publishes verified forecasts") {
   auto config = basic_config();
-  const flop::testing::StubUniverseContext context(frames());
-  const auto &reference_frames = context.reference_frames();
+  const flop::testing::StubUniverseContext context(origins());
+  const auto &orbital_origins = context.orbital_origins();
   flop::craft::Craft craft(config, context, basic_types());
   config.name = "Changed";
 
   CHECK(craft.name() == "Test Craft");
-  CHECK(craft.orbit_state().frame_id == reference_frames.frame_id("Hamswell"));
+  CHECK(craft.orbit_state().origin_id == orbital_origins.origin_id("Hamswell"));
   CHECK(craft.orbit_state().epoch == 0);
   const auto seed_revision = craft.seed_revision();
   CHECK(seed_revision > 0);
@@ -124,7 +124,7 @@ TEST_CASE("Craft owns its resolved orbital state and publishes verified forecast
 TEST_CASE("Craft publishes the verified prefix of a bounded forecast") {
   using flop::orbit::OrbitState;
   const flop::testing::StubUniverseContext context(
-      flop::orbit::RefFrameManager({
+      flop::orbit::OriginHierarchy({
           {"star", 1, {}, {}, 0},
           {"Hamswell", 3, "star", OrbitState{0, {{1, 0}, {0, 1}}}, 4},
           {"moon", 1e-4, "Hamswell", OrbitState{0, {{-3, 0}, {0, -1}}}, 0.1},
@@ -138,10 +138,8 @@ TEST_CASE("Craft publishes the verified prefix of a bounded forecast") {
   CHECK(forecast.source_seed_revision == craft.seed_revision());
   REQUIRE(forecast.segments.searched_through > 0);
   REQUIRE(forecast.segments.searched_through < 10);
-  CHECK(
-      forecast.segments.sample_at(forecast.segments.searched_through, context.reference_frames())
-  );
-  CHECK_FALSE(forecast.segments.sample_at(10, context.reference_frames()));
+  CHECK(forecast.segments.sample_at(forecast.segments.searched_through, context.orbital_origins()));
+  CHECK_FALSE(forecast.segments.sample_at(10, context.orbital_origins()));
 
   const auto prefix = forecast.segments;
   const auto revision = forecast.forecast_revision;
@@ -159,7 +157,7 @@ TEST_CASE("Craft publishes the verified prefix of a bounded forecast") {
 }
 
 TEST_CASE("Craft validates parent reference and typed orbital inputs") {
-  const flop::testing::StubUniverseContext context(frames());
+  const flop::testing::StubUniverseContext context(origins());
   auto config = basic_config();
   config.orbit->parent_name = "missing";
   CHECK_THROWS_AS(flop::craft::Craft(config, context, basic_types()), std::invalid_argument);
@@ -170,7 +168,7 @@ TEST_CASE("Craft validates parent reference and typed orbital inputs") {
 }
 
 TEST_CASE("Craft cannot be built from a template that has no orbit") {
-  const flop::testing::StubUniverseContext context(frames());
+  const flop::testing::StubUniverseContext context(origins());
   auto config = basic_config();
   config.orbit.reset(); // a template: no world position
   CHECK_THROWS_WITH(
@@ -189,7 +187,7 @@ TEST_CASE("Craft owns installed parts and resolves reciprocal attachment nodes")
       {"Pod", "Pod", 800, true, {{"bottom", {0, -1}}}},
       {"Tank", "Tank", 600, true, {{"top", {0, 1}}}},
   };
-  const flop::testing::StubUniverseContext context(frames());
+  const flop::testing::StubUniverseContext context(origins());
   const flop::craft::Craft craft(config, context, types);
   REQUIRE(craft.parts().size() == 2);
   CHECK(craft.part("tank_2").dry_mass_kg == 600);
@@ -221,7 +219,7 @@ TEST_CASE("Craft exposes runtime resource state from installed container plugins
       {"Tank", "Tank", 600, true, {{"top", {0, 1}}}},
   };
   const flop::testing::StubUniverseContext context(
-      frames(), {{"NTO", "N2O4", 1.0, ResourceFlow::stage}}
+      origins(), {{"NTO", "N2O4", 1.0, ResourceFlow::stage}}
   );
   const flop::craft::Craft craft(config, context, types);
 
@@ -260,7 +258,7 @@ TEST_CASE("Craft builds runtime plugin objects for each installed plugin") {
       {"Tank", "Tank", 600, true, {{"top", {0, 1}}}},
   };
   const flop::testing::StubUniverseContext context(
-      frames(), {{"NTO", "N2O4", 1.0, ResourceFlow::stage}}
+      origins(), {{"NTO", "N2O4", 1.0, ResourceFlow::stage}}
   );
   const flop::craft::Craft craft(config, context, types);
 
@@ -291,7 +289,7 @@ TEST_CASE("Craft step integrates attitude from the configured spin") {
       {"Pod", "Pod", 800, true, {{"bottom", {0, -1}}}},
       {"Tank", "Tank", 800, true, {{"top", {0, 1}}}},
   };
-  const flop::testing::StubUniverseContext context(frames());
+  const flop::testing::StubUniverseContext context(origins());
   flop::craft::Craft craft(config, context, types);
 
   const double before = craft.newtonian().angle_rad();
@@ -304,7 +302,7 @@ TEST_CASE("Craft step integrates attitude from the configured spin") {
 
 TEST_CASE("Craft step preserves the analytical seed while coasting") {
   auto config = basic_config();
-  const flop::testing::StubUniverseContext context(frames());
+  const flop::testing::StubUniverseContext context(origins());
   flop::craft::Craft craft(config, context, basic_types());
 
   const auto seed_before = craft.orbit_state();
@@ -320,7 +318,7 @@ TEST_CASE("Craft step preserves the analytical seed while coasting") {
 
 TEST_CASE("Craft step reuses the cached propagator across coasting steps") {
   auto config = basic_config();
-  const flop::testing::StubUniverseContext context(frames());
+  const flop::testing::StubUniverseContext context(origins());
   flop::craft::Craft craft(config, context, basic_types());
 
   const auto seed_before = craft.orbit_state();
@@ -380,7 +378,7 @@ std::vector<flop::craft::PartTypeConfig> burn_types() {
 
 TEST_CASE("Craft burn drains propellant, lightens the craft, and shifts the center of mass") {
   const flop::testing::StubUniverseContext context(
-      frames(), {{"NTO", "N2O4", 1.0, flop::craft::ResourceFlow::stage}}
+      origins(), {{"NTO", "N2O4", 1.0, flop::craft::ResourceFlow::stage}}
   );
   flop::craft::Craft craft(burn_config(), context, burn_types());
 
@@ -411,7 +409,7 @@ TEST_CASE("Craft burn drains propellant, lightens the craft, and shifts the cent
 
 TEST_CASE("Craft burn reseeds the orbit while thrusting and holds the seed when coasting") {
   const flop::testing::StubUniverseContext context(
-      frames(), {{"NTO", "N2O4", 1.0, flop::craft::ResourceFlow::stage}}
+      origins(), {{"NTO", "N2O4", 1.0, flop::craft::ResourceFlow::stage}}
   );
   flop::craft::Craft craft(burn_config(), context, burn_types());
   const auto seed_revision = craft.seed_revision();
@@ -451,7 +449,7 @@ TEST_CASE("Craft burn reseeds the orbit while thrusting and holds the seed when 
 
 TEST_CASE("Craft burn flames out the engine when the propellant runs dry") {
   const flop::testing::StubUniverseContext context(
-      frames(), {{"NTO", "N2O4", 1.0, flop::craft::ResourceFlow::stage}}
+      origins(), {{"NTO", "N2O4", 1.0, flop::craft::ResourceFlow::stage}}
   );
   // a small tank so a handful of steps empties it
   auto config = burn_config();

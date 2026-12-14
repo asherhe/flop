@@ -9,7 +9,7 @@
 #include "flop/render/pipeline_cache.hpp"
 #include "flop/render/shader/registry.hpp"
 #include "flop/render/texture_cache.hpp"
-#include "flop/view/frame.hpp"
+#include "flop/view/flight_view.hpp"
 
 #include "smaa_lookup.hpp"
 

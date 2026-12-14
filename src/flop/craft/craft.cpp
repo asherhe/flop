@@ -18,7 +18,7 @@ Craft::Craft(
     std::vector<PartTypeConfig> part_types,
     std::uint64_t runtime_id
 ) : context_(&context), runtime_id_(runtime_id), name_(std::move(config.name)) {
-  const auto &frames = context.reference_frames();
+  const auto &origins = context.orbital_origins();
   if (!config.orbit.has_value()) {
     throw std::invalid_argument(
         "Craft '" + name_ + "' has no orbit; a template cannot be placed without a save instance"
@@ -30,8 +30,8 @@ Craft::Craft(
       orbit_config.state.position == Vec2d{} || !std::isfinite(orbit_config.epoch_sec)) {
     throw std::invalid_argument("Invalid craft configuration");
   }
-  const auto frame_id = frames.frame_id(orbit_config.parent_name);
-  install_orbit_seed({orbit_config.epoch_sec, orbit_config.state, frame_id});
+  const auto origin_id = origins.origin_id(orbit_config.parent_name);
+  install_orbit_seed({orbit_config.epoch_sec, orbit_config.state, origin_id});
 
   if (config.parts.empty()) throw std::invalid_argument("Craft requires at least one part");
 
@@ -160,7 +160,7 @@ bool Craft::requires_controllable_warp(const CraftControl &command) const {
 const orbit::UniversalPropagator &Craft::propagator() const {
   if (!propagator_.has_value()) {
     const double mu =
-        context_->reference_frames().frame(orbit_state_.frame_id).gravitational_parameter;
+        context_->orbital_origins().origin(orbit_state_.origin_id).gravitational_parameter;
     propagator_.emplace(mu, orbit_state_);
   }
   return *propagator_;
@@ -181,7 +181,7 @@ std::vector<world::CoordState> Craft::sample_parts(
   const double spin = inertia > 0.0 ? newtonian_.angular_momentum_kg_m2_per_s() / inertia : 0.0;
   const world::CoordFrameSnapshot craft_frame{center_of_mass, newtonian_.angle_rad(), spin};
   const auto transform =
-      world::CoordTransform::between(context_->reference_frames(), craft_frame, frame);
+      world::CoordTransform::between(context_->orbital_origins(), craft_frame, frame);
 
   std::vector<world::CoordState> states;
   states.reserve(parts_.size());
@@ -222,7 +222,7 @@ Vec2d Craft::step(double endpoint_ut, double dt_sec) {
   return step({
       endpoint_ut,
       dt_sec,
-      frame_id(),
+      origin_id(),
       state_at(endpoint_ut),
       false,
       orbit::orbital_orientation(orbit_state_.state),
@@ -255,7 +255,7 @@ Vec2d Craft::step(const plugin::StepState &step) {
   const Vec2d delta_v =
       newtonian_.apply_impulse(parts_, mass_properties(), state.velocity, step.dt_sec);
   if (delta_v != Vec2d{}) {
-    install_orbit_seed({step.ut_sec, state, step.frame_id});
+    install_orbit_seed({step.ut_sec, state, step.origin_id});
   }
   return delta_v;
 }
@@ -270,17 +270,17 @@ const orbit::OrbitForecast &Craft::predict_patches(
   if (!std::isfinite(begin_ut_sec) || !std::isfinite(end_ut_sec) || end_ut_sec < begin_ut_sec) {
     throw std::invalid_argument("Invalid craft forecast interval");
   }
-  const auto &frames = context_->reference_frames();
+  const auto &origins = context_->orbital_origins();
   auto &cached = forecast_.segments;
   if (forecast_.source_seed_revision == seed_revision_ && !cached.patches.empty() &&
       cached.patches.front().begin_ut <= begin_ut_sec) {
-    if (orbit::extend_patches(frames, cached, end_ut_sec, step_limit)) {
+    if (orbit::extend_patches(origins, cached, end_ut_sec, step_limit)) {
       ++forecast_.forecast_revision;
     }
     return forecast_;
   }
 
-  auto segments = orbit::build_patches(frames, orbit_state_, begin_ut_sec, end_ut_sec, step_limit);
+  auto segments = orbit::build_patches(origins, orbit_state_, begin_ut_sec, end_ut_sec, step_limit);
   if (forecast_.source_seed_revision != seed_revision_ || forecast_.segments != segments) {
     publish_forecast(std::move(segments));
   }

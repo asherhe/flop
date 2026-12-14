@@ -19,13 +19,13 @@ add_executable(flop_core_tests
     math/noise_tests.cpp
     orbit/encounter_tests.cpp
     orbit/encounter_oracle_tests.cpp
+    orbit/origin_tests.cpp
     orbit/patched_conics_tests.cpp
     orbit/propagation_tests.cpp
-    orbit/reference_frame_tests.cpp
     orbit/state_tests.cpp
     world/celestial_body_tests.cpp
     world/comoving_frame_tests.cpp
-    world/control_manager_tests.cpp
+    world/command_router_tests.cpp
     world/local_frame_tests.cpp
     world/craft_ownership_tests.cpp
     world/universe_tests.cpp
@@ -66,7 +66,14 @@ target_link_libraries(flop_physics_benchmark PRIVATE flop_core)
 target_compile_definitions(flop_physics_benchmark PRIVATE
     FLOP_BENCHMARK_ASSET_ROOT="${FLOP_ASSETS_DIR}")
 
-flop_add_gcc_runtime(flop_test_gcc_runtime flop_core_tests flop_app_tests flop_physics_benchmark)
+set(test_executables flop_core_tests flop_app_tests flop_physics_benchmark)
+if(WIN32)
+    add_executable(flop_orbit_performance EXCLUDE_FROM_ALL ../tools/orbit_performance.cpp)
+    target_link_libraries(flop_orbit_performance PRIVATE flop_core)
+    list(APPEND test_executables flop_orbit_performance)
+endif()
+
+flop_add_gcc_runtime(flop_test_gcc_runtime ${test_executables})
 catch_discover_tests(flop_core_tests PROPERTIES LABELS core)
 catch_discover_tests(flop_app_tests PROPERTIES LABELS app)
 

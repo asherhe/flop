@@ -9,9 +9,9 @@
 #include <optional>
 #include <utility>
 
+#include "flop/orbit/origin.hpp"
 #include "flop/orbit/prediction/patched_conics.hpp"
 #include "flop/orbit/propagators/universal.hpp"
-#include "flop/orbit/ref_frame.hpp"
 #include "flop/view/trajectory_mesh.hpp"
 
 namespace flop::view {
@@ -217,7 +217,7 @@ TrajectoryPath sample_path(
       loop_end > begin && loop_end <= end && (stop_at_one_revolution || loop_end == end);
   if (closed) end = loop_end;
 
-  TrajectoryPath path{seed.frame_id, {start}, closed};
+  TrajectoryPath path{seed.origin_id, {start}, closed};
   path.seed = seed;
   const double tolerance = geometry.semilatus_rectum * chord_error_fraction;
   const auto sample_at = [&](double ut) {
@@ -274,9 +274,9 @@ TrajectoryPath sample_path(
 
 } // namespace
 
-double solar_display_radius(const orbit::RefFrameManager &frames, const orbit::RefFrame &root) {
+double solar_display_radius(const orbit::OriginHierarchy &origins, const orbit::Origin &root) {
   double outermost_apoapsis = 0.0;
-  for (const auto &planet : frames.frames()) {
+  for (const auto &planet : origins.origins()) {
     if (planet.parent != root.id || !planet.orbit_about_parent) continue;
     const auto shape = orbit::geometry(root.gravitational_parameter, *planet.orbit_about_parent);
     if (std::isfinite(shape.apoapsis))
@@ -342,7 +342,7 @@ PathBounds clip_open_solar_path(
 
 SampledTrajectories sample_trajectory_paths(
     const orbit::OrbitPatchSegments &coverage,
-    const orbit::RefFrameManager &frames,
+    const orbit::OriginHierarchy &origins,
     double begin_ut,
     double end_ut
 ) {
@@ -356,24 +356,24 @@ SampledTrajectories sample_trajectory_paths(
   constexpr std::size_t max_displayed_patches = 1 + 6;
   paths.reserve(std::min(coverage.patches.size(), max_displayed_patches));
   std::optional<double> solar_radius;
-  const auto crossing_kind = [&](orbit::FrameId from, orbit::FrameId to) {
-    return frames.frame(from).parent == to ? OrbitMarkerKind::soi_escape
-                                           : OrbitMarkerKind::soi_capture;
+  const auto crossing_kind = [&](orbit::OriginId from, orbit::OriginId to) {
+    return origins.origin(from).parent == to ? OrbitMarkerKind::soi_escape
+                                             : OrbitMarkerKind::soi_capture;
   };
   for (std::size_t i = 0; i < coverage.patches.size(); ++i) {
     const auto &patch = coverage.patches[i];
     double begin = std::max(patch.begin_ut, begin_ut);
     double end = std::min({patch.end_ut, verified_end, end_ut});
     if (!std::isfinite(begin) || !std::isfinite(end) || end <= begin) continue;
-    const auto &primary = frames.frame(patch.orbit.frame_id);
+    const auto &primary = origins.origin(patch.orbit.origin_id);
     const double mu = primary.gravitational_parameter;
     const orbit::UniversalPropagator propagator(mu, patch.orbit);
     const auto geometry = orbit::geometry(mu, patch.orbit);
     auto initial_state = propagator.state_at(begin);
-    const auto apsides = orbit::next_apsis_times(mu, {begin, initial_state, patch.orbit.frame_id});
+    const auto apsides = orbit::next_apsis_times(mu, {begin, initial_state, patch.orbit.origin_id});
     bool reached_solar_limit = false;
     if (!primary.parent && !std::isfinite(geometry.period)) {
-      if (!solar_radius) solar_radius = solar_display_radius(frames, primary);
+      if (!solar_radius) solar_radius = solar_display_radius(origins, primary);
       if (std::isfinite(*solar_radius) && *solar_radius > 0) {
         const auto clipped =
             clip_open_solar_path(propagator, initial_state, apsides, *solar_radius, {begin, end});
@@ -386,15 +386,15 @@ SampledTrajectories sample_trajectory_paths(
     }
     const auto *destination = end == patch.end_ut ? coverage.patch_at(end) : nullptr;
     const bool verified_crossing =
-        destination && destination->orbit.frame_id != patch.orbit.frame_id;
+        destination && destination->orbit.origin_id != patch.orbit.origin_id;
     result.reached_solar_limit = reached_solar_limit && !verified_crossing;
     if (end <= begin) {
       if (result.reached_solar_limit) break;
       continue;
     }
-    const bool begins_at_crossing = i > 0 && begin == patch.begin_ut &&
-                                    coverage.patches[i - 1].end_ut == begin &&
-                                    coverage.patches[i - 1].orbit.frame_id != patch.orbit.frame_id;
+    const bool begins_at_crossing =
+        i > 0 && begin == patch.begin_ut && coverage.patches[i - 1].end_ut == begin &&
+        coverage.patches[i - 1].orbit.origin_id != patch.orbit.origin_id;
     auto path = sample_path(
         propagator,
         patch.orbit,
@@ -415,12 +415,12 @@ SampledTrajectories sample_trajectory_paths(
     path.verified_end_ut = end;
     path.apsis_fade_size_meters = std::isfinite(geometry.apoapsis)
                                       ? std::midpoint(geometry.periapsis, geometry.apoapsis)
-                                      : frames.frame(path.frame).sphere_of_influence_radius;
+                                      : origins.origin(path.origin_id).sphere_of_influence_radius;
     const auto &first = path.samples.front();
     const auto &last = path.samples.back();
     const auto append_crossing = [&](std::size_t from, const TrajectorySample &sample) {
-      const auto source = coverage.patches[from].orbit.frame_id;
-      const auto target = coverage.patches[from + 1].orbit.frame_id;
+      const auto source = coverage.patches[from].orbit.origin_id;
+      const auto target = coverage.patches[from + 1].orbit.origin_id;
       path.markers.push_back({crossing_kind(source, target), sample, SoiCrossing{source, target}});
     };
     if (i > 0 && first.ut_sec == patch.begin_ut &&
@@ -446,31 +446,33 @@ SampledTrajectories sample_trajectory_paths(
   }
   // These offsets depend on the forecast UTs, never on the camera or current UT.
   for (auto &path : paths) {
-    for (auto parent = frames.frame(path.frame).parent; parent;
-         parent = frames.frame(*parent).parent) {
-      if (std::ranges::find(paths, *parent, &TrajectoryPath::frame) == paths.end()) continue;
+    for (auto parent = origins.origin(path.origin_id).parent; parent;
+         parent = origins.origin(*parent).parent) {
+      if (std::ranges::find(paths, *parent, &TrajectoryPath::origin_id) == paths.end()) continue;
       auto &placement = path.displacements.emplace_back(*parent, std::vector<Vec2d>{});
       placement.offsets.reserve(path.samples.size());
       for (const auto &sample : path.samples)
-        placement.offsets.push_back(frames.offset(path.frame, *parent, sample.ut_sec).position);
+        placement.offsets.push_back(
+            origins.offset(path.origin_id, *parent, sample.ut_sec).position
+        );
     }
   }
   return result;
 }
 
-std::vector<BodyOrbitPath> sample_body_orbits(const orbit::RefFrameManager &frames) {
+std::vector<BodyOrbitPath> sample_body_orbits(const orbit::OriginHierarchy &origins) {
   std::vector<BodyOrbitPath> paths;
-  for (const auto &body : frames.frames()) {
+  for (const auto &body : origins.origins()) {
     if (!body.orbit_about_parent) continue;
     const auto &seed = *body.orbit_about_parent;
-    const double mu = frames.frame(seed.frame_id).gravitational_parameter;
+    const double mu = origins.origin(seed.origin_id).gravitational_parameter;
     const auto shape = orbit::geometry(mu, seed);
     const double end = seed.epoch + shape.period;
     if (!std::isfinite(end) || end <= seed.epoch) continue;
     paths.push_back(
         {body.id,
          sample_path(
-             frames.propagator_about_parent(body.id),
+             origins.propagator_about_parent(body.id),
              seed,
              shape,
              mu,
@@ -519,13 +521,13 @@ double soi_clip_fraction(Vec2d first, Vec2d last, double radius, bool keep_insid
 // A bound on the acceleration of the moving frame, including all intermediate
 // bodies when the attachment is more than one level above the native frame.
 double frame_acceleration(
-    const orbit::RefFrameManager &frames, orbit::FrameId frame, orbit::FrameId attachment
+    const orbit::OriginHierarchy &origins, orbit::OriginId frame, orbit::OriginId attachment
 ) {
   double acceleration = 0;
   while (frame != attachment) {
-    const auto &body = frames.frame(frame);
+    const auto &body = origins.origin(frame);
     frame = body.parent.value();
-    const double mu = frames.frame(frame).gravitational_parameter;
+    const double mu = origins.origin(frame).gravitational_parameter;
     const double radius = orbit::geometry(mu, *body.orbit_about_parent).periapsis;
     acceleration += mu / (radius * radius);
   }
@@ -620,8 +622,8 @@ struct VisibleArcs {
 
 std::vector<TrajectoryInterval> draw_trajectory_path(
     const TrajectoryPath &path,
-    const orbit::RefFrameManager &frames,
-    orbit::FrameId attachment,
+    const orbit::OriginHierarchy &origins,
+    orbit::OriginId attachment,
     Vec2d camera_relative_origin,
     const OrthographicProjection &projection,
     double width_pixels,
@@ -630,23 +632,23 @@ std::vector<TrajectoryInterval> draw_trajectory_path(
     std::vector<std::vector<double>> *strip_times
 ) {
   if (path.samples.size() < 2) return {};
-  const bool attached = path.frame == attachment;
+  const bool attached = path.origin_id == attachment;
   const auto &samples = path.samples;
   const auto cached =
       std::ranges::find(path.displacements, attachment, &TrajectoryDisplacement::attachment);
-  const double mu = frames.frame(path.frame).gravitational_parameter;
+  const double mu = origins.origin(path.origin_id).gravitational_parameter;
   const auto shape = path.seed ? orbit::geometry(mu, *path.seed) : orbit::OrbitGeometry{};
   const auto conic =
       path.seed ? make_conic_sampler(*path.seed, shape, mu, samples.front()) : std::nullopt;
   std::optional<orbit::UniversalPropagator> fallback;
-  const double motion = frame_acceleration(frames, path.frame, attachment);
+  const double motion = frame_acceleration(origins, path.origin_id, attachment);
   VisibleArcs arcs{projection.viewport, trajectory_padding(width_pixels)};
   const auto project = [&](TrajectorySample sample, std::size_t index) {
     auto center = camera_relative_origin;
     if (!attached) {
       center += cached != path.displacements.end() && index < cached->offsets.size()
                     ? cached->offsets[index]
-                    : frames.offset(path.frame, attachment, sample.ut_sec).position;
+                    : origins.offset(path.origin_id, attachment, sample.ut_sec).position;
     }
     return ProjectedSample{sample, projection.project(center + sample.position_meters)};
   };
@@ -717,10 +719,10 @@ std::vector<TrajectoryInterval> draw_trajectory_path(
 }
 
 std::vector<TrajectorySample> sample_trajectory_lookback(
-    const orbit::RefFrameManager &frames, const orbit::OrbitState &live, double length_meters
+    const orbit::OriginHierarchy &origins, const orbit::OrbitState &live, double length_meters
 ) {
   if (!(length_meters > 0) || !std::isfinite(length_meters)) return {};
-  const auto &primary = frames.frame(live.frame_id);
+  const auto &primary = origins.origin(live.origin_id);
   const double mu = primary.gravitational_parameter;
   if (std::isfinite(orbit::geometry(mu, live).period)) return {};
 
@@ -731,14 +733,14 @@ std::vector<TrajectorySample> sample_trajectory_lookback(
   };
   std::vector<ChildSoi> children;
   const double live_radius = live.state.position.length();
-  for (const auto &body : frames.frames()) {
+  for (const auto &body : origins.origins()) {
     if (body.parent != primary.id) continue;
     const auto shape = orbit::geometry(mu, *body.orbit_about_parent);
     const double radius = body.sphere_of_influence_radius;
     if (live_radius + length_meters < shape.periapsis - radius ||
         live_radius - length_meters > shape.apoapsis + radius)
       continue;
-    const auto &propagator = frames.propagator_about_parent(body.id);
+    const auto &propagator = origins.propagator_about_parent(body.id);
     children.push_back({&propagator, radius, propagator.position_at(live.epoch)});
   }
 

@@ -15,8 +15,8 @@
 
 namespace {
 
-flop::orbit::RefFrameManager frames() {
-  return flop::orbit::RefFrameManager(
+flop::orbit::OriginHierarchy origins() {
+  return flop::orbit::OriginHierarchy(
       {{"Hamswell", 8.82e13, {}, {}, std::numeric_limits<double>::infinity()}}
   );
 }
@@ -84,7 +84,7 @@ TEST_CASE("CraftControl integrates throttle and clamps the accumulation") {
 
 TEST_CASE("Craft exposes a control channel that starts neutral and round-trips writes") {
   auto config = basic_config();
-  const flop::testing::StubUniverseContext context(frames());
+  const flop::testing::StubUniverseContext context(origins());
   flop::craft::Craft craft(config, context, basic_types());
 
   CHECK(craft.control().throttle() == 0.0);
@@ -136,7 +136,7 @@ TEST_CASE("CommandPlugin ticks in the control phase") {
 TEST_CASE("Autosteer captures attitude and brakes sustained spins") {
   using namespace flop::craft;
   using namespace flop::craft::plugin;
-  const flop::testing::StubUniverseContext context(frames());
+  const flop::testing::StubUniverseContext context(origins());
   std::vector<Part> parts(1);
   parts.front().plugins = {{"ReactionWheelPlugin", true, ReactionWheelConfig{100.0}}};
   parts.front().install_plugins(context.resources(), 0);
@@ -175,7 +175,7 @@ TEST_CASE("Autosteer captures attitude and brakes sustained spins") {
 TEST_CASE("Autosteer captures without overshoot at larger simulation steps") {
   using namespace flop::craft;
   using namespace flop::craft::plugin;
-  const flop::testing::StubUniverseContext context(frames());
+  const flop::testing::StubUniverseContext context(origins());
   std::vector<Part> parts(1);
   parts.front().plugins = {{"ReactionWheelPlugin", true, ReactionWheelConfig{100.0}}};
   parts.front().install_plugins(context.resources(), 0);
@@ -224,7 +224,7 @@ TEST_CASE("Autosteer captures without overshoot at larger simulation steps") {
 TEST_CASE("Autosteer replans committed braking after disturbances") {
   using namespace flop::craft;
   using namespace flop::craft::plugin;
-  const flop::testing::StubUniverseContext context(frames());
+  const flop::testing::StubUniverseContext context(origins());
   for (const int scenario : {0, 1, 2, 3, 4}) {
     INFO("scenario=" << scenario);
     std::vector<Part> parts(1);
@@ -295,7 +295,7 @@ TEST_CASE("Autosteer replans committed braking after disturbances") {
 TEST_CASE("Autosteer follows a moving target across angle wrap and resets on handoff") {
   using namespace flop::craft;
   using namespace flop::craft::plugin;
-  const flop::testing::StubUniverseContext context(frames());
+  const flop::testing::StubUniverseContext context(origins());
   std::vector<Part> parts(1);
   parts.front().plugins = {{"ReactionWheelPlugin", true, ReactionWheelConfig{100.0}}};
   parts.front().install_plugins(context.resources(), 0);

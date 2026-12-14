@@ -21,8 +21,8 @@ struct OrbitPatch {
 
 // state on the other end of a predicted SOI transition, at the start of the next orbit
 struct SOITransition {
-  FrameId from;
-  // the epoch is the time of transition, and frame_id names the destination
+  OriginId from;
+  // the epoch is the time of transition, and origin_id names the destination
   OrbitState next_orbit;
 };
 
@@ -33,7 +33,7 @@ struct SOITransitionSearchResult {
 };
 
 struct ForecastSample {
-  FrameId native_frame_id;
+  OriginId native_origin_id;
   StateVectors state;
 };
 
@@ -53,7 +53,7 @@ struct OrbitPatchSegments {
 
   // sample existing coverage in the selected patch¡¯s native frame
   [[nodiscard]] std::optional<ForecastSample> sample_at(
-      double ut_sec, const RefFrameManager &frames
+      double ut_sec, const OriginHierarchy &origins
   ) const;
 };
 
@@ -66,10 +66,10 @@ struct OrbitForecast {
 
 // check the current frame's escape and each child SOI intercept. the earliest
 // crossing wins once the other searches have reached its UT. when crossings tie,
-// use the lowest destination frame id. the step limit applies to each SOI search.
+// use the lowest destination origin id. the step limit applies to each SOI search.
 // a singleton interval checks only for an immediate crossing.
 [[nodiscard]] SOITransitionSearchResult next_soi_transition(
-    const RefFrameManager &frames,
+    const OriginHierarchy &origins,
     const OrbitState &orbit,
     double begin_ut,
     double end_ut,
@@ -80,7 +80,7 @@ struct OrbitForecast {
 // a search or transition limit can stop the prediction before end_ut.
 // an interval with begin_ut == end_ut resolves transitions at that UT alone.
 [[nodiscard]] OrbitPatchSegments build_patches(
-    const RefFrameManager &frames,
+    const OriginHierarchy &origins,
     const OrbitState &orbit,
     double begin_ut,
     double end_ut,
@@ -90,7 +90,7 @@ struct OrbitForecast {
 // extend a nonempty, resolved prefix from build_patches using the same catalog.
 // return whether published coverage or patches changed; an unresolved end stays unavailable.
 [[nodiscard]] bool extend_patches(
-    const RefFrameManager &frames,
+    const OriginHierarchy &origins,
     OrbitPatchSegments &prefix,
     double end_ut,
     std::size_t step_limit = DEFAULT_ENCOUNTER_STEP_LIMIT

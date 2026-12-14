@@ -14,7 +14,7 @@
 namespace {
 using Catch::Approx;
 using Catch::Matchers::ContainsSubstring;
-using flop::orbit::FrameId;
+using flop::orbit::OriginId;
 using flop::world::BodyConfig;
 using flop::world::BodyId;
 using flop::world::BodyOrbitConfig;
@@ -68,7 +68,7 @@ TEST_CASE("Universe owns finite UT, gravity, and a nonempty body hierarchy") {
   REQUIRE(universe.bodies().size() == 1);
   CHECK(universe.body("root").name() == "root");
   CHECK(universe.body("root").mass_kg() == Approx(100 / universe.gravitational_constant()));
-  CHECK(universe.reference_frames().frame(universe.frame_id("root")).name == "root");
+  CHECK(universe.orbital_origins().origin(universe.origin_id("root")).name == "root");
 
   const Universe other({ROOT}, -25, 7e-11);
   CHECK(other.ut_sec() == -25);
@@ -104,20 +104,20 @@ TEST_CASE("Universe satisfies the UniverseContext interface") {
   const UniverseContext &context = universe;
   CHECK(context.ut_sec() == universe.ut_sec());
   CHECK(context.resources().at("NTO").name == "N2O4");
-  CHECK(&context.reference_frames() == &universe.reference_frames());
-  CHECK(context.reference_frames().frame(universe.frame_id("root")).name == "root");
+  CHECK(&context.orbital_origins() == &universe.orbital_origins());
+  CHECK(context.orbital_origins().origin(universe.origin_id("root")).name == "root");
 }
 
 TEST_CASE("Universe resolves names independently of input order") {
   const Universe first({ROOT, CHILD});
   const Universe reversed({CHILD, ROOT});
   CHECK(first.body("child").name() == reversed.body("child").name());
-  CHECK(first.reference_frames().frame(first.frame_id("child")).parent == first.frame_id("root"));
+  CHECK(first.orbital_origins().origin(first.origin_id("child")).parent == first.origin_id("root"));
   CHECK(
-      reversed.reference_frames().frame(reversed.frame_id("child")).parent ==
-      reversed.frame_id("root")
+      reversed.orbital_origins().origin(reversed.origin_id("child")).parent ==
+      reversed.origin_id("root")
   );
-  CHECK(first.frame_id("child") != reversed.frame_id("child"));
+  CHECK(first.origin_id("child") != reversed.origin_id("child"));
   CHECK(
       first.body_state("child", 100).position.x ==
       Approx(reversed.body_state("child", 100).position.x)
@@ -150,12 +150,12 @@ TEST_CASE("Live body queries resolve typed IDs in the committed frame catalog") 
   CHECK(universe.body("child").id() == *child);
   CHECK_FALSE(universe.find_body_id("missing"));
 
-  const auto root_frame = universe.frame_id("root");
-  const auto child_frame = universe.frame_id("child");
+  const auto root_frame = universe.origin_id("root");
+  const auto child_frame = universe.origin_id("child");
   const auto child_sample = universe.sample_live_body(*child, root_frame);
   REQUIRE(child_sample);
   CHECK(child_sample->ut_sec == quarter_turn_sec);
-  CHECK(child_sample->output_frame_id == root_frame);
+  CHECK(child_sample->output_origin_id == root_frame);
   CHECK(child_sample->state.approx({{0, 4}, {-5, 0}}));
   CHECK_FALSE(child_sample->craft);
 
@@ -168,8 +168,8 @@ TEST_CASE("Live body queries resolve typed IDs in the committed frame catalog") 
 
   CHECK_FALSE(universe.sample_live_body(BodyId::invalid, root_frame));
   CHECK_FALSE(universe.sample_live_body(BodyId{3}, root_frame));
-  CHECK_FALSE(universe.sample_live_body(*root, FrameId{}));
-  CHECK_FALSE(universe.sample_live_body(*root, FrameId{3}));
+  CHECK_FALSE(universe.sample_live_body(*root, OriginId{}));
+  CHECK_FALSE(universe.sample_live_body(*root, OriginId{3}));
 }
 
 TEST_CASE("Universe rejects invalid body identities and topology") {
@@ -207,7 +207,7 @@ TEST_CASE("Universe reports missing parents and rejects multi-body cycles") {
   auto second = CHILD;
   second.name = "second";
   second.orbit->parent_name = "first";
-  CHECK_THROWS_WITH(Universe({ROOT, first, second}), ContainsSubstring("Cyclic frame hierarchy"));
+  CHECK_THROWS_WITH(Universe({ROOT, first, second}), ContainsSubstring("Cyclic origin hierarchy"));
 }
 
 TEST_CASE("Universe rejects invalid body physics and orbit data") {
@@ -277,8 +277,8 @@ TEST_CASE("Sun and Hamswell form a deterministic typed scenario") {
 
 TEST_CASE("Gravity queries use the selected primary and coordinate frame") {
   const Universe universe({ROOT, CHILD});
-  const auto root = universe.frame_id("root");
-  const auto child = universe.frame_id("child");
+  const auto root = universe.origin_id("root");
+  const auto child = universe.origin_id("child");
   const flop::world::GravityField &gravity = universe;
   const auto root_gravity = gravity.acceleration_m_per_s2({{100, {{10, 0}, {}}, root}, {}, root});
   CHECK(root_gravity.x == Approx(-1.0));
@@ -299,7 +299,7 @@ TEST_CASE("Gravity queries use the selected primary and coordinate frame") {
 
 TEST_CASE("Comoving frame steps retain precise differential gravity and snapshots") {
   const Universe universe({ROOT});
-  const auto root = universe.frame_id("root");
+  const auto root = universe.origin_id("root");
   const flop::orbit::OrbitState seed{0, {{1e12, 0}, {0, 1e-5}}, root};
   const flop::world::GravityPoint point{seed, {}, root};
   const auto delta = universe.differential_acceleration_m_per_s2(point, {1e-6, 0});
@@ -308,7 +308,7 @@ TEST_CASE("Comoving frame steps retain precise differential gravity and snapshot
   const flop::world::CoordFrame &live = frame;
   CHECK_FALSE(live.last_step());
   const flop::orbit::UniversalPropagator orbit(100, seed);
-  const auto committed = frame.advance(universe.reference_frames(), {1, orbit.state_at(1), root});
+  const auto committed = frame.advance(universe.orbital_origins(), {1, orbit.state_at(1), root});
   REQUIRE(committed);
   auto step = live.last_step();
   REQUIRE(step);

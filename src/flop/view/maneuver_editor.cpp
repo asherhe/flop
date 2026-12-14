@@ -57,7 +57,7 @@ std::optional<double> parse(std::string_view text) {
 }
 
 double period_of(const orbit::OrbitState &source, const world::Universe &universe) {
-  const auto mu = universe.reference_frames().frame(source.frame_id).gravitational_parameter;
+  const auto mu = universe.orbital_origins().origin(source.origin_id).gravitational_parameter;
   return orbit::geometry(mu, source).period;
 }
 
@@ -72,7 +72,7 @@ void ManeuverEditor::select(std::optional<app::ManeuverId> node) {
   if (node == node_) return;
   node_ = node;
   cancel_input();
-  clear_time_request();
+  status_.clear();
 }
 
 void ManeuverEditor::cancel_input() {
@@ -82,13 +82,9 @@ void ManeuverEditor::cancel_input() {
   wheel_remainder_ = 0;
 }
 
-void ManeuverEditor::clear_time_request() {
-  pending_.reset();
-  status_.clear();
-}
-
 void ManeuverEditor::begin(ManeuverField field, const app::ManeuverNode &node) {
-  const double value = field == time && pending_ ? pending_->ut : value_at(field, node);
+  const double value =
+      field == time && node.requested_time ? node.requested_time->ut : value_at(field, node);
   std::array<char, input_limit> buffer{};
   const auto result = std::to_chars(buffer.data(), buffer.data() + buffer.size(), value);
   std::string text(buffer.data(), result.ptr);
@@ -112,10 +108,11 @@ bool ManeuverEditor::apply(
       status_ = "That time has passed";
       return false;
     }
-    clear_time_request();
+    status_.clear();
+    changed_ = true;
+    node.requested_time.reset();
     if (value != node.site.ut_sec) {
-      pending_ = TimeRequest{value, std::move(source)};
-      status_ = "Checking forecast";
+      node.requested_time = app::ManeuverTimeRequest{value, std::move(source)};
     }
     return true;
   }
@@ -126,7 +123,8 @@ bool ManeuverEditor::apply(
     status_ = "Direction unavailable";
     return false;
   }
-  if (!pending_) status_.clear();
+  changed_ = true;
+  status_.clear();
   return true;
 }
 
@@ -156,7 +154,8 @@ void ManeuverEditor::step(
   case done: return;
   default: break;
   }
-  const double base = field == time && pending_ ? pending_->ut : value_at(field, node);
+  const double base =
+      field == time && node.requested_time ? node.requested_time->ut : value_at(field, node);
   const double increment = field == time ? time_steps[time_step_] : delta_v_steps[delta_v_step_];
   (void)apply(field, base + steps * increment, node, universe);
 }
@@ -178,7 +177,7 @@ bool ManeuverEditor::key(
   switch (input.key) {
   case InputKey::escape:
     edit_.reset();
-    if (!pending_) status_.clear();
+    if (!node.requested_time) status_.clear();
     break;
   case InputKey::enter:
     if (const auto number = parse(edit.text)) {
@@ -243,152 +242,91 @@ bool ManeuverEditor::route(
     const platform::InputEvent &event,
     const PresentedMap &map,
     app::ManeuverPlanner &planner,
-    world::Universe &universe,
+    const world::Universe &universe,
     const std::optional<orbit::OrbitState> &source
 ) {
   using namespace platform;
   if (!node_ || !map.maneuver.editor || map.maneuver.editor->node != *node_) return false;
   const auto &layout = *map.maneuver.editor;
-  auto *node = planner.find(*node_);
-  if (!node) return false;
-  if (const auto *input = std::get_if<KeyInput>(&event)) return key(*input, *node, universe);
-  if (const auto *input = std::get_if<TextInput>(&event); input && edit_) {
-    text(input->text);
-    return true;
-  }
-
-  const auto action_at = [&](Vec2d pixels) -> const ManeuverEditorControl * {
-    const auto point = map.to_drawable(pixels);
-    const auto control = std::ranges::find_if(layout.controls, [&](const auto &item) {
-      return contains(item.rect, point);
-    });
-    return control == layout.controls.end() ? nullptr : &*control;
-  };
-  const auto over_panel = [&](Vec2d pixels) {
-    const auto point = map.to_drawable(pixels);
-    return contains(layout.panel, point) ||
-           (layout.progress_panel && contains(*layout.progress_panel, point));
-  };
-  if (const auto *wheel = std::get_if<PointerWheel>(&event)) {
-    const auto *control = action_at(wheel->pixels);
-    if (control && control->enabled && control->step == 0 && control->field != erase &&
-        control->field != done && std::isfinite(wheel->steps)) {
-      if (wheel_field_ != control->field) wheel_remainder_ = 0;
-      wheel_field_ = control->field;
-      wheel_remainder_ += std::clamp(wheel->steps, -32.0, 32.0);
-      const int steps = static_cast<int>(wheel_remainder_);
-      wheel_remainder_ -= steps;
-      if (steps != 0) {
-        edit_.reset();
-        step(control->field, steps, *node, universe, source);
-      }
-    } else {
-      wheel_field_.reset();
-      wheel_remainder_ = 0;
-    }
-    return over_panel(wheel->pixels);
-  }
-  if (const auto *edge = std::get_if<PointerEdge>(&event)) {
-    if (edge->button != PointerButton::left) return over_panel(edge->pixels);
-    const auto *control = action_at(edge->pixels);
-    if (edge->pressed) {
-      pressed_.reset();
-      if (!control || !control->enabled) {
-        edit_.reset();
-      } else if (control->step == 0 && numeric(control->field)) {
-        begin(control->field, *node);
-      } else if (control->step != 0 || control->field == erase || control->field == done) {
-        edit_.reset();
-        pressed_ = std::pair{control->field, control->step};
-      }
-    } else if (pressed_) {
-      const auto captured = std::exchange(pressed_, std::nullopt);
-      if (control && control->enabled && captured == std::pair{control->field, control->step}) {
-        if (control->field == done) {
-          if (planner.finish_burn(node->id, universe)) select({});
-        } else if (control->field == erase) {
-          planner.erase(node->id);
-          select({});
-        } else {
-          step(control->field, control->step, *node, universe, source);
-        }
-      }
+  const auto *committed = planner.find(*node_);
+  if (!committed) return false;
+  auto draft = *committed;
+  auto *node = &draft;
+  changed_ = false;
+  const auto handle = [&]() -> bool {
+    if (const auto *input = std::get_if<KeyInput>(&event)) return key(*input, *node, universe);
+    if (const auto *input = std::get_if<TextInput>(&event); input && edit_) {
+      text(input->text);
       return true;
     }
-    return over_panel(edge->pixels);
-  }
-  if (const auto *motion = std::get_if<PointerMotion>(&event))
-    return pressed_ || over_panel(motion->pixels);
-  return false;
-}
 
-std::optional<double> ManeuverEditor::requested_time() const {
-  if (pending_) return pending_->ut;
-  return {};
-}
-
-void ManeuverEditor::update(
-    app::ManeuverNode &node,
-    app::ManeuverNeighbors neighbors,
-    world::Universe &universe,
-    const orbit::OrbitPatchSegments *incoming,
-    bool forecast_progress
-) {
-  if (node_ != node.id) return;
-  if (node.execution) {
-    edit_.reset();
-    clear_time_request();
-    return;
-  }
-  if (!pending_) return;
-  const auto fail = [&](std::string_view status) {
-    pending_.reset();
-    status_ = status;
-  };
-  const auto ut = pending_->ut;
-  if (ut < universe.ut_sec()) {
-    fail("That time has passed");
-    return;
-  }
-  if (!neighbors.allows(ut)) {
-    fail("Time crosses another maneuver");
-    return;
-  }
-  try {
-    std::optional<app::ManeuverSite> site;
-    if (neighbors.previous) {
-      if (incoming) {
-        if (const auto sample = incoming->sample_at(ut, universe.reference_frames()))
-          site = app::ManeuverSite{ut, sample->native_frame_id, sample->state};
-      }
-    } else {
-      const auto *craft = universe.find_craft(node.craft);
-      if (!craft) {
-        fail("Craft unavailable");
-        return;
-      }
-      const auto before = craft->forecast().forecast_revision;
-      const auto *forecast = app::request_maneuver_coverage(universe, node.craft, ut);
-      site = app::verified_maneuver_site(universe, node.craft, ut);
-      incoming = forecast ? &forecast->segments : nullptr;
-      forecast_progress =
-          forecast && incoming->endpoint_resolved && forecast->forecast_revision != before;
-    }
-    if (site) {
-      const auto *patch = incoming ? incoming->patch_at(ut) : nullptr;
-      if (pending_->source && (!patch || patch->orbit != *pending_->source)) {
-        fail("Orbit ends before that time");
-      } else if (!node.move_to(*site)) {
-        fail("Direction unavailable");
+    const auto action_at = [&](Vec2d pixels) -> const ManeuverEditorControl * {
+      const auto point = map.to_drawable(pixels);
+      const auto control = std::ranges::find_if(layout.controls, [&](const auto &item) {
+        return contains(item.rect, point);
+      });
+      return control == layout.controls.end() ? nullptr : &*control;
+    };
+    const auto over_panel = [&](Vec2d pixels) {
+      const auto point = map.to_drawable(pixels);
+      return contains(layout.panel, point) ||
+             (layout.progress_panel && contains(*layout.progress_panel, point));
+    };
+    if (const auto *wheel = std::get_if<PointerWheel>(&event)) {
+      const auto *control = action_at(wheel->pixels);
+      if (control && control->enabled && control->step == 0 && control->field != erase &&
+          control->field != done && std::isfinite(wheel->steps)) {
+        if (wheel_field_ != control->field) wheel_remainder_ = 0;
+        wheel_field_ = control->field;
+        wheel_remainder_ += std::clamp(wheel->steps, -32.0, 32.0);
+        const int steps = static_cast<int>(wheel_remainder_);
+        wheel_remainder_ -= steps;
+        if (steps != 0) {
+          edit_.reset();
+          step(control->field, steps, *node, universe, source);
+        }
       } else {
-        clear_time_request();
+        wheel_field_.reset();
+        wheel_remainder_ = 0;
       }
-    } else if (!forecast_progress) {
-      fail("Forecast unavailable");
+      return over_panel(wheel->pixels);
     }
-  } catch (const std::exception &) {
-    fail("Forecast unavailable");
-  }
+    if (const auto *edge = std::get_if<PointerEdge>(&event)) {
+      if (edge->button != PointerButton::left) return over_panel(edge->pixels);
+      const auto *control = action_at(edge->pixels);
+      if (edge->pressed) {
+        pressed_.reset();
+        if (!control || !control->enabled) {
+          edit_.reset();
+        } else if (control->step == 0 && numeric(control->field)) {
+          begin(control->field, *node);
+        } else if (control->step != 0 || control->field == erase || control->field == done) {
+          edit_.reset();
+          pressed_ = std::pair{control->field, control->step};
+        }
+      } else if (pressed_) {
+        const auto captured = std::exchange(pressed_, std::nullopt);
+        if (control && control->enabled && captured == std::pair{control->field, control->step}) {
+          if (control->field == done) {
+            if (planner.request_finish(node->id)) select({});
+          } else if (control->field == erase) {
+            planner.erase(node->id);
+            select({});
+          } else {
+            step(control->field, control->step, *node, universe, source);
+          }
+        }
+        return true;
+      }
+      return over_panel(edge->pixels);
+    }
+    if (const auto *motion = std::get_if<PointerMotion>(&event))
+      return pressed_ || over_panel(motion->pixels);
+    return false;
+  };
+  const bool consumed = handle();
+  if (changed_ && !planner.commit_edit(draft)) status_ = "Maneuver changed";
+  return consumed;
 }
 
 std::optional<ManeuverEditorLayout> ManeuverEditor::layout(
@@ -447,7 +385,9 @@ std::optional<ManeuverEditorLayout> ManeuverEditor::layout(
     y += row_height + row_gap;
   };
 
-  row(time, "UT (s)", std::format("{:.10g}", pending_ ? pending_->ut : node.site.ut_sec));
+  row(time,
+      "UT (s)",
+      std::format("{:.10g}", node.requested_time ? node.requested_time->ut : node.site.ut_sec));
   row(prograde,
       std::format("Prograde {}", font7x9::meters_per_second),
       std::format("{:+.2f}", value_at(prograde, node)));
@@ -494,6 +434,19 @@ std::optional<ManeuverEditorLayout> ManeuverEditor::layout(
        {},
        node.execution || node.site.ut_sec < universe.ut_sec() || node.burn_satisfied()}
   );
+  if (node.requested_time) forecast_status = "Checking forecast";
+  else switch (node.edit_status) {
+    case app::ManeuverEditStatus::passed: forecast_status = "That time has passed"; break;
+    case app::ManeuverEditStatus::crosses_neighbor:
+      forecast_status = "Time crosses another maneuver";
+      break;
+    case app::ManeuverEditStatus::changed_orbit:
+      forecast_status = "Orbit ends before that time";
+      break;
+    case app::ManeuverEditStatus::unavailable: forecast_status = "Forecast unavailable"; break;
+    case app::ManeuverEditStatus::no_direction: forecast_status = "Direction unavailable"; break;
+    default: break;
+    }
   const auto status = status_.empty() ? forecast_status : std::string_view{status_};
   if (!status.empty()) {
     result.labels.push_back(

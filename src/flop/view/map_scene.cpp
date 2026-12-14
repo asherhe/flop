@@ -33,7 +33,8 @@ enum class ApproachDisplay { separate, group, hide_later };
 ApproachDisplay approach_display(const MapEncounter &first, const MapEncounter &second) {
   const auto &a = first.target_orbit_point;
   const auto &b = second.target_orbit_point;
-  if (!a || !b || first.id.frame != second.id.frame || first.id.target != second.id.target ||
+  if (!a || !b || first.id.origin_id != second.id.origin_id ||
+      first.id.target != second.id.target ||
       first.id.maneuver_source != second.id.maneuver_source ||
       first.forecast_interval.begin_ut != second.forecast_interval.begin_ut ||
       a->primary != b->primary || a->epoch != b->epoch || !first.craft_period ||
@@ -64,8 +65,8 @@ double smoothstep(double low, double high, double value) {
 }
 
 struct ProjectedSoi {
-  orbit::FrameId frame;
-  std::optional<orbit::FrameId> parent;
+  orbit::OriginId origin_id;
+  std::optional<orbit::OriginId> parent;
   Vec2d center;
   double radius;
   double surface_radius;
@@ -96,7 +97,7 @@ void extract_polar_grids(
     std::vector<PolarGridRegion> &grids
 ) {
   if (crop.width <= 0 || crop.height <= 0) return;
-  std::unordered_map<orbit::FrameId, std::vector<const ProjectedSoi *>> children;
+  std::unordered_map<orbit::OriginId, std::vector<const ProjectedSoi *>> children;
   const ProjectedSoi *root = nullptr;
   for (const auto &soi : sois) {
     if (soi.parent) children[*soi.parent].push_back(&soi);
@@ -110,7 +111,7 @@ void extract_polar_grids(
                           std::optional<std::size_t> parent) -> void {
     if (parent) bounds = clip_to_soi(bounds, soi);
     if (bounds.width <= 0 || bounds.height <= 0) return;
-    const auto found = children.find(soi.frame);
+    const auto found = children.find(soi.origin_id);
     double radius = polar_grid_radius(soi.center, bounds);
     if (parent) radius = std::min(radius, soi.radius);
     if (parent || found != children.end()) {
@@ -144,7 +145,7 @@ void extract_polar_grids(
     }
     const auto index = grids.size();
     grids.push_back(
-        {soi.frame, make_polar_grid(soi.center, projection, radius), bounds, soi.radius, parent}
+        {soi.origin_id, make_polar_grid(soi.center, projection, radius), bounds, soi.radius, parent}
     );
     grids.back().grid.surface_radius_pixels = soi.surface_radius;
     if (found != children.end())
@@ -155,7 +156,7 @@ void extract_polar_grids(
 }
 
 void append_lookback(
-    const orbit::RefFrameManager &frames,
+    const orbit::OriginHierarchy &origins,
     const orbit::OrbitState &live,
     Vec2d origin,
     const OrthographicProjection &projection,
@@ -168,7 +169,7 @@ void append_lookback(
   const double margin = lookback_length_pixels + trajectory_padding(trajectory_width_pixels);
   if (!clip_chord(craft_position, craft_position, projection.viewport, margin)) return;
   const auto samples = sample_trajectory_lookback(
-      frames, live, lookback_length_pixels / projection.pixels_per_meter
+      origins, live, lookback_length_pixels / projection.pixels_per_meter
   );
   if (samples.size() < 2) return;
 
@@ -203,12 +204,12 @@ void append_lookback(
 // Celestial orbits fade out once they are too small to read. Measure the whole
 // orbit so a camera pan does not fade it when only a short chord is visible.
 double body_orbit_extent_pixels(
-    const TrajectoryPath &path, const orbit::RefFrameManager &frames, double pixels_per_meter
+    const TrajectoryPath &path, const orbit::OriginHierarchy &origins, double pixels_per_meter
 ) {
   if (path.samples.empty()) return 0;
   if (path.closed && path.seed) {
     const auto shape =
-        orbit::geometry(frames.frame(path.frame).gravitational_parameter, *path.seed);
+        orbit::geometry(origins.origin(path.origin_id).gravitational_parameter, *path.seed);
     return (shape.periapsis + shape.apoapsis) * pixels_per_meter;
   }
   Vec2d min = path.samples.front().position_meters;
@@ -261,15 +262,15 @@ double soi_visibility(Vec2d center, double radius, Viewport viewport) {
 } // namespace
 
 double open_orbit_end(
-    const orbit::RefFrameManager &frames,
+    const orbit::OriginHierarchy &origins,
     const orbit::OrbitState &seed,
     const orbit::StateVectors &live,
     double ut
 ) {
-  const auto &primary = frames.frame(seed.frame_id);
+  const auto &primary = origins.origin(seed.origin_id);
   const double mu = primary.gravitational_parameter;
   const double radius =
-      primary.parent ? primary.sphere_of_influence_radius : solar_display_radius(frames, primary);
+      primary.parent ? primary.sphere_of_influence_radius : solar_display_radius(origins, primary);
   if (std::isfinite(radius) && radius > 0) {
     // pick the request horizon analytically. the patch forecast still verifies all SOI crossings.
     const auto exit =
@@ -280,26 +281,26 @@ double open_orbit_end(
 }
 
 double trajectory_forecast_end(
-    const orbit::RefFrameManager &frames, const orbit::OrbitState &seed, double begin_ut
+    const orbit::OriginHierarchy &origins, const orbit::OrbitState &seed, double begin_ut
 ) {
-  const auto &primary = frames.frame(seed.frame_id);
+  const auto &primary = origins.origin(seed.origin_id);
   const double mu = primary.gravitational_parameter;
   const auto shape = orbit::geometry(mu, seed);
   const double period = shape.period;
   if (!std::isfinite(period)) {
     const auto state = orbit::UniversalPropagator(mu, seed).state_at(begin_ut);
-    return open_orbit_end(frames, seed, state, begin_ut);
+    return open_orbit_end(origins, seed, state, begin_ut);
   }
   const double end_ut = begin_ut + period;
   if (primary.parent && std::isfinite(end_ut) && end_ut > begin_ut) {
-    const auto escape = orbit::first_soi_escape(frames, seed, begin_ut, end_ut, 0);
+    const auto escape = orbit::first_soi_escape(origins, seed, begin_ut, end_ut, 0);
     if (escape.crossing_ut && *escape.crossing_ut > begin_ut) return *escape.crossing_ut;
   }
   return end_ut;
 }
 
 double extend_arrival_horizon(
-    const orbit::RefFrameManager &frames,
+    const orbit::OriginHierarchy &origins,
     const orbit::OrbitPatchSegments &coverage,
     double begin_ut,
     double end_ut
@@ -309,23 +310,23 @@ double extend_arrival_horizon(
     return end_ut;
 
   const auto &arrival = patches[1];
-  double outcome_end = trajectory_forecast_end(frames, arrival.orbit, arrival.begin_ut);
+  double outcome_end = trajectory_forecast_end(origins, arrival.orbit, arrival.begin_ut);
   if (!std::isfinite(outcome_end)) return end_ut;
   std::size_t outcome = 1;
   // A flyby includes the outbound crossing back into the original primary and
   // a pass on the resulting orbit. A different encounter starts a new story.
   if (patches.size() > 2 && patches[2].begin_ut <= outcome_end &&
-      frames.frame(arrival.orbit.frame_id).parent == patches.front().orbit.frame_id &&
-      patches[2].orbit.frame_id == patches.front().orbit.frame_id) {
+      origins.origin(arrival.orbit.origin_id).parent == patches.front().orbit.origin_id &&
+      patches[2].orbit.origin_id == patches.front().orbit.origin_id) {
     outcome = 2;
-    outcome_end = trajectory_forecast_end(frames, patches[2].orbit, patches[2].begin_ut);
+    outcome_end = trajectory_forecast_end(origins, patches[2].orbit, patches[2].begin_ut);
     if (!std::isfinite(outcome_end)) return end_ut;
   }
 
   if (patches.size() > outcome + 1 && patches[outcome + 1].begin_ut <= outcome_end) {
     const auto &next = patches[outcome + 1];
     // Preserve the escape marker when the outcome itself leaves this primary.
-    if (frames.frame(patches[outcome].orbit.frame_id).parent == next.orbit.frame_id)
+    if (origins.origin(patches[outcome].orbit.origin_id).parent == next.orbit.origin_id)
       return next.begin_ut;
     return std::nextafter(next.begin_ut, patches[outcome].begin_ut);
   }
@@ -342,7 +343,7 @@ std::span<const std::uint64_t> MapMarkerTracker::update(
   const auto same_relationship = [](const OrbitMarkerId &a, const OrbitMarkerId &b) {
     return a.craft == b.craft && a.kind == b.kind && a.target == b.target &&
            a.preview == b.preview && a.producing_node() == b.producing_node() &&
-           (a.crossing || b.crossing ? a.crossing == b.crossing : a.frame == b.frame);
+           (a.crossing || b.crossing ? a.crossing == b.crossing : a.origin_id == b.origin_id);
   };
   std::vector<Event> current;
   std::vector<std::size_t> endpoints;
@@ -424,16 +425,12 @@ std::span<const std::uint64_t> MapMarkerTracker::update(
 }
 
 std::span<const TrajectoryPath> MapTrajectory::update(
-    world::Universe &universe, std::size_t search_steps
+    const world::Universe &universe, world::CraftId id, std::size_t search_steps
 ) {
-  const auto id = universe.controls().active_craft_id();
   const auto committed = universe.sample_live_craft(id);
-  auto crafts = universe.crafts();
-  const auto active = std::ranges::find_if(crafts, [id](const craft::Craft &craft) {
-    return static_cast<world::CraftId>(craft.runtime_id()) == id;
-  });
-  if (!committed || active == crafts.end() ||
-      committed->craft->seed_revision != (*active).seed_revision()) {
+  const auto *active = universe.find_craft(id);
+  if (!committed || !active || committed->craft->seed_revision != active->seed_revision()) {
+    forecast_ = {};
     request_.reset();
     sampled_revision_.reset();
     paths_.clear();
@@ -443,18 +440,20 @@ std::span<const TrajectoryPath> MapTrajectory::update(
 
   auto &craft = *active;
   const double ut = committed->ut_sec;
-  const auto &frames = universe.reference_frames();
+  const auto &origins = universe.orbital_origins();
   if (!request_ || request_->craft != id || request_->seed_revision != craft.seed_revision() ||
       ut >= request_->refresh_ut) {
+    if (!request_ || request_->craft != id || request_->seed_revision != craft.seed_revision())
+      forecast_ = {};
     const auto &seed = craft.orbit_state();
-    const double mu = frames.frame(seed.frame_id).gravitational_parameter;
+    const double mu = origins.origin(seed.origin_id).gravitational_parameter;
     const double period = orbit::geometry(mu, seed).period;
-    const double end_ut = trajectory_forecast_end(frames, seed, ut);
+    const double end_ut = trajectory_forecast_end(origins, seed, ut);
     double refresh_ut = std::numeric_limits<double>::infinity();
     if (std::isfinite(period)) refresh_ut = ut + forecast_refresh_laps * period;
     else if (
-        const auto &primary = frames.frame(seed.frame_id);
-        !primary.parent && !(solar_display_radius(frames, primary) > 0)
+        const auto &primary = origins.origin(seed.origin_id);
+        !primary.parent && !(solar_display_radius(origins, primary) > 0)
     )
       refresh_ut = std::midpoint(ut, end_ut);
     request_ = Request{id, craft.seed_revision(), ut, end_ut, refresh_ut};
@@ -472,17 +471,25 @@ std::span<const TrajectoryPath> MapTrajectory::update(
 
   for (std::size_t pass = 0; pass < map_forecast_horizon_passes; ++pass) {
     const double requested_end = std::max(ut, request_->end_ut);
-    const auto &forecast = craft.predict_patches(ut, requested_end, search_steps);
+    if (!forecast_.source_seed_revision) {
+      forecast_.segments =
+          orbit::build_patches(origins, craft.orbit_state(), ut, requested_end, search_steps);
+      forecast_.source_seed_revision = craft.seed_revision();
+      ++forecast_.forecast_revision;
+    } else if (orbit::extend_patches(origins, forecast_.segments, requested_end, search_steps)) {
+      ++forecast_.forecast_revision;
+    }
+    const auto &forecast = forecast_;
     const double next_end =
-        extend_arrival_horizon(frames, forecast.segments, request_->begin_ut, requested_end);
+        extend_arrival_horizon(origins, forecast.segments, request_->begin_ut, requested_end);
     request_->end_ut = next_end;
     if (next_end <= requested_end) break;
   }
 
-  const auto &forecast = craft.forecast();
+  const auto &forecast = forecast_;
   if (forecast.forecast_revision == sampled_revision_) return paths_;
   auto sampled =
-      sample_trajectory_paths(forecast.segments, frames, request_->begin_ut, request_->end_ut);
+      sample_trajectory_paths(forecast.segments, origins, request_->begin_ut, request_->end_ut);
   paths_ = std::move(sampled.paths);
   encounters_.invalidate();
   request_->reached_solar_limit = sampled.reached_solar_limit;
@@ -495,23 +502,25 @@ std::span<const TrajectoryPath> MapTrajectory::update(
 }
 
 std::span<const MapEncounter> MapTrajectory::encounters(
-    world::Universe &universe, const std::optional<Focus> &target
+    const world::Universe &universe, const std::optional<Focus> &target
 ) {
-  const auto encounters = encounters_.update(universe, target, paths_, coverage_.orbit_through);
+  const auto subject = request_ ? request_->craft : world::CraftId::invalid;
+  const auto encounters =
+      encounters_.update(universe, subject, target, paths_, coverage_.orbit_through);
   coverage_.encounter_through = encounters_.searched_through();
-  coverage_.encounter_limited = target && *target != Focus{universe.controls().active_craft_id()} &&
-                                coverage_.encounter_through < coverage_.orbit_through;
+  coverage_.encounter_limited =
+      target && *target != Focus{subject} && coverage_.encounter_through < coverage_.orbit_through;
   return encounters;
 }
 
 std::span<const MapEncounter> MapEncounterForecast::update(
     const world::Universe &universe,
+    world::CraftId active,
     const std::optional<Focus> &target,
     std::span<const TrajectoryPath> paths,
     double orbit_through,
     std::size_t search_steps
 ) {
-  const auto active = universe.controls().active_craft_id();
   if (target_ != target || craft_ != active) {
     target_ = target;
     craft_ = active;
@@ -525,15 +534,15 @@ std::span<const MapEncounter> MapEncounterForecast::update(
     return {};
   }
 
-  const auto &frames = universe.reference_frames();
+  const auto &origins = universe.orbital_origins();
   const double now = universe.ut_sec();
   std::span<const orbit::OrbitPatch> target_patches;
-  std::optional<orbit::FrameId> body_frame;
+  std::optional<orbit::OriginId> body_frame;
   std::uint64_t revision = 0;
   double verified_end = std::numeric_limits<double>::infinity();
   if (const auto *name = std::get_if<std::string>(&*target)) {
     if (universe.find_body_id(*name)) {
-      body_frame = universe.frame_id(*name);
+      body_frame = universe.origin_id(*name);
     }
   } else {
     const auto craft_id = std::get<world::CraftId>(*target);
@@ -555,11 +564,11 @@ std::span<const MapEncounter> MapEncounterForecast::update(
       }
       try {
         if (target_forecast_) {
-          (void)orbit::extend_patches(frames, target_forecast_->segments, horizon, search_steps);
+          (void)orbit::extend_patches(origins, target_forecast_->segments, horizon, search_steps);
         } else {
           target_forecast_ = TargetForecast{
               revision,
-              orbit::build_patches(frames, craft->orbit_state(), now, horizon, search_steps)
+              orbit::build_patches(origins, craft->orbit_state(), now, horizon, search_steps)
           };
         }
       } catch (const std::domain_error &) {
@@ -596,9 +605,9 @@ std::span<const MapEncounter> MapEncounterForecast::update(
   std::vector<MapEncounter> batch;
   for (const auto &path : paths) {
     // The path's primary is already represented by the radial apsis markers.
-    if (!path.seed || path.samples.empty() || path.frame == body_frame) continue;
+    if (!path.seed || path.samples.empty() || path.origin_id == body_frame) continue;
 
-    const auto mu = frames.frame(path.frame).gravitational_parameter;
+    const auto mu = origins.origin(path.origin_id).gravitational_parameter;
     const double period = orbit::geometry(mu, *path.seed).period;
     const double verified_path_end = std::max(path.samples.back().ut_sec, path.verified_end_ut);
     const auto collect = [&](const orbit::EncounterSearchResult &result,
@@ -609,7 +618,7 @@ std::span<const MapEncounter> MapEncounterForecast::update(
       }
       for (const auto &event : result.encounters) {
         batch.push_back(
-            {{active, path.frame, OrbitMarkerKind::encounter, 0, target},
+            {{active, path.origin_id, OrbitMarkerKind::encounter, 0, target},
              event.first.position,
              event.second.position,
              (event.first.position - event.second.position).length(),
@@ -621,11 +630,11 @@ std::span<const MapEncounter> MapEncounterForecast::update(
         if (std::isfinite(period) && period > 0) encounter.craft_period = period;
         if (target_seed) {
           const auto position =
-              target_seed->frame_id == path.frame
+              target_seed->origin_id == path.origin_id
                   ? event.second.position
-                  : orbit::sample_conic(frames, *target_seed, event.ut).state.position;
+                  : orbit::sample_conic(origins, *target_seed, event.ut).state.position;
           encounter.target_orbit_point =
-              MapEncounter::TargetOrbitPoint{target_seed->frame_id, target_seed->epoch, position};
+              MapEncounter::TargetOrbitPoint{target_seed->origin_id, target_seed->epoch, position};
         }
       }
     };
@@ -634,10 +643,10 @@ std::span<const MapEncounter> MapEncounterForecast::update(
     const double path_end = std::min(verified_path_end, verified_end);
     if (body_frame) {
       if (path_begin < path_end) {
-        const auto &target_orbit = frames.frame(*body_frame).orbit_about_parent;
+        const auto &target_orbit = origins.origin(*body_frame).orbit_about_parent;
         collect(
-            orbit::closest_approaches_to_frame_origin(
-                frames, *path.seed, *body_frame, path_begin, path_end, search_steps
+            orbit::closest_approaches_to_origin(
+                origins, *path.seed, *body_frame, path_begin, path_end, search_steps
             ),
             path_end,
             target_orbit ? &*target_orbit : nullptr
@@ -650,8 +659,8 @@ std::span<const MapEncounter> MapEncounterForecast::update(
       const double end = std::min(path_end, patch.end_ut);
       if (begin < end) {
         collect(
-            orbit::closest_approaches_in_first_frame(
-                frames, *path.seed, patch.orbit, begin, end, search_steps
+            orbit::closest_approaches_in_first_origin(
+                origins, *path.seed, patch.orbit, begin, end, search_steps
             ),
             end,
             &patch.orbit
@@ -674,13 +683,14 @@ std::span<const MapEncounter> MapEncounterForecast::update(
   return encounters_;
 }
 
-CameraState make_map_camera(const world::Universe &universe, Viewport viewport) {
-  const auto &frames = universe.reference_frames();
-  const auto craft_id = universe.controls().active_craft_id();
+CameraState make_map_camera(
+    const world::Universe &universe, world::CraftId craft_id, Viewport viewport
+) {
+  const auto &origins = universe.orbital_origins();
   const auto craft = universe.sample_live_craft(craft_id);
-  const auto catalog = frames.frames();
+  const auto catalog = origins.origins();
   const auto root = std::ranges::find_if(catalog, [](const auto &frame) { return !frame.parent; });
-  const auto &primary = craft ? frames.frame(craft->output_frame_id) : *root;
+  const auto &primary = craft ? origins.origin(craft->output_origin_id) : *root;
   CameraState camera{craft ? Focus{craft_id} : Focus{primary.name}};
   const double distance = craft ? craft->state.position.length() : 0.0;
   const double radius = universe.body(primary.name).config().radius_meters;
@@ -692,39 +702,40 @@ CameraState make_map_camera(const world::Universe &universe, Viewport viewport) 
   return camera;
 }
 
-MapFrame build_map_frame(
-    const world::Universe &universe,
-    const CameraState &camera,
-    Viewport viewport,
-    std::span<const TrajectoryPath> trajectories,
-    std::span<const BodyOrbitPath> body_orbits,
-    std::span<const config::BodyVisualConfig> visuals,
-    std::span<const MapEncounter> encounters,
-    const MapViewport *layout,
-    std::span<const TrajectoryPath> maneuver_preview,
-    std::span<const MapEncounter> preview_encounters,
-    std::span<const TrajectoryPath> time_edit_paths
-) {
+MapViewSnapshot build_map_view(const MapBuildInputs &inputs) {
+  auto
+      [universe,
+       subject,
+       camera,
+       viewport,
+       trajectories,
+       body_orbits,
+       visuals,
+       encounters,
+       layout,
+       maneuver_preview,
+       preview_encounters,
+       time_edit_paths] = inputs;
   const double ut = universe.ut_sec();
   auto projection = camera.projection(viewport);
   const auto crop = layout ? layout->source : PixelRect{0, 0, viewport.width, viewport.height};
   if (layout) projection.pixels_per_meter *= layout->projection_scale;
   const Vec2d crop_origin{double(crop.x), double(crop.y)};
   const Viewport crop_extent{crop.width, crop.height};
-  MapFrame result{ut, projection, camera.position_meters, {}, {viewport, {}, {}, {}}};
-  const auto &frames = universe.reference_frames();
+  MapViewSnapshot result{ut, projection, camera.position_meters, {}, {viewport, {}, {}, {}}};
+  const auto &origins = universe.orbital_origins();
   result.samples.reserve(universe.bodies().size() + universe.craft_count());
 
   for (const auto &body : universe.bodies()) {
-    const auto frame = universe.frame_id(body.name());
+    const auto frame = universe.origin_id(body.name());
     const auto sample = universe.sample_live_body(body.id(), frame).value();
     result.samples.push_back(
         {body.name(),
          body.name(),
          sample.ut_sec,
-         sample.output_frame_id,
+         sample.output_origin_id,
          sample.state,
-         frames.frame(frame).parent,
+         origins.origin(frame).parent,
          body.config().radius_meters}
     );
   }
@@ -735,9 +746,9 @@ MapFrame build_map_frame(
         {id,
          std::string(craft.name()),
          sample.ut_sec,
-         sample.output_frame_id,
+         sample.output_origin_id,
          sample.state,
-         sample.craft.value().primary_frame_id,
+         sample.craft.value().primary_origin_id,
          0.0,
          craft.newtonian().angle_rad()}
     );
@@ -747,26 +758,24 @@ MapFrame build_map_frame(
   if (anchor == result.samples.end()) throw std::invalid_argument("unknown map camera anchor");
   const auto root =
       std::ranges::find_if(result.samples, [](const MapSample &sample) { return !sample.primary; });
-  const auto camera_relative = [&](orbit::FrameId frame, Vec2d position, double sample_ut) {
-    const auto offset = frames.offset(frame, anchor->frame, sample_ut).position;
+  const auto camera_relative = [&](orbit::OriginId frame, Vec2d position, double sample_ut) {
+    const auto offset = origins.offset(frame, anchor->origin_id, sample_ut).position;
     return (offset - anchor->state.position) + position - camera.position_meters;
   };
-  const auto active = std::ranges::find(
-      result.samples, Focus{universe.controls().active_craft_id()}, &MapSample::id
-  );
+  const auto active = std::ranges::find(result.samples, Focus{subject}, &MapSample::id);
   // A route only answers to SOIs it enters, plus the craft's current primary.
-  const auto on_route = [&](orbit::FrameId frame, std::span<const TrajectoryPath> paths) {
-    return (active != result.samples.end() && active->frame == frame) ||
+  const auto on_route = [&](orbit::OriginId frame, std::span<const TrajectoryPath> paths) {
+    return (active != result.samples.end() && active->origin_id == frame) ||
            std::ranges::any_of(paths, [&](const auto &path) {
-             return path.frame == frame && !path.samples.empty();
+             return path.origin_id == frame && !path.samples.empty();
            });
   };
   struct SoiContainment {
-    orbit::FrameId body;
+    orbit::OriginId body;
     double containment;
   };
   std::vector<SoiContainment> containments;
-  for (const auto &frame : frames.frames()) {
+  for (const auto &frame : origins.origins()) {
     if (!frame.parent) continue;
     const double containment = soi_containment(
         result.projection.project(camera_relative(frame.id, {}, ut)) - crop_origin,
@@ -775,8 +784,9 @@ MapFrame build_map_frame(
     );
     if (containment > 0) containments.push_back({frame.id, containment});
   }
-  const auto nested_below = [&](orbit::FrameId body, orbit::FrameId ancestor) {
-    for (auto parent = frames.frame(body).parent; parent; parent = frames.frame(*parent).parent) {
+  const auto nested_below = [&](orbit::OriginId body, orbit::OriginId ancestor) {
+    for (auto parent = origins.origin(body).parent; parent;
+         parent = origins.origin(*parent).parent) {
       if (*parent == ancestor) return true;
     }
     return false;
@@ -784,7 +794,7 @@ MapFrame build_map_frame(
   // Lines placed in a frame fade while the viewport sits inside a smaller SOI
   // nested below it. Zooming in never fades a line in the innermost frame.
   const auto context_visibility =
-      [&](orbit::FrameId attachment, bool route, std::span<const TrajectoryPath> paths = {}) {
+      [&](orbit::OriginId attachment, bool route, std::span<const TrajectoryPath> paths = {}) {
         double visibility = 1;
         for (const auto &soi : containments) {
           if ((!route || on_route(soi.body, paths.empty() ? trajectories : paths)) &&
@@ -797,7 +807,7 @@ MapFrame build_map_frame(
   std::vector<ProjectedSoi> projected_sois;
   projected_sois.reserve(universe.bodies().size());
   for (const auto &sample : result.samples) {
-    const auto relative = camera_relative(sample.frame, sample.state.position, sample.ut_sec);
+    const auto relative = camera_relative(sample.origin_id, sample.state.position, sample.ut_sec);
     const auto pixels = result.projection.project(relative);
     if (sample.radius_meters > 0.0) {
       const auto &orbit = universe.body(sample.name).config().orbit;
@@ -808,7 +818,7 @@ MapFrame build_map_frame(
       const Color fallback = sample.primary ? Color{0.14f, 0.32f, 0.52f} : Color{1, 0.675f, 0.265f};
       Sunlight sunlight;
       if (sample.primary) {
-        const auto offset = frames.offset(root->frame, sample.frame, ut).position;
+        const auto offset = origins.offset(root->origin_id, sample.origin_id, ut).position;
         sunlight = compute_sunlight(offset.rotate(-camera.orientation_rad));
       }
       const double day = universe.body(sample.name).config().day_length_sec;
@@ -826,9 +836,10 @@ MapFrame build_map_frame(
            .radius_meters = sample.radius_meters}
       );
       const double radius =
-          sample.primary ? frames.frame(sample.frame).sphere_of_influence_radius * scale : 0.0;
+          sample.primary ? origins.origin(sample.origin_id).sphere_of_influence_radius * scale
+                         : 0.0;
       projected_sois.push_back(
-          {sample.frame, sample.primary, pixels, radius, sample.radius_meters * scale}
+          {sample.origin_id, sample.primary, pixels, radius, sample.radius_meters * scale}
       );
       if (sample.primary) {
         const double visibility = soi_visibility(pixels - crop_origin, radius, crop_extent);
@@ -851,20 +862,20 @@ MapFrame build_map_frame(
   };
   for (const auto &orbit : body_orbits) {
     // Body orbits follow the parent's current position, including when it orbits another body.
-    const auto origin = camera_relative(orbit.path.frame, {}, ut);
-    const auto &name = frames.frame(orbit.body).name;
+    const auto origin = camera_relative(orbit.path.origin_id, {}, ut);
+    const auto &name = origins.origin(orbit.body).name;
     const double extent =
-        body_orbit_extent_pixels(orbit.path, frames, result.projection.pixels_per_meter);
+        body_orbit_extent_pixels(orbit.path, origins, result.projection.pixels_per_meter);
     const float opacity =
-        context_visibility(orbit.path.frame, false) *
+        context_visibility(orbit.path.origin_id, false) *
         static_cast<float>(
             smoothstep(zoom_out_fade_end_pixels, zoom_out_fade_start_pixels, extent)
         );
     if (opacity == 0) continue;
     (void)draw_trajectory_path(
         orbit.path,
-        frames,
-        orbit.path.frame,
+        origins,
+        orbit.path.origin_id,
         origin,
         result.projection,
         celestial_line_width_pixels,
@@ -953,7 +964,7 @@ MapFrame build_map_frame(
       std::optional<TrajectorySample> live_start;
       // An SOI crossing can interrupt even a bound orbit before the craft returns.
       if (!preview && !path.closed && active != result.samples.end() &&
-          path.frame == active->frame && start_ut <= active->ut_sec) {
+          path.origin_id == active->origin_id && start_ut <= active->ut_sec) {
         // Keep the verified samples cached and replace the elapsed portion with the live endpoint.
         if (active->ut_sec >= path.samples.back().ut_sec) continue;
         start_ut = active->ut_sec;
@@ -967,10 +978,10 @@ MapFrame build_map_frame(
 
       // The attachment body stays at its current position. Only motion within
       // that body's frame is evaluated at the forecast time.
-      const auto draw_path = [&](orbit::FrameId attachment, Vec2d origin, float opacity) {
+      const auto draw_path = [&](orbit::OriginId attachment, Vec2d origin, float opacity) {
         if (!pick_only)
           result.maneuver_placements.push_back(
-              {path.frame,
+              {path.origin_id,
                attachment,
                path.orbit_epoch,
                {start_ut, path.samples.back().ut_sec},
@@ -979,7 +990,7 @@ MapFrame build_map_frame(
         if (opacity == 0) return;
         auto intervals = draw_trajectory_path(
             path,
-            frames,
+            origins,
             attachment,
             origin,
             result.projection,
@@ -1001,8 +1012,8 @@ MapFrame build_map_frame(
         auto color = forecast_color.value_or(craft_trajectory_color.srgb_to_linear());
         color.a *= opacity;
         if (!pick_only) append_strips(result.draw.trajectory_strips, color);
-        const auto period = !preview && path.closed && attachment == path.frame && start_ut <= ut &&
-                                    ut < path.samples.back().ut_sec
+        const auto period = !preview && path.closed && attachment == path.origin_id &&
+                                    start_ut <= ut && ut < path.samples.back().ut_sec
                                 ? std::optional{path.samples.back().ut_sec - start_ut}
                                 : std::nullopt;
         for (std::size_t j = 0; j < strip_times.size(); ++j) {
@@ -1012,7 +1023,13 @@ MapFrame build_map_frame(
           auto &picks = pick_only ? result.maneuver.time_edit_arcs : result.maneuver.arcs;
           auto &pick = picks.emplace_back(
               MapArcPick{
-                  path.frame, attachment, {}, path.orbit_epoch, color, period, path.maneuver_source
+                  path.origin_id,
+                  attachment,
+                  {},
+                  path.orbit_epoch,
+                  color,
+                  period,
+                  path.maneuver_source
               }
           );
           pick.points.reserve(times.size() / 2);
@@ -1039,18 +1056,18 @@ MapFrame build_map_frame(
         strips.clear();
       };
       // Route lines never fade with zoom-out, so short patches leave no gap.
-      const auto &primary = frames.frame(path.frame);
-      for (auto parent = primary.parent; parent; parent = frames.frame(*parent).parent) {
+      const auto &primary = origins.origin(path.origin_id);
+      for (auto parent = primary.parent; parent; parent = origins.origin(*parent).parent) {
         if (std::ranges::any_of(paths, [&](const auto &other) {
-              return other.frame == *parent && !other.samples.empty();
+              return other.origin_id == *parent && !other.samples.empty();
             }))
           draw_path(
               *parent, camera_relative(*parent, {}, ut), context_visibility(*parent, true, paths)
           );
       }
-      const auto origin = camera_relative(path.frame, {}, ut);
-      const float native_opacity = context_visibility(path.frame, true, paths);
-      draw_path(path.frame, origin, native_opacity);
+      const auto origin = camera_relative(path.origin_id, {}, ut);
+      const float native_opacity = context_visibility(path.origin_id, true, paths);
+      draw_path(path.origin_id, origin, native_opacity);
       if (pick_only) continue;
 
       const auto add_marker = [&](const TrajectoryMarker &marker, const TrajectorySample &sample) {
@@ -1065,17 +1082,14 @@ MapFrame build_map_frame(
                 sample.position_meters.length() -
                     universe.body(primary.name).config().radius_meters,
                 sample.ut_sec,
-                {universe.controls().active_craft_id(),
-                 path.frame,
-                 marker.kind,
-                 apsis ? path.orbit_epoch : sample.ut_sec}
+                {subject, path.origin_id, marker.kind, apsis ? path.orbit_epoch : sample.ut_sec}
             }
         );
         draw.id.crossing = marker.crossing;
         if (marker.crossing) {
           const auto body = marker.kind == OrbitMarkerKind::soi_capture ? marker.crossing->to
                                                                         : marker.crossing->from;
-          draw.crossing_body = frames.frame(body).name;
+          draw.crossing_body = origins.origin(body).name;
         }
         draw.id.preview = preview;
         draw.id.maneuver_source = path.maneuver_source;
@@ -1133,11 +1147,11 @@ MapFrame build_map_frame(
   if (active != result.samples.end()) {
     const auto sweep_position = live_patch ? timeline.position(*live_patch, ut) : std::nullopt;
     append_lookback(
-        frames,
-        {active->ut_sec, active->state, active->frame},
-        camera_relative(active->frame, {}, ut),
+        origins,
+        {active->ut_sec, active->state, active->origin_id},
+        camera_relative(active->origin_id, {}, ut),
         result.projection,
-        context_visibility(active->frame, true),
+        context_visibility(active->origin_id, true),
         sweep_position,
         result.draw.trajectory_strips
     );
@@ -1160,7 +1174,7 @@ MapFrame build_map_frame(
                                   unsigned number,
                                   bool preview,
                                   const MapEncounter *repeat = nullptr) {
-    const auto origin = camera_relative(event.id.frame, {}, ut);
+    const auto origin = camera_relative(event.id.origin_id, {}, ut);
     const auto craft = result.projection.project(origin + event.position_meters);
     const auto target = result.projection.project(origin + event.target_position_meters);
     std::optional<Color> forecast_color;

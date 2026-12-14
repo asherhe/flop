@@ -38,8 +38,8 @@ ResourceRegistry registry() {
   return ResourceRegistry({{"NTO", "N2O4", 1.0, ResourceFlow::stage}});
 }
 
-flop::orbit::RefFrameManager frames() {
-  return flop::orbit::RefFrameManager(
+flop::orbit::OriginHierarchy origins() {
+  return flop::orbit::OriginHierarchy(
       {{"Hamswell", 8.82e13, {}, {}, std::numeric_limits<double>::infinity()}}
   );
 }
@@ -136,7 +136,7 @@ TEST_CASE("Craft assembly rejects duplicate part ids") {
   config.plugins_resolved = true;
   const std::vector<PartTypeConfig> types{{"Pod", "Pod", 800, true, {}}};
   const flop::testing::StubUniverseContext context(
-      frames(), {{"NTO", "N2O4", 1.0, ResourceFlow::stage}}
+      origins(), {{"NTO", "N2O4", 1.0, ResourceFlow::stage}}
   );
 
   CHECK_THROWS_WITH(Craft(config, context, types), ContainsSubstring("Duplicate craft part ID"));

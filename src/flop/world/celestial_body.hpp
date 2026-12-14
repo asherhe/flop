@@ -1,6 +1,6 @@
 #pragma once
 
-#include "flop/orbit/ref_frame.hpp"
+#include "flop/orbit/origin.hpp"
 #include "flop/world/body_config.hpp"
 #include "flop/world/body_id.hpp"
 #include "flop/world/universe_context.hpp"
@@ -23,7 +23,7 @@ public:
   [[nodiscard]] double mass_kg() const noexcept { return mass_kg_; }
 
   // a child requires its parent's gravitational parameter; the root has none
-  [[nodiscard]] orbit::RefFrameDefinition ref_frame_definition(
+  [[nodiscard]] orbit::OriginDefinition origin_definition(
       std::optional<double> parent_mu = std::nullopt
   ) const;
 

@@ -17,7 +17,7 @@
 #include "flop/craft/resource_registry.hpp"
 #include "flop/world/body_id.hpp"
 #include "flop/world/celestial_body.hpp"
-#include "flop/world/control_manager.hpp"
+#include "flop/world/command_router.hpp"
 #include "flop/world/coord_frame.hpp"
 #include "flop/world/craft_access.hpp"
 #include "flop/world/craft_id.hpp"
@@ -35,7 +35,7 @@ namespace flop::world {
 struct RecenterThresholds;
 
 struct CraftOrbitStamp {
-  orbit::FrameId primary_frame_id;
+  orbit::OriginId primary_origin_id;
   std::uint64_t seed_revision;
   // Sign of the published seed's angular momentum in the primary frame.
   int orbital_orientation{};
@@ -43,7 +43,7 @@ struct CraftOrbitStamp {
 
 struct LiveOrbitSample {
   double ut_sec;
-  orbit::FrameId output_frame_id;
+  orbit::OriginId output_origin_id;
   orbit::StateVectors state;
   std::optional<CraftOrbitStamp> craft;
 };
@@ -51,8 +51,8 @@ struct LiveOrbitSample {
 struct AppliedSOICrossing {
   CraftId craft_id;
   double ut_sec;
-  orbit::FrameId from;
-  orbit::FrameId to;
+  orbit::OriginId from;
+  orbit::OriginId to;
 };
 
 struct AppliedDeltaV {
@@ -60,7 +60,7 @@ struct AppliedDeltaV {
   double ut_sec;
   Vec2d global_delta_v_m_per_s;
   // Native state immediately before and after the kick, in the frame reached by the coast.
-  orbit::FrameId frame;
+  orbit::OriginId origin_id;
   orbit::StateVectors before;
   orbit::StateVectors after;
 };
@@ -130,21 +130,21 @@ public:
   // get CelestialBody by name
   [[nodiscard]] const CelestialBody &body(std::string_view name) const;
 
-  [[nodiscard]] const orbit::RefFrameManager &reference_frames() const noexcept override {
-    return frames_;
+  [[nodiscard]] const orbit::OriginHierarchy &orbital_origins() const noexcept override {
+    return origins_;
   }
-  // get FrameId by celestial body name
-  [[nodiscard]] orbit::FrameId frame_id(std::string_view name) const;
+  // get OriginId by celestial body name
+  [[nodiscard]] orbit::OriginId origin_id(std::string_view name) const;
 
   // position and velocity of a body's center relative to the root at the requested UT
   [[nodiscard]] orbit::StateVectors body_state(std::string_view name, double ut_sec) const;
 
   // sample at committed world UT. unknown object or output frame IDs are unavailable.
   [[nodiscard]] std::optional<LiveOrbitSample> sample_live_body(
-      BodyId id, orbit::FrameId output_frame_id
+      BodyId id, orbit::OriginId output_origin_id
   ) const;
   [[nodiscard]] std::optional<LiveOrbitSample> sample_live_craft(
-      CraftId id, orbit::FrameId output_frame_id
+      CraftId id, orbit::OriginId output_origin_id
   ) const;
   // sample in the craft's committed primary frame
   [[nodiscard]] std::optional<LiveOrbitSample> sample_live_craft(CraftId id) const;
@@ -187,8 +187,8 @@ public:
   [[nodiscard]] const craft::Craft *find_craft(CraftId id) const noexcept override;
 
   // submit simulation commands and apply held pilot input
-  [[nodiscard]] ControlManager &controls() noexcept { return controls_; }
-  [[nodiscard]] const ControlManager &controls() const noexcept { return controls_; }
+  [[nodiscard]] CommandRouter &controls() noexcept { return controls_; }
+  [[nodiscard]] const CommandRouter &controls() const noexcept { return controls_; }
 
   // Run one explicitly registered craft in a local world. The anchor may be a separate craft.
   void enable_local_physics(
@@ -227,7 +227,7 @@ private:
   };
 
   [[nodiscard]] LiveOrbitSample sample_craft_orbit(
-      const CraftEntry &entry, orbit::FrameId output_frame_id
+      const CraftEntry &entry, orbit::OriginId output_origin_id
   ) const;
   void publish_tick(double ut_sec) noexcept;
   void update_nozzle_frames();
@@ -238,9 +238,9 @@ private:
   double ut_sec_;
   double gravitational_constant_;
   std::vector<CelestialBody> bodies_;
-  orbit::RefFrameManager frames_;
-  std::vector<orbit::FrameId> body_frame_ids_;
-  orbit::FrameId root_frame_id_;
+  orbit::OriginHierarchy origins_;
+  std::vector<orbit::OriginId> body_origin_ids_;
+  orbit::OriginId root_origin_id_;
   craft::ResourceRegistry resources_;
   // owning craft storage keyed by id. owning pointers keep each craft at a stable address as the
   // map grows. craft_order_ preserves insertion order for deterministic enumeration.
@@ -248,7 +248,7 @@ private:
   std::vector<CraftId> craft_order_;
   // next craft id to assign; increments on every add and is never reset
   std::uint64_t next_craft_id_{1};
-  ControlManager controls_{*this};
+  CommandRouter controls_{*this};
   std::unique_ptr<LocalPhysics> local_physics_;
   ParticleManager particles_;
 };

@@ -11,7 +11,7 @@
 namespace {
 
 using Catch::Approx;
-using flop::app::FrameActions;
+using flop::app::SchedulerActions;
 using flop::app::TickScheduler;
 
 constexpr double STEP = TickScheduler::REAL_TIME_STEP_SEC;
@@ -39,7 +39,7 @@ TEST_CASE("Leftover real time carries into the next frame") {
 
 TEST_CASE("Pause halts stepping and clears the accumulator") {
   TickScheduler scheduler;
-  FrameActions pause;
+  SchedulerActions pause;
   pause.toggle_pause = true;
   auto schedule = scheduler.advance(5 * STEP, pause, NO_CEILING);
   CHECK(schedule.paused);
@@ -48,7 +48,7 @@ TEST_CASE("Pause halts stepping and clears the accumulator") {
   // while paused, real time does not accumulate into later steps
   CHECK(scheduler.advance(10 * STEP, {}, NO_CEILING).fixed_step_count == 0);
 
-  FrameActions unpause;
+  SchedulerActions unpause;
   unpause.toggle_pause = true;
   // resuming does not replay the real time spent paused
   CHECK(scheduler.advance(0.0, unpause, NO_CEILING).fixed_step_count == 0);
@@ -56,11 +56,11 @@ TEST_CASE("Pause halts stepping and clears the accumulator") {
 
 TEST_CASE("Single-step runs exactly one step while paused") {
   TickScheduler scheduler;
-  FrameActions pause;
+  SchedulerActions pause;
   pause.toggle_pause = true;
   (void)scheduler.advance(0.0, pause, NO_CEILING);
 
-  FrameActions step;
+  SchedulerActions step;
   step.single_steps = 1;
   const auto schedule = scheduler.advance(0.0, step, NO_CEILING);
   CHECK(schedule.paused);
@@ -82,24 +82,24 @@ TEST_CASE("The catch-up cap bounds steps and reports discarded real time") {
 
 TEST_CASE("Warp climbs and descends the ladder and cancels to 1x") {
   TickScheduler scheduler;
-  FrameActions up;
+  SchedulerActions up;
   up.warp_steps = 1;
   CHECK(scheduler.advance(0.0, up, NO_CEILING).warp == 2.0);
   CHECK(scheduler.advance(0.0, up, NO_CEILING).warp == 5.0);
   CHECK(scheduler.advance(0.0, up, NO_CEILING).warp == 10.0);
 
-  FrameActions down;
+  SchedulerActions down;
   down.warp_steps = -1;
   CHECK(scheduler.advance(0.0, down, NO_CEILING).warp == 5.0);
 
-  FrameActions cancel;
+  SchedulerActions cancel;
   cancel.warp_cancel = true;
   CHECK(scheduler.advance(0.0, cancel, NO_CEILING).warp == 1.0);
 }
 
 TEST_CASE("Each fixed step advances simulation by the 60 Hz tick times the warp factor") {
   TickScheduler scheduler;
-  FrameActions up;
+  SchedulerActions up;
   up.warp_steps = 1;
   for (int i = 0; i < 4; ++i) {
     (void)scheduler.advance(0.0, up, NO_CEILING); // climb to 20x.
@@ -112,13 +112,13 @@ TEST_CASE("Each fixed step advances simulation by the 60 Hz tick times the warp 
 
 TEST_CASE("Warp increases stop at the powered ceiling") {
   TickScheduler scheduler;
-  FrameActions multiple_up;
+  SchedulerActions multiple_up;
   multiple_up.warp_steps = 6;
   const auto schedule = scheduler.advance(0.0, multiple_up, 20.0);
   CHECK(schedule.warp == 20.0);
   CHECK(schedule.warp_limited);
 
-  FrameActions up;
+  SchedulerActions up;
   up.warp_steps = 1;
 
   // Report a rejected increase even when the effective warp doesn't change.
@@ -133,7 +133,7 @@ TEST_CASE("Warp increases stop at the powered ceiling") {
 
 TEST_CASE("A powered ceiling does not lower an existing warp selection") {
   TickScheduler scheduler;
-  FrameActions up;
+  SchedulerActions up;
   up.warp_steps = 5;
   const auto schedule = scheduler.advance(2 * STEP, up, NO_CEILING);
   REQUIRE(schedule.fixed_step_count == 2);

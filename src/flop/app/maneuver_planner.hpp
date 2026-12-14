@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <unordered_map>
 #include <vector>
 
 #include "flop/orbit/prediction/patched_conics.hpp"
@@ -24,7 +25,7 @@ using ManeuverId = std::uint64_t;
 
 struct ManeuverSite {
   double ut_sec;
-  orbit::FrameId frame;
+  orbit::OriginId origin_id;
   orbit::StateVectors state;
 };
 
@@ -49,6 +50,20 @@ struct ManeuverExecution {
   double last_impulse_ut;
 };
 
+struct ManeuverTimeRequest {
+  double ut;
+  std::optional<orbit::OrbitState> source;
+};
+
+enum class ManeuverEditStatus {
+  ready,
+  passed,
+  crosses_neighbor,
+  changed_orbit,
+  unavailable,
+  no_direction
+};
+
 struct ManeuverNode {
   ManeuverId id;
   world::CraftId craft;
@@ -56,7 +71,11 @@ struct ManeuverNode {
   Vec2d planned_delta_v;
   Vec2d delivered_delta_v;
   std::optional<ManeuverExecution> execution{};
-  std::optional<orbit::FrameId> authored_frame{};
+  std::optional<orbit::OriginId> authored_origin{};
+
+  std::optional<ManeuverTimeRequest> requested_time{};
+  ManeuverEditStatus edit_status{};
+  std::uint64_t edit_revision{};
 
   void refresh_site(const world::Universe &universe);
   [[nodiscard]] bool burn_satisfied() const;
@@ -90,12 +109,13 @@ class ManeuverPlanner {
 public:
   [[nodiscard]] std::span<const ManeuverNode> nodes() const { return nodes_; }
   [[nodiscard]] const ManeuverNode *find(ManeuverId id) const;
-  [[nodiscard]] ManeuverNode *find(ManeuverId id);
   [[nodiscard]] const ManeuverNode *earliest(world::CraftId craft) const;
   [[nodiscard]] ManeuverNeighbors neighbors(const ManeuverNode &node) const;
   ManeuverId add(world::CraftId craft, ManeuverSite site);
   void erase(ManeuverId id);
-  void refresh_sites(const world::Universe &universe);
+  bool request_finish(ManeuverId id);
+  bool commit_edit(const ManeuverNode &draft);
+  void update_plans(world::Universe &universe);
   [[nodiscard]] const ManeuverNode *executing(world::CraftId craft) const;
   [[nodiscard]] const CompletedManeuverBurn *last_burn(world::CraftId craft) const;
   [[nodiscard]] bool missed_at_handoff(const ManeuverNode &node) const;
@@ -122,7 +142,14 @@ public:
   );
 
 private:
+  [[nodiscard]] ManeuverNode *mutable_node(ManeuverId id);
+  struct IncomingOrbit {
+    orbit::OrbitState seed;
+    orbit::OrbitPatchSegments coverage;
+  };
+  std::unordered_map<ManeuverId, IncomingOrbit> incoming_;
   std::vector<ManeuverNode> nodes_;
+  std::vector<ManeuverId> finish_requests_;
   std::vector<CompletedManeuverBurn> completed_burns_;
   ManeuverId next_id_{1};
 };

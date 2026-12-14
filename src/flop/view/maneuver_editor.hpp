@@ -14,24 +14,14 @@ class ManeuverEditor {
 public:
   void select(std::optional<app::ManeuverId> node);
   void cancel_input();
-  void clear_time_request();
   [[nodiscard]] bool typing() const { return edit_.has_value(); }
 
   bool route(
       const platform::InputEvent &event,
       const PresentedMap &map,
       app::ManeuverPlanner &planner,
-      world::Universe &universe,
+      const world::Universe &universe,
       const std::optional<orbit::OrbitState> &source
-  );
-
-  [[nodiscard]] std::optional<double> requested_time() const;
-  void update(
-      app::ManeuverNode &node,
-      app::ManeuverNeighbors neighbors,
-      world::Universe &universe,
-      const orbit::OrbitPatchSegments *incoming,
-      bool forecast_progress
   );
 
   [[nodiscard]] std::optional<ManeuverEditorLayout> layout(
@@ -49,11 +39,6 @@ private:
     std::string text;
     std::size_t caret;
     bool replace;
-  };
-
-  struct TimeRequest {
-    double ut;
-    std::optional<orbit::OrbitState> source;
   };
 
   void begin(ManeuverField field, const app::ManeuverNode &node);
@@ -76,7 +61,7 @@ private:
 
   std::optional<app::ManeuverId> node_;
   std::optional<Edit> edit_;
-  std::optional<TimeRequest> pending_;
+  bool changed_{};
   std::string status_;
   std::optional<std::pair<ManeuverField, int>> pressed_;
   std::optional<ManeuverField> wheel_field_;

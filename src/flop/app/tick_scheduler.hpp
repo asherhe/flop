@@ -2,12 +2,15 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
+
+#include "flop/world/craft_id.hpp"
 
 namespace flop::app {
 
 // input actions for TickScheduler
-struct FrameActions {
+struct SchedulerActions {
   // toggle pause state in this frame?
   bool toggle_pause{false};
   // advance exactly one fixed step while paused
@@ -19,13 +22,14 @@ struct FrameActions {
 };
 
 // requests to tick scheduler after handling frame inputs
-struct FrameSchedule {
+struct TickSchedule {
   int fixed_step_count{0};
   // warp selected when this frame was scheduled
   double warp{1.0};
   bool paused{false};
   // a requested warp increase reached a limit
   bool warp_limited{};
+  std::optional<world::CraftId> limiting_craft{};
   // real time seconds dropped this frame because the catch-up cap was hit. reported
   // for telemetry
   double discarded_real_time_sec{0.0};
@@ -47,16 +51,16 @@ public:
 
   // advance one frame. real_dt is the elapsed time since the last advance() call.
   // max_warp caps increases. the current selection only drops on user input
-  FrameSchedule advance(double real_dt, FrameActions actions, double max_warp);
+  TickSchedule advance(double real_dt, SchedulerActions actions, double max_warp);
 
-  [[nodiscard]] double requested_warp(FrameActions actions) const noexcept;
+  [[nodiscard]] double requested_warp(SchedulerActions actions) const noexcept;
 
   [[nodiscard]] bool paused() const noexcept { return paused_; }
   [[nodiscard]] double warp() const noexcept;
   [[nodiscard]] std::size_t warp_index() const noexcept { return warp_index_; }
 
 private:
-  [[nodiscard]] std::size_t requested_warp_index(FrameActions actions) const noexcept;
+  [[nodiscard]] std::size_t requested_warp_index(SchedulerActions actions) const noexcept;
   bool paused_{false};
   std::size_t warp_index_{0};
   // real time seconds not yet consumed by a fixed step

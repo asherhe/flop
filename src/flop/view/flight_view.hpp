@@ -18,14 +18,15 @@
 
 namespace flop::view {
 
-struct FrameBuildContext {
+struct FlightBuildInputs {
   const world::Universe &universe;
+  world::CraftId subject;
   const std::vector<config::BodyVisualConfig> &body_visuals;
   const world::ParticleManager *particles{};
   Viewport viewport{1280, 720};
   std::optional<Vec2d> maneuver_direction{};
 };
-struct FrameDrawData;
+struct FlightDrawData;
 struct CameraState {
   explicit CameraState(Focus anchor = {}) : anchor_(std::move(anchor)) {}
   CameraState(CameraState &&) noexcept = default;
@@ -63,9 +64,6 @@ struct CameraState {
   [[nodiscard]] OrthographicProjection projection(Viewport drawable) const;
   [[nodiscard]] Vec2d offset_to_sun(const world::Universe &universe) const;
 
-  // collect all presentation data from the world and optional particle scene
-  [[nodiscard]] FrameDrawData build_frame(const FrameBuildContext &context) const;
-
 private:
   struct FocusTween {
     Vec2d start_position_meters;
@@ -79,6 +77,16 @@ private:
   Focus anchor_;
   std::optional<FocusTween> focus_tween_;
 };
+struct SceneMaterials {
+  std::vector<std::shared_ptr<const craft::plugin::SpriteConfig>> sprites;
+  std::vector<std::shared_ptr<const craft::plugin::ParticleConfig>> particles;
+};
+
+[[nodiscard]] SceneMaterials collect_materials(const world::Universe &universe);
+[[nodiscard]] FlightDrawData build_flight(
+    const CameraState &camera, const FlightBuildInputs &context
+);
+
 struct PointF {
   float x{}, y{};
 };
@@ -143,6 +151,7 @@ struct HudDrawData {
 
 [[nodiscard]] HudDrawData build_map_hud(
     const world::Universe &world,
+    world::CraftId id,
     double camera_orientation_rad,
     std::optional<Vec2d> maneuver_direction = {}
 );
@@ -171,7 +180,7 @@ struct PostProcessSettings {
 
   [[nodiscard]] float effective_exposure_stops() const;
 };
-struct FrameDrawData {
+struct FlightDrawData {
   double ut_sec{};
   Viewport viewport{};
   PostProcessSettings post_process;

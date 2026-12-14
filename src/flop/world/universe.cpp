@@ -61,7 +61,7 @@ struct SolvedLocalMotion {
 
 struct PreparedCrossing {
   CraftId id;
-  orbit::FrameId from;
+  orbit::OriginId from;
   orbit::OrbitState destination;
 };
 
@@ -153,18 +153,18 @@ std::vector<CelestialBody> make_bodies(
   return bodies;
 }
 
-orbit::RefFrameManager make_frames(const std::vector<CelestialBody> &bodies) {
+orbit::OriginHierarchy make_origins(const std::vector<CelestialBody> &bodies) {
   if (std::ranges::count_if(bodies, [](const CelestialBody &body) {
         return !body.config().orbit;
       }) != 1) {
     throw std::invalid_argument("Universe requires exactly one root celestial body");
   }
 
-  std::vector<orbit::RefFrameDefinition> definitions;
+  std::vector<orbit::OriginDefinition> definitions;
   definitions.reserve(bodies.size());
   for (const auto &body : bodies) {
     if (!body.config().orbit) {
-      definitions.push_back(body.ref_frame_definition());
+      definitions.push_back(body.origin_definition());
       continue;
     }
     const auto &parent_name = body.config().orbit->parent_name;
@@ -176,26 +176,26 @@ orbit::RefFrameManager make_frames(const std::vector<CelestialBody> &bodies) {
           "Unknown parent celestial body '" + parent_name + "' for '" + body.name() + "'"
       );
     }
-    definitions.push_back(body.ref_frame_definition(parent->gravitational_parameter()));
+    definitions.push_back(body.origin_definition(parent->gravitational_parameter()));
   }
-  return orbit::RefFrameManager(std::move(definitions));
+  return orbit::OriginHierarchy(std::move(definitions));
 }
 
-std::vector<orbit::FrameId> make_body_frame_ids(
-    const std::vector<CelestialBody> &bodies, const orbit::RefFrameManager &frames
+std::vector<orbit::OriginId> make_body_origin_ids(
+    const std::vector<CelestialBody> &bodies, const orbit::OriginHierarchy &origins
 ) {
-  std::vector<orbit::FrameId> ids;
+  std::vector<orbit::OriginId> ids;
   ids.reserve(bodies.size());
   for (const auto &body : bodies) {
-    ids.push_back(frames.frame_id(body.name()));
+    ids.push_back(origins.origin_id(body.name()));
   }
   return ids;
 }
 
-orbit::FrameId root_frame_id(const orbit::RefFrameManager &frames) {
-  const auto all = frames.frames();
+orbit::OriginId root_origin_id(const orbit::OriginHierarchy &origins) {
+  const auto all = origins.origins();
   const auto root =
-      std::ranges::find_if(all, [](const orbit::RefFrame &frame) { return !frame.parent; });
+      std::ranges::find_if(all, [](const orbit::Origin &frame) { return !frame.parent; });
   return root->id;
 }
 
@@ -229,8 +229,8 @@ Universe::Universe(
     ut_sec_(valid_ut(initial_ut_sec)),
     gravitational_constant_(valid_gravitational_constant(gravitational_constant)),
     bodies_(make_bodies(std::move(configs), gravitational_constant_, *this)),
-    frames_(make_frames(bodies_)), body_frame_ids_(make_body_frame_ids(bodies_, frames_)),
-    root_frame_id_(root_frame_id(frames_)), resources_(std::move(resource_configs)) {}
+    origins_(make_origins(bodies_)), body_origin_ids_(make_body_origin_ids(bodies_, origins_)),
+    root_origin_id_(root_origin_id(origins_)), resources_(std::move(resource_configs)) {}
 
 std::optional<BodyId> Universe::find_body_id(std::string_view name) const noexcept {
   const auto found = std::ranges::find_if(bodies_, [name](const CelestialBody &candidate) {
@@ -249,17 +249,17 @@ const CelestialBody &Universe::body(std::string_view name) const {
 
 Vec2d Universe::acceleration_m_per_s2(const GravityPoint &point) const {
   if (!std::isfinite(point.anchor.epoch) || !is_finite(point.anchor.state.position) ||
-      !is_finite(point.offset_meters) || !frames_.has_frame(point.anchor.frame_id) ||
-      !frames_.has_frame(point.primary_frame_id))
+      !is_finite(point.offset_meters) || !origins_.has_origin(point.anchor.origin_id) ||
+      !origins_.has_origin(point.primary_origin_id))
     throw std::invalid_argument("Invalid gravity query");
   const CoordFrameSnapshot source{point.anchor};
-  const CoordFrameSnapshot primary{{point.anchor.epoch, {}, point.primary_frame_id}};
+  const CoordFrameSnapshot primary{{point.anchor.epoch, {}, point.primary_origin_id}};
   const auto relative =
-      CoordTransform::between(frames_, source, primary).transform_point(point.offset_meters);
+      CoordTransform::between(origins_, source, primary).transform_point(point.offset_meters);
   const double radius_meters = relative.length();
   if (!(radius_meters > 0.0) || !std::isfinite(radius_meters))
     throw std::domain_error("Gravity requires a finite position away from the primary");
-  const double mu = frames_.frame(point.primary_frame_id).gravitational_parameter;
+  const double mu = origins_.origin(point.primary_origin_id).gravitational_parameter;
   return (relative / radius_meters) * (-mu / radius_meters / radius_meters);
 }
 
@@ -269,9 +269,9 @@ Vec2d Universe::differential_acceleration_m_per_s2(
   if (!is_finite(displacement_meters)) throw std::invalid_argument("Invalid gravity displacement");
   const auto origin_gravity = acceleration_m_per_s2(point);
   const CoordFrameSnapshot source{point.anchor};
-  const CoordFrameSnapshot primary{{point.anchor.epoch, {}, point.primary_frame_id}};
+  const CoordFrameSnapshot primary{{point.anchor.epoch, {}, point.primary_origin_id}};
   const auto position =
-      CoordTransform::between(frames_, source, primary).transform_point(point.offset_meters);
+      CoordTransform::between(origins_, source, primary).transform_point(point.offset_meters);
   const double radius = position.length();
   if (displacement_meters.length() > radius * 0.5) {
     auto displaced = point;
@@ -282,40 +282,40 @@ Vec2d Universe::differential_acceleration_m_per_s2(
   const auto offset = displacement_meters / radius;
   const double delta = offset.dot(2 * radial + offset);
   const double change = std::expm1(-1.5 * std::log1p(delta));
-  const auto mu = frames_.frame(point.primary_frame_id).gravitational_parameter;
+  const auto mu = origins_.origin(point.primary_origin_id).gravitational_parameter;
   return (offset + (radial + offset) * change) * (-mu / radius / radius);
 }
 
-orbit::FrameId Universe::frame_id(std::string_view name) const {
-  return body_frame_ids_[static_cast<std::uint32_t>(body(name).id()) - 1];
+orbit::OriginId Universe::origin_id(std::string_view name) const {
+  return body_origin_ids_[static_cast<std::uint32_t>(body(name).id()) - 1];
 }
 
 orbit::StateVectors Universe::body_state(std::string_view name, double ut_sec) const {
-  return frames_.offset(frame_id(name), root_frame_id_, ut_sec);
+  return origins_.offset(origin_id(name), root_origin_id_, ut_sec);
 }
 
 std::optional<LiveOrbitSample> Universe::sample_live_body(
-    BodyId id, orbit::FrameId output_frame_id
+    BodyId id, orbit::OriginId output_origin_id
 ) const {
   const auto number = static_cast<std::uint32_t>(id);
-  if (number == 0 || number > body_frame_ids_.size() || !frames_.has_frame(output_frame_id)) {
+  if (number == 0 || number > body_origin_ids_.size() || !origins_.has_origin(output_origin_id)) {
     return std::nullopt;
   }
-  const auto body_frame_id = body_frame_ids_[number - 1];
-  const auto state = body_frame_id == output_frame_id
+  const auto body_origin_id = body_origin_ids_[number - 1];
+  const auto state = body_origin_id == output_origin_id
                          ? orbit::StateVectors{}
-                         : frames_.offset(body_frame_id, output_frame_id, ut_sec_);
-  return LiveOrbitSample{ut_sec_, output_frame_id, state, std::nullopt};
+                         : origins_.offset(body_origin_id, output_origin_id, ut_sec_);
+  return LiveOrbitSample{ut_sec_, output_origin_id, state, std::nullopt};
 }
 
 std::optional<LiveOrbitSample> Universe::sample_live_craft(
-    CraftId id, orbit::FrameId output_frame_id
+    CraftId id, orbit::OriginId output_origin_id
 ) const {
   const auto found = craft_.find(id);
-  if (found == craft_.end() || !frames_.has_frame(output_frame_id)) {
+  if (found == craft_.end() || !origins_.has_origin(output_origin_id)) {
     return std::nullopt;
   }
-  return sample_craft_orbit(found->second, output_frame_id);
+  return sample_craft_orbit(found->second, output_origin_id);
 }
 
 std::optional<LiveOrbitSample> Universe::sample_live_craft(CraftId id) const {
@@ -323,24 +323,24 @@ std::optional<LiveOrbitSample> Universe::sample_live_craft(CraftId id) const {
   if (found == craft_.end()) {
     return std::nullopt;
   }
-  return sample_craft_orbit(found->second, found->second.published_seed.frame_id);
+  return sample_craft_orbit(found->second, found->second.published_seed.origin_id);
 }
 
 LiveOrbitSample Universe::sample_craft_orbit(
-    const CraftEntry &entry, orbit::FrameId output_frame_id
+    const CraftEntry &entry, orbit::OriginId output_origin_id
 ) const {
   const auto &seed = entry.published_seed;
-  const auto primary_frame_id = seed.frame_id;
+  const auto primary_origin_id = seed.origin_id;
   orbit::StateVectors state;
   if (entry.craft->seed_revision() == entry.published_seed_revision) {
     state = entry.craft->state_at(ut_sec_);
   } else {
     // a failed step can leave a working seed newer than the published one
-    const auto mu = frames_.frame(primary_frame_id).gravitational_parameter;
+    const auto mu = origins_.origin(primary_origin_id).gravitational_parameter;
     state = orbit::UniversalPropagator(mu, seed).state_at(ut_sec_);
   }
-  if (primary_frame_id != output_frame_id) {
-    const auto offset = frames_.offset(primary_frame_id, output_frame_id, ut_sec_);
+  if (primary_origin_id != output_origin_id) {
+    const auto offset = origins_.offset(primary_origin_id, output_origin_id, ut_sec_);
     state.position += offset.position;
     state.velocity += offset.velocity;
     if (!is_finite(state.position) || !is_finite(state.velocity)) {
@@ -349,10 +349,10 @@ LiveOrbitSample Universe::sample_craft_orbit(
   }
   return {
       ut_sec_,
-      output_frame_id,
+      output_origin_id,
       state,
       CraftOrbitStamp{
-          primary_frame_id, entry.published_seed_revision, orbit::orbital_orientation(seed.state)
+          primary_origin_id, entry.published_seed_revision, orbit::orbital_orientation(seed.state)
       }
   };
 }
@@ -366,7 +366,7 @@ std::vector<CoordState> Universe::sample_craft_parts(
   const auto &registered = craft(id);
   if (local_physics_authoritative(id)) {
     const auto &world = local_physics_->world;
-    const auto transform = CoordTransform::between(frames_, world.snapshot(), frame);
+    const auto transform = CoordTransform::between(origins_, world.snapshot(), frame);
     auto states = world.part_states();
     for (auto &state : states)
       state = transform.transform_state(state);
@@ -374,7 +374,7 @@ std::vector<CoordState> Universe::sample_craft_parts(
   }
 
   const auto sample = sample_live_craft(id).value();
-  return registered.sample_parts({sample.ut_sec, sample.state, sample.output_frame_id}, frame);
+  return registered.sample_parts({sample.ut_sec, sample.state, sample.output_origin_id}, frame);
 }
 
 CraftId Universe::add_craft(
@@ -453,8 +453,8 @@ void Universe::enable_local_physics(
   const auto anchor = sample_live_craft(anchor_id);
   if (!anchor) throw std::out_of_range("Unknown local physics anchor");
   const auto center = sample_live_craft(craft_id).value();
-  const orbit::OrbitState anchor_state{ut_sec_, anchor->state, anchor->output_frame_id};
-  const orbit::OrbitState center_state{ut_sec_, center.state, center.output_frame_id};
+  const orbit::OrbitState anchor_state{ut_sec_, anchor->state, anchor->output_origin_id};
+  const orbit::OrbitState center_state{ut_sec_, center.state, center.output_origin_id};
   auto frame = std::make_unique<ComovingFrame>(anchor_state, thresholds);
   const auto frame_snapshot = frame->snapshot();
   auto local = std::unique_ptr<LocalPhysics>(new LocalPhysics{
@@ -463,7 +463,7 @@ void Universe::enable_local_physics(
       substeps,
       std::move(frame),
       physics::LocalPhysicsWorld(
-          *registered, frames_, center_state, frame_snapshot, colliders, weld
+          *registered, origins_, center_state, frame_snapshot, colliders, weld
       ),
       {colliders.begin(), colliders.end()},
       weld,
@@ -509,9 +509,9 @@ bool Universe::return_to_rails_for_warp(CraftId craft_id) {
   auto &newtonian = craft.newtonian();
 
   // The tick publishes the solved COM before narrowing the rebased part states.
-  const auto sample = sample_craft_orbit(entry, entry.published_seed.frame_id);
-  const orbit::OrbitState seed{ut_sec_, sample.state, sample.output_frame_id};
-  const auto mu = frames_.frame(seed.frame_id).gravitational_parameter;
+  const auto sample = sample_craft_orbit(entry, entry.published_seed.origin_id);
+  const orbit::OrbitState seed{ut_sec_, sample.state, sample.output_origin_id};
+  const auto mu = origins_.origin(seed.origin_id).gravitational_parameter;
   (void)orbit::UniversalPropagator(mu, seed);
 
   const double inertia = craft.mass_properties().moment_of_inertia_kg_m2;
@@ -546,7 +546,7 @@ CoordFrameHandle Universe::effect_frame(CraftId id) {
   if (!craft->effect_frame_) {
     const auto sample = sample_live_craft(id);
     if (!sample) return {};
-    const orbit::OrbitState state{sample->ut_sec, sample->state, sample->output_frame_id};
+    const orbit::OrbitState state{sample->ut_sec, sample->state, sample->output_origin_id};
     craft->effect_frame_ = std::make_shared<ComovingFrame>(state, RecenterThresholds{1e4, 100});
   }
   return CoordFrameHandle{craft->effect_frame_};
@@ -557,7 +557,7 @@ void Universe::update_nozzle_frames() {
     const auto id = static_cast<CraftId>(craft.runtime_id());
     const auto sample = sample_live_craft(id);
     if (!sample) continue;
-    const orbit::OrbitState center{sample->ut_sec, sample->state, sample->output_frame_id};
+    const orbit::OrbitState center{sample->ut_sec, sample->state, sample->output_origin_id};
     const CoordFrameSnapshot center_frame{center};
     const auto states = sample_craft_parts(id, center_frame);
     const auto parts = craft.parts();
@@ -596,7 +596,7 @@ TickResult Universe::tick(double dt_sec) {
   std::vector<Vec2d> effective_accelerations;
   if (local_physics_) {
     auto &local = *local_physics_;
-    frame_step = local.frame->prepare_step(frames_, next_ut_sec);
+    frame_step = local.frame->prepare_step(origins_, next_ut_sec);
     if (!frame_step) {
       return {
           {},
@@ -643,7 +643,7 @@ TickResult Universe::tick(double dt_sec) {
     try {
       // Resolve crossings only over this tick, starting from the committed orbit.
       const auto coverage =
-          orbit::build_patches(frames_, craft.orbit_state(), ut_sec_, next_ut_sec);
+          orbit::build_patches(origins_, craft.orbit_state(), ut_sec_, next_ut_sec);
       const auto *destination = coverage.patch_at(next_ut_sec);
       if (!destination) {
         const bool resolved = coverage.endpoint_resolved;
@@ -662,20 +662,20 @@ TickResult Universe::tick(double dt_sec) {
       }
 
       const auto &seed = destination->orbit;
-      const auto mu = frames_.frame(seed.frame_id).gravitational_parameter;
+      const auto mu = origins_.origin(seed.origin_id).gravitational_parameter;
       const auto state = seed == craft.orbit_state()
                              ? craft.state_at(next_ut_sec)
                              : orbit::UniversalPropagator(mu, seed).state_at(next_ut_sec);
       // Each destination patch already carries both vectors translated at its crossing UT.
       const auto *first = coverage.patches.data();
       for (const auto *patch = first + 1; patch <= destination; ++patch) {
-        crossings.push_back({id, (patch - 1)->orbit.frame_id, patch->orbit});
+        crossings.push_back({id, (patch - 1)->orbit.origin_id, patch->orbit});
       }
       steps.push_back(
           {id,
            {next_ut_sec,
             dt_sec,
-            seed.frame_id,
+            seed.origin_id,
             state,
             controls_.pilot_locked(),
             orbit::orbital_orientation(seed.state)}}
@@ -702,7 +702,7 @@ TickResult Universe::tick(double dt_sec) {
     registered.tick_part_plugins({
         ut_sec_,
         dt_sec,
-        start.frame_id,
+        start.origin_id,
         start_state,
         controls_.pilot_locked(),
         orbit::orbital_orientation(start_state),
@@ -728,7 +728,7 @@ TickResult Universe::tick(double dt_sec) {
     if (local->authoritative || physics_event) {
       const auto assembly = local->world.assembly_motion();
       physics_motion = SolvedLocalMotion{
-          candidate.from_local(frames_, assembly.center_of_mass, candidate.origin.frame_id),
+          candidate.from_local(origins_, assembly.center_of_mass, candidate.origin.origin_id),
           assembly.angular_momentum_kg_m2_per_s,
       };
     }
@@ -746,7 +746,7 @@ TickResult Universe::tick(double dt_sec) {
     const auto &seed = crossing.destination;
     craft.install_orbit_seed(seed);
     result.facts.emplace_back(
-        AppliedSOICrossing{crossing.id, seed.epoch, crossing.from, seed.frame_id}
+        AppliedSOICrossing{crossing.id, seed.epoch, crossing.from, seed.origin_id}
     );
   }
   for (auto &step : steps) {
@@ -766,7 +766,7 @@ TickResult Universe::tick(double dt_sec) {
               step.id,
               next_ut_sec,
               delta_v,
-              step.endpoint.frame_id,
+              step.endpoint.origin_id,
               step.endpoint.state,
               craft.orbit_state().state
           }
@@ -779,7 +779,7 @@ TickResult Universe::tick(double dt_sec) {
     const auto anchor_endpoint =
         physics_motion && local->anchor_id == local->craft_id
             ? physics_motion->center_of_mass
-            : orbit::OrbitState{next_ut_sec, anchor.state_at(next_ut_sec), anchor.frame_id()};
+            : orbit::OrbitState{next_ut_sec, anchor.state_at(next_ut_sec), anchor.origin_id()};
     const auto committed_frame = local->frame->finish_step(std::move(*frame_step), anchor_endpoint);
     local->world.finish_frame_step(*committed_frame);
 
@@ -815,10 +815,10 @@ TickResult Universe::tick(double dt_sec) {
       }
     } else {
       const orbit::OrbitState rails_endpoint{
-          next_ut_sec, registered.state_at(next_ut_sec), registered.frame_id()
+          next_ut_sec, registered.state_at(next_ut_sec), registered.origin_id()
       };
       if (!fits_rails_motion(registered, local->world, rails_endpoint)) {
-        local->world.reseed(registered, frames_, rails_endpoint, local->colliders, local->weld);
+        local->world.reseed(registered, origins_, rails_endpoint, local->colliders, local->weld);
       }
     }
     local->authoritative = stays_authoritative;
@@ -832,8 +832,8 @@ TickResult Universe::tick(double dt_sec) {
       frame.reset();
       continue;
     }
-    const orbit::OrbitState anchor{sample->ut_sec, sample->state, sample->output_frame_id};
-    if (!frame->advance(frames_, anchor)) frame.reset();
+    const orbit::OrbitState anchor{sample->ut_sec, sample->state, sample->output_origin_id};
+    if (!frame->advance(origins_, anchor)) frame.reset();
   }
   update_nozzle_frames();
   particles_.step(*this, dt_sec);

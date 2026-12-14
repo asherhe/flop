@@ -4,8 +4,8 @@
 #include <stdexcept>
 #include <utility>
 
+#include "flop/orbit/origin.hpp"
 #include "flop/orbit/prediction/patched_conics.hpp"
-#include "flop/orbit/ref_frame.hpp"
 
 namespace flop::world {
 namespace {
@@ -35,8 +35,8 @@ public:
       CoordFrameSnapshot begin,
       CoordFrameSnapshot end,
       orbit::OrbitPatchSegments trajectory,
-      const orbit::RefFrameManager &frames
-  ) : begin_(begin), end_(end), trajectory_(std::move(trajectory)), frames_(frames) {}
+      const orbit::OriginHierarchy &origins
+  ) : begin_(begin), end_(end), trajectory_(std::move(trajectory)), origins_(origins) {}
   [[nodiscard]] CoordFrameSnapshot begin() const override { return begin_; }
   [[nodiscard]] CoordFrameSnapshot end() const override { return end_; }
   [[nodiscard]] std::optional<CoordTransform> rebase() const override { return rebase_; }
@@ -45,11 +45,11 @@ public:
   ) const override {
     if (!std::isfinite(ut_sec) || ut_sec < begin_.origin.epoch || ut_sec > end_.origin.epoch)
       throw std::invalid_argument("Frame step evaluation time is outside its interval");
-    const auto sample = trajectory_.sample_at(ut_sec, frames_);
+    const auto sample = trajectory_.sample_at(ut_sec, origins_);
     if (!sample) throw std::domain_error("Frame trajectory does not cover evaluation time");
-    const orbit::OrbitState origin{ut_sec, sample->state, sample->native_frame_id};
+    const orbit::OrbitState origin{ut_sec, sample->state, sample->native_origin_id};
     return gravity.differential_acceleration_m_per_s2(
-        {origin, {}, sample->native_frame_id}, local_state.position
+        {origin, {}, sample->native_origin_id}, local_state.position
     );
   }
 
@@ -58,7 +58,7 @@ private:
   CoordFrameSnapshot begin_, end_;
   std::optional<CoordTransform> rebase_;
   orbit::OrbitPatchSegments trajectory_;
-  orbit::RefFrameManager frames_;
+  orbit::OriginHierarchy origins_;
 };
 
 const CoordFrameStep &ComovingFrame::PreparedStep::motion() const {
@@ -80,22 +80,24 @@ void ComovingFrame::set_thresholds(RecenterThresholds thresholds) {
 }
 
 std::optional<ComovingFrame::PreparedStep> ComovingFrame::prepare_step(
-    const orbit::RefFrameManager &frames, double end_ut_sec
+    const orbit::OriginHierarchy &origins, double end_ut_sec
 ) const try {
   const double begin_ut_sec = snapshot_.origin.epoch;
   if (!std::isfinite(end_ut_sec - begin_ut_sec) || end_ut_sec <= begin_ut_sec) {
     throw std::invalid_argument("Comoving frame advance requires a later committed UT");
   }
 
-  auto trajectory = orbit::build_patches(frames, seed_, begin_ut_sec, end_ut_sec);
+  auto trajectory = orbit::build_patches(origins, seed_, begin_ut_sec, end_ut_sec);
   const auto *destination = trajectory.patch_at(end_ut_sec);
   if (!destination) return std::nullopt;
 
-  const auto &primary = frames.frame(destination->orbit.frame_id);
+  const auto &primary = origins.origin(destination->orbit.origin_id);
   const auto state = orbit::UniversalPropagator(primary.gravitational_parameter, destination->orbit)
                          .state_at(end_ut_sec);
   const CoordFrameSnapshot end{{end_ut_sec, state, primary.id}};
-  return PreparedStep(*this, std::make_shared<Step>(snapshot_, end, std::move(trajectory), frames));
+  return PreparedStep(
+      *this, std::make_shared<Step>(snapshot_, end, std::move(trajectory), origins)
+  );
 } catch (const std::domain_error &) {
   return std::nullopt;
 } catch (const std::runtime_error &) {
@@ -112,11 +114,11 @@ std::shared_ptr<const CoordFrameStep> ComovingFrame::finish_step(
   }
 
   auto &step = *prepared.step_;
-  const auto drift = step.end_.to_local(step.frames_, attached_state);
+  const auto drift = step.end_.to_local(step.origins_, attached_state);
   if (drift.position.length() > thresholds_.position_meters ||
       drift.velocity.length() > thresholds_.velocity_m_per_s) {
     const CoordFrameSnapshot recentered{attached_state};
-    step.rebase_ = CoordTransform::between(step.frames_, step.end_, recentered);
+    step.rebase_ = CoordTransform::between(step.origins_, step.end_, recentered);
     step.end_ = recentered;
     seed_ = attached_state;
   } else {
@@ -128,16 +130,16 @@ std::shared_ptr<const CoordFrameStep> ComovingFrame::finish_step(
 }
 
 std::optional<ComovingFrameStep> ComovingFrame::advance(
-    const orbit::RefFrameManager &frames, const orbit::OrbitState &attached_state
+    const orbit::OriginHierarchy &origins, const orbit::OrbitState &attached_state
 ) try {
-  auto prepared = prepare_step(frames, attached_state.epoch);
+  auto prepared = prepare_step(origins, attached_state.epoch);
   if (!prepared) return std::nullopt;
 
   orbit::StateVectors deviation{};
   for (const auto &patch : prepared->step_->trajectory_.patches) {
     const double patch_dt_sec = patch.end_ut - patch.begin_ut;
     if (patch_dt_sec == 0) continue;
-    const auto &primary = frames.frame(patch.orbit.frame_id);
+    const auto &primary = origins.origin(patch.orbit.origin_id);
     const orbit::UniversalPropagator propagator(primary.gravitational_parameter, patch.orbit);
     const auto local_motion = coast_deviation(
         propagator.state_at(patch.begin_ut), propagator.state_at(patch.end_ut), patch_dt_sec
@@ -148,8 +150,8 @@ std::optional<ComovingFrameStep> ComovingFrame::advance(
 
     // add motion of each primary relative to its parent. differencing at each level
     // preserves local detail and includes the acceleration of the moving primary.
-    for (auto id = primary.id; frames.frame(id).parent; id = *frames.frame(id).parent) {
-      const auto &body = frames.propagator_about_parent(id);
+    for (auto id = primary.id; origins.origin(id).parent; id = *origins.origin(id).parent) {
+      const auto &body = origins.propagator_about_parent(id);
       const auto motion =
           coast_deviation(body.state_at(patch.begin_ut), body.state_at(patch.end_ut), patch_dt_sec);
       deviation.position += motion.position;
@@ -167,10 +169,10 @@ std::optional<ComovingFrameStep> ComovingFrame::advance(
 }
 
 Vec2d ComovingFrame::local_gravity_at(
-    const orbit::RefFrameManager &frames, Vec2d local_position_meters
+    const orbit::OriginHierarchy &origins, Vec2d local_position_meters
 ) const {
   const auto &origin = snapshot_.origin;
-  const auto mu = frames.frame(origin.frame_id).gravitational_parameter;
+  const auto mu = origins.origin(origin.origin_id).gravitational_parameter;
   const auto radius_meters = origin.state.position.length();
   const auto origin_gravity = central_gravity(mu, origin.state.position);
   if (local_position_meters.length() > 0.5 * radius_meters) {

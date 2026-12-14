@@ -1,5 +1,5 @@
-// Opt-in Windows benchmark. Build the tests preset first, then compile this
-// file with GCC and link flop_core and yaml-cpp. Run from the checkout root.
+// Opt-in Windows benchmark. Build with the tests preset and target
+// flop_orbit_performance. Run from the checkout root.
 // Timing medians and requested heap bytes are diagnostics, with no pass threshold.
 
 #include <algorithm>
@@ -22,9 +22,9 @@
 
 #include "flop/app/game_scene.hpp"
 #include "flop/app/tick_scheduler.hpp"
+#include "flop/orbit/origin.hpp"
 #include "flop/orbit/prediction/encounter.hpp"
 #include "flop/orbit/prediction/patched_conics.hpp"
-#include "flop/orbit/ref_frame.hpp"
 #include "flop/view/map_scene.hpp"
 #include "flop/world/universe.hpp"
 
@@ -111,7 +111,7 @@ using namespace flop;
 using namespace flop::orbit;
 using Clock = std::chrono::steady_clock;
 
-constexpr FrameId ROOT{1};
+constexpr OriginId ROOT{1};
 constexpr double MU = 1e8;
 constexpr OrbitState MOON{0, {{10000, 0}, {0, 100}}, ROOT};
 constexpr OrbitState FLYBY{0, {{10075, -600}, {0, 140}}, ROOT};
@@ -155,23 +155,23 @@ OrbitState circular(double radius, double phase = 0) {
   return {0, {Vec2d{radius, 0}.rotate(phase), Vec2d{0, speed}.rotate(phase)}, ROOT};
 }
 
-RefFrameManager one_body(double mu, OrbitState center, double radius) {
-  return RefFrameManager({{"root", mu, {}, {}, 0}, {"moon", 5e4, "root", center, radius}});
+OriginHierarchy one_body(double mu, OrbitState center, double radius) {
+  return OriginHierarchy({{"root", mu, {}, {}, 0}, {"moon", 5e4, "root", center, radius}});
 }
 
-RefFrameManager siblings(bool early_first) {
-  std::vector<RefFrameDefinition> definitions{{"root", MU, {}, {}, 0}};
+OriginHierarchy siblings(bool early_first) {
+  std::vector<OriginDefinition> definitions{{"root", MU, {}, {}, 0}};
   for (int i = 0; i < 8; ++i) {
     const bool early = early_first ? i == 0 : i == 7;
     const double phase = early ? 0.13 : 2.3 + i * 0.12;
     definitions.push_back({"moon_" + std::to_string(i), 5e4, "root", circular(10000, phase), 1500});
   }
-  return RefFrameManager(std::move(definitions));
+  return OriginHierarchy(std::move(definitions));
 }
 
 void core_cases(bool full) {
   const auto flyby = one_body(MU, MOON, 150);
-  const auto moon = flyby.frame_id("moon");
+  const auto moon = flyby.origin_id("moon");
   const auto wide_orbit = circular(9000, -0.2);
   const auto same = OrbitState{0, {{0, 10000}, {-100, 0}}, ROOT};
   run("radial-prune", 10000, [&] { return soi(first_soi_entry(flyby, wide_orbit, moon, 0, 800)); });
@@ -191,7 +191,7 @@ void core_cases(bool full) {
   const OrbitState grazing{0, {{-1, 0}, {0, -0.5}}, ROOT};
   const OrbitState subject{0, {{1, 0}, {0, 1.49999}}, ROOT};
   const auto narrow = one_body(1, grazing, 2 - 1e-10);
-  const auto narrow_target = narrow.frame_id("moon");
+  const auto narrow_target = narrow.origin_id("moon");
   run("missed-graze-audit", 50, [&] {
     return soi(first_soi_entry(narrow, subject, narrow_target, -0.002, 0.02));
   });
@@ -221,13 +221,13 @@ void shipped_scene() {
   auto scene = app::load_game_scene(config::AssetResolver("assets"));
   auto &world = *scene.universe;
   const auto id = scene.craft.front();
-  const auto &frames = world.reference_frames();
+  const auto &origins = world.orbital_origins();
   const auto seed = world.craft(id).orbit_state();
   const double begin = world.ut_sec();
-  const double mu = frames.frame(seed.frame_id).gravitational_parameter;
+  const double mu = origins.origin(seed.origin_id).gravitational_parameter;
   const double period = geometry(mu, seed).period;
   const auto forecast = [&](double duration, std::size_t budget) {
-    const auto result = build_patches(frames, seed, begin, begin + duration, budget);
+    const auto result = build_patches(origins, seed, begin, begin + duration, budget);
     return Outcome{result.searched_through, result.patches.size() - 1};
   };
   constexpr double tick_sec = app::TickScheduler::REAL_TIME_STEP_SEC;
@@ -240,28 +240,26 @@ void shipped_scene() {
     );
   });
   run("shipped-patch-one-orbit", 10000, [&] { return forecast(period, 1024); });
-  const auto target = frames.frame_id("Mozza");
-  const auto &body = frames.frame(target).orbit_about_parent.value();
+  const auto target = origins.origin_id("Mozza");
+  const auto &body = origins.origin(target).orbit_about_parent.value();
   run("shipped-one-orbit-vs-mozza", 150, [&] {
-    const auto result = closest_approaches(frames, seed, body, begin, begin + period, 1024);
+    const auto result = closest_approaches(origins, seed, body, begin, begin + period, 1024);
     return Outcome{result.searched_through, result.encounters.size()};
   });
 
-  world.controls().submit(world::ControlManager::SelectCraft{id});
-  (void)world.controls().apply_commands();
   run("shipped-map-cold", 75, [&] {
     view::MapTrajectory map;
-    auto paths = map.update(world);
+    auto paths = map.update(world, id);
     const auto events = map.encounters(world, view::Focus{std::string("Mozza")});
     sink = static_cast<double>(paths.size());
     return Outcome{map.coverage().encounter_through, events.size()};
   });
   view::MapTrajectory map;
-  (void)map.update(world);
+  (void)map.update(world, id);
   const view::Focus focus{std::string("Mozza")};
   (void)map.encounters(world, focus);
   run("shipped-map-cached", 10000, [&] {
-    const auto paths = map.update(world);
+    const auto paths = map.update(world, id);
     const auto events = map.encounters(world, focus);
     sink = static_cast<double>(paths.size());
     return Outcome{map.coverage().encounter_through, events.size()};
@@ -273,7 +271,7 @@ void map_cases() {
       {"Root", 1, 1, 86400, {}},
       {"Target", 0.01, 0.01, 86400, world::BodyOrbitConfig{"Root", 1, 0, 0, 0, 0}},
   });
-  const auto root = world.frame_id("Root");
+  const auto root = world.origin_id("Root");
   const OrbitState subject{0, {{100, 0}, {0, 0.1}}, root};
   const view::Focus target{std::string("Target")};
   const auto path_at = [&](double horizon) {
@@ -282,7 +280,9 @@ void map_cases() {
     };
   };
   const auto update = [&](auto &forecast, const auto &path) {
-    const auto events = forecast.update(world, target, {&path, 1}, path.samples.back().ut_sec);
+    const auto events = forecast.update(
+        world, world::CraftId::invalid, target, {&path, 1}, path.samples.back().ut_sec
+    );
     return Outcome{forecast.searched_through(), events.size()};
   };
   const auto short_path = path_at(20);

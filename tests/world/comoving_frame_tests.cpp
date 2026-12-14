@@ -1,29 +1,29 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include "flop/orbit/origin.hpp"
 #include "flop/orbit/prediction/patched_conics.hpp"
-#include "flop/orbit/ref_frame.hpp"
 #include "flop/world/comoving_frame.hpp"
 
 using flop::Vec2d;
 using flop::orbit::OrbitState;
-using flop::orbit::RefFrameManager;
+using flop::orbit::OriginHierarchy;
 using flop::orbit::StateVectors;
 using flop::orbit::UniversalPropagator;
 using flop::world::ComovingFrame;
 
 TEST_CASE("The comoving frame follows gravity and returns the local gravity difference") {
   constexpr double mu = 1e12;
-  const RefFrameManager frames({{"Root", mu, {}, {}, 0}});
-  const auto root = frames.frame_id("Root");
+  const OriginHierarchy origins({{"Root", mu, {}, {}, 0}});
+  const auto root = origins.origin_id("Root");
   const OrbitState seed{0, {{10000, 0}, {0, 10000}}, root};
   const UniversalPropagator orbit(mu, seed);
   ComovingFrame frame(seed, {1, 1});
 
-  CHECK(frame.local_gravity_at(frames, {}) == Vec2d{});
-  CHECK(frame.local_gravity_at(frames, {100, 0})
+  CHECK(frame.local_gravity_at(origins, {}) == Vec2d{});
+  CHECK(frame.local_gravity_at(origins, {100, 0})
             .approx(Vec2d{mu / (10000.0 * 10000.0) - mu / (10100.0 * 10100.0), 0}));
   const OrbitState coast{0.02, orbit.state_at(0.02), root};
-  const auto step = frame.advance(frames, coast);
+  const auto step = frame.advance(origins, coast);
   REQUIRE(step);
   CHECK_FALSE(step->rebase);
   CHECK(frame.snapshot().origin.state == coast.state);
@@ -37,11 +37,11 @@ TEST_CASE("Local gravity resolves tiny separations on a large orbit") {
   constexpr double mu = 1e20;
   constexpr double radius_meters = 1e12;
   constexpr double separation_meters = 1e-6;
-  const RefFrameManager frames({{"Root", mu, {}, {}, 0}});
-  const auto root = frames.frame_id("Root");
+  const OriginHierarchy origins({{"Root", mu, {}, {}, 0}});
+  const auto root = origins.origin_id("Root");
   const ComovingFrame frame({0, {{radius_meters, 0}, {0, 1e4}}, root}, {1, 1});
 
-  const auto tide = frame.local_gravity_at(frames, {separation_meters, 0});
+  const auto tide = frame.local_gravity_at(origins, {separation_meters, 0});
   const double expected =
       2 * mu / radius_meters / radius_meters / radius_meters * separation_meters;
   CHECK(tide.approx(Vec2d{expected, 0}, 1e-12, 0));
@@ -49,8 +49,8 @@ TEST_CASE("Local gravity resolves tiny separations on a large orbit") {
 
 TEST_CASE("Position and velocity drift independently trigger a comoving rebase") {
   constexpr double mu = 1e12;
-  const RefFrameManager frames({{"Root", mu, {}, {}, 0}});
-  const auto root = frames.frame_id("Root");
+  const OriginHierarchy origins({{"Root", mu, {}, {}, 0}});
+  const auto root = origins.origin_id("Root");
   const OrbitState seed{0, {{10000, 0}, {0, 10000}}, root};
   const UniversalPropagator orbit(mu, seed);
   ComovingFrame frame(seed, {10, 3});
@@ -59,7 +59,7 @@ TEST_CASE("Position and velocity drift independently trigger a comoving rebase")
   SECTION("small drift does not move the origin") {
     attached.state.velocity.x += 2;
     attached.state.position.y += 9;
-    const auto step = frame.advance(frames, attached);
+    const auto step = frame.advance(origins, attached);
     REQUIRE(step);
     CHECK_FALSE(step->rebase);
     CHECK(frame.snapshot().origin.state == coasting.state);
@@ -71,44 +71,45 @@ TEST_CASE("Position and velocity drift independently trigger a comoving rebase")
   SECTION("a burn changes velocity before position") {
     attached.state.velocity.y += 4;
   }
-  const auto step = frame.advance(frames, attached);
+  const auto step = frame.advance(origins, attached);
   REQUIRE(step);
   REQUIRE(step->rebase);
   CHECK(frame.snapshot().origin.state == attached.state);
   const StateVectors old_local{{2, 3}, {4, 5}};
   const auto rebased = step->rebase->transform_motion(old_local);
-  const auto after = frame.snapshot().from_local(frames, rebased, root);
+  const auto after = frame.snapshot().from_local(origins, rebased, root);
   CHECK(after.state.position.approx(coasting.state.position + old_local.position));
   CHECK(after.state.velocity.approx(coasting.state.velocity + old_local.velocity));
 }
 
 TEST_CASE("A warped comoving step preserves inertial motion across its own SOI crossing") {
   constexpr double mu = 1e6;
-  const RefFrameManager frames({
+  const OriginHierarchy origins({
       {"Root", mu, {}, {}, 0},
       {"Moon", 1e4, "Root", OrbitState{0, {{1e4, 0}, {0, 10}}, {}}, 100},
   });
-  const auto root = frames.frame_id("Root");
-  const auto moon = frames.frame_id("Moon");
+  const auto root = origins.origin_id("Root");
+  const auto moon = origins.origin_id("Moon");
   const OrbitState seed{0, {{10075, -600}, {0, 140}}, root};
-  const auto trajectory = flop::orbit::build_patches(frames, seed, 0, 5);
+  const auto trajectory = flop::orbit::build_patches(origins, seed, 0, 5);
   REQUIRE(trajectory.patches.size() == 2);
-  REQUIRE(trajectory.patches.back().orbit.frame_id == moon);
+  REQUIRE(trajectory.patches.back().orbit.origin_id == moon);
   const auto run = [&](int ticks) {
     ComovingFrame frame(seed, {1, 1});
     StateVectors particle{{2, 3}, {4, 5}};
     for (int tick = 1; tick <= ticks; ++tick) {
       const double ut_sec = 5.0 * tick / ticks;
-      const auto attached = trajectory.sample_at(ut_sec, frames);
+      const auto attached = trajectory.sample_at(ut_sec, origins);
       REQUIRE(attached);
-      const auto step = frame.advance(frames, {ut_sec, attached->state, attached->native_frame_id});
+      const auto step =
+          frame.advance(origins, {ut_sec, attached->state, attached->native_origin_id});
       REQUIRE(step);
       CHECK_FALSE(step->rebase);
       particle.position += particle.velocity * step->dt_sec + step->ballistic_correction.position;
       particle.velocity += step->ballistic_correction.velocity;
     }
-    CHECK(frame.snapshot().origin.frame_id == moon);
-    return frame.snapshot().from_local(frames, particle, root).state;
+    CHECK(frame.snapshot().origin.origin_id == moon);
+    return frame.snapshot().from_local(origins, particle, root).state;
   };
 
   const StateVectors expected{

@@ -39,7 +39,7 @@ struct AssemblyMotion {
 
 // a coasting frame seeded from any reference sample in the orbital hierarchy
 [[nodiscard]] world::CoordFrameSnapshot coasting_frame(
-    const orbit::RefFrameManager &frames, const orbit::OrbitState &reference
+    const orbit::OriginHierarchy &origins, const orbit::OrbitState &reference
 );
 
 // a solver world in an explicitly chosen frame, currently with one bound craft
@@ -47,7 +47,7 @@ class LocalPhysicsWorld {
 public:
   LocalPhysicsWorld(
       const craft::Craft &craft,
-      const orbit::RefFrameManager &frames,
+      const orbit::OriginHierarchy &origins,
       const orbit::OrbitState &center_of_mass,
       const world::CoordFrameSnapshot &frame,
       std::span<const PartColliders> colliders,
@@ -101,7 +101,7 @@ public:
   // Replace the solver state at the current frame snapshot, discarding cached impulses.
   void reseed(
       const craft::Craft &craft,
-      const orbit::RefFrameManager &frames,
+      const orbit::OriginHierarchy &origins,
       const orbit::OrbitState &center_of_mass,
       std::span<const PartColliders> colliders,
       const WeldSettings &weld

@@ -8,14 +8,14 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "flop/orbit/origin.hpp"
 #include "flop/orbit/prediction/encounter.hpp"
-#include "flop/orbit/ref_frame.hpp"
 
 using namespace flop;
 using namespace flop::orbit;
 
 TEST_CASE("Seeded encounter searches agree with analytic conics") {
-  constexpr FrameId ROOT{1};
+  constexpr OriginId ROOT{1};
   std::mt19937_64 engine(0x7017A0D17ULL);
   const auto pick = [&](double lower, double upper) {
     return std::lerp(lower, upper, std::generate_canonical<double, 53>(engine));
@@ -41,13 +41,13 @@ TEST_CASE("Seeded encounter searches agree with analytic conics") {
         epoch, {Vec2d{first_r, 0}.rotate(angle), Vec2d{0, first_v}.rotate(angle)}, ROOT
     };
     const OrbitState target{epoch, {{second_r, 0}, {0, second_v}}, ROOT};
-    const auto frames =
-        RefFrameManager({{"root", 1, {}, {}, 0}, {"target", 0.001, "root", target, radius}});
-    const auto target_id = frames.frame_id("target");
-    const auto hit = first_soi_entry(frames, subject, target_id, epoch, end);
+    const auto origins =
+        OriginHierarchy({{"root", 1, {}, {}, 0}, {"target", 0.001, "root", target, radius}});
+    const auto target_id = origins.origin_id("target");
+    const auto hit = first_soi_entry(origins, subject, target_id, epoch, end);
     const auto before =
-        first_soi_entry(frames, subject, target_id, epoch, std::midpoint(epoch, entry));
-    const auto nearest = closest_approaches(frames, subject, target, epoch, end);
+        first_soi_entry(origins, subject, target_id, epoch, std::midpoint(epoch, entry));
+    const auto nearest = closest_approaches(origins, subject, target, epoch, end);
     CAPTURE(i, epoch, radius, entry, approach);
     CHECK_FALSE(before.crossing_ut);
     REQUIRE(hit.crossing_ut);

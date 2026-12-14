@@ -6,8 +6,8 @@
 #include <span>
 #include <stdexcept>
 
+#include "flop/orbit/origin.hpp"
 #include "flop/orbit/prediction/encounter_search.hpp"
-#include "flop/orbit/ref_frame.hpp"
 
 namespace flop::orbit {
 namespace {
@@ -16,7 +16,7 @@ constexpr std::size_t TRANSITION_LIMIT = 1024;
 
 struct Candidate {
   double ut;
-  FrameId destination;
+  OriginId destination;
 };
 
 } // namespace
@@ -35,7 +35,7 @@ const OrbitPatch *OrbitPatchSegments::patch_at(double ut) const {
 }
 
 std::optional<ForecastSample> OrbitPatchSegments::sample_at(
-    double ut_sec, const RefFrameManager &frames
+    double ut_sec, const OriginHierarchy &origins
 ) const {
   if (!std::isfinite(ut_sec)) {
     throw std::invalid_argument("Invalid forecast sample time");
@@ -45,26 +45,26 @@ std::optional<ForecastSample> OrbitPatchSegments::sample_at(
     return std::nullopt;
   }
 
-  const FrameId native_frame_id = patch->orbit.frame_id;
-  const auto &native_frame = frames.frame(native_frame_id);
+  const OriginId native_origin_id = patch->orbit.origin_id;
+  const auto &native_frame = origins.origin(native_origin_id);
   const auto state =
       UniversalPropagator(native_frame.gravitational_parameter, patch->orbit).state_at(ut_sec);
-  return ForecastSample{native_frame_id, state};
+  return ForecastSample{native_origin_id, state};
 }
 
 SOITransitionSearchResult next_soi_transition(
-    const RefFrameManager &frames,
+    const OriginHierarchy &origins,
     const OrbitState &orbit,
     double begin_ut,
     double end_ut,
     std::size_t step_limit
 ) {
   detail::validate_interval(begin_ut, end_ut);
-  const auto &center = frames.frame(orbit.frame_id);
+  const auto &center = origins.origin(orbit.origin_id);
   const UniversalPropagator propagator(center.gravitational_parameter, orbit);
   std::optional<Candidate> candidate;
   double searched_through = end_ut;
-  const auto consider = [&](const SOISearchResult &search, FrameId destination) {
+  const auto consider = [&](const SOISearchResult &search, OriginId destination) {
     searched_through = std::min(searched_through, search.searched_through);
     // keep track of the most imminent transition
     if (search.crossing_ut &&
@@ -76,23 +76,23 @@ SOITransitionSearchResult next_soi_transition(
 
   double escape_coverage = end_ut;
   if (center.parent) {
-    const auto escape = first_soi_escape(frames, orbit, begin_ut, end_ut, step_limit);
+    const auto escape = first_soi_escape(origins, orbit, begin_ut, end_ut, step_limit);
     escape_coverage = escape.searched_through;
     consider(escape, *center.parent);
   }
 
   struct IncompleteChild {
-    FrameId frame;
+    OriginId origin_id;
     double covered;
   };
   std::vector<IncompleteChild> incomplete;
-  for (const auto &child : frames.frames()) {
+  for (const auto &child : origins.origins()) {
     if (child.parent != center.id) {
       continue;
     }
     const double useful_through = candidate ? candidate->ut : end_ut;
     const auto result = detail::search_child_entry(
-        frames, orbit, child.id, begin_ut, end_ut, step_limit, useful_through
+        origins, orbit, child.id, begin_ut, end_ut, step_limit, useful_through
     );
     if (!result.crossing_ut && result.searched_through < useful_through) {
       incomplete.push_back({child.id, result.searched_through});
@@ -107,7 +107,7 @@ SOITransitionSearchResult next_soi_transition(
     for (const auto &child : incomplete) {
       if (child.covered < searched_through &&
           !detail::child_stays_outside_soi(
-              frames, propagator, child.frame, begin_ut, candidate->ut
+              origins, propagator, child.origin_id, begin_ut, candidate->ut
           )) {
         searched_through = child.covered;
       }
@@ -122,7 +122,7 @@ SOITransitionSearchResult next_soi_transition(
   const auto state = propagator.state_at(candidate->ut);
   // use the body's state at the very same time as the capture or escape.
   // subtract it on capture and add it on escape through the frame offset.
-  const auto offset = frames.offset(center.id, candidate->destination, candidate->ut);
+  const auto offset = origins.offset(center.id, candidate->destination, candidate->ut);
   const StateVectors next_state{state.position + offset.position, state.velocity + offset.velocity};
   const double radius = next_state.position.length();
   if (!(radius > 0) || !std::isfinite(radius) || !is_finite(next_state.velocity)) {
@@ -137,7 +137,7 @@ SOITransitionSearchResult next_soi_transition(
 namespace {
 
 void search_patches(
-    const RefFrameManager &frames,
+    const OriginHierarchy &origins,
     OrbitPatchSegments &prediction,
     double end_ut,
     std::size_t step_limit,
@@ -149,7 +149,7 @@ void search_patches(
   std::size_t chain_begin = 0;
   for (std::size_t count = 0; count < TRANSITION_LIMIT; ++count) {
     const auto result =
-        next_soi_transition(frames, prediction.patches.back().orbit, ut, end_ut, step_limit);
+        next_soi_transition(origins, prediction.patches.back().orbit, ut, end_ut, step_limit);
     prediction.patches.back().end_ut = result.searched_through;
     prediction.searched_through = result.searched_through;
     if (!result.transition) {
@@ -162,7 +162,7 @@ void search_patches(
     const auto chain = std::span<const OrbitPatch>(prediction.patches).subspan(chain_begin);
     // follow every transition at this UT until the craft settles in a frame or repeats one
     const auto repeats_frame = [&](const OrbitPatch &patch) {
-      return patch.orbit.frame_id == next_orbit.frame_id;
+      return patch.orbit.origin_id == next_orbit.origin_id;
     };
     if (std::ranges::any_of(chain, repeats_frame) ||
         (result.searched_through == start_ut &&
@@ -181,19 +181,22 @@ void search_patches(
 } // namespace
 
 OrbitPatchSegments build_patches(
-    const RefFrameManager &frames,
+    const OriginHierarchy &origins,
     const OrbitState &orbit,
     double begin_ut,
     double end_ut,
     std::size_t step_limit
 ) {
   OrbitPatchSegments prediction{{{orbit, begin_ut, begin_ut}}, begin_ut};
-  search_patches(frames, prediction, end_ut, step_limit);
+  search_patches(origins, prediction, end_ut, step_limit);
   return prediction;
 }
 
 bool extend_patches(
-    const RefFrameManager &frames, OrbitPatchSegments &prefix, double end_ut, std::size_t step_limit
+    const OriginHierarchy &origins,
+    OrbitPatchSegments &prefix,
+    double end_ut,
+    std::size_t step_limit
 ) {
   if (!std::isfinite(end_ut)) {
     throw std::invalid_argument("Invalid forecast end time");
@@ -208,7 +211,7 @@ bool extend_patches(
   const auto first = std::ranges::lower_bound(earlier, resume_ut, {}, &OrbitPatch::end_ut);
   OrbitPatchSegments suffix{{{prefix.patches.back().orbit, resume_ut, resume_ut}}, resume_ut};
   // preserve cycle detection when a transition chain straddles the extension boundary
-  search_patches(frames, suffix, end_ut, step_limit, {first, earlier.end()});
+  search_patches(origins, suffix, end_ut, step_limit, {first, earlier.end()});
   if (suffix.searched_through == resume_ut && suffix.endpoint_resolved &&
       suffix.patches.size() == 1) {
     return false;

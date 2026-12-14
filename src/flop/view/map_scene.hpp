@@ -10,7 +10,7 @@
 #include <vector>
 
 #include "flop/orbit/prediction/patched_conics.hpp"
-#include "flop/view/frame.hpp"
+#include "flop/view/flight_view.hpp"
 #include "flop/view/map_draw_data.hpp"
 #include "flop/view/map_viewport.hpp"
 #include "flop/view/trajectory_path.hpp"
@@ -23,16 +23,16 @@ struct MapSample {
   Focus id;
   std::string name;
   double ut_sec;
-  orbit::FrameId frame;
+  orbit::OriginId origin_id;
   orbit::StateVectors state;
-  std::optional<orbit::FrameId> primary;
+  std::optional<orbit::OriginId> primary;
   double radius_meters;
   double heading_rad{};
 };
 
 struct VisibleTrajectory {
   std::size_t path_index;
-  orbit::FrameId attachment;
+  orbit::OriginId attachment;
   // Range in MapDrawData::trajectory_strips for this placement.
   std::size_t first_strip;
   std::size_t strip_count;
@@ -41,14 +41,14 @@ struct VisibleTrajectory {
 };
 
 struct ManeuverPathPlacement {
-  orbit::FrameId frame;
-  orbit::FrameId attachment;
+  orbit::OriginId origin_id;
+  orbit::OriginId attachment;
   double epoch;
   TrajectoryInterval interval;
   std::optional<ManeuverTrajectorySource> maneuver_source{};
 };
 
-struct MapFrame {
+struct MapViewSnapshot {
   double ut_sec;
   OrthographicProjection projection;
   Vec2d camera_position_meters;
@@ -61,7 +61,7 @@ struct MapFrame {
 
 struct MapEncounter {
   struct TargetOrbitPoint {
-    orbit::FrameId primary;
+    orbit::OriginId primary;
     double epoch;
     Vec2d position_meters;
   };
@@ -111,6 +111,7 @@ public:
   void invalidate() { target_revision_.reset(); }
   [[nodiscard]] std::span<const MapEncounter> update(
       const world::Universe &universe,
+      world::CraftId subject,
       const std::optional<Focus> &target,
       std::span<const TrajectoryPath> paths,
       double orbit_through,
@@ -137,11 +138,12 @@ class MapTrajectory {
 public:
   // Resolve arrivals in the same update and retain the verified prefix on budget exhaustion.
   [[nodiscard]] std::span<const TrajectoryPath> update(
-      world::Universe &universe, std::size_t search_steps = 4096
+      const world::Universe &universe, world::CraftId subject, std::size_t search_steps = 4096
   );
   [[nodiscard]] std::span<const MapEncounter> encounters(
-      world::Universe &universe, const std::optional<Focus> &target
+      const world::Universe &universe, const std::optional<Focus> &target
   );
+  [[nodiscard]] const orbit::OrbitForecast &forecast() const { return forecast_; }
   [[nodiscard]] MapForecastCoverage coverage() const { return coverage_; }
 
 private:
@@ -154,6 +156,7 @@ private:
     bool reached_solar_limit{};
   };
 
+  orbit::OrbitForecast forecast_{};
   std::optional<Request> request_;
   std::optional<std::uint64_t> sampled_revision_;
   std::vector<TrajectoryPath> paths_;
@@ -163,12 +166,12 @@ private:
 
 // Choose a horizon in the seed's own frame, including its escape when reachable.
 [[nodiscard]] double trajectory_forecast_end(
-    const orbit::RefFrameManager &frames, const orbit::OrbitState &seed, double begin_ut
+    const orbit::OriginHierarchy &origins, const orbit::OrbitState &seed, double begin_ut
 );
 
 // Preserve subsequent arcs past a crossing at the current horizon.
 [[nodiscard]] double extend_arrival_horizon(
-    const orbit::RefFrameManager &frames,
+    const orbit::OriginHierarchy &origins,
     const orbit::OrbitPatchSegments &coverage,
     double begin_ut,
     double end_ut
@@ -178,26 +181,29 @@ inline constexpr std::size_t map_forecast_horizon_passes = 8;
 
 // End open trajectories at the primary's SOI or at the solar display limit.
 [[nodiscard]] double open_orbit_end(
-    const orbit::RefFrameManager &frames,
+    const orbit::OriginHierarchy &origins,
     const orbit::OrbitState &seed,
     const orbit::StateVectors &live,
     double ut
 );
 
-[[nodiscard]] CameraState make_map_camera(const world::Universe &universe, Viewport viewport);
-// Approach spans are ordered by event time. The map can group its next two events.
-[[nodiscard]] MapFrame build_map_frame(
-    const world::Universe &universe,
-    const CameraState &camera,
-    Viewport viewport,
-    std::span<const TrajectoryPath> trajectories = {},
-    std::span<const BodyOrbitPath> body_orbits = {},
-    std::span<const config::BodyVisualConfig> visuals = {},
-    std::span<const MapEncounter> encounters = {},
-    const MapViewport *layout = nullptr,
-    std::span<const TrajectoryPath> maneuver_preview = {},
-    std::span<const MapEncounter> preview_encounters = {},
-    std::span<const TrajectoryPath> time_edit_paths = {}
+[[nodiscard]] CameraState make_map_camera(
+    const world::Universe &universe, world::CraftId craft_id, Viewport viewport
 );
-
+// Approach spans are ordered by event time. The map can group its next two events.
+struct MapBuildInputs {
+  const world::Universe &universe;
+  world::CraftId subject;
+  const CameraState &camera;
+  Viewport viewport;
+  std::span<const TrajectoryPath> trajectories = {};
+  std::span<const BodyOrbitPath> body_orbits = {};
+  std::span<const config::BodyVisualConfig> visuals = {};
+  std::span<const MapEncounter> encounters = {};
+  const MapViewport *layout = nullptr;
+  std::span<const TrajectoryPath> maneuver_preview = {};
+  std::span<const MapEncounter> preview_encounters = {};
+  std::span<const TrajectoryPath> time_edit_paths = {};
+};
+[[nodiscard]] MapViewSnapshot build_map_view(const MapBuildInputs &inputs);
 } // namespace flop::view

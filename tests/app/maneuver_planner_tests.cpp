@@ -2,18 +2,28 @@
 #include <array>
 #include <cmath>
 #include <numbers>
+#include <tuple>
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "flop/app/game.hpp"
 #include "flop/app/game_scene.hpp"
 #include "flop/app/maneuver_planner.hpp"
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/view/input_router.hpp"
 #include "flop/view/maneuver_map.hpp"
 #include "flop/view/map_scene.hpp"
+#include "flop/view/screen.hpp"
 
 using namespace flop;
 using namespace flop::app;
+
+namespace {
+bool set_components(ManeuverPlanner &planner, ManeuverId id, Vec2d value) {
+  auto draft = *planner.find(id);
+  return draft.set_components(value) && planner.commit_edit(draft);
+}
+} // namespace
 
 TEST_CASE("Maneuver time edits carry local components and reset delivered delta-v") {
   ManeuverNode node{1, {}, {100, {}, {{10, 0}, {0, 4}}}, {}, {1, 2}};
@@ -75,8 +85,8 @@ TEST_CASE("Only committed impulses in the scheduled burn window change the remai
   auto later = *site;
   later.ut_sec += 120;
   const auto second = planner.add(craft, later);
-  REQUIRE(planner.find(first)->set_components({20, 0}));
-  REQUIRE(planner.find(second)->set_components({25, 0}));
+  REQUIRE(set_components(planner, first, {20, 0}));
+  REQUIRE(set_components(planner, second, {25, 0}));
   const auto burn = planner.next_burn(*vehicle, universe);
   REQUIRE(burn);
   REQUIRE(burn->node == first);
@@ -89,7 +99,7 @@ TEST_CASE("Only committed impulses in the scheduled burn window change the remai
       craft,
       site->ut_sec - 1.0e6,
       impulse,
-      site->frame,
+      site->origin_id,
       site->state,
       {site->state.position, site->state.velocity + impulse}
   };
@@ -105,8 +115,10 @@ TEST_CASE("Only committed impulses in the scheduled burn window change the remai
   REQUIRE(planner.find(first)->execution);
   CHECK(planner.find(first)->execution->entry.state == event.before);
   later.ut_sec = site->ut_sec + 10;
-  CHECK_FALSE(planner.find(first)->move_to(later));
-  CHECK_FALSE(planner.find(first)->set_components({10, 0}));
+  auto locked = *planner.find(first);
+  CHECK_FALSE(locked.move_to(later));
+  CHECK_FALSE(planner.commit_edit(locked));
+  CHECK_FALSE(set_components(planner, first, {10, 0}));
   CHECK_FALSE(planner.finish_burn(second, universe));
   CHECK(planner.find(first)->delivered_delta_v == impulse);
 }
@@ -118,13 +130,12 @@ TEST_CASE("An executing burn holds the chain steady and Done rebases from the ac
   auto &universe = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto craft = scene.craft.front();
-  universe.controls().submit(world::ControlManager::SelectCraft{craft});
   REQUIRE_FALSE(universe.tick(0).blocked);
   const double now = universe.ut_sec();
   REQUIRE(request_maneuver_coverage(universe, craft, now + 120));
 
   ManeuverPlanner planner;
-  ManeuverMap map;
+  ManeuverMap map{craft};
   const auto start = verified_maneuver_site(universe, craft, now);
   const auto next = verified_maneuver_site(universe, craft, now + 60);
   const auto last = verified_maneuver_site(universe, craft, now + 120);
@@ -134,11 +145,12 @@ TEST_CASE("An executing burn holds the chain steady and Done rebases from the ac
   const auto a = planner.add(craft, *start);
   const auto b = planner.add(craft, *next);
   const auto c = planner.add(craft, *last);
-  REQUIRE(planner.find(a)->set_components({100, 15}));
-  REQUIRE(planner.find(b)->set_components({40, 0}));
-  REQUIRE(planner.find(c)->set_components({80, 20}));
+  REQUIRE(set_components(planner, a, {100, 15}));
+  REQUIRE(set_components(planner, b, {40, 0}));
+  REQUIRE(set_components(planner, c, {80, 20}));
   const auto b_delta_v = planner.find(b)->planned_delta_v;
   const auto c_delta_v = planner.find(c)->planned_delta_v;
+  planner.update_plans(universe);
   const auto original = map.update_preview(planner, universe);
   REQUIRE_FALSE(original.empty());
   REQUIRE(original.front().seed);
@@ -146,13 +158,14 @@ TEST_CASE("An executing burn holds the chain steady and Done rebases from the ac
   const auto planned_b = planner.find(b)->site.state;
   const auto planned_c = planner.find(c)->site.state;
 
-  universe.controls().submit(world::ControlManager::SetThrottle{0.5});
+  universe.controls().submit(world::CommandRouter::SetThrottle{craft, 0.5});
   for (int i = 0; i < 2; ++i) {
     const auto burns = planner.prepare_burns(universe);
     const auto tick = universe.tick(0.1);
     REQUIRE_FALSE(tick.blocked);
     REQUIRE_FALSE(tick.facts.empty());
     planner.record_burns(burns, universe, tick);
+    planner.update_plans(universe);
     const auto preview = map.update_preview(planner, universe);
     REQUIRE_FALSE(preview.empty());
     CHECK(preview.front().seed == planned_exit);
@@ -170,10 +183,11 @@ TEST_CASE("An executing burn holds the chain steady and Done rebases from the ac
 
   constexpr Viewport size{960, 640};
   const auto viewport = MapViewport::full(size, size);
-  const auto camera = make_map_camera(universe, size);
+  const auto camera = make_map_camera(universe, craft, size);
   PresentedMap presented{viewport, size, {size, 1}, {}};
+  presented.subject = craft;
   REQUIRE(map.route(KeyInput{InputKey::n, true}, &presented, {}, true, planner, universe));
-  auto frame = build_map_frame(universe, camera, size);
+  auto frame = build_map_view({universe, craft, camera, size});
   map.draw(frame, viewport, camera, planner, universe, {}, true);
   presented.maneuver = std::move(frame.maneuver);
   REQUIRE(presented.maneuver.editor);
@@ -187,6 +201,9 @@ TEST_CASE("An executing burn holds the chain steady and Done rebases from the ac
   REQUIRE(map.route(
       PointerEdge{PointerButton::left, point, false}, &presented, point, true, planner, universe
   ));
+  // Finishing is a planner request. Routing does not change craft state.
+  REQUIRE(planner.find(a));
+  planner.update_plans(universe);
   CHECK_FALSE(planner.find(a));
   REQUIRE(planner.find(missed));
   CHECK(planner.missed_at_handoff(*planner.find(missed)));
@@ -194,9 +211,10 @@ TEST_CASE("An executing burn holds the chain steady and Done rebases from the ac
   REQUIRE(completed);
   CHECK(
       completed->actual_exit ==
-      orbit::OrbitState{actual->ut_sec, actual->state, actual->output_frame_id}
+      orbit::OrbitState{actual->ut_sec, actual->state, actual->output_origin_id}
   );
 
+  planner.update_plans(universe);
   const auto rebased = map.update_preview(planner, universe);
   REQUIRE_FALSE(rebased.empty());
   REQUIRE(rebased.front().maneuver_source);
@@ -210,7 +228,7 @@ TEST_CASE("An executing burn holds the chain steady and Done rebases from the ac
   CHECK(planner.find(c)->site.ut_sec == last->ut_sec);
   CHECK(planner.find(c)->planned_delta_v == c_delta_v);
   CHECK(planner.find(c)->site.state.approx(
-      orbit::sample_conic(universe.reference_frames(), *rebased.front().seed, last->ut_sec).state
+      orbit::sample_conic(universe.orbital_origins(), *rebased.front().seed, last->ut_sec).state
   ));
 }
 
@@ -237,13 +255,13 @@ TEST_CASE("A satisfied burn hands off only after applied delta-v goes quiet") {
   REQUIRE(site);
   ManeuverPlanner planner;
   const auto id = planner.add(craft, *site);
-  REQUIRE(planner.find(id)->set_components({10, 0}));
+  REQUIRE(set_components(planner, id, {10, 0}));
   const auto impulse = 0.996 * planner.find(id)->planned_delta_v;
   const auto event = world::AppliedDeltaV{
       craft,
       site->ut_sec,
       impulse,
-      site->frame,
+      site->origin_id,
       site->state,
       {site->state.position, site->state.velocity + impulse}
   };
@@ -277,7 +295,6 @@ TEST_CASE("Map maneuver hold follows the remaining burn vector while throttle st
   auto &universe = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto id = scene.craft.front();
-  universe.controls().submit(world::ControlManager::SelectCraft{id});
   REQUIRE_FALSE(universe.tick(0).blocked);
   const auto site = verified_maneuver_site(universe, id, universe.ut_sec());
   REQUIRE(site);
@@ -294,31 +311,45 @@ TEST_CASE("Map maneuver hold follows the remaining burn vector while throttle st
 
   ManeuverPlanner planner;
   const auto first = planner.add(id, *site);
-  REQUIRE(planner.find(first)->set_components({60, -12}));
+  REQUIRE(set_components(planner, first, {60, -12}));
   const auto direction = planner.steering_direction(craft, universe);
   REQUIRE(direction);
-  const auto hud = view::build_map_hud(universe, 0.0, direction);
+  const auto hud = view::build_map_hud(universe, id, 0.0, direction);
   REQUIRE(hud.auto_steer);
   REQUIRE(hud.auto_steer->maneuver);
   CHECK(hud.auto_steer->maneuver->approx({direction->x, -direction->y}));
   universe.controls().submit(
-      world::ControlManager::SelectAutoSteerHold{
+      world::CommandRouter::SelectAutoSteerHold{
           id, AutoSteerMode::maneuver, std::atan2(direction->y, direction->x) - std::numbers::pi / 2
       }
   );
   REQUIRE_FALSE(universe.tick(0).blocked);
-  universe.controls().advance_auto_steer(0.1);
+  flop::app::advance_auto_steer(universe, 0.1);
   planner.update_maneuver_holds(universe);
   CHECK(command->auto_steer_mode() == AutoSteerMode::maneuver);
   CHECK(Vec2d{0, 1}.rotate(command->auto_steer_target_rad()).approx(*direction));
 
-  auto *node = planner.find(first);
-  node->delivered_delta_v = node->planned_delta_v - Vec2d{-5, 8};
+  const auto burns = planner.prepare_burns(universe);
+  REQUIRE(burns.size() == 1);
+  const auto deliver = [&](Vec2d delta) {
+    const world::AppliedDeltaV event{
+        id,
+        site->ut_sec,
+        delta,
+        site->origin_id,
+        site->state,
+        {site->state.position, site->state.velocity + delta}
+    };
+    planner.record_burns(burns, universe, {{{event}}});
+  };
+  deliver(planner.find(first)->planned_delta_v - Vec2d{-5, 8});
   planner.update_maneuver_holds(universe);
   CHECK(
       Vec2d{0, 1}.rotate(command->auto_steer_target_rad()).approx(Vec2d{-5, 8} / std::hypot(5, 8))
   );
-  node->delivered_delta_v = node->planned_delta_v;
+  deliver({-5, 8});
+  REQUIRE(planner.find(first)->burn_satisfied());
+  REQUIRE(planner.finish_burn(first, universe));
   planner.update_maneuver_holds(universe);
   CHECK_FALSE(planner.steering_direction(craft, universe));
   CHECK(command->auto_steer_mode() == AutoSteerMode::manual);
@@ -343,23 +374,24 @@ TEST_CASE("Maneuver N prioritizes the edit, node, label, and timed arc") {
   auto &universe = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto craft = scene.craft.front();
-  universe.controls().submit(world::ControlManager::SelectCraft{craft});
   REQUIRE_FALSE(universe.tick(0).blocked);
   const auto now = universe.ut_sec();
   REQUIRE(universe.sample_live_craft(craft));
-  const auto frame = universe.sample_live_craft(craft)->output_frame_id;
+  const auto frame = universe.sample_live_craft(craft)->output_origin_id;
   MapTrajectory trajectory;
-  (void)trajectory.update(universe);
+  (void)trajectory.update(universe, craft);
+  REQUIRE(request_maneuver_coverage(universe, craft, universe.ut_sec() + 120));
   REQUIRE(verified_maneuver_site(universe, craft, now + 10));
   constexpr Viewport viewport{100, 100};
   PresentedMap map{MapViewport::full(viewport, viewport), viewport, {viewport, 1}, {}};
+  map.subject = craft;
   const MapLabelId label = OrbitMarkerId{craft, frame, OrbitMarkerKind::periapsis, now};
   map.labels.push_back({label, {45, 45, 10, 10}, {}});
   map.maneuver.labels.push_back({label, now});
   map.maneuver.arcs.push_back({frame, frame, {{{40, 50}, now + 5}, {{60, 50}, now + 15}}});
 
   ManeuverPlanner planner;
-  ManeuverMap editor;
+  ManeuverMap editor{craft};
   const auto press = [&](Vec2d point) {
     return editor.route(KeyInput{InputKey::n, true}, &map, point, true, planner, universe);
   };
@@ -390,17 +422,17 @@ TEST_CASE("Maneuver picking uses the source forecast and respects its branch cut
   auto &universe = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto craft = scene.craft.front();
-  universe.controls().submit(world::ControlManager::SelectCraft{craft});
   REQUIRE_FALSE(universe.tick(0).blocked);
   const auto now = universe.ut_sec();
   const auto site = verified_maneuver_site(universe, craft, now);
   REQUIRE(site);
   REQUIRE(request_maneuver_coverage(universe, craft, now + 100));
 
-  ManeuverMap editor;
+  ManeuverMap editor{craft};
   ManeuverPlanner planner;
   const auto first = planner.add(craft, *site);
-  REQUIRE(planner.find(first)->set_components({100, 0}));
+  REQUIRE(set_components(planner, first, {100, 0}));
+  planner.update_plans(universe);
   const auto previews = editor.update_preview(planner, universe);
   REQUIRE_FALSE(previews.empty());
   const auto seed = previews.front().seed;
@@ -410,7 +442,10 @@ TEST_CASE("Maneuver picking uses the source forecast and respects its branch cut
 
   constexpr Viewport viewport{100, 100};
   PresentedMap map{MapViewport::full(viewport, viewport), viewport, {viewport, 1}, {}};
-  const MapArcPick live{site->frame, site->frame, {{{40, 50}, now + 30}, {{60, 50}, now + 50}}};
+  map.subject = craft;
+  const MapArcPick live{
+      site->origin_id, site->origin_id, {{{40, 50}, now + 30}, {{60, 50}, now + 50}}
+  };
   auto predicted = live;
   predicted.maneuver_source = source;
   map.maneuver.arcs = {live};
@@ -426,7 +461,7 @@ TEST_CASE("Maneuver picking uses the source forecast and respects its branch cut
     REQUIRE(press({50, 50}));
   }
   SECTION("A forecast label can take priority over a nearby arc") {
-    OrbitMarkerId marker{craft, site->frame, OrbitMarkerKind::periapsis, now + 40};
+    OrbitMarkerId marker{craft, site->origin_id, OrbitMarkerKind::periapsis, now + 40};
     marker.preview = true;
     marker.maneuver_source = source;
     map.labels.push_back({marker, {45, 45, 10, 10}, {}});
@@ -451,7 +486,7 @@ TEST_CASE("Maneuver picking uses the source forecast and respects its branch cut
   REQUIRE(planner.nodes().size() == 2);
   const auto &second = planner.nodes().back().site;
   CHECK(second.ut_sec == now + 40);
-  const auto expected = orbit::sample_conic(universe.reference_frames(), *seed, second.ut_sec);
+  const auto expected = orbit::sample_conic(universe.orbital_origins(), *seed, second.ut_sec);
   CHECK(second.state.approx(expected.state));
   const auto live_site = verified_maneuver_site(universe, craft, second.ut_sec);
   REQUIRE(live_site);
@@ -467,7 +502,6 @@ TEST_CASE("Predicted maneuver times can move along their incoming forecast") {
   auto &universe = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto craft = scene.craft.front();
-  universe.controls().submit(world::ControlManager::SelectCraft{craft});
   REQUIRE_FALSE(universe.tick(0).blocked);
   const double now = universe.ut_sec();
   REQUIRE(request_maneuver_coverage(universe, craft, now + 100));
@@ -478,23 +512,36 @@ TEST_CASE("Predicted maneuver times can move along their incoming forecast") {
 
   ManeuverPlanner planner;
   const auto first = planner.add(craft, *initial);
-  REQUIRE(planner.find(first)->set_components({100, 0}));
+  REQUIRE(set_components(planner, first, {100, 0}));
   const auto second = planner.add(craft, *original);
-  ManeuverMap editor;
+  ManeuverMap editor{craft};
   constexpr Viewport size{960, 640};
   const auto viewport = MapViewport::full(size, size);
-  const auto camera = make_map_camera(universe, size);
+  const auto camera = make_map_camera(universe, craft, size);
   PresentedMap map{viewport, size, {size, 1}, {}};
-  map.maneuver.grips.push_back({second, original->frame, {50, 50}, {}, 0, 5});
+  map.subject = craft;
+  map.maneuver.grips.push_back({second, original->origin_id, {50, 50}, {}, 0, 5});
   const auto route = [&](const InputEvent &event, std::optional<Vec2d> point, bool pane = true) {
     return editor.route(event, &map, point, true, planner, universe, pane);
   };
   REQUIRE(route(KeyInput{InputKey::n, true}, Vec2d{50, 50}));
 
   const auto publish = [&] {
+    planner.update_plans(universe);
     const auto preview = editor.update_preview(planner, universe);
-    auto frame = build_map_frame(
-        universe, camera, size, {}, {}, {}, {}, &viewport, preview, {}, editor.time_edit_paths()
+    auto frame = build_map_view(
+        {universe,
+         craft,
+         camera,
+         size,
+         {},
+         {},
+         {},
+         {},
+         &viewport,
+         preview,
+         {},
+         editor.time_edit_paths()}
     );
     editor.draw(frame, viewport, camera, planner, universe, {}, true);
     map.maneuver = std::move(frame.maneuver);
@@ -539,9 +586,9 @@ TEST_CASE("Predicted maneuver times can move along their incoming forecast") {
     const orbit::OrbitState seed{
         now,
         {initial->state.position, initial->state.velocity + planner.find(first)->planned_delta_v},
-        initial->frame
+        initial->origin_id
     };
-    const double mu = universe.reference_frames().frame(seed.frame_id).gravitational_parameter;
+    const double mu = universe.orbital_origins().origin(seed.origin_id).gravitational_parameter;
     expected_ut = now + 60 + orbit::geometry(mu, seed).period;
     const auto point = control_for(orbit, 1);
     REQUIRE(route(PointerEdge{PointerButton::left, point, true}, point));
@@ -552,15 +599,15 @@ TEST_CASE("Predicted maneuver times can move along their incoming forecast") {
     const auto incoming = map.maneuver.time_edit_arcs.front().maneuver_source;
     REQUIRE(incoming);
     map.maneuver.time_edit_arcs = {
-        {original->frame,
-         original->frame,
+        {original->origin_id,
+         original->origin_id,
          {{{50, 50}, now + 60}, {{90, 50}, now + 80}},
          0,
          {},
          {},
          incoming}
     };
-    map.maneuver.grips = {{second, original->frame, {50, 50}, {}, 0, 5}};
+    map.maneuver.grips = {{second, original->origin_id, {50, 50}, {}, 0, 5}};
     REQUIRE(route(PointerEdge{PointerButton::left, {50, 50}, true}, Vec2d{50, 50}, false));
     REQUIRE(route(PointerMotion{{70, 50}, {20, 0}}, Vec2d{70, 50}, false));
     REQUIRE(route(PointerEdge{PointerButton::left, {70, 50}, false}, Vec2d{70, 50}, false));
@@ -571,10 +618,10 @@ TEST_CASE("Predicted maneuver times can move along their incoming forecast") {
   const orbit::OrbitState seed{
       now,
       {initial->state.position, initial->state.velocity + planner.find(first)->planned_delta_v},
-      initial->frame
+      initial->origin_id
   };
   CHECK(
-      site.state.approx(orbit::sample_conic(universe.reference_frames(), seed, site.ut_sec).state)
+      site.state.approx(orbit::sample_conic(universe.orbital_origins(), seed, site.ut_sec).state)
   );
 }
 
@@ -586,22 +633,22 @@ TEST_CASE("A stationary displacement keeps changing maneuver delta-v in real tim
   auto &universe = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto craft = scene.craft.front();
-  universe.controls().submit(world::ControlManager::SelectCraft{craft});
   REQUIRE_FALSE(universe.tick(0).blocked);
   const auto site = verified_maneuver_site(universe, craft, universe.ut_sec());
   REQUIRE(site);
 
   ManeuverPlanner planner;
-  ManeuverMap editor;
+  ManeuverMap editor{craft};
   const auto node = planner.add(craft, *site);
-  REQUIRE(planner.find(node)->set_components({0, 10}));
+  REQUIRE(set_components(planner, node, {0, 10}));
   const auto *vehicle = universe.find_craft(craft);
   REQUIRE(vehicle);
   const auto original_direction = planner.steering_direction(*vehicle, universe);
   REQUIRE(original_direction);
   constexpr Viewport viewport{120, 100};
   PresentedMap map{MapViewport::full(viewport, viewport), viewport, {viewport, 1}, {}};
-  map.maneuver.grips.push_back({node, site->frame, {50, 50}, {1, 0}, 1, 8});
+  map.subject = craft;
+  map.maneuver.grips.push_back({node, site->origin_id, {50, 50}, {1, 0}, 1, 8});
 
   REQUIRE(editor.route(
       PointerEdge{PointerButton::left, {50, 50}, true}, &map, Vec2d{50, 50}, true, planner, universe
@@ -674,24 +721,25 @@ TEST_CASE("A focused maneuver keeps full-size grips when the orbit is too small 
   auto &universe = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto craft = scene.craft.front();
-  universe.controls().submit(world::ControlManager::SelectCraft{craft});
   REQUIRE_FALSE(universe.tick(0).blocked);
   MapTrajectory trajectory;
-  (void)trajectory.update(universe);
+  (void)trajectory.update(universe, craft);
+  REQUIRE(request_maneuver_coverage(universe, craft, universe.ut_sec() + 120));
   const auto site = verified_maneuver_site(universe, craft, universe.ut_sec() + 10);
   REQUIRE(site);
 
   ManeuverPlanner planner;
-  ManeuverMap editor;
+  ManeuverMap editor{craft};
   planner.add(craft, *site);
   constexpr Viewport drawable{640, 480};
   const auto viewport = MapViewport::full(drawable, drawable);
   PresentedMap map{viewport, drawable, {drawable, 1}, {}};
+  map.subject = craft;
   REQUIRE(editor.route(KeyInput{InputKey::n, true}, &map, std::nullopt, true, planner, universe));
 
-  auto camera = make_map_camera(universe, drawable);
+  auto camera = make_map_camera(universe, craft, drawable);
   camera.lens_span_meters *= 1e6;
-  auto snapshot = build_map_frame(universe, camera, drawable);
+  auto snapshot = build_map_view({universe, craft, camera, drawable});
   REQUIRE(snapshot.maneuver.arcs.empty());
   editor.draw(snapshot, viewport, camera, planner, universe, {});
   CHECK(snapshot.maneuver.grips.size() == 5);
@@ -708,11 +756,10 @@ TEST_CASE("Periodic hover and labels pick a verified UT on the next pass") {
   auto &universe = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto craft = scene.craft.front();
-  universe.controls().submit(world::ControlManager::SelectCraft{craft});
   REQUIRE_FALSE(universe.tick(0).blocked);
   const auto start = universe.ut_sec();
   const auto seed = universe.craft(craft).orbit_state();
-  const auto mu = universe.reference_frames().frame(seed.frame_id).gravitational_parameter;
+  const auto mu = universe.orbital_origins().origin(seed.origin_id).gravitational_parameter;
   const double period = orbit::geometry(mu, seed).period;
   REQUIRE(period > 20);
   REQUIRE(request_maneuver_coverage(universe, craft, start + period));
@@ -720,12 +767,13 @@ TEST_CASE("Periodic hover and labels pick a verified UT on the next pass") {
   const auto now = universe.ut_sec();
 
   ManeuverPlanner planner;
-  ManeuverMap editor;
+  ManeuverMap editor{craft};
   constexpr Viewport viewport{100, 100};
   PresentedMap map{MapViewport::full(viewport, viewport), viewport, {viewport, 1}, {}};
+  map.subject = craft;
   map.maneuver.arcs.push_back(
-      {seed.frame_id,
-       seed.frame_id,
+      {seed.origin_id,
+       seed.origin_id,
        {{{40, 50}, start + 5}, {{60, 50}, start + 15}},
        seed.epoch,
        craft_trajectory_color,
@@ -745,7 +793,7 @@ TEST_CASE("Periodic hover and labels pick a verified UT on the next pass") {
   REQUIRE(press({50, 65}));
   planner.erase(planner.nodes().front().id);
   const MapLabelId label =
-      OrbitMarkerId{craft, seed.frame_id, OrbitMarkerKind::periapsis, seed.epoch};
+      OrbitMarkerId{craft, seed.origin_id, OrbitMarkerKind::periapsis, seed.epoch};
   map.labels.push_back({label, {10, 10, 10, 10}, {}});
   map.maneuver.labels.push_back({label, now, period});
   REQUIRE(press({15, 15}));
@@ -762,21 +810,22 @@ TEST_CASE("The map maneuver editor captures numeric fields and wheel steps") {
   auto &universe = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto craft = scene.craft.front();
-  universe.controls().submit(world::ControlManager::SelectCraft{craft});
   REQUIRE_FALSE(universe.tick(0).blocked);
   MapTrajectory trajectory;
-  (void)trajectory.update(universe);
+  (void)trajectory.update(universe, craft);
+  REQUIRE(request_maneuver_coverage(universe, craft, universe.ut_sec() + 120));
 
   ManeuverPlanner planner;
   const auto site = verified_maneuver_site(universe, craft, universe.ut_sec() + 120);
   REQUIRE(site);
   const auto node = planner.add(craft, *site);
-  ManeuverMap editor;
+  ManeuverMap editor{craft};
   InputRouter router;
   constexpr Viewport drawable{800, 600};
   const auto viewport = MapViewport::full(drawable, drawable);
-  const auto camera = make_map_camera(universe, drawable);
+  const auto camera = make_map_camera(universe, craft, drawable);
   PresentedMap map{viewport, drawable, {drawable, 1}, {}};
+  map.subject = craft;
 
   const auto route = [&](std::initializer_list<InputEvent> events) {
     return router.route(
@@ -791,8 +840,9 @@ TEST_CASE("The map maneuver editor captures numeric fields and wheel steps") {
     );
   };
   const auto publish_editor = [&](bool show = true) {
+    planner.update_plans(universe);
     (void)editor.update_preview(planner, universe);
-    auto snapshot = build_map_frame(universe, camera, drawable);
+    auto snapshot = build_map_view({universe, craft, camera, drawable});
     editor.draw(snapshot, viewport, camera, planner, universe, {}, show);
     map.maneuver = std::move(snapshot.maneuver);
   };
@@ -847,7 +897,6 @@ TEST_CASE("The map maneuver editor captures numeric fields and wheel steps") {
   CHECK(radial_value->text == "+0.00");
   CHECK(planner.find(node)->site.ut_sec == site->ut_sec);
 
-  planner.find(node)->delivered_delta_v = {2, 3};
   click(time, 1);
   publish_editor();
   CHECK(planner.find(node)->site.ut_sec == site->ut_sec + 10);
@@ -877,19 +926,19 @@ TEST_CASE("A hyperbolic maneuver preview reaches the SOI beyond one hour") {
   auto &universe = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto craft = scene.craft.front();
-  universe.controls().submit(world::ControlManager::SelectCraft{craft});
   REQUIRE_FALSE(universe.tick(0).blocked);
   const auto site = verified_maneuver_site(universe, craft, universe.ut_sec());
   REQUIRE(site);
 
   ManeuverPlanner planner;
-  ManeuverMap editor;
+  ManeuverMap editor{craft};
   const auto id = planner.add(craft, *site);
-  REQUIRE(planner.find(id)->set_components({4000, 0}));
+  REQUIRE(set_components(planner, id, {4000, 0}));
+  planner.update_plans(universe);
   const auto paths = editor.update_preview(planner, universe);
   REQUIRE_FALSE(paths.empty());
   const auto &departure = paths.front();
-  REQUIRE(departure.frame == site->frame);
+  REQUIRE(departure.origin_id == site->origin_id);
   CHECK_FALSE(departure.closed);
   const auto capture =
       std::ranges::find(departure.markers, OrbitMarkerKind::soi_capture, &TrajectoryMarker::kind);
@@ -898,18 +947,19 @@ TEST_CASE("A hyperbolic maneuver preview reaches the SOI beyond one hour") {
   CHECK(capture->sample.ut_sec > site->ut_sec + 3600);
 
   const auto escape = std::ranges::find_if(paths, [&](const auto &path) {
-    return path.frame == site->frame &&
+    return path.origin_id == site->origin_id &&
            std::ranges::find(path.markers, OrbitMarkerKind::soi_escape, &TrajectoryMarker::kind) !=
                path.markers.end();
   });
   REQUIRE(escape != paths.end());
   CHECK(escape + 1 == paths.end());
-  const auto radius = universe.reference_frames().frame(site->frame).sphere_of_influence_radius;
+  const auto radius = universe.orbital_origins().origin(site->origin_id).sphere_of_influence_radius;
   CHECK(std::abs(escape->samples.back().position_meters.length() - radius) < 1.0);
 
   constexpr Viewport viewport{960, 640};
-  auto camera = make_map_camera(universe, viewport);
-  const auto frame = build_map_frame(universe, camera, viewport, {}, {}, {}, {}, nullptr, paths);
+  auto camera = make_map_camera(universe, craft, viewport);
+  const auto frame =
+      build_map_view({universe, craft, camera, viewport, {}, {}, {}, {}, nullptr, paths});
   CHECK(std::ranges::any_of(frame.maneuver.arcs, [&](const auto &arc) {
     return arc.maneuver_source == departure.maneuver_source && arc.points.size() > 1;
   }));
@@ -945,7 +995,6 @@ TEST_CASE("The first maneuver preview includes the arc after escape") {
        true},
       {{"Pod", "Pod", 1, true, {}}}
   );
-  universe.controls().submit(world::ControlManager::SelectCraft{craft});
   REQUIRE_FALSE(universe.tick(0).blocked);
   REQUIRE(request_maneuver_coverage(universe, craft, 0));
   const auto site = verified_maneuver_site(universe, craft, 0);
@@ -953,12 +1002,13 @@ TEST_CASE("The first maneuver preview includes the arc after escape") {
 
   ManeuverPlanner planner;
   const auto node = planner.add(craft, *site);
-  REQUIRE(planner.find(node)->set_components({55 - speed, 0}));
-  ManeuverMap map;
+  REQUIRE(set_components(planner, node, {55 - speed, 0}));
+  ManeuverMap map{craft};
+  planner.update_plans(universe);
   const auto paths = map.update_preview(planner, universe);
   REQUIRE(paths.size() >= 2);
-  CHECK(paths.front().frame == universe.frame_id("Planet"));
-  CHECK(paths[1].frame == universe.frame_id("Sun"));
+  CHECK(paths.front().origin_id == universe.origin_id("Planet"));
+  CHECK(paths[1].origin_id == universe.origin_id("Sun"));
   CHECK(paths.front().samples.back().ut_sec == paths[1].samples.front().ut_sec);
   CHECK(paths[1].samples.back().ut_sec > paths[1].samples.front().ut_sec);
   REQUIRE(paths.front().maneuver_source);
@@ -981,7 +1031,6 @@ TEST_CASE("A later maneuver keeps its verified site beyond the visible pass") {
        true},
       {{"Pod", "Pod", 1, true, {}}}
   );
-  universe.controls().submit(world::ControlManager::SelectCraft{craft});
   REQUIRE_FALSE(universe.tick(0).blocked);
   const auto first = verified_maneuver_site(universe, craft, 0);
   REQUIRE(first);
@@ -993,7 +1042,8 @@ TEST_CASE("A later maneuver keeps its verified site beyond the visible pass") {
   ManeuverPlanner planner;
   const auto first_id = planner.add(craft, *first);
   const auto second_id = planner.add(craft, *second);
-  ManeuverMap map;
+  ManeuverMap map{craft};
+  planner.update_plans(universe);
   const auto paths = map.update_preview(planner, universe);
   REQUIRE(paths.size() == 2);
   REQUIRE(paths.front().maneuver_source);
@@ -1009,10 +1059,10 @@ TEST_CASE("Three maneuver forecasts seed each burn from its predecessor") {
   auto &world = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto craft = scene.craft.front();
-  world.controls().submit(world::ControlManager::SelectCraft{craft});
   REQUIRE_FALSE(world.tick(0).blocked);
   MapTrajectory live;
-  const auto live_paths = live.update(world);
+  const auto live_paths = live.update(world, craft);
+  REQUIRE(request_maneuver_coverage(world, craft, world.ut_sec() + 180));
 
   ManeuverPlanner planner;
   std::array<ManeuverId, 3> ids;
@@ -1020,12 +1070,13 @@ TEST_CASE("Three maneuver forecasts seed each burn from its predecessor") {
     const auto site = verified_maneuver_site(world, craft, world.ut_sec() + 60 * (i + 1));
     REQUIRE(site);
     ids[i] = planner.add(craft, *site);
-    REQUIRE(planner.find(ids[i])->set_components({100, 10}));
+    REQUIRE(set_components(planner, ids[i], {100, 10}));
   }
 
-  ManeuverMap map;
+  ManeuverMap map{craft};
+  planner.update_plans(world);
   auto paths = map.update_preview(planner, world);
-  const auto &frames = world.reference_frames();
+  const auto &origins = world.orbital_origins();
   for (std::size_t i = 0; i < ids.size(); ++i) {
     const auto *node = planner.find(ids[i]);
     const auto path = std::ranges::find_if(paths, [&](const auto &path) {
@@ -1038,15 +1089,18 @@ TEST_CASE("Three maneuver forecasts seed each burn from its predecessor") {
       const auto *next = planner.find(ids[i + 1]);
       CHECK(path->samples.back().ut_sec == next->site.ut_sec);
       CHECK(
-          orbit::sample_conic(frames, *path->seed, next->site.ut_sec).state.approx(next->site.state)
+          orbit::sample_conic(origins, *path->seed, next->site.ut_sec)
+              .state.approx(next->site.state)
       );
     }
   }
   constexpr Viewport viewport{960, 640};
-  const auto camera = make_map_camera(world, viewport);
+  const auto camera = make_map_camera(world, craft, viewport);
   const auto &last_path = paths.back();
   const auto &last_sample = last_path.samples.back();
-  OrbitMarkerId approach_id{craft, last_path.frame, OrbitMarkerKind::encounter, last_sample.ut_sec};
+  OrbitMarkerId approach_id{
+      craft, last_path.origin_id, OrbitMarkerKind::encounter, last_sample.ut_sec
+  };
   approach_id.maneuver_source = last_path.maneuver_source;
   const std::array approaches{MapEncounter{
       approach_id,
@@ -1056,8 +1110,9 @@ TEST_CASE("Three maneuver forecasts seed each burn from its predecessor") {
       last_sample.ut_sec,
       {last_path.samples.front().ut_sec, last_sample.ut_sec}
   }};
-  const auto frame =
-      build_map_frame(world, camera, viewport, live_paths, {}, {}, {}, nullptr, paths, approaches);
+  const auto frame = build_map_view(
+      {world, craft, camera, viewport, live_paths, {}, {}, {}, nullptr, paths, approaches}
+  );
   const auto same_rgb = [](Color first, Color second) {
     return first.r == second.r && first.g == second.g && first.b == second.b;
   };
@@ -1084,7 +1139,8 @@ TEST_CASE("Three maneuver forecasts seed each burn from its predecessor") {
   const auto old_second_site = planner.find(ids[1])->site.state;
   const auto old_third_site = planner.find(ids[2])->site.state;
   const auto third_delta_v = planner.find(ids[2])->planned_delta_v;
-  REQUIRE(planner.find(ids[0])->set_components({200, 0}));
+  REQUIRE(set_components(planner, ids[0], {200, 0}));
+  planner.update_plans(world);
   (void)map.update_preview(planner, world);
   CHECK_FALSE(planner.find(ids[1])->site.state.approx(old_second_site));
   CHECK_FALSE(planner.find(ids[2])->site.state.approx(old_third_site));
@@ -1098,7 +1154,6 @@ TEST_CASE("Maneuver context menus use the captured trajectory point or node") {
   auto &universe = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto craft = scene.craft.front();
-  universe.controls().submit(world::ControlManager::SelectCraft{craft});
   REQUIRE_FALSE(universe.tick(0).blocked);
   const auto now = universe.ut_sec();
   REQUIRE(request_maneuver_coverage(universe, craft, now + 100));
@@ -1107,11 +1162,12 @@ TEST_CASE("Maneuver context menus use the captured trajectory point or node") {
 
   constexpr Viewport size{640, 400};
   PresentedMap map{MapViewport::full(size, size), size, {size, 1}, {}};
+  map.subject = craft;
   map.maneuver.arcs = {
-      {early->frame, early->frame, {{{100, 120}, now + 30}, {{140, 120}, now + 50}}}
+      {early->origin_id, early->origin_id, {{{100, 120}, now + 30}, {{140, 120}, now + 50}}}
   };
   ManeuverPlanner planner;
-  ManeuverMap editor;
+  ManeuverMap editor{craft};
   InputRouter router;
   const InputRouteContext context{
       .active = ViewMode::map,
@@ -1127,6 +1183,23 @@ TEST_CASE("Maneuver context menus use the captured trajectory point or node") {
   };
   const PointerEdge open{PointerButton::right, {120, 120}, true};
   const KeyInput select{InputKey::n, true};
+
+  SECTION("Inspecting an uncovered point uses a local prediction") {
+    const auto revision = universe.craft(craft).forecast().forecast_revision;
+    for (auto &point : map.maneuver.arcs.front().points)
+      point.ut += 120;
+    const auto menu = input({open});
+    REQUIRE(menu.context_menu);
+    REQUIRE(menu.context_menu->rows.front().enabled);
+    CHECK(planner.nodes().empty());
+    CHECK(universe.craft(craft).forecast().forecast_revision == revision);
+    (void)input({select});
+    REQUIRE(planner.nodes().size() == 1);
+    CHECK(planner.nodes().front().site.ut_sec == now + 160);
+    CHECK(universe.craft(craft).forecast().forecast_revision == revision);
+    planner.update_plans(universe);
+    CHECK(verified_maneuver_site(universe, craft, now + 160));
+  }
 
   SECTION("The hover shortcut adds a maneuver at the same trajectory point") {
     const auto added = input({PointerMotion{open.pixels, {}}, select});
@@ -1151,7 +1224,8 @@ TEST_CASE("Maneuver context menus use the captured trajectory point or node") {
     REQUIRE(later);
     const auto wanted = planner.add(craft, *later);
     map.maneuver.grips = {
-        {other, early->frame, {420, 100}, {}, 0, 5}, {wanted, later->frame, {120, 120}, {}, 0, 5}
+        {other, early->origin_id, {420, 100}, {}, 0, 5},
+        {wanted, later->origin_id, {120, 120}, {}, 0, 5}
     };
     const auto menu = input({open});
     REQUIRE(menu.context_menu);
@@ -1164,7 +1238,7 @@ TEST_CASE("Maneuver context menus use the captured trajectory point or node") {
     CHECK_FALSE(edited.context_menu);
     REQUIRE(planner.nodes().size() == 2);
     view::CameraState camera{craft};
-    auto frame = build_map_frame(universe, camera, size);
+    auto frame = build_map_view({universe, craft, camera, size});
     editor.draw(frame, map.viewport, camera, planner, universe, {}, true);
     REQUIRE(frame.maneuver.editor);
     CHECK(frame.maneuver.editor->node == wanted);
@@ -1201,4 +1275,126 @@ TEST_CASE("Maneuver context menus use the captured trajectory point or node") {
     CHECK_FALSE(menu.context_menu->rows.front().enabled);
     CHECK(planner.nodes().empty());
   }
+}
+
+TEST_CASE(
+    "piloting A while editing B gives identical flight and plans at every presentation cadence"
+) {
+  using namespace flop::view;
+  const auto run = [](int builds) {
+    Game game;
+    game.scene = load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));
+    auto &universe = *game.scene.universe;
+    const auto a = game.scene.craft.front();
+    const auto b = universe.add_craft(
+        {"Observer",
+         craft::CraftOrbitState{"Hamswell", {{3400000, 0}, {0, 5000}}, 0},
+         {},
+         {{"Pod",
+           "pod",
+           "Pod",
+           {},
+           0,
+           {},
+           {{"CommandPlugin", true, craft::plugin::CommandConfig{true}}}}},
+         true},
+        {{"Pod", "Pod", 100, true, {}}}
+    );
+    constexpr Viewport size{960, 640};
+    ViewState views;
+    views.flight.subject = a;
+    views.flight.camera.focus_on(Focus{b});
+    views.map.subject = b;
+    views.map.camera = make_map_camera(universe, b, size);
+    views.map.maneuvers.set_subject(b);
+    views.map.presentation.advance(1, true);
+    RoutedInput input;
+    input.active = ViewMode::map;
+    input::PilotController pilot(a);
+    pilot.hold({1, 0.5});
+    universe.controls().submit(world::CommandRouter::SetThrottle{a, 0.2});
+    auto &planner = game.maneuvers;
+    REQUIRE(request_maneuver_coverage(universe, b, 120));
+    const auto first = planner.add(b, verified_maneuver_site(universe, b, 60).value());
+    const auto second = planner.add(b, verified_maneuver_site(universe, b, 120).value());
+    auto draft = *planner.find(first);
+    REQUIRE(draft.set_components({2, 0}));
+    draft.requested_time = ManeuverTimeRequest{65, {}};
+    REQUIRE(planner.commit_edit(draft));
+    CHECK_FALSE(planner.commit_edit(draft));
+    const auto draw = [&] {
+      const auto screen =
+          build_screen(views, input, size, size, 0.01, universe, game.scene.body_visuals, planner);
+      REQUIRE(screen.map);
+      CHECK(screen.map->ut_sec == universe.ut_sec());
+      CHECK_FALSE(screen.flight);
+    };
+    for (int i = 0; i < builds; ++i)
+      draw();
+    CHECK(planner.find(first)->site.ut_sec == 60);
+    for (int tick = 0; tick < 3; ++tick) {
+      const auto update = game.advance(TickScheduler::REAL_TIME_STEP_SEC, {}, {&pilot, 1});
+      REQUIRE(update.completed_ticks == 1);
+      for (int i = 0; i < builds; ++i)
+        draw();
+    }
+    CHECK(planner.find(first)->site.ut_sec == 65);
+    CHECK(universe.craft(a).control().manual_steering() == 0.5);
+    CHECK(universe.craft(b).control().manual_steering() == 0);
+    CHECK(universe.craft(b).control().throttle() == 0);
+    const auto &node = *planner.find(second);
+    return std::tuple{
+        universe.ut_sec(),
+        universe.sample_live_craft(a)->state,
+        universe.sample_live_craft(b)->state,
+        universe.craft(a).control().throttle(),
+        universe.craft(a).mass_properties().total_mass_kg,
+        node.site.state,
+        node.delivered_delta_v,
+        planner.find(first)->site.ut_sec,
+        universe.craft(b).forecast().forecast_revision
+    };
+  };
+  const auto reference = run(0);
+  CHECK(run(1) == reference);
+  CHECK(run(3) == reference);
+}
+
+TEST_CASE("a subject change cancels a maneuver drag and rejects stale presented picks") {
+  using namespace flop::view;
+  using namespace flop::platform;
+  auto scene = load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));
+  auto &universe = *scene.universe;
+  const auto a = scene.craft.front();
+  const auto b = universe.add_craft(
+      {"Other",
+       craft::CraftOrbitState{"Hamswell", {{3400000, 0}, {0, 5000}}, 0},
+       {},
+       {{"Pod", "pod", "Pod", {}, 0, {}, {}}},
+       true},
+      {{"Pod", "Pod", 100, true, {}}}
+  );
+  ManeuverPlanner planner;
+  ManeuverMap editor{b};
+  const auto node = planner.add(b, verified_maneuver_site(universe, b, 0).value());
+  constexpr Viewport size{800, 600};
+  PresentedMap map{MapViewport::full(size, size), size, {size, 1}, {}};
+  map.subject = b;
+  map.maneuver.grips.push_back({node, universe.origin_id("Hamswell"), {50, 50}, {1, 0}, 1, 6});
+  const auto route = [&](InputEvent event) {
+    return editor.route(event, &map, Vec2d{50, 50}, true, planner, universe);
+  };
+  REQUIRE(route(PointerEdge{PointerButton::left, {50, 50}, true}));
+  REQUIRE(editor.dragging());
+  REQUIRE(route(PointerMotion{{90, 50}, {40, 0}}));
+  editor.advance_drag(0.5);
+  REQUIRE(editor.draft());
+  CHECK(editor.draft()->planned_delta_v.length() > 0);
+  editor.set_subject(a);
+  CHECK_FALSE(editor.dragging());
+  CHECK_FALSE(route(PointerEdge{PointerButton::left, {90, 50}, false}));
+  CHECK_FALSE(route(KeyInput{InputKey::n, true}));
+  REQUIRE(planner.nodes().size() == 1);
+  CHECK(planner.find(node)->craft == b);
+  CHECK(planner.find(node)->planned_delta_v == Vec2d{});
 }

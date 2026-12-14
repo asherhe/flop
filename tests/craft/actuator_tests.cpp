@@ -41,8 +41,8 @@ using flop::testing::StubUniverseContext;
 
 constexpr double standard_gravity = 9.8;
 
-flop::orbit::RefFrameManager frames() {
-  return flop::orbit::RefFrameManager(
+flop::orbit::OriginHierarchy origins() {
+  return flop::orbit::OriginHierarchy(
       {{"Hamswell", 8.82e13, {}, {}, std::numeric_limits<double>::infinity()}}
   );
 }
@@ -51,7 +51,7 @@ flop::orbit::RefFrameManager frames() {
 // exercises the per-propellant mass accounting
 StubUniverseContext context() {
   return StubUniverseContext(
-      frames(),
+      origins(),
       {{"NTO", "N2O4", 1.0, ResourceFlow::stage}, {"Fuel", "Hydrazine", 2.0, ResourceFlow::stage}}
   );
 }

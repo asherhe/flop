@@ -88,7 +88,7 @@ void ParticleManager::step(world::Universe &universe, double dt_sec) {
         }
         entry->seen = true;
         const auto transform = CoordTransform::between(
-            universe.reference_frames(), nozzle->snapshot(), motion_frame->snapshot()
+            universe.orbital_origins(), nozzle->snapshot(), motion_frame->snapshot()
         );
         const auto spawn = transform.transform_state(
             {{config.line_position_meters, config.line_angle_rad}, {}, 0}

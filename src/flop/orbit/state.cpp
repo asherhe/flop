@@ -7,7 +7,7 @@
 #include <numeric>
 #include <stdexcept>
 
-#include "flop/orbit/ref_frame.hpp"
+#include "flop/orbit/origin.hpp"
 #include "flop/orbit/scale.hpp"
 
 namespace flop::orbit {
@@ -140,7 +140,7 @@ StateVectors elliptic_state(double eccentricity, double mean_anomaly, double p, 
 } // namespace
 
 OrbitState state_at_epoch_from_elements(
-    double mu, double epoch, OrbitalElements elements, FrameId frame_id
+    double mu, double epoch, OrbitalElements elements, OriginId origin_id
 ) {
   const auto [momentum, eccentricity, longitude, mean] = elements;
   if (!std::isfinite(mu) || mu <= 0 || !std::isfinite(epoch) || !std::isfinite(momentum) ||
@@ -173,7 +173,7 @@ OrbitState state_at_epoch_from_elements(
   if ((position.x == 0 && position.y == 0) || !is_finite(position) || !is_finite(velocity)) {
     throw std::domain_error("Orbital elements exceed the representable domain");
   }
-  return {epoch, {position, velocity}, frame_id};
+  return {epoch, {position, velocity}, origin_id};
 }
 
 int orbital_orientation(const StateVectors &native_state) {
@@ -194,11 +194,11 @@ SteeringBasis steering_basis(Vec2d native_velocity, int orientation) {
   return basis;
 }
 
-ConicSample sample_conic(const RefFrameManager &frames, const OrbitState &seed, double ut_sec) {
-  const double mu = frames.frame(seed.frame_id).gravitational_parameter;
+ConicSample sample_conic(const OriginHierarchy &origins, const OrbitState &seed, double ut_sec) {
+  const double mu = origins.origin(seed.origin_id).gravitational_parameter;
   const auto state = UniversalPropagator(mu, seed).state_at(ut_sec);
   const auto basis = steering_basis(state.velocity, orbital_orientation(seed.state));
-  return {ut_sec, seed.frame_id, state, basis.prograde, basis.radial_out};
+  return {ut_sec, seed.origin_id, state, basis.prograde, basis.radial_out};
 }
 
 OrbitGeometry geometry(double mu, const OrbitState &orbit) {

@@ -10,7 +10,7 @@
 #include "flop/craft/craft.hpp"
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/view/particle_scene.hpp"
-#include "flop/world/control_manager.hpp"
+#include "flop/world/command_router.hpp"
 #include "flop/world/particles.hpp"
 
 namespace {
@@ -85,7 +85,7 @@ TEST_CASE("Exhaust trail advances linearly and transforms the endpoint rebase") 
   const auto id = scene.craft.front();
   const auto initial = world.sample_live_craft(id).value();
   flop::world::ComovingFrame frame(
-      {initial.ut_sec, initial.state, initial.output_frame_id}, {1e-12, 1e-12}
+      {initial.ut_sec, initial.state, initial.output_origin_id}, {1e-12, 1e-12}
   );
   auto config = std::make_shared<flop::craft::plugin::ParticleConfig>();
   config->lifetime_sec = {10, 10};
@@ -97,13 +97,12 @@ TEST_CASE("Exhaust trail advances linearly and transforms the endpoint rebase") 
   REQUIRE(particles.particles().size() == 1);
   const auto before = particles.particles().front();
 
-  world.controls().submit(flop::world::ControlManager::SelectCraft{id});
-  world.controls().submit(flop::world::ControlManager::SetThrottle{1.0});
+  world.controls().submit(flop::world::CommandRouter::SetThrottle{id, 1.0});
   constexpr double dt = 0.5;
   REQUIRE_FALSE(world.tick(dt).blocked);
   const auto sample = world.sample_live_craft(id).value();
   const auto update = frame.advance(
-      world.reference_frames(), {sample.ut_sec, sample.state, sample.output_frame_id}
+      world.orbital_origins(), {sample.ut_sec, sample.state, sample.output_origin_id}
   );
   REQUIRE(update);
   const auto step = frame.last_step();
@@ -202,8 +201,7 @@ TEST_CASE("Shipped engine emits both the core and the trail") {
   auto scene = flop::app::load_game_scene(resolver);
   auto &world = *scene.universe;
   const auto id = scene.craft.front();
-  world.controls().submit(flop::world::ControlManager::SelectCraft{id});
-  world.controls().submit(flop::world::ControlManager::SetThrottle{1.0});
+  world.controls().submit(flop::world::CommandRouter::SetThrottle{id, 1.0});
   REQUIRE_FALSE(world.tick(0.02).blocked);
   const auto batches = world.particles().batches();
   REQUIRE(batches.size() == 2);
@@ -218,12 +216,14 @@ TEST_CASE("Shipped engine emits both the core and the trail") {
       flop::craft::plugin::ParticleBehaviourKind::linear_quad
   );
   flop::view::CameraState camera{id};
-  const auto draw = camera.build_frame({world, scene.body_visuals, &world.particles()});
+  const auto draw =
+      flop::view::build_flight(camera, {world, id, scene.body_visuals, &world.particles()});
   CHECK(draw.particles.size() == world.particles().particle_count());
   const auto sample = world.sample_live_craft(id).value();
-  camera.focus_on(world.reference_frames().frame(sample.output_frame_id).name);
+  camera.focus_on(world.orbital_origins().origin(sample.output_origin_id).name);
   camera.position_meters = sample.state.position;
-  const auto changed_focus = camera.build_frame({world, scene.body_visuals, &world.particles()});
+  const auto changed_focus =
+      flop::view::build_flight(camera, {world, id, scene.body_visuals, &world.particles()});
   REQUIRE(changed_focus.particles.size() == draw.particles.size());
   for (std::size_t i = 0; i < draw.particles.size(); ++i) {
     CHECK(
@@ -248,15 +248,14 @@ TEST_CASE("Shipped engine plumes remain attached through motion and camera chang
                            .get_plugin<flop::craft::plugin::ParticlePlugin>();
   REQUIRE(plugin);
   disable_trail(*plugin);
-  world.controls().submit(flop::world::ControlManager::SelectCraft{id});
-  world.controls().submit(flop::world::ControlManager::SetThrottle{1.0});
+  world.controls().submit(flop::world::CommandRouter::SetThrottle{id, 1.0});
   (void)world.controls().apply_commands();
   flop::world::ParticleManager particles;
   const auto sample_attached = [&] {
     const auto sample = world.sample_live_craft(id).value();
-    return flop::orbit::OrbitState{sample.ut_sec, sample.state, sample.output_frame_id};
+    return flop::orbit::OrbitState{sample.ut_sec, sample.state, sample.output_origin_id};
   };
-  const auto &frames = world.reference_frames();
+  const auto &origins = world.orbital_origins();
   constexpr double dt_sec = 0.02;
   const auto advance_plume = [&] {
     REQUIRE_FALSE(world.tick(dt_sec).blocked);
@@ -298,13 +297,14 @@ TEST_CASE("Shipped engine plumes remain attached through motion and camera chang
   REQUIRE_FALSE(particles.batches().front().particles->particles().empty());
   const auto count = particles.batches().front().particles->particles().size();
   flop::view::CameraState camera{focus};
-  const auto world_draw = camera.build_frame({world, scene.body_visuals, &world.particles()});
+  const auto world_draw =
+      flop::view::build_flight(camera, {world, id, scene.body_visuals, &world.particles()});
   CHECK(
       world_draw.particles.size() ==
       world.particles().batches().front().particles->particles().size()
   );
   REQUIRE_FALSE(world_draw.particles.empty());
-  const auto frame = camera.build_frame({world, scene.body_visuals, &particles});
+  const auto frame = flop::view::build_flight(camera, {world, id, scene.body_visuals, &particles});
   REQUIRE(frame.particles.size() == count);
   for (const auto &draw : frame.particles)
     CHECK(draw.config == plugin->emitter_config());
@@ -313,7 +313,7 @@ TEST_CASE("Shipped engine plumes remain attached through motion and camera chang
   CHECK(frame.particles[0].size_pixels > 0);
   CHECK(frame.particles[0].color[3] > 0);
   camera.orientation_rad = std::numbers::pi / 2;
-  const auto turned = camera.build_frame({world, scene.body_visuals, &particles});
+  const auto turned = flop::view::build_flight(camera, {world, id, scene.body_visuals, &particles});
   REQUIRE(turned.particles.size() == count);
   const auto &original = frame.particles.front();
   const auto &rotated = turned.particles.front();
@@ -338,12 +338,14 @@ TEST_CASE("Shipped engine plumes remain attached through motion and camera chang
 
   const double age_before_focus = advanced.age_sec;
   camera.orientation_rad = 0;
-  const auto before_focus = camera.build_frame({world, scene.body_visuals, &particles});
+  const auto before_focus =
+      flop::view::build_flight(camera, {world, id, scene.body_visuals, &particles});
   const auto attached = sample_attached();
-  camera.focus_on(frames.frame(attached.frame_id).name);
+  camera.focus_on(origins.origin(attached.origin_id).name);
   // keep the camera in the same physical place while switching anchors at fixed UT.
   camera.position_meters = attached.state.position;
-  const auto body_focus = camera.build_frame({world, scene.body_visuals, &particles});
+  const auto body_focus =
+      flop::view::build_flight(camera, {world, id, scene.body_visuals, &particles});
   REQUIRE(body_focus.particles.size() == before_focus.particles.size());
   CHECK(
       body_focus.particles[0].center_pixels.x ==
@@ -358,7 +360,8 @@ TEST_CASE("Shipped engine plumes remain attached through motion and camera chang
   // Existing plume samples rotate with the nozzle even after emission stops.
   camera.focus_on(id);
   camera.position_meters = {};
-  const auto before_turn = camera.build_frame({world, scene.body_visuals, &particles});
+  const auto before_turn =
+      flop::view::build_flight(camera, {world, id, scene.body_visuals, &particles});
   auto &craft = *world.crafts().begin();
   for (auto &part : craft.parts()) {
     for (auto &installed : part.installed_plugins()) {
@@ -368,10 +371,11 @@ TEST_CASE("Shipped engine plumes remain attached through motion and camera chang
   }
   const double old_angle = craft.newtonian().angle_rad();
   craft.newtonian() = flop::craft::CraftNewtonian({old_angle + 0.5, 0});
-  world.controls().submit(flop::world::ControlManager::SetThrottle{0.0});
+  world.controls().submit(flop::world::CommandRouter::SetThrottle{id, 0.0});
   REQUIRE_FALSE(world.tick(1e-6).blocked);
   particles.step(world, 1e-6);
-  const auto after_turn = camera.build_frame({world, scene.body_visuals, &particles});
+  const auto after_turn =
+      flop::view::build_flight(camera, {world, id, scene.body_visuals, &particles});
   REQUIRE(after_turn.particles.size() == before_turn.particles.size());
   CHECK(
       after_turn.particles.front().angle_rad ==
@@ -402,19 +406,19 @@ TEST_CASE("shipped engine light uses world time and remains stable between ticks
   REQUIRE(light);
   CHECK(light->strength() == 0.0);
   flop::view::CameraState camera{id};
-  const auto before = camera.build_frame({world, scene.body_visuals});
+  const auto before =
+      flop::view::build_flight(camera, {world, flop::world::CraftId::invalid, scene.body_visuals});
   const auto dormant = std::ranges::find_if(before.lights, [](const auto &item) {
     return item.part.value() == "TestingEngine-604eacf0-ee32-4af6-acb9-a75cbb67eaca";
   });
   REQUIRE(dormant != before.lights.end());
   CHECK(dormant->color[0] == 0.0f);
-  world.controls().submit(flop::world::ControlManager::SelectCraft{id});
-  world.controls().submit(flop::world::ControlManager::SetThrottle{1.0});
+  world.controls().submit(flop::world::CommandRouter::SetThrottle{id, 1.0});
   (void)world.controls().apply_commands();
   world.tick(0.02);
   const auto first = light->strength();
   CHECK(first > 0.0);
-  const auto frame = camera.build_frame({world, scene.body_visuals});
+  const auto frame = flop::view::build_flight(camera, {world, id, scene.body_visuals});
   const auto drawn = std::ranges::find_if(frame.lights, [](const auto &item) {
     return item.part.value() == "TestingEngine-604eacf0-ee32-4af6-acb9-a75cbb67eaca";
   });
@@ -438,7 +442,7 @@ TEST_CASE("An engine nozzle frame remains identified until its owner is destroye
         flop::craft::plugin::EngineConfig{}, scene.universe->resources(), true
     );
     const flop::world::CoordFrameSnapshot part{
-        {sample.ut_sec, sample.state, sample.output_frame_id}
+        {sample.ut_sec, sample.state, sample.output_origin_id}
     };
     CHECK_FALSE(engine->nozzle_frame().lock());
     engine->update_nozzle_frame(part);

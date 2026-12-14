@@ -1,4 +1,4 @@
-#include "flop/view/frame.hpp"
+#include "flop/view/flight_view.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -28,19 +28,18 @@ Vec2d drawable_pixels(Vec2d pixels, Viewport logical, Viewport drawable) {
   return {pixels.x * sx, pixels.y * sy};
 }
 
-// A focus can be a craft or a body. This is its position expressed in an
-// orbital frame, not its identity; craft need not be reference frames.
-struct FramePosition {
-  orbit::FrameId frame;
+// A focus can be a craft or a body. Its position is relative to an orbital origin.
+struct FocusState {
+  orbit::OriginId origin_id;
   Vec2d position;
   Vec2d velocity{};
 };
-FramePosition focus_position(const world::Universe &world, const Focus &focus) {
+FocusState focus_position(const world::Universe &world, const Focus &focus) {
   return std::visit(
-      [&](const auto &id) -> FramePosition {
+      [&](const auto &id) -> FocusState {
         using T = std::decay_t<decltype(id)>;
         if constexpr (std::is_same_v<T, std::string>) {
-          return {world.frame_id(id), {}};
+          return {world.origin_id(id), {}};
         } else {
           const auto sample = world.sample_live_craft(id);
           if (!sample) {
@@ -48,7 +47,7 @@ FramePosition focus_position(const world::Universe &world, const Focus &focus) {
                 "Unknown craft id: " + std::to_string(static_cast<std::uint64_t>(id))
             );
           }
-          return {sample->output_frame_id, sample->state.position, sample->state.velocity};
+          return {sample->output_origin_id, sample->state.position, sample->state.velocity};
         }
       },
       focus
@@ -138,21 +137,20 @@ void append_auto_steer_status(HudDrawData &hud, HudAnchor anchor, Vec2d offset) 
   });
 }
 
-void append_flight_hud(FrameDrawData &frame, const world::Universe &world) {
+void append_flight_hud(FlightDrawData &frame, const world::Universe &world, world::CraftId id) {
   auto &hud = frame.hud;
   // FlightScene anchors.
   constexpr double inset = 8;
   const auto add = [&](std::string text, HudAnchor anchor, Vec2d offset) {
     hud.text.push_back({std::move(text), anchor, offset});
   };
-  const auto id = world.controls().active_craft_id();
   const auto *craft = world.find_craft(id);
   auto &table = frame.resource_table.emplace();
   if (craft) append_resource_rows(table, *craft, world.resources());
   const auto sample = world.sample_live_craft(id);
   if (!craft || !sample) return;
 
-  const auto &primary = world.reference_frames().frame(sample->output_frame_id);
+  const auto &primary = world.orbital_origins().origin(sample->output_origin_id);
   const double radius = world.body(primary.name).config().radius_meters;
   const auto conic =
       orbit::geometry(primary.gravitational_parameter, {sample->ut_sec, sample->state, primary.id});
@@ -209,11 +207,11 @@ float PostProcessSettings::effective_exposure_stops() const {
 
 HudDrawData build_map_hud(
     const world::Universe &world,
+    world::CraftId id,
     double camera_orientation_rad,
     std::optional<Vec2d> maneuver_direction
 ) {
   HudDrawData hud;
-  const auto id = world.controls().active_craft_id();
   const auto *craft = world.find_craft(id);
   const auto sample = world.sample_live_craft(id);
   if (craft && sample) {
@@ -233,21 +231,21 @@ HudDrawData build_map_hud(
 bool CameraState::frame_focus(
     const Focus &object, const world::Universe &universe, Viewport viewport
 ) {
-  const auto &frames = universe.reference_frames();
-  FramePosition target;
+  const auto &origins = universe.orbital_origins();
+  FocusState target;
   double radius_meters;
   if (const auto *body = std::get_if<std::string>(&object)) {
     if (!universe.find_body_id(*body)) return false;
-    target = {universe.frame_id(*body), {}};
+    target = {universe.origin_id(*body), {}};
     radius_meters = universe.body(*body).config().radius_meters;
   } else {
     const auto craft = universe.sample_live_craft(std::get<world::CraftId>(object));
     if (!craft) return false;
-    target = {craft->output_frame_id, craft->state.position};
-    const auto &primary = frames.frame(target.frame);
+    target = {craft->output_origin_id, craft->state.position};
+    const auto &primary = origins.origin(target.origin_id);
     radius_meters = universe.body(primary.name).config().radius_meters + target.position.length();
     const auto shape = orbit::geometry(
-        primary.gravitational_parameter, {craft->ut_sec, craft->state, target.frame}
+        primary.gravitational_parameter, {craft->ut_sec, craft->state, target.origin_id}
     );
     if (std::isfinite(shape.apoapsis) && shape.apoapsis <= primary.sphere_of_influence_radius) {
       // The camera follows the craft, so allow for two opposite points on the orbit.
@@ -257,7 +255,8 @@ bool CameraState::frame_focus(
 
   if (object != anchor_) {
     const auto current = focus_position(universe, anchor_);
-    const auto offset = frames.offset(current.frame, target.frame, universe.ut_sec()).position;
+    const auto offset =
+        origins.offset(current.origin_id, target.origin_id, universe.ut_sec()).position;
     position_meters += offset + (current.position - target.position);
     anchor_ = object;
   }
@@ -330,7 +329,7 @@ void CameraState::advance_shake(
   if (std::isfinite(real_elapsed) && real_elapsed > 0.0) shake_time_sec_ += real_elapsed;
   const auto focus = focus_position(universe, anchor_);
   const world::CoordFrameSnapshot camera_frame = world::FixedFrame{{position_meters, 0}}.snapshot(
-      {{universe.ut_sec(), {focus.position, focus.velocity}, focus.frame}}
+      {{universe.ut_sec(), {focus.position, focus.velocity}, focus.origin_id}}
   );
   std::vector<ScreenShakeSource> sources;
   for (const auto &craft : universe.crafts()) {
@@ -341,7 +340,7 @@ void CameraState::advance_shake(
         const auto nozzle = engine->nozzle_frame().lock();
         if (!nozzle) continue;
         const auto transform = world::CoordTransform::between(
-            universe.reference_frames(), nozzle->snapshot(), camera_frame
+            universe.orbital_origins(), nozzle->snapshot(), camera_frame
         );
         auto seed = noise_seed(14695981039346656037ULL ^ craft.runtime_id(), part.id);
         seed = noise_seed(seed, plugin->id().value());
@@ -371,38 +370,52 @@ Vec2d CameraState::offset_to_sun(const world::Universe &universe) const {
   const auto sun = universe.find_body_id("Sun");
   if (!sun) return {};
   const auto focus = focus_position(universe, anchor_);
-  const auto sample = universe.sample_live_body(*sun, focus.frame).value();
+  const auto sample = universe.sample_live_body(*sun, focus.origin_id).value();
   return sample.state.position - focus.position;
 }
 
-FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
+SceneMaterials collect_materials(const world::Universe &universe) {
+  SceneMaterials materials;
+  for (const auto &craft : universe.crafts())
+    for (const auto &part : craft.parts())
+      for (const auto &plugin : part.installed_plugins()) {
+        if (const auto *sprite = dynamic_cast<const craft::plugin::SpritePlugin *>(plugin.get()))
+          materials.sprites.push_back(sprite->visual());
+        else if (
+            const auto *particle = dynamic_cast<const craft::plugin::ParticlePlugin *>(plugin.get())
+        )
+          materials.particles.push_back(particle->emitter_config());
+      }
+  return materials;
+}
+
+FlightDrawData build_flight(const CameraState &camera, const FlightBuildInputs &context) {
   const auto &universe = context.universe;
   const auto &visuals = context.body_visuals;
-  const CameraState &camera = *this;
   const auto projection = camera.projection(context.viewport);
   const double pixels_per_meter = projection.pixels_per_meter;
   const auto project = [&projection](Vec2d position) {
     const Vec2d pixels = projection.project(position);
     return PointF{static_cast<float>(pixels.x), static_cast<float>(pixels.y)};
   };
-  FrameDrawData result;
+  FlightDrawData result;
   result.ut_sec = universe.ut_sec();
   result.viewport = projection.viewport;
 
   const auto sun = std::ranges::find_if(universe.bodies(), [](const auto &body) {
     return body.name() == "Sun";
   });
-  const FramePosition focus = focus_position(universe, anchor_);
+  const FocusState focus = focus_position(universe, camera.anchor());
   const world::FixedFrame camera_mount{{camera.position_meters, 0.0}};
   const auto view_frame =
-      camera_mount.snapshot({{result.ut_sec, {focus.position, focus.velocity}, focus.frame}});
+      camera_mount.snapshot({{result.ut_sec, {focus.position, focus.velocity}, focus.origin_id}});
 
   for (const auto &body : universe.bodies()) {
     const auto visual =
         std::ranges::find_if(visuals, [&](const auto &v) { return v.name == body.name(); });
     if (visual == visuals.end())
       throw std::invalid_argument("missing visual for body " + body.name());
-    const auto sample = universe.sample_live_body(body.id(), focus.frame).value();
+    const auto sample = universe.sample_live_body(body.id(), focus.origin_id).value();
     const Vec2d pos = sample.state.position - focus.position - camera.position_meters;
     result.planets.push_back({
         body.name(),
@@ -417,15 +430,15 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
   for (const auto &craft : universe.crafts()) {
     const auto id = static_cast<world::CraftId>(craft.runtime_id());
     const auto sample = universe.sample_live_craft(id).value();
-    const auto primary = sample.output_frame_id;
+    const auto primary = sample.output_origin_id;
     const Vec2d craft_position = sample.state.position;
     const orbit::OrbitState craft_center{sample.ut_sec, sample.state, primary};
-    if (id == universe.controls().active_craft_id()) {
-      const Vec2d center = view_frame.to_local(universe.reference_frames(), craft_center).position;
+    if (id == context.subject) {
+      const Vec2d center = view_frame.to_local(universe.orbital_origins(), craft_center).position;
       result.hud.auto_steer = auto_steer_draw(
           craft,
           sample,
-          orientation_rad,
+          camera.orientation_rad,
           projection.project(center),
           AutoSteerPlacement::craft_center,
           context.maneuver_direction
@@ -443,7 +456,7 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
     auto sunlight = compute_sunlight(to_sun);
     PlanetShine shine;
     std::array<float, 3> shine_rgb{};
-    const auto &parent = universe.reference_frames().frame(primary);
+    const auto &parent = universe.orbital_origins().origin(primary);
     if (sun != universe.bodies().end() && parent.parent) {
       const float visibility = sun_visibility(
           to_sun,
@@ -485,7 +498,7 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
               plugin->id(),
               part_position,
               project(part_position),
-              sprite_angle - orientation_rad,
+              sprite_angle - camera.orientation_rad,
               sprite->visual(),
           });
 
@@ -558,13 +571,13 @@ FrameDrawData CameraState::build_frame(const FrameBuildContext &context) const {
         *context.particles,
         result,
         projection,
-        universe.reference_frames(),
-        {universe.ut_sec(), {focus.position, {}}, focus.frame},
+        universe.orbital_origins(),
+        {universe.ut_sec(), {focus.position, {}}, focus.origin_id},
         camera.position_meters
     );
   }
 
-  append_flight_hud(result, universe);
+  append_flight_hud(result, universe, context.subject);
   return result;
 }
 } // namespace flop::view

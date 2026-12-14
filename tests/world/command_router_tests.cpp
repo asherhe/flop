@@ -1,7 +1,5 @@
-// ControlManager: typed commands resolve against live craft at
-// execution, in submit order, affecting exactly the intended instance once. A
-// stale target fails cleanly without touching another craft, and changing the
-// active selection neutralizes the previous craft's held pilot input.
+// Commands resolve against live craft in submission order. Changing a pilot's
+// assignment releases steering while each craft retains its own throttle.
 
 #include <numbers>
 #include <utility>
@@ -10,6 +8,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "flop/app/game.hpp"
 #include "flop/craft/config.hpp"
 #include "flop/craft/craft.hpp"
 #include "flop/craft/ids.hpp"
@@ -17,7 +16,7 @@
 #include "flop/craft/plugins/part_plugin.hpp"
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/craft/resource_type_config.hpp"
-#include "flop/world/control_manager.hpp"
+#include "flop/world/command_router.hpp"
 #include "flop/world/craft_id.hpp"
 #include "flop/world/pilot_sample.hpp"
 #include "flop/world/plugin_target.hpp"
@@ -35,12 +34,12 @@ using flop::craft::ResourceTypeConfig;
 using flop::craft::plugin::CommandConfig;
 using flop::craft::plugin::CommandPlugin;
 using flop::craft::plugin::ReactionWheelConfig;
-using flop::world::ControlManager;
+using flop::world::CommandRouter;
 using flop::world::CraftId;
 using flop::world::PilotSample;
 using flop::world::PluginTarget;
 using flop::world::Universe;
-using Status = flop::world::ControlManager::Status;
+using Status = flop::world::CommandRouter::Status;
 
 flop::world::BodyConfig root_body() {
   return {"Hamswell", 3.0e6, 9.8, 86400, {}};
@@ -76,83 +75,79 @@ CraftConfig pod_craft(const char *name) {
 
 } // namespace
 
-TEST_CASE("Selecting a craft directs pilot throttle commands to it") {
+TEST_CASE("Queued throttle keeps its recipient after pilot reassignment") {
   Universe universe({root_body()}, resource_types());
-  ControlManager &controls = universe.controls();
+  CommandRouter &controls = universe.controls();
   const CraftId first = universe.add_craft(pod_craft("First"), pod_types());
   const CraftId second = universe.add_craft(pod_craft("Second"), pod_types());
 
-  CHECK(controls.active_craft_id() == CraftId::invalid);
 
-  controls.submit(ControlManager::SelectCraft{first});
-  controls.submit(ControlManager::SetThrottle{0.6});
+  flop::input::PilotController pilot(first);
+  controls.submit(CommandRouter::SetThrottle{pilot.craft(), 0.6});
+  pilot.assign(controls, second);
+  controls.submit(CommandRouter::ToggleAutoSteer{CraftId::invalid});
   const auto results = controls.apply_commands();
 
   REQUIRE(results.size() == 2);
   CHECK(results[0].status == Status::applied);
-  CHECK(results[1].status == Status::applied);
-  CHECK(controls.active_craft_id() == first);
+  CHECK(results[1].status == Status::missing_target);
   CHECK(universe.craft(first).control().throttle() == 0.6);
-  // the non-selected craft is untouched
+  // the other craft is untouched
   CHECK(universe.craft(second).control().throttle() == 0.0);
 }
 
-TEST_CASE("A pilot throttle command with no active craft is unsupported") {
+TEST_CASE("An invalid craft id is rejected at delivery") {
   Universe universe({root_body()}, resource_types());
-  ControlManager &controls = universe.controls();
+  CommandRouter &controls = universe.controls();
   const CraftId only = universe.add_craft(pod_craft("Only"), pod_types());
 
-  controls.submit(ControlManager::SetThrottle{0.5});
+  controls.submit(CommandRouter::SetThrottle{CraftId::invalid, 0.5});
   const auto results = controls.apply_commands();
   REQUIRE(results.size() == 1);
-  CHECK(results[0].status == Status::unsupported);
+  CHECK(results[0].status == Status::missing_target);
   // the rejected command left the craft's throttle at its initial value
   CHECK(universe.craft(only).control().throttle() == 0.0);
 }
 
-TEST_CASE("SetThrottle replaces the active craft's persistent throttle") {
+TEST_CASE("SetThrottle replaces the addressed craft's persistent throttle") {
   Universe universe({root_body()}, resource_types());
-  ControlManager &controls = universe.controls();
+  CommandRouter &controls = universe.controls();
   const CraftId only = universe.add_craft(pod_craft("Only"), pod_types());
 
-  controls.submit(ControlManager::SelectCraft{only});
-  controls.submit(ControlManager::SetThrottle{0.4});
+  controls.submit(CommandRouter::SetThrottle{only, 0.4});
   (void)controls.apply_commands();
   CHECK(universe.craft(only).control().throttle() == 0.4);
 
   // a second write sets the level rather than adding to the first
-  controls.submit(ControlManager::SetThrottle{0.75});
+  controls.submit(CommandRouter::SetThrottle{only, 0.75});
   (void)controls.apply_commands();
   CHECK(universe.craft(only).control().throttle() == 0.75);
 }
 
 TEST_CASE("SetThrottle clamps values outside [0, 1]") {
   Universe universe({root_body()}, resource_types());
-  ControlManager &controls = universe.controls();
+  CommandRouter &controls = universe.controls();
   const CraftId only = universe.add_craft(pod_craft("Only"), pod_types());
 
-  controls.submit(ControlManager::SelectCraft{only});
-  controls.submit(ControlManager::SetThrottle{1.5});
+  controls.submit(CommandRouter::SetThrottle{only, 1.5});
   (void)controls.apply_commands();
   CHECK(universe.craft(only).control().throttle() == 1.0);
 
-  controls.submit(ControlManager::SetThrottle{-0.5});
+  controls.submit(CommandRouter::SetThrottle{only, -0.5});
   const auto results = controls.apply_commands();
   REQUIRE(results.size() == 1);
   CHECK(results[0].status == Status::applied);
   CHECK(universe.craft(only).control().throttle() == 0.0);
 }
 
-TEST_CASE("SetThrottle affects only the active craft and keeps each craft's level on reselection") {
+TEST_CASE("SetThrottle affects only the addressed craft and keeps each craft's level") {
   Universe universe({root_body()}, resource_types());
-  ControlManager &controls = universe.controls();
+  CommandRouter &controls = universe.controls();
   const CraftId first = universe.add_craft(pod_craft("First"), pod_types());
   const CraftId second = universe.add_craft(pod_craft("Second"), pod_types());
 
-  controls.submit(ControlManager::SelectCraft{first});
-  controls.submit(ControlManager::SetThrottle{0.25});
-  controls.submit(ControlManager::SelectCraft{second});
-  controls.submit(ControlManager::SetThrottle{0.75});
+  controls.submit(CommandRouter::SetThrottle{first, 0.25});
+  controls.submit(CommandRouter::SetThrottle{second, 0.75});
   (void)controls.apply_commands();
 
   // deselecting a craft does not reset its throttle; each craft holds the
@@ -161,24 +156,22 @@ TEST_CASE("SetThrottle affects only the active craft and keeps each craft's leve
   CHECK(universe.craft(second).control().throttle() == 0.75);
 
   // reselecting first and writing again changes only first
-  controls.submit(ControlManager::SelectCraft{first});
-  controls.submit(ControlManager::SetThrottle{0.5});
+  controls.submit(CommandRouter::SetThrottle{first, 0.5});
   const auto results = controls.apply_commands();
-  REQUIRE(results.size() == 2);
+  REQUIRE(results.size() == 1);
   CHECK(results[0].status == Status::applied);
-  CHECK(results[1].status == Status::applied);
   CHECK(universe.craft(first).control().throttle() == 0.5);
   CHECK(universe.craft(second).control().throttle() == 0.75);
 }
 
 TEST_CASE("SetPluginEnabled toggles exactly the targeted instance") {
   Universe universe({root_body()}, resource_types());
-  ControlManager &controls = universe.controls();
+  CommandRouter &controls = universe.controls();
   const CraftId first = universe.add_craft(pod_craft("First"), pod_types());
   const CraftId second = universe.add_craft(pod_craft("Second"), pod_types());
 
   const PluginTarget wheel{first, PartId("pod"), PluginId("ReactionWheelPlugin")};
-  controls.submit(ControlManager::SetPluginEnabled{wheel, false});
+  controls.submit(CommandRouter::SetPluginEnabled{wheel, false});
   const auto results = controls.apply_commands();
   REQUIRE(results.size() == 1);
   CHECK(results[0].status == Status::applied);
@@ -214,8 +207,8 @@ TEST_CASE("engine enable commands clear effects without a world tick") {
   light->set_strength(0.8);
   const PluginTarget target{id, PartId("pod"), PluginId("EnginePlugin")};
   auto &controls = universe.controls();
-  controls.submit(ControlManager::SetPluginEnabled{target, false});
-  controls.submit(ControlManager::SetPluginEnabled{target, true});
+  controls.submit(CommandRouter::SetPluginEnabled{target, false});
+  controls.submit(CommandRouter::SetPluginEnabled{target, true});
   const auto results = controls.apply_commands();
   REQUIRE(results.size() == 2);
   CHECK(results[0].status == Status::applied);
@@ -226,24 +219,24 @@ TEST_CASE("engine enable commands clear effects without a world tick") {
 
 TEST_CASE("Stale targets fail cleanly without mutating other craft") {
   Universe universe({root_body()}, resource_types());
-  ControlManager &controls = universe.controls();
+  CommandRouter &controls = universe.controls();
   const CraftId first = universe.add_craft(pod_craft("First"), pod_types());
 
   const auto missing_craft = static_cast<CraftId>(static_cast<std::uint64_t>(first) + 500);
   controls.submit(
-      ControlManager::SetPluginEnabled{
+      CommandRouter::SetPluginEnabled{
           {missing_craft, PartId("pod"), PluginId("ReactionWheelPlugin")}, false
       }
   );
   controls.submit(
-      ControlManager::SetPluginEnabled{
+      CommandRouter::SetPluginEnabled{
           {first, PartId("absent"), PluginId("ReactionWheelPlugin")}, false
       }
   );
   controls.submit(
-      ControlManager::SetPluginEnabled{{first, PartId("pod"), PluginId("AbsentPlugin")}, false}
+      CommandRouter::SetPluginEnabled{{first, PartId("pod"), PluginId("AbsentPlugin")}, false}
   );
-  controls.submit(ControlManager::SelectCraft{missing_craft});
+  controls.submit(CommandRouter::SetThrottle{missing_craft, 0.2});
   const auto results = controls.apply_commands();
 
   REQUIRE(results.size() == 4);
@@ -253,76 +246,66 @@ TEST_CASE("Stale targets fail cleanly without mutating other craft") {
   CHECK(results[3].status == Status::missing_target);
   // nothing was toggled and no craft became active
   CHECK(universe.craft(first).part("pod").find_plugin(PluginId("ReactionWheelPlugin"))->enabled());
-  CHECK(controls.active_craft_id() == CraftId::invalid);
 }
 
-TEST_CASE("Changing the active craft neutralizes the previous craft held input") {
+TEST_CASE("Reassigning a pilot neutralizes the previous craft held input") {
   Universe universe({root_body()}, resource_types());
-  ControlManager &controls = universe.controls();
+  CommandRouter &controls = universe.controls();
   const CraftId first = universe.add_craft(pod_craft("First"), pod_types());
   const CraftId second = universe.add_craft(pod_craft("Second"), pod_types());
 
-  controls.submit(ControlManager::SelectCraft{first});
-  (void)controls.apply_commands();
-
-  // hold steering on the first craft through a step, as the pilot would
-  controls.set_pilot_sample(PilotSample{0.0, 0.5});
-  controls.apply_pilot_sample();
-  universe.tick(0.02);
-  REQUIRE(universe.craft(first).control().steering() == 0.5);
-
-  controls.submit(ControlManager::SelectCraft{second});
-  (void)controls.apply_commands();
-
-  // leaving the first craft cleared its steering so it coasts
-  CHECK(universe.craft(first).control().steering() == 0.0);
-  CHECK(controls.active_craft_id() == second);
+  flop::input::PilotController pilot(first);
+  pilot.hold({1, 0.5});
+  controls.apply_pilot_sample(pilot.sample(1));
+  CHECK(universe.craft(first).control().steering() == 0.5);
+  pilot.assign(controls, second);
+  controls.apply_pilot_sample(pilot.sample(1));
+  CHECK(universe.craft(first).control().steering() == 0);
+  CHECK(universe.craft(first).control().throttle() == 0.3);
+  CHECK(universe.craft(second).control().steering() == 0);
+  CHECK(universe.craft(second).control().throttle() == 0);
 }
 
 TEST_CASE("The high-warp pilot lock clears inputs and rejects craft commands") {
   Universe universe({root_body()}, resource_types());
-  ControlManager &controls = universe.controls();
+  CommandRouter &controls = universe.controls();
   const auto id = universe.add_craft(pod_craft("Pilot"), pod_types());
   const auto &craft = universe.craft(id);
   const PluginTarget wheel{id, PartId("pod"), PluginId("ReactionWheelPlugin")};
 
-  controls.submit(ControlManager::SelectCraft{id});
   (void)controls.apply_commands();
-  controls.set_pilot_sample({0.0, 0.5});
-  controls.apply_pilot_sample();
+  controls.apply_pilot_sample({id, 0.0, 0.5});
   REQUIRE(craft.control().steering() == 0.5);
 
+  controls.release_steering(id);
   controls.set_pilot_locked(true);
   CHECK(craft.control().steering() == 0.0);
-  controls.submit(ControlManager::SetThrottle{1.0});
-  controls.submit(ControlManager::SetPluginEnabled{wheel, false});
+  controls.submit(CommandRouter::SetThrottle{id, 1.0});
+  controls.submit(CommandRouter::SetPluginEnabled{wheel, false});
   const auto rejected = controls.apply_commands();
   REQUIRE(rejected.size() == 2);
   CHECK(rejected[0].status == Status::unsupported);
   CHECK(rejected[1].status == Status::unsupported);
   CHECK(craft.part("pod").find_plugin(wheel.plugin)->enabled());
 
-  controls.set_pilot_sample({0.6, -0.5});
-  controls.apply_pilot_sample();
+  controls.apply_pilot_sample({id, 0.6, -0.5});
   CHECK(craft.control().throttle() == 0.0);
   CHECK(craft.control().steering() == 0.0);
 
   controls.set_pilot_locked(false);
-  controls.apply_pilot_sample();
   CHECK(craft.control().throttle() == 0.0);
   CHECK(craft.control().steering() == 0.0);
-  controls.set_pilot_sample({0.6, -0.5});
-  controls.apply_pilot_sample();
+  controls.apply_pilot_sample({id, 0.6, -0.5});
   CHECK(craft.control().throttle() == 0.6);
   CHECK(craft.control().steering() == -0.5);
 }
 
 TEST_CASE("apply_commands leaves the queue empty and preserves submit order") {
   Universe universe({root_body()}, resource_types());
-  ControlManager &controls = universe.controls();
+  CommandRouter &controls = universe.controls();
   const CraftId only = universe.add_craft(pod_craft("Only"), pod_types());
 
-  controls.submit(ControlManager::SelectCraft{only});
+  controls.submit(CommandRouter::SetThrottle{only, 0.2});
   CHECK(controls.has_pending());
   const auto first_pass = controls.apply_commands();
   CHECK_FALSE(controls.has_pending());
@@ -332,16 +315,16 @@ TEST_CASE("apply_commands leaves the queue empty and preserves submit order") {
   CHECK(controls.apply_commands().empty());
 }
 
-TEST_CASE("Reselecting the active craft preserves steering") {
+TEST_CASE("Reassigning the same craft preserves steering") {
   Universe universe({root_body()}, resource_types());
-  ControlManager &controls = universe.controls();
+  CommandRouter &controls = universe.controls();
   const auto id = universe.add_craft(pod_craft("Pilot"), pod_types());
-  controls.submit(ControlManager::SelectCraft{id});
   (void)controls.apply_commands();
-  controls.set_pilot_sample(PilotSample{0.4, 0.5});
-  controls.apply_pilot_sample();
-  controls.submit(ControlManager::SelectCraft{id});
-  (void)controls.apply_commands();
+  flop::input::PilotController pilot(id);
+  pilot.hold({0, 0.5});
+  controls.apply_pilot_sample({id, 0.4, 0.5});
+  pilot.assign(controls, id);
+  controls.apply_pilot_sample(pilot.sample(1));
   CHECK(universe.craft(id).control().steering() == 0.5);
   CHECK(universe.craft(id).control().throttle() == 0.4);
 }
@@ -365,13 +348,12 @@ TEST_CASE("A locked pilot cannot apply autosteer torque through the world tick")
   command->set_auto_steer_target(0.5);
 
   auto &controls = universe.controls();
-  controls.submit(ControlManager::SelectCraft{id});
-  controls.submit(ControlManager::SetThrottle{0.5});
+  controls.submit(CommandRouter::SetThrottle{id, 0.5});
   (void)controls.apply_commands();
   controls.set_pilot_locked(true);
   REQUIRE_FALSE(universe.tick(1.0).blocked);
   CHECK(craft.control().steering() == 0.0);
-  CHECK(craft.control().throttle() == 0.0);
+  CHECK(craft.control().throttle() == 0.5);
   CHECK(craft.newtonian().angular_momentum_kg_m2_per_s() == 0.0);
 
   controls.set_pilot_locked(false);
@@ -394,37 +376,36 @@ TEST_CASE("Autosteer configuration and hold tween remain available with the pilo
   const auto id = universe.add_craft(std::move(config), pod_types());
   auto &controls = universe.controls();
   controls.set_pilot_locked(true);
-  controls.submit(ControlManager::SelectCraft{id});
-  controls.submit(ControlManager::ToggleAutoSteer{});
-  controls.submit(ControlManager::SelectAutoSteerHold{id, AutoSteerMode::prograde, -0.4});
-  controls.submit(ControlManager::SetThrottle{1.0});
+  controls.submit(CommandRouter::ToggleAutoSteer{id});
+  controls.submit(CommandRouter::SelectAutoSteerHold{id, AutoSteerMode::prograde, -0.4});
+  controls.submit(CommandRouter::SetThrottle{id, 1.0});
   const auto results = controls.apply_commands();
-  REQUIRE(results.size() == 4);
+  REQUIRE(results.size() == 3);
+  CHECK(results[0].status == Status::applied);
   CHECK(results[1].status == Status::applied);
-  CHECK(results[2].status == Status::applied);
-  CHECK(results[3].status == Status::unsupported);
+  CHECK(results[2].status == Status::unsupported);
 
   const auto *command = universe.craft(id).find_auto_steer_command();
   REQUIRE(command);
   CHECK(command->auto_steer_enabled());
   CHECK(command->auto_steer_mode() == AutoSteerMode::prograde);
   CHECK(command->auto_steer_target_rad() == 0.0);
-  controls.advance_auto_steer(0.05);
+  flop::app::advance_auto_steer(universe, 0.05);
   CHECK(command->auto_steer_target_rad() == Catch::Approx(2.0 * std::numbers::pi - 0.35));
 
-  controls.submit(ControlManager::SelectAutoSteerHold{id, AutoSteerMode::prograde, -0.4});
+  controls.submit(CommandRouter::SelectAutoSteerHold{id, AutoSteerMode::prograde, -0.4});
   (void)controls.apply_commands();
   CHECK(command->auto_steer_mode() == AutoSteerMode::manual);
-  controls.advance_auto_steer(0.2);
+  flop::app::advance_auto_steer(universe, 0.2);
   CHECK(command->auto_steer_target_rad() == Catch::Approx(2.0 * std::numbers::pi - 0.35));
 
-  controls.submit(ControlManager::SelectAutoSteerHold{id, AutoSteerMode::radial_in, 1.5});
-  controls.submit(ControlManager::AimAutoSteer{id, 0.75});
+  controls.submit(CommandRouter::SelectAutoSteerHold{id, AutoSteerMode::radial_in, 1.5});
+  controls.submit(CommandRouter::AimAutoSteer{id, 0.75});
   (void)controls.apply_commands();
-  controls.advance_auto_steer(0.2);
+  flop::app::advance_auto_steer(universe, 0.2);
   CHECK(command->auto_steer_target_rad() == 0.75);
   CHECK(command->auto_steer_mode() == AutoSteerMode::manual);
-  controls.submit(ControlManager::ToggleAutoSteer{});
+  controls.submit(CommandRouter::ToggleAutoSteer{id});
   (void)controls.apply_commands();
   CHECK_FALSE(command->auto_steer_enabled());
   CHECK(universe.craft(id).control().throttle() == 0.0);

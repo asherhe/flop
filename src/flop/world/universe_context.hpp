@@ -8,7 +8,7 @@
 // manager headers themselves.
 
 namespace flop::orbit {
-class RefFrameManager;
+class OriginHierarchy;
 }
 
 namespace flop::craft {
@@ -29,7 +29,7 @@ public:
   [[nodiscard]] virtual double ut_sec() const = 0;
 
   [[nodiscard]] virtual const craft::ResourceRegistry &resources() const = 0;
-  [[nodiscard]] virtual const orbit::RefFrameManager &reference_frames() const = 0;
+  [[nodiscard]] virtual const orbit::OriginHierarchy &orbital_origins() const = 0;
 };
 
 } // namespace flop::world

@@ -7,11 +7,11 @@
 #include <vector>
 
 #include "flop/app/tick_scheduler.hpp"
-#include "flop/input/pilot_control.hpp"
+#include "flop/input/pilot_controller.hpp"
 #include "flop/platform/frame_input.hpp"
 #include "flop/view/maneuver_map.hpp"
 #include "flop/view/view_state.hpp"
-#include "flop/world/control_manager.hpp"
+#include "flop/world/command_router.hpp"
 
 namespace flop::view {
 
@@ -26,7 +26,8 @@ struct InputRouteContext {
   const PresentedAutoSteer *presented_auto_steer{};
   ManeuverMap *maneuver_map{};
   app::ManeuverPlanner *maneuvers{};
-  world::Universe *universe{};
+  const world::Universe *universe{};
+  world::CraftId pilot{world::CraftId::invalid};
 };
 
 struct CameraGesture {
@@ -56,8 +57,9 @@ using FieldInput = std::variant<platform::KeyInput, platform::TextInput>;
 struct RoutedInput {
   ViewMode active{ViewMode::flight};
   input::PilotActions pilot{};
-  app::FrameActions scheduler{};
-  std::vector<world::ControlManager::Command> commands;
+  bool release_pilot{};
+  app::SchedulerActions scheduler{};
+  std::vector<world::CommandRouter::Command> commands;
   std::vector<CameraGesture> camera;
   std::vector<TonemapGesture> tonemap;
   std::vector<PickIntent> picks;
@@ -105,6 +107,7 @@ private:
 
   std::optional<Vec2d> pointer_;
   PilotKeys held_;
+  world::CraftId pilot_{world::CraftId::invalid};
   std::optional<Capture> capture_;
   std::optional<AutoSteerCapture> auto_steer_capture_;
   std::optional<OpenContextMenu> context_menu_;

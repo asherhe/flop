@@ -36,9 +36,7 @@ CelestialBody::CelestialBody(
   }
 }
 
-orbit::RefFrameDefinition CelestialBody::ref_frame_definition(
-    std::optional<double> parent_mu
-) const {
+orbit::OriginDefinition CelestialBody::origin_definition(std::optional<double> parent_mu) const {
   if (!config_.orbit) {
     if (parent_mu) {
       throw std::invalid_argument("Root celestial body cannot have a parent gravity");

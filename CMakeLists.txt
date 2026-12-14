@@ -14,8 +14,8 @@ set(FLOP_DIST_DIR "${CMAKE_CURRENT_BINARY_DIR}/dist")
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 
 include(CTest)
-include(dependencies)
 include(gcc_runtime)
+include(dependencies)
 
 if(FLOP_BUILD_GAME)
     include(shader_toolchain)

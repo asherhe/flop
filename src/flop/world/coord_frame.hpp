@@ -28,12 +28,12 @@ struct CoordFrameSnapshot {
   Vec2d origin_offset_velocity_m_per_s{};
 
   [[nodiscard]] orbit::StateVectors to_local(
-      const orbit::RefFrameManager &frames, const orbit::OrbitState &state
+      const orbit::OriginHierarchy &origins, const orbit::OrbitState &state
   ) const;
   [[nodiscard]] orbit::OrbitState from_local(
-      const orbit::RefFrameManager &frames,
+      const orbit::OriginHierarchy &origins,
       const orbit::StateVectors &state,
-      orbit::FrameId output_frame_id
+      orbit::OriginId output_origin_id
   ) const;
 };
 
@@ -48,7 +48,7 @@ struct FixedFrame {
 class CoordTransform {
 public:
   [[nodiscard]] static CoordTransform between(
-      const orbit::RefFrameManager &frames,
+      const orbit::OriginHierarchy &origins,
       const CoordFrameSnapshot &source,
       const CoordFrameSnapshot &destination
   );
@@ -73,7 +73,7 @@ private:
 struct GravityPoint {
   orbit::OrbitState anchor;
   Vec2d offset_meters;
-  orbit::FrameId primary_frame_id{};
+  orbit::OriginId primary_origin_id{};
 };
 
 // implemented by the world gravity model; failures must not be reported as zero gravity

@@ -24,9 +24,9 @@ inline void validate_interval(double begin_ut, double end_ut) {
 // Each child search still uses the requested horizon unless a conservative
 // reach bound can exclude entry through an already known transition.
 [[nodiscard]] SOISearchResult search_child_entry(
-    const RefFrameManager &frames,
+    const OriginHierarchy &origins,
     const OrbitState &subject,
-    FrameId target,
+    OriginId target,
     double begin_ut,
     double end_ut,
     std::size_t step_limit,
@@ -34,9 +34,9 @@ inline void validate_interval(double begin_ut, double end_ut) {
 );
 
 [[nodiscard]] bool child_stays_outside_soi(
-    const RefFrameManager &frames,
+    const OriginHierarchy &origins,
     const UniversalPropagator &subject,
-    FrameId target,
+    OriginId target,
     double begin_ut,
     double end_ut
 );

@@ -4,9 +4,9 @@
 #include <numbers>
 #include <optional>
 
+#include "flop/orbit/origin.hpp"
 #include "flop/orbit/prediction/encounter.hpp"
 #include "flop/orbit/prediction/encounter_search.hpp"
-#include "flop/orbit/ref_frame.hpp"
 #include "flop/orbit/scale.hpp"
 
 namespace flop::orbit {
@@ -272,13 +272,13 @@ std::optional<SOISearchResult> analytic_escape(
 } // namespace
 
 SOISearchResult first_soi_escape(
-    const RefFrameManager &frames,
+    const OriginHierarchy &origins,
     const OrbitState &subject,
     double begin_ut,
     double end_ut,
     std::size_t step_limit
 ) {
-  const auto &center = frames.frame(subject.frame_id);
+  const auto &center = origins.origin(subject.origin_id);
   if (!center.parent) {
     detail::validate_interval(begin_ut, end_ut);
     return {std::nullopt, end_ut};

@@ -7,10 +7,11 @@
 
 #include "flop/app/game_scene.hpp"
 #include "flop/config/asset_path.hpp"
+#include "flop/craft/plugins/plugins.hpp"
 #include "flop/render/renderer.hpp"
 #include "flop/render/shader/shader_embed.hpp"
-#include "flop/view/frame.hpp"
-#include "flop/world/control_manager.hpp"
+#include "flop/view/flight_view.hpp"
+#include "flop/world/command_router.hpp"
 
 int main(int argc, char **argv) {
   if (argc != 2) {
@@ -22,25 +23,28 @@ int main(int argc, char **argv) {
     auto scene = flop::app::load_game_scene(resolver);
     auto &world = *scene.universe;
     const auto id = scene.craft.front();
-    world.controls().submit(flop::world::ControlManager::SelectCraft{id});
-    (void)world.controls().apply_commands();
+    const auto parts = world.craft(id).parts();
+    const auto engine_part = std::ranges::find_if(parts, [](const auto &part) {
+      return part.template get_plugin<flop::craft::plugin::EnginePlugin>() != nullptr;
+    });
+    if (engine_part == parts.end()) throw std::runtime_error("engine missing");
     if (!SDL_Init(SDL_INIT_VIDEO)) throw std::runtime_error(SDL_GetError());
     auto *window = SDL_CreateWindow("scene lighting probe", 16, 16, SDL_WINDOW_HIDDEN);
     if (!window) throw std::runtime_error(SDL_GetError());
     {
       flop::render::Renderer renderer(window, resolver, flop::render::shader::embedded_manifest());
-      renderer.prepare_scene(world);
+      renderer.prepare_scene(flop::view::collect_materials(world));
       flop::view::CameraState camera{id};
-      const flop::view::FrameBuildContext context{world, scene.body_visuals, nullptr, {1, 1}};
+      const flop::view::FlightBuildInputs context{world, id, scene.body_visuals, nullptr, {1, 1}};
       const auto sample = [&] {
         camera.position_meters = {};
-        auto frame = camera.build_frame(context);
-        const auto engine = std::ranges::find_if(frame.sprites, [](const auto &sprite) {
-          return sprite.part.value() == "TestingEngine_3";
+        auto frame = flop::view::build_flight(camera, context);
+        const auto engine = std::ranges::find_if(frame.sprites, [&](const auto &sprite) {
+          return sprite.part == engine_part->part_id();
         });
         if (engine == frame.sprites.end()) throw std::runtime_error("engine sprite missing");
         camera.position_meters = engine->camera_relative_meters;
-        frame = camera.build_frame(context);
+        frame = flop::view::build_flight(camera, context);
         // isolate local lights while retaining the shipped geometry and materials
         for (auto &sprite : frame.sprites) {
           sprite.sun.color = {};
@@ -49,13 +53,13 @@ int main(int argc, char **argv) {
         return renderer.readback_pixel(frame);
       };
       const auto idle = sample();
-      world.controls().submit(flop::world::ControlManager::SetThrottle{1.0});
+      world.controls().submit(flop::world::CommandRouter::SetThrottle{id, 1.0});
       (void)world.controls().apply_commands();
       world.tick(0.02);
       const auto burning = sample();
       if (burning[0] <= idle[0] + 3 && burning[1] <= idle[1] + 3)
         throw std::runtime_error("engine thrust did not illuminate the shipped engine sprite");
-      world.controls().submit(flop::world::ControlManager::SetThrottle{0.0});
+      world.controls().submit(flop::world::CommandRouter::SetThrottle{id, 0.0});
       (void)world.controls().apply_commands();
       world.tick(0.02);
       const auto stopped = sample();

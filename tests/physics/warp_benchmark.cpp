@@ -199,7 +199,7 @@ Measurement measure(const Scenario &scenario, const WeldProfile &profile, StepMo
   auto &craft =
       *std::ranges::find(parts, static_cast<std::uint64_t>(scene.id), &craft::Craft::runtime_id);
   const auto &physics = *universe.local_physics_world();
-  const auto output_frame = craft.frame_id();
+  const auto output_frame = craft.origin_id();
   const double base_tick_sec = 1.0 / scenario.tick_hz;
   // Share each nominal frame evenly across as many ticks as the coarser rate needs.
   const double requested_scaled_rate = scenario.scaled_min_tick_hz.value_or(0);
@@ -213,10 +213,9 @@ Measurement measure(const Scenario &scenario, const WeldProfile &profile, StepMo
 
   std::optional<double> heading_target;
   if (scenario.auto_steer_deg) {
-    using Controls = world::ControlManager;
+    using Controls = world::CommandRouter;
     heading_target = craft.newtonian().angle_rad() + *scenario.auto_steer_deg / RAD_TO_DEG;
-    universe.controls().submit(Controls::SelectCraft{scene.id});
-    universe.controls().submit(Controls::ToggleAutoSteer{});
+    universe.controls().submit(Controls::ToggleAutoSteer{scene.id});
     universe.controls().submit(Controls::AimAutoSteer{scene.id, *heading_target});
     const auto commands = universe.controls().apply_commands();
     if (std::ranges::any_of(commands, [](const auto &entry) {

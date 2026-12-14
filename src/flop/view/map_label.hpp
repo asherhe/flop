@@ -6,7 +6,7 @@
 #include <variant>
 
 #include "flop/math/vec2.hpp"
-#include "flop/orbit/frame_id.hpp"
+#include "flop/orbit/origin_id.hpp"
 #include "flop/view/focus.hpp"
 
 namespace flop::view {
@@ -28,13 +28,13 @@ enum class OrbitMarkerKind : std::uint8_t {
 };
 
 struct SoiCrossing {
-  orbit::FrameId from, to;
+  orbit::OriginId from, to;
   friend bool operator==(const SoiCrossing &, const SoiCrossing &) = default;
 };
 
 struct OrbitMarkerId {
   world::CraftId craft;
-  orbit::FrameId frame;
+  orbit::OriginId origin_id;
   OrbitMarkerKind kind;
   // Use the orbit epoch for apsides and the event time for SOI transitions.
   double epoch;
@@ -74,7 +74,7 @@ using MapLabelId = std::variant<Focus, OrbitMarkerId>;
     marker->target_endpoint = false;
     if (marker->maneuver_source) marker->maneuver_source->revision = 0;
     if (marker->event_serial) {
-      marker->frame = {};
+      marker->origin_id = {};
       marker->epoch = 0;
     }
   }

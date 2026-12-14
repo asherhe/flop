@@ -9,7 +9,7 @@
 #include <span>
 #include <unordered_map>
 
-#include "flop/orbit/frame_id.hpp"
+#include "flop/orbit/origin_id.hpp"
 #include "flop/view/map_viewport.hpp"
 
 namespace flop::view {
@@ -42,7 +42,7 @@ struct PolarGrid {
 }
 
 struct PolarGridRegion {
-  orbit::FrameId frame;
+  orbit::OriginId origin_id;
   PolarGrid grid;
   PixelRect bounds;
   double soi_radius_pixels;
@@ -133,7 +133,7 @@ public:
   void advance(std::span<PolarGridRegion> regions, double pixels_per_meter, double elapsed_sec) {
     for (auto &region : regions) {
       auto &grid = region.grid;
-      auto &levels = levels_[region.frame];
+      auto &levels = levels_[region.origin_id];
       set_polar_grid_rings(
           grid, levels.ring.advance(grid.ring_level, elapsed_sec), pixels_per_meter
       );
@@ -183,7 +183,7 @@ private:
     Level spoke;
     Level major_spoke;
   };
-  std::unordered_map<orbit::FrameId, Levels> levels_;
+  std::unordered_map<orbit::OriginId, Levels> levels_;
 };
 
 } // namespace flop::view

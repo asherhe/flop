@@ -21,8 +21,8 @@
 #include "flop/render/texture_cache.hpp"
 #include "flop/render/ui_pass.hpp"
 #include "flop/utils/color.hpp"
+#include "flop/view/flight_view.hpp"
 #include "flop/view/font7x9.hpp"
-#include "flop/view/frame.hpp"
 #include "flop/view/map_scene.hpp"
 
 namespace flop::render {
@@ -443,22 +443,14 @@ const Renderer::PreparedMaterial &Renderer::prepare_material(
   return *cache.emplace(config, std::move(prepared)).first->second;
 }
 
-void Renderer::prepare_scene(const world::Universe &universe) {
+void Renderer::prepare_scene(const view::SceneMaterials &materials) {
   const auto expired = [](const auto &entry) { return entry.first.expired(); };
   std::erase_if(sprite_materials_, expired);
   std::erase_if(particle_materials_, expired);
-  for (const auto &craft : universe.crafts()) {
-    for (const auto &part : craft.parts()) {
-      for (const auto &plugin : part.installed_plugins()) {
-        if (const auto *sprite = dynamic_cast<const craft::plugin::SpritePlugin *>(plugin.get()))
-          static_cast<void>(prepare_sprite(sprite->visual()));
-        else if (
-            const auto *particle = dynamic_cast<const craft::plugin::ParticlePlugin *>(plugin.get())
-        )
-          static_cast<void>(prepare_particle(particle->emitter_config()));
-      }
-    }
-  }
+  for (const auto &sprite : materials.sprites)
+    static_cast<void>(prepare_sprite(sprite));
+  for (const auto &particle : materials.particles)
+    static_cast<void>(prepare_particle(particle));
 }
 
 UiPass &Renderer::ui_pass() {
@@ -479,7 +471,7 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
     SDL_GPUCommandBuffer *commands,
     SDL_GPUTexture *output,
     view::Viewport drawable,
-    const view::FrameDrawData &frame,
+    const view::FlightDrawData &frame,
     view::AnnouncementDraw announcement
 ) {
   if (!output || drawable.width <= 0 || drawable.height <= 0) return std::nullopt;
@@ -653,7 +645,7 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
 }
 
 void Renderer::present(
-    const view::FrameDrawData &frame,
+    const view::FlightDrawData &frame,
     view::AnnouncementDraw announcement,
     std::optional<view::AutoSteerLayout> *presented_auto_steer
 ) {
@@ -894,12 +886,12 @@ void Renderer::prepare_map(
 }
 
 std::optional<view::PresentedMap> Renderer::present_map(
-    const view::MapFrame &frame_data,
+    const view::MapViewSnapshot &frame_data,
     const view::MapViewport &map_viewport,
     view::Viewport logical,
     const view::PostProcessSettings &settings,
     std::span<const config::BodyVisualConfig> visuals,
-    const view::FrameDrawData *flight,
+    const view::FlightDrawData *flight,
     const view::HudDrawData &map_hud,
     view::AnnouncementDraw announcement,
     std::optional<view::AutoSteerLayout> *presented_auto_steer
@@ -969,7 +961,7 @@ std::vector<std::uint8_t> Renderer::readback_map(
 }
 
 std::array<std::uint8_t, 4> Renderer::readback_pixel(
-    const view::FrameDrawData &frame, std::array<unsigned, 2> output_extent
+    const view::FlightDrawData &frame, std::array<unsigned, 2> output_extent
 ) {
   capture_ = true;
   capture_output_extent_ = output_extent;
@@ -985,7 +977,7 @@ std::array<std::uint8_t, 4> Renderer::readback_pixel(
   capture_output_extent_ = {};
   return captured_;
 }
-std::vector<std::uint8_t> Renderer::readback_frame(const view::FrameDrawData &frame) {
+std::vector<std::uint8_t> Renderer::readback_frame(const view::FlightDrawData &frame) {
   capture_ = true;
   capture_full_frame_ = true;
   try {
@@ -1000,7 +992,7 @@ std::vector<std::uint8_t> Renderer::readback_frame(const view::FrameDrawData &fr
   return std::exchange(captured_frame_, {});
 }
 
-std::array<std::uint16_t, 4> Renderer::readback_normal(const view::FrameDrawData &frame) {
+std::array<std::uint16_t, 4> Renderer::readback_normal(const view::FlightDrawData &frame) {
   capture_ = true;
   capture_normal_ = true;
 
@@ -1015,7 +1007,7 @@ std::array<std::uint16_t, 4> Renderer::readback_normal(const view::FrameDrawData
   capture_normal_ = false;
   return captured_normal_;
 }
-std::array<std::uint16_t, 4> Renderer::readback_scene(const view::FrameDrawData &frame) {
+std::array<std::uint16_t, 4> Renderer::readback_scene(const view::FlightDrawData &frame) {
   capture_ = true;
   capture_scene_ = true;
 
@@ -1030,7 +1022,7 @@ std::array<std::uint16_t, 4> Renderer::readback_scene(const view::FrameDrawData 
   capture_scene_ = false;
   return captured_normal_;
 }
-std::array<std::uint16_t, 4> Renderer::readback_sanitized(const view::FrameDrawData &frame) {
+std::array<std::uint16_t, 4> Renderer::readback_sanitized(const view::FlightDrawData &frame) {
   capture_ = true;
   capture_sanitized_ = true;
 

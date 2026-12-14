@@ -24,7 +24,7 @@ public:
   }
 
   // advance the persistent throttle by a signed amount, then clamp back into
-  // range. no simulation step calls this; the pilot's throttle is set directly.
+  // range once per input step, independent of simulation warp
   void integrate_throttle(double delta) noexcept {
     throttle_ = std::clamp(throttle_ + delta, 0.0, 1.0);
   }

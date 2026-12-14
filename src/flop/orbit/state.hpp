@@ -3,15 +3,15 @@
 #include <optional>
 
 #include "flop/math/vec2.hpp"
-#include "flop/orbit/frame_id.hpp"
+#include "flop/orbit/origin_id.hpp"
 
 namespace flop::orbit {
 
-class RefFrameManager;
+class OriginHierarchy;
 
 // angular inputs to trigonometric functions use radians
 
-// cartesian position and velocity in the same reference frame at a single time
+// cartesian position and velocity in the same orbital origin at a single time
 struct StateVectors {
   Vec2d position;
   Vec2d velocity;
@@ -37,7 +37,7 @@ struct OrbitState {
   // state vectors at epoch
   StateVectors state;
   // frame in which the state vectors are expressed
-  FrameId frame_id{};
+  OriginId origin_id{};
 
   friend constexpr bool operator==(const OrbitState &, const OrbitState &) = default;
 };
@@ -55,7 +55,7 @@ struct SteeringBasis {
 
 struct ConicSample {
   double ut_sec;
-  FrameId native_frame_id;
+  OriginId native_origin_id;
   StateVectors state;
   // dimensionless unit directions, empty when undefined
   std::optional<Vec2d> prograde;
@@ -64,7 +64,7 @@ struct ConicSample {
 
 // evaluate one seed in its own frame using that frame's gravity
 [[nodiscard]] ConicSample sample_conic(
-    const RefFrameManager &frames, const OrbitState &seed, double ut_sec
+    const OriginHierarchy &origins, const OrbitState &seed, double ut_sec
 );
 
 // elements used to construct a cartesian orbit state at epoch
@@ -100,7 +100,7 @@ struct OrbitGeometry {
 // construct an orbit from orbital elements using kepler's equation for e < 1 or e > 1,
 // and barker's equation for exactly e == 1
 [[nodiscard]] OrbitState state_at_epoch_from_elements(
-    double mu, double epoch, OrbitalElements elements, FrameId frame_id = {}
+    double mu, double epoch, OrbitalElements elements, OriginId origin_id = {}
 );
 // calculate the derived orbital parameters for this seed and gravitational parameter
 [[nodiscard]] OrbitGeometry geometry(double mu, const OrbitState &orbit);

@@ -2,13 +2,14 @@
 
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include "flop/app/tick_scheduler.hpp"
 #include "flop/config/asset_path.hpp"
 #include "flop/config/body_visual_config.hpp"
-#include "flop/input/pilot_control.hpp"
 #include "flop/world/craft_id.hpp"
+#include "flop/world/pilot_sample.hpp"
 #include "flop/world/universe.hpp"
 
 namespace flop::app {
@@ -36,12 +37,13 @@ struct GameScene {
 );
 
 // Apply frame commands and select the motion regime at the committed UT.
-[[nodiscard]] FrameSchedule schedule_scene_ticks(
+[[nodiscard]] TickSchedule schedule_scene_ticks(
     GameScene &scene,
     TickScheduler &scheduler,
-    FrameActions actions,
+    SchedulerActions actions,
     double real_dt,
-    std::optional<input::PilotActions> pilot = std::nullopt
+    std::span<const world::PilotSample> samples = {},
+    std::vector<world::CommandRouter::Result> *results = nullptr
 );
 
 } // namespace flop::app

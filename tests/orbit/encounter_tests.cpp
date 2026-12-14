@@ -6,9 +6,9 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "flop/orbit/origin.hpp"
 #include "flop/orbit/prediction/encounter.hpp"
 #include "flop/orbit/propagators/universal.hpp"
-#include "flop/orbit/ref_frame.hpp"
 
 using Catch::Approx;
 using namespace flop;
@@ -16,7 +16,7 @@ using namespace flop::orbit;
 
 namespace {
 
-constexpr FrameId PLANET{1};
+constexpr OriginId PLANET{1};
 constexpr double PLANET_MU = 1e8;
 constexpr double MOON_ORBIT_RADIUS = 10000;
 constexpr double MOON_SPEED = 100;
@@ -24,15 +24,15 @@ constexpr double MOON_MU = 5e4;
 constexpr OrbitState MOON{0, {{MOON_ORBIT_RADIUS, 0}, {0, MOON_SPEED}}, PLANET};
 constexpr OrbitState FLYBY{0, {{MOON_ORBIT_RADIUS + 75, -600}, {0, 140}}, PLANET};
 
-RefFrameManager planet_and_moon(double radius) {
-  return RefFrameManager({
+OriginHierarchy planet_and_moon(double radius) {
+  return OriginHierarchy({
       {"planet", PLANET_MU, {}, {}, 0},
       {"moon", MOON_MU, "planet", MOON, radius},
   });
 }
 
-RefFrameManager escape_frames(double mu, double radius) {
-  return RefFrameManager({
+OriginHierarchy escape_frames(double mu, double radius) {
+  return OriginHierarchy({
       {"star", PLANET_MU, {}, {}, 0},
       {"planet", mu, "star", MOON, radius},
   });
@@ -45,15 +45,15 @@ double moon_distance(double ut) {
 }
 
 void check_escape(double mu, OrbitState orbit, double radius, double begin_ut, double expected_ut) {
-  const auto frames = escape_frames(mu, radius);
-  orbit.frame_id = frames.frame_id("planet");
+  const auto origins = escape_frames(mu, radius);
+  orbit.origin_id = origins.origin_id("planet");
   const double margin = std::abs(expected_ut - begin_ut) * 1e-7;
   // with no sampling budget these cases must be resolved analytically
-  const auto before = first_soi_escape(frames, orbit, begin_ut, expected_ut - margin, 0);
+  const auto before = first_soi_escape(origins, orbit, begin_ut, expected_ut - margin, 0);
   CHECK_FALSE(before.crossing_ut);
   CHECK(before.searched_through == expected_ut - margin);
 
-  const auto escape = first_soi_escape(frames, orbit, begin_ut, expected_ut + margin, 0);
+  const auto escape = first_soi_escape(origins, orbit, begin_ut, expected_ut + margin, 0);
   REQUIRE(escape.crossing_ut.has_value());
   CHECK(*escape.crossing_ut == Approx(expected_ut).margin(margin));
   CHECK(escape.searched_through == *escape.crossing_ut);
@@ -65,7 +65,7 @@ void check_escape(double mu, OrbitState orbit, double radius, double begin_ut, d
 } // namespace
 
 TEST_CASE("Closest approach finds the conjunction of two circular body orbits") {
-  const auto frames = planet_and_moon(500);
+  const auto origins = planet_and_moon(500);
   constexpr double RADIUS = 9000;
   constexpr double PHASE = -0.2;
   const double speed = std::sqrt(PLANET_MU / RADIUS);
@@ -73,7 +73,7 @@ TEST_CASE("Closest approach finds the conjunction of two circular body orbits") 
       0, {Vec2d{RADIUS, 0}.rotate(PHASE), Vec2d{0, speed}.rotate(PHASE)}, PLANET
   };
   const double expected_ut = -PHASE / (speed / RADIUS - MOON_SPEED / MOON_ORBIT_RADIUS);
-  const auto result = closest_approaches(frames, subject, MOON, 0, 2 * expected_ut);
+  const auto result = closest_approaches(origins, subject, MOON, 0, 2 * expected_ut);
   REQUIRE(result.encounters.size() == 1);
   const auto &encounter = result.encounters.front();
   CHECK(encounter.ut == Approx(expected_ut).margin(1e-9));
@@ -84,30 +84,30 @@ TEST_CASE("Closest approach finds the conjunction of two circular body orbits") 
   CHECK(result.searched_through == 2 * expected_ut);
 
   const auto disjoint =
-      first_soi_entry(frames, subject, frames.frame_id("moon"), 0, 2 * expected_ut, 0);
+      first_soi_entry(origins, subject, origins.origin_id("moon"), 0, 2 * expected_ut, 0);
   CHECK_FALSE(disjoint.crossing_ut);
   CHECK(disjoint.searched_through == 2 * expected_ut);
 
   const auto grazing_frames = planet_and_moon(MOON_ORBIT_RADIUS - RADIUS);
   const auto grazing = first_soi_entry(
-      grazing_frames, subject, grazing_frames.frame_id("moon"), expected_ut - 1, expected_ut + 1, 1
+      grazing_frames, subject, grazing_frames.origin_id("moon"), expected_ut - 1, expected_ut + 1, 1
   );
   CHECK_FALSE(grazing.crossing_ut);
   CHECK(grazing.searched_through == expected_ut + 1);
 }
 
 TEST_CASE("Closest approach transforms an independently orbiting target at the encounter UT") {
-  const auto frames = planet_and_moon(150);
-  const auto moon = frames.frame_id("moon");
+  const auto origins = planet_and_moon(150);
+  const auto moon = origins.origin_id("moon");
   constexpr double ut = 10;
   constexpr double radius = 50;
   const OrbitState target{ut, {{radius, 0}, {0, std::sqrt(MOON_MU / radius)}}, moon};
-  const auto offset = frames.offset(moon, PLANET, ut);
+  const auto offset = origins.offset(moon, PLANET, ut);
   const OrbitState subject{
       ut, {target.state.position + offset.position, offset.velocity + Vec2d{25, 0}}, PLANET
   };
   const auto result =
-      closest_approaches_in_first_frame(frames, subject, target, ut - 0.25, ut + 0.25);
+      closest_approaches_in_first_origin(origins, subject, target, ut - 0.25, ut + 0.25);
   REQUIRE(result.encounters.size() == 1);
   const auto &encounter = result.encounters.front();
   CHECK(encounter.ut == Approx(ut));
@@ -126,8 +126,9 @@ TEST_CASE("SOI entry finds a short flyby with both interval endpoints outside") 
   REQUIRE(moon_distance(begin_ut) > radius);
   REQUIRE(moon_distance(end_ut) > radius);
 
-  const auto frames = planet_and_moon(radius);
-  const auto entry = first_soi_entry(frames, FLYBY, frames.frame_id("moon"), begin_ut, end_ut, 1);
+  const auto origins = planet_and_moon(radius);
+  const auto entry =
+      first_soi_entry(origins, FLYBY, origins.origin_id("moon"), begin_ut, end_ut, 1);
   REQUIRE(entry.crossing_ut.has_value());
   CHECK(*entry.crossing_ut > begin_ut);
   CHECK(*entry.crossing_ut < minimum_ut);
@@ -138,64 +139,64 @@ TEST_CASE("SOI entry finds a short flyby with both interval endpoints outside") 
 TEST_CASE("Constant separation produces neither closest approaches nor SOI entry") {
   const double radius = std::sqrt(2.0);
   const OrbitState center{0, {{0, 1}, {-1, 0}}, PLANET};
-  const RefFrameManager frames({
+  const OriginHierarchy origins({
       {"planet", 1, {}, {}, 0},
       {"moon", MOON_MU, "planet", center, radius},
   });
   const OrbitState subject{0, {{1, 0}, {0, 1}}, PLANET};
   constexpr double END_UT = 2 * std::numbers::pi;
-  const auto approaches = closest_approaches(frames, subject, center, 0, END_UT);
+  const auto approaches = closest_approaches(origins, subject, center, 0, END_UT);
   CHECK(approaches.encounters.empty());
   CHECK(approaches.searched_through == END_UT);
 
-  const auto entry = first_soi_entry(frames, subject, frames.frame_id("moon"), 0, END_UT);
+  const auto entry = first_soi_entry(origins, subject, origins.origin_id("moon"), 0, END_UT);
   CHECK_FALSE(entry.crossing_ut);
   CHECK(entry.searched_through == END_UT);
 }
 
 TEST_CASE("SOI searches report their completed coverage and reject invalid comparisons") {
-  const auto frames = planet_and_moon(150);
-  const auto moon = frames.frame_id("moon");
-  const auto limited = first_soi_entry(frames, FLYBY, moon, 0, 25, 1);
+  const auto origins = planet_and_moon(150);
+  const auto moon = origins.origin_id("moon");
+  const auto limited = first_soi_entry(origins, FLYBY, moon, 0, 25, 1);
   CHECK_FALSE(limited.crossing_ut);
   CHECK(limited.searched_through > 0);
   CHECK(limited.searched_through < 25);
-  const auto continuation = first_soi_entry(frames, FLYBY, moon, limited.searched_through, 25);
+  const auto continuation = first_soi_entry(origins, FLYBY, moon, limited.searched_through, 25);
   REQUIRE(continuation.crossing_ut.has_value());
   CHECK(moon_distance(*continuation.crossing_ut) == Approx(150).margin(1e-9));
-  const auto short_search = closest_approaches(frames, FLYBY, MOON, 0, 25, 0);
+  const auto short_search = closest_approaches(origins, FLYBY, MOON, 0, 25, 0);
   CHECK(short_search.encounters.empty());
   CHECK(short_search.searched_through == 0);
-  const auto empty = first_soi_entry(frames, FLYBY, moon, 25, 25);
+  const auto empty = first_soi_entry(origins, FLYBY, moon, 25, 25);
   CHECK_FALSE(empty.crossing_ut);
   CHECK(empty.searched_through == 25);
 
   auto other_frame = MOON;
-  other_frame.frame_id = moon;
-  CHECK_THROWS_AS(closest_approaches(frames, FLYBY, other_frame, 0, 25), std::invalid_argument);
-  CHECK_THROWS_AS(first_soi_entry(frames, FLYBY, PLANET, 0, 25), std::invalid_argument);
-  CHECK_THROWS_AS(first_soi_entry(frames, FLYBY, FrameId{}, 0, 25), std::invalid_argument);
-  CHECK_THROWS_AS(first_soi_escape(frames, FLYBY, 25, 0), std::invalid_argument);
+  other_frame.origin_id = moon;
+  CHECK_THROWS_AS(closest_approaches(origins, FLYBY, other_frame, 0, 25), std::invalid_argument);
+  CHECK_THROWS_AS(first_soi_entry(origins, FLYBY, PLANET, 0, 25), std::invalid_argument);
+  CHECK_THROWS_AS(first_soi_entry(origins, FLYBY, OriginId{}, 0, 25), std::invalid_argument);
+  CHECK_THROWS_AS(first_soi_escape(origins, FLYBY, 25, 0), std::invalid_argument);
   CHECK_THROWS_AS(
-      first_soi_escape(frames, FLYBY, 0, std::numeric_limits<double>::infinity()),
+      first_soi_escape(origins, FLYBY, 0, std::numeric_limits<double>::infinity()),
       std::invalid_argument
   );
-  other_frame.frame_id = FrameId{3};
+  other_frame.origin_id = OriginId{3};
   CHECK_THROWS_AS(
-      closest_approaches(frames, other_frame, other_frame, 0, 25), std::invalid_argument
+      closest_approaches(origins, other_frame, other_frame, 0, 25), std::invalid_argument
   );
-  CHECK_THROWS_AS(first_soi_escape(frames, other_frame, 0, 25), std::invalid_argument);
+  CHECK_THROWS_AS(first_soi_escape(origins, other_frame, 0, 25), std::invalid_argument);
 
-  const auto root_escape = first_soi_escape(frames, FLYBY, 0, 25, 0);
+  const auto root_escape = first_soi_escape(origins, FLYBY, 0, 25, 0);
   CHECK_FALSE(root_escape.crossing_ut);
   CHECK(root_escape.searched_through == 25);
-  CHECK_THROWS_AS(frames.propagator_about_parent(PLANET), std::invalid_argument);
+  CHECK_THROWS_AS(origins.propagator_about_parent(PLANET), std::invalid_argument);
 }
 
 TEST_CASE("Analytic SOI escape selects the next outbound crossing of a bound orbit") {
   constexpr double MU = 3;
-  const auto frames = escape_frames(MU, 4);
-  const OrbitState orbit{0, {{2, 0}, {0, -1.5}}, frames.frame_id("planet")};
+  const auto origins = escape_frames(MU, 4);
+  const OrbitState orbit{0, {{2, 0}, {0, -1.5}}, origins.origin_id("planet")};
   constexpr double SEMIMAJOR = 4;
   constexpr double E = 0.5;
   const double anomaly = std::numbers::pi / 2;
@@ -219,7 +220,7 @@ TEST_CASE("Analytic SOI escape selects the next outbound crossing of a bound orb
   const auto beyond_apoapsis = first_soi_escape(escape_frames(MU, 7), orbit, 0, period, 0);
   CHECK_FALSE(beyond_apoapsis.crossing_ut);
   CHECK(beyond_apoapsis.searched_through == period);
-  const auto already_outgoing = first_soi_escape(frames, orbit, 2 * crossing_ut, period, 0);
+  const auto already_outgoing = first_soi_escape(origins, orbit, 2 * crossing_ut, period, 0);
   REQUIRE(already_outgoing.crossing_ut.has_value());
   CHECK(*already_outgoing.crossing_ut == 2 * crossing_ut);
 }
@@ -228,12 +229,12 @@ TEST_CASE("SOI escape detects a bound orbit starting just inside the boundary") 
   constexpr double MU = 3;
   constexpr double END_UT = 0.001;
   const double radius = std::nextafter(2.0, 3.0);
-  const auto frames = escape_frames(MU, radius);
-  const OrbitState orbit{0, {{2, 0}, {0.375, 0.625}}, frames.frame_id("planet")};
+  const auto origins = escape_frames(MU, radius);
+  const OrbitState orbit{0, {{2, 0}, {0.375, 0.625}}, origins.origin_id("planet")};
   const UniversalPropagator propagator(MU, orbit);
   REQUIRE(propagator.position_at(0).length() < radius);
   REQUIRE(propagator.position_at(END_UT).length() > radius);
-  const auto escape = first_soi_escape(frames, orbit, 0, END_UT);
+  const auto escape = first_soi_escape(origins, orbit, 0, END_UT);
   REQUIRE(escape.crossing_ut.has_value());
   CHECK(*escape.crossing_ut > 0);
   CHECK(*escape.crossing_ut < 1e-12);
@@ -274,20 +275,20 @@ TEST_CASE("Analytic SOI escape handles parabolic, near-parabolic and hyperbolic 
 TEST_CASE("A short close pass survives clipping and all of its extrema are found") {
   const OrbitState subject{0, {{1, 0}, {0, 1.49999}}, PLANET};
   const OrbitState target{0, {{-1, 0}, {0, -0.5}}, PLANET};
-  const RefFrameManager frames({
+  const OriginHierarchy origins({
       {"planet", 1, {}, {}, 0},
       {"moon", 0.001, "planet", target, 2 - 1e-10},
   });
-  const auto moon = frames.frame_id("moon");
-  const auto full = first_soi_entry(frames, subject, moon, -0.002, 0.02);
-  const auto clipped = first_soi_entry(frames, subject, moon, -0.002, 0.008);
-  const auto resumed = first_soi_entry(frames, subject, moon, 0.002, 0.02);
+  const auto moon = origins.origin_id("moon");
+  const auto full = first_soi_entry(origins, subject, moon, -0.002, 0.02);
+  const auto clipped = first_soi_entry(origins, subject, moon, -0.002, 0.008);
+  const auto resumed = first_soi_entry(origins, subject, moon, 0.002, 0.02);
   REQUIRE(full.crossing_ut);
   CHECK(full.crossing_ut == clipped.crossing_ut);
   CHECK(full.crossing_ut == resumed.crossing_ut);
   CHECK(*full.crossing_ut == Approx(0.00327383).margin(1e-6));
 
-  const auto approaches = closest_approaches(frames, subject, target, -0.02, 0.02);
+  const auto approaches = closest_approaches(origins, subject, target, -0.02, 0.02);
   REQUIRE(approaches.encounters.size() == 2);
   CHECK(approaches.encounters[0].ut == Approx(-0.00894488).margin(1e-7));
   CHECK(approaches.encounters[1].ut == Approx(0.00894488).margin(1e-7));
@@ -296,19 +297,19 @@ TEST_CASE("A short close pass survives clipping and all of its extrema are found
 TEST_CASE("Clipping a tangency keeps coverage and assigns the minimum to one interval") {
   const OrbitState subject{0, {{1, 0}, {0, 1}}, PLANET};
   const OrbitState target{0, {{4, 0}, {0, 0.5}}, PLANET};
-  const RefFrameManager frames({
+  const OriginHierarchy origins({
       {"planet", 1, {}, {}, 0},
       {"moon", 0.001, "planet", target, 3},
   });
-  const auto moon = frames.frame_id("moon");
+  const auto moon = origins.origin_id("moon");
   for (double end : {-2e-8, -1e-8, 0., 0.01}) {
-    const auto entry = first_soi_entry(frames, subject, moon, -0.01, end);
+    const auto entry = first_soi_entry(origins, subject, moon, -0.01, end);
     CHECK_FALSE(entry.crossing_ut);
     CHECK(entry.searched_through == end);
   }
-  const auto full = closest_approaches(frames, subject, target, -0.01, 0.01);
-  const auto left = closest_approaches(frames, subject, target, -0.01, 0);
-  const auto right = closest_approaches(frames, subject, target, 0, 0.01);
+  const auto full = closest_approaches(origins, subject, target, -0.01, 0.01);
+  const auto left = closest_approaches(origins, subject, target, -0.01, 0);
+  const auto right = closest_approaches(origins, subject, target, 0, 0.01);
   REQUIRE(full.encounters.size() == 1);
   REQUIRE(left.encounters.size() == 1);
   CHECK(left.encounters.front().ut == full.encounters.front().ut);
@@ -319,12 +320,12 @@ TEST_CASE("Search coverage stops when timestamps cannot resolve a relative orbit
   constexpr double epoch = 0x1p53;
   const OrbitState subject{epoch, {{1, 0}, {0, 1}}, PLANET};
   const OrbitState target{epoch, {{-1, 0}, {0, 1}}, PLANET};
-  const RefFrameManager frames({
+  const OriginHierarchy origins({
       {"planet", 1, {}, {}, 0},
       {"moon", 0.001, "planet", target, 0.3},
   });
-  const auto entry = first_soi_entry(frames, subject, frames.frame_id("moon"), epoch, epoch + 2);
-  const auto approach = closest_approaches(frames, subject, target, epoch, epoch + 2);
+  const auto entry = first_soi_entry(origins, subject, origins.origin_id("moon"), epoch, epoch + 2);
+  const auto approach = closest_approaches(origins, subject, target, epoch, epoch + 2);
   CHECK_FALSE(entry.crossing_ut);
   CHECK(entry.searched_through == epoch);
   CHECK(approach.encounters.empty());
@@ -456,23 +457,23 @@ TEST_CASE("An old seed epoch does not shift a short conjunction at representable
   const auto start = UniversalPropagator(1, subject).state_at(0);
   constexpr double phase = 0.08;
   const OrbitState target{0, {start.position.rotate(phase), -start.velocity.rotate(phase)}, PLANET};
-  const RefFrameManager frames({{"planet", 1, {}, {}, 0}});
-  const auto result = closest_approaches(frames, subject, target, 0, 0.125);
+  const OriginHierarchy origins({{"planet", 1, {}, {}, 0}});
+  const auto result = closest_approaches(origins, subject, target, 0, 0.125);
   REQUIRE(result.encounters.size() == 1);
   CHECK(result.encounters.front().ut == Approx(phase / 2).margin(1e-12));
   CHECK(result.searched_through == 0.125);
 }
 
 TEST_CASE("A clear radial gap within the double pruning margin needs no long scan") {
-  const auto frames = planet_and_moon(150);
-  const auto moon = frames.frame_id("moon");
+  const auto origins = planet_and_moon(150);
+  const auto moon = origins.origin_id("moon");
   constexpr double end = 2e6;
   for (const double offset : {-1e-11, 1e-11}) {
     CAPTURE(offset);
     const double radius = MOON_ORBIT_RADIUS + 150 + offset;
     const double speed = std::sqrt(PLANET_MU / radius);
     const OrbitState subject{0, {{0, radius}, {-speed, 0}}, PLANET};
-    const auto result = first_soi_entry(frames, subject, moon, 0, end, 0);
+    const auto result = first_soi_entry(origins, subject, moon, 0, end, 0);
     CHECK_FALSE(result.crossing_ut);
     CHECK(result.searched_through == (offset > 0 ? end : 0));
   }
@@ -480,15 +481,15 @@ TEST_CASE("A clear radial gap within the double pruning margin needs no long sca
 
 TEST_CASE("Closest approach translates a moving parent into the first orbit frame") {
   const OrbitState moon{0, {{4, 0}, {0, 0.5}}, PLANET};
-  const RefFrameManager frames({
+  const OriginHierarchy origins({
       {"planet", 1, {}, {}, 0},
       {"moon", 1, "planet", moon, 2},
   });
-  const OrbitState subject{0, {{1, 0}, {0, 1}}, frames.frame_id("moon")};
+  const OrbitState subject{0, {{1, 0}, {0, 1}}, origins.origin_id("moon")};
   const double target_speed = std::sqrt(1. / 5);
   const OrbitState target{0, {{5, 0}, {0, target_speed}}, PLANET};
 
-  const auto result = closest_approaches_in_first_frame(frames, subject, target, -0.125, 0.125);
+  const auto result = closest_approaches_in_first_origin(origins, subject, target, -0.125, 0.125);
   REQUIRE(result.encounters.size() == 1);
   CHECK(result.searched_through == 0.125);
   const auto &event = result.encounters.front();
@@ -496,21 +497,22 @@ TEST_CASE("Closest approach translates a moving parent into the first orbit fram
   CHECK(event.first.position.approx({1, 0}));
   CHECK(event.second.position.approx({1, 0}));
   CHECK(event.second.velocity.approx({0, target_speed - 0.5}));
-  const auto stopped = closest_approaches_in_first_frame(frames, subject, target, -0.125, 0.125, 0);
+  const auto stopped =
+      closest_approaches_in_first_origin(origins, subject, target, -0.125, 0.125, 0);
   CHECK(stopped.encounters.empty());
   CHECK(stopped.searched_through == -0.125);
 }
 
 TEST_CASE("Closest approach cancels shared ancestors when comparing sibling frames") {
-  const RefFrameManager frames({
+  const OriginHierarchy origins({
       {"star", 1, {}, {}, 0},
       {"planet", 1, "star", OrbitState{0, {{1e20, 0}, {0, 1e-10}}}, 1e10},
       {"inner", 1, "planet", OrbitState{0, {{4, 0}, {0, 0.5}}}, 2},
       {"outer", 1, "planet", OrbitState{0, {{6, 0}, {0, std::sqrt(1. / 6)}}}, 2},
   });
-  const OrbitState first{0, {{1, 0}, {0, 1}}, frames.frame_id("inner")};
-  const OrbitState second{0, {{-1, 0}, {0, -1}}, frames.frame_id("outer")};
-  const auto result = closest_approaches_in_first_frame(frames, first, second, -0.125, 0.125);
+  const OrbitState first{0, {{1, 0}, {0, 1}}, origins.origin_id("inner")};
+  const OrbitState second{0, {{-1, 0}, {0, -1}}, origins.origin_id("outer")};
+  const auto result = closest_approaches_in_first_origin(origins, first, second, -0.125, 0.125);
   REQUIRE(result.encounters.size() == 1);
   CHECK(result.searched_through == 0.125);
   const auto &event = result.encounters.front();

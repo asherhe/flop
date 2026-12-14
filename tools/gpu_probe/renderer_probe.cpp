@@ -16,7 +16,7 @@
 #include "flop/config/asset_path.hpp"
 #include "flop/render/renderer.hpp"
 #include "flop/render/shader/shader_embed.hpp"
-#include "flop/view/frame.hpp"
+#include "flop/view/flight_view.hpp"
 
 #include "post_process_fixtures.hpp"
 
@@ -145,7 +145,7 @@ int main() {
               flop::view::PointF center, float size, std::array<float, 4> color, float angle = 0.0f
           ) { return flop::view::ParticleDraw{center, size, color, angle, particle_config}; };
 
-      flop::view::FrameDrawData frame;
+      flop::view::FlightDrawData frame;
       frame.post_process.antialiasing = false;
       frame.post_process.tonemapping = false;
       frame.post_process.vignette_intensity = 0;

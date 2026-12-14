@@ -64,12 +64,13 @@ GameScene load_game_scene(const config::AssetResolver &resolver, bool local_phys
   return scene;
 }
 
-FrameSchedule schedule_scene_ticks(
+TickSchedule schedule_scene_ticks(
     GameScene &scene,
     TickScheduler &scheduler,
-    FrameActions actions,
+    SchedulerActions actions,
     double real_dt,
-    std::optional<input::PilotActions> pilot
+    std::span<const world::PilotSample> samples,
+    std::vector<world::CommandRouter::Result> *results
 ) {
   auto &universe = *scene.universe;
   auto &controls = universe.controls();
@@ -82,20 +83,14 @@ FrameSchedule schedule_scene_ticks(
     if (physics_craft) start_local_physics_preview(universe, *physics_craft);
     controls.set_pilot_locked(false);
   }
-  if (controls.has_pending()) (void)controls.apply_commands();
+  auto drained = controls.apply_commands();
+  if (results) *results = std::move(drained);
 
   bool handoff_blocked = false;
+  std::optional<world::CraftId> blocker;
   if (!was_locked && requested_lock) {
-    std::optional<world::PilotSample> next_pilot;
-    if (pilot) {
-      const auto *active = universe.find_craft(controls.active_craft_id());
-      input::PilotControl prospective_input;
-      prospective_input.update(
-          *pilot, active ? active->control().throttle() : 0.0, TickScheduler::REAL_TIME_STEP_SEC
-      );
-      next_pilot = prospective_input.sample();
-    }
-    handoff_blocked = requested_warp > warp_ceiling(universe, next_pilot);
+    blocker = warp_blocker(universe, samples);
+    handoff_blocked = blocker.has_value();
     if (!handoff_blocked && physics_craft) {
       handoff_blocked = !universe.return_to_rails_for_warp(*physics_craft);
     }
@@ -107,7 +102,12 @@ FrameSchedule schedule_scene_ticks(
 
   auto schedule = scheduler.advance(real_dt, actions, std::numeric_limits<double>::infinity());
   schedule.warp_limited = handoff_blocked;
-  controls.set_pilot_locked(pilot_locked_at_warp(schedule.warp));
+  schedule.limiting_craft = blocker;
+  const bool locked = pilot_locked_at_warp(schedule.warp);
+  if (locked && !was_locked)
+    for (auto &craft : universe.crafts())
+      craft.control().set_steering(0);
+  controls.set_pilot_locked(locked);
   return schedule;
 }
 

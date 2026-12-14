@@ -123,16 +123,16 @@ Vec2d node_position(const craft::Part &part, std::string_view name) {
 } // namespace
 
 world::CoordFrameSnapshot coasting_frame(
-    const orbit::RefFrameManager &frames, const orbit::OrbitState &reference
+    const orbit::OriginHierarchy &origins, const orbit::OrbitState &reference
 ) {
-  auto root = reference.frame_id;
-  while (const auto parent = frames.frame(root).parent) {
+  auto root = reference.origin_id;
+  while (const auto parent = origins.origin(root).parent) {
     root = *parent;
   }
 
   // keep the native reference state separate from the large offset of its primary
   return {
-      .origin = {reference.epoch, frames.offset(reference.frame_id, root, reference.epoch), root},
+      .origin = {reference.epoch, origins.offset(reference.origin_id, root, reference.epoch), root},
       .origin_offset_meters = reference.state.position,
       .origin_offset_velocity_m_per_s = reference.state.velocity,
   };
@@ -160,7 +160,7 @@ struct LocalPhysicsWorld::Solver {
 
 LocalPhysicsWorld::LocalPhysicsWorld(
     const craft::Craft &craft,
-    const orbit::RefFrameManager &frames,
+    const orbit::OriginHierarchy &origins,
     const orbit::OrbitState &center_of_mass,
     const world::CoordFrameSnapshot &frame,
     std::span<const PartColliders> colliders,
@@ -171,7 +171,7 @@ LocalPhysicsWorld::LocalPhysicsWorld(
   if (craft_id_ == world::CraftId::invalid) {
     throw std::invalid_argument("A local physics world needs an assigned craft ID");
   }
-  (void)frames.frame(frame_.origin.frame_id);
+  (void)origins.origin(frame_.origin.origin_id);
   if (frame_.orientation_rad != 0 || frame_.angular_velocity_rad_per_s != 0) {
     throw std::invalid_argument("A local physics world needs parallel nonrotating axes");
   }
@@ -460,7 +460,7 @@ void LocalPhysicsWorld::finish_frame_step(const world::CoordFrameStep &step) {
 
 void LocalPhysicsWorld::reseed(
     const craft::Craft &craft,
-    const orbit::RefFrameManager &frames,
+    const orbit::OriginHierarchy &origins,
     const orbit::OrbitState &center_of_mass,
     std::span<const PartColliders> colliders,
     const WeldSettings &weld
@@ -469,7 +469,7 @@ void LocalPhysicsWorld::reseed(
       center_of_mass.epoch != frame_.origin.epoch) {
     throw std::invalid_argument("Reseed requires the bound craft at the committed solver snapshot");
   }
-  LocalPhysicsWorld replacement(craft, frames, center_of_mass, frame_, colliders, weld);
+  LocalPhysicsWorld replacement(craft, origins, center_of_mass, frame_, colliders, weld);
   solver_.swap(replacement.solver_);
 }
 

@@ -21,7 +21,7 @@
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/math/utils.hpp"
 #include "flop/physics/local_physics_world.hpp"
-#include "flop/view/frame.hpp"
+#include "flop/view/flight_view.hpp"
 #include "flop/world/comoving_frame.hpp"
 #include "flop/world/universe.hpp"
 
@@ -40,7 +40,7 @@ using flop::physics::LocalPhysicsWorld;
 using flop::physics::PartColliders;
 using flop::physics::WeldSeparation;
 using flop::world::BodyConfig;
-using flop::world::ControlManager;
+using flop::world::CommandRouter;
 using flop::world::CraftId;
 using flop::world::LocalPhysicsPolicy;
 using flop::world::Universe;
@@ -90,9 +90,9 @@ struct OrbitalCraftFixture {
   const std::vector<PartColliders> colliders = orbital_test_colliders(craft);
   LocalPhysicsWorld physics{
       craft,
-      universe.reference_frames(),
+      universe.orbital_origins(),
       craft.orbit_state(),
-      flop::physics::coasting_frame(universe.reference_frames(), craft.orbit_state()),
+      flop::physics::coasting_frame(universe.orbital_origins(), craft.orbit_state()),
       colliders,
       WELD,
   };
@@ -146,9 +146,9 @@ WeldSeparation peak_separation(const LocalPhysicsWorld &physics) {
 TEST_CASE("The saved three-part craft coasts in Box2D without startup preload") {
   OrbitalCraftFixture fixture;
   auto &physics = fixture.physics;
-  const auto &frames = fixture.universe.reference_frames();
+  const auto &origins = fixture.universe.orbital_origins();
   const auto &seed = fixture.craft.orbit_state();
-  const auto root = frames.frame_id("Sun");
+  const auto root = origins.origin_id("Sun");
 
   CAPTURE(DT_SEC, SUBSTEPS, STEPS);
   const auto expected = fixture.craft.sample_parts(seed, physics.snapshot());
@@ -167,7 +167,7 @@ TEST_CASE("The saved three-part craft coasts in Box2D without startup preload") 
   CHECK(initial.mass_kg == Approx(fixture.craft.mass_properties().total_mass_kg));
   CHECK(initial.center_of_mass_meters.length() < 1e-6);
   CHECK(peak_separation(physics).linear_meters < 1e-6);
-  CHECK(physics.snapshot().origin.frame_id == root);
+  CHECK(physics.snapshot().origin.origin_id == root);
 
   WeldSeparation peak{};
   double peak_speed_m_per_s{};
@@ -189,10 +189,10 @@ TEST_CASE("The saved three-part craft coasts in Box2D without startup preload") 
 
   const double elapsed_sec = STEPS * static_cast<double>(DT_SEC);
   CHECK(physics.snapshot().origin.epoch == Approx(seed.epoch + elapsed_sec));
-  const auto root_offset = frames.offset(seed.frame_id, root, seed.epoch);
+  const auto root_offset = origins.offset(seed.origin_id, root, seed.epoch);
   const Vec2d velocity_m_per_s = seed.state.velocity + root_offset.velocity;
   const auto absolute = physics.snapshot().from_local(
-      frames, {final.center_of_mass_meters, final.momentum_kg_m_per_s / final.mass_kg}, root
+      origins, {final.center_of_mass_meters, final.momentum_kg_m_per_s / final.mass_kg}, root
   );
   CHECK(absolute.state.velocity.approx(velocity_m_per_s, 0, 1e-5));
   CHECK(absolute.state.position.approx(
@@ -258,7 +258,7 @@ void step_with_actuators(Craft &craft, LocalPhysicsWorld &physics) {
   const flop::craft::plugin::StepState actuation{
       physics.snapshot().origin.epoch,
       DT_SEC,
-      seed.frame_id,
+      seed.origin_id,
       seed.state,
       false,
       flop::orbit::orbital_orientation(seed.state),
@@ -291,23 +291,25 @@ void step_with_actuators(Craft &craft, LocalPhysicsWorld &physics) {
 
 } // namespace
 
-TEST_CASE("Box2D consumes engine loads from a craft away from the frame anchor and pilot focus") {
+TEST_CASE(
+    "Box2D consumes engine loads from a craft away from the frame anchor and command target"
+) {
   const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
   auto universe = load_universe(resolver);
   auto &anchor = load_craft(resolver, universe);
   const Vec2d displacement_meters{24, -12};
   auto &craft = load_craft(resolver, universe, displacement_meters);
   const auto anchor_id = static_cast<CraftId>(anchor.runtime_id());
-  universe.controls().submit(ControlManager::SelectCraft{anchor_id});
+  universe.controls().submit(CommandRouter::SetThrottle{anchor_id, 0.25});
   (void)universe.controls().apply_commands();
-  REQUIRE(universe.controls().active_craft_id() == anchor_id);
+  REQUIRE(anchor.control().throttle() == 0.25);
 
-  const auto &frames = universe.reference_frames();
+  const auto &origins = universe.orbital_origins();
   LocalPhysicsWorld physics{
       craft,
-      frames,
+      origins,
       craft.orbit_state(),
-      flop::physics::coasting_frame(frames, anchor.orbit_state()),
+      flop::physics::coasting_frame(origins, anchor.orbit_state()),
       orbital_test_colliders(craft),
       WELD,
   };
@@ -406,7 +408,8 @@ TEST_CASE("Universe advances a local physics craft and its separate rails anchor
   auto &craft = load_craft(resolver, universe, {100, -80});
   const auto id = static_cast<CraftId>(craft.runtime_id());
   const auto anchor_id = static_cast<CraftId>(anchor.runtime_id());
-  universe.controls().submit(ControlManager::SelectCraft{anchor_id});
+  anchor.control().set_throttle(0.25);
+  universe.controls().submit(CommandRouter::SetThrottle{anchor_id, 0.0});
   universe.enable_local_physics(
       id, anchor_id, orbital_test_colliders(craft), WELD, {1e6, 1e6}, SUBSTEPS
   );
@@ -416,7 +419,7 @@ TEST_CASE("Universe advances a local physics craft and its separate rails anchor
 
   SECTION("a zero tick applies commands and the first positive tick applies differential gravity") {
     REQUIRE_FALSE(universe.tick(0).blocked);
-    CHECK(universe.controls().active_craft_id() == anchor_id);
+    CHECK(anchor.control().throttle() == 0.0);
     CHECK(physics.snapshot().origin == initial_frame.origin);
 
     Vec2d expected_impulse;
@@ -424,7 +427,7 @@ TEST_CASE("Universe advances a local physics craft and its separate rails anchor
     for (std::size_t index = 0; index < states.size(); ++index) {
       expected_impulse += physics.part_mass_kg(index) * DT_SEC *
                           universe.differential_acceleration_m_per_s2(
-                              {initial_frame.origin, {}, initial_frame.origin.frame_id},
+                              {initial_frame.origin, {}, initial_frame.origin.origin_id},
                               states[index].pose.position_meters
                           );
     }
@@ -439,7 +442,7 @@ TEST_CASE("Universe advances a local physics craft and its separate rails anchor
     CHECK(physics.snapshot().origin.epoch == universe.ut_sec());
     const auto published = universe.sample_live_craft(id).value();
     const auto local = physics.snapshot().to_local(
-        universe.reference_frames(), {published.ut_sec, published.state, published.output_frame_id}
+        universe.orbital_origins(), {published.ut_sec, published.state, published.output_origin_id}
     );
     CHECK(local.position.approx(solved.center_of_mass_meters, 0, 1e-7));
     CHECK(local.velocity.approx(solved.momentum_kg_m_per_s / solved.mass_kg, 0, 1e-10));
@@ -485,7 +488,7 @@ TEST_CASE("Universe recenters a self-anchored Box2D craft after solving its load
   const double initial_tank_mass = recentered.part_mass_kg(TANK);
   const auto check_equivalence = [&] {
     const auto transform = flop::world::CoordTransform::between(
-        tight.reference_frames(), recentered.snapshot(), control.snapshot()
+        tight.orbital_origins(), recentered.snapshot(), control.snapshot()
     );
     const auto parts = recentered.part_states();
     std::vector<Vec2d> velocity_errors;
@@ -615,7 +618,7 @@ TEST_CASE("A drifting physics shadow is reseeded from the authoritative rails st
   const auto seed = craft.orbit_state();
   const auto expected = craft.state_at(DT_SEC);
   LocalPhysicsWorld uncorrected(
-      craft, universe.reference_frames(), seed, shadow->snapshot(), colliders, WELD
+      craft, universe.orbital_origins(), seed, shadow->snapshot(), colliders, WELD
   );
   uncorrected.step(DT_SEC, SUBSTEPS);
 
@@ -677,7 +680,7 @@ TEST_CASE("A settled Box2D craft returns to rails at the committed tick on reque
   REQUIRE(solved.ut_sec == universe.ut_sec());
   REQUIRE(std::abs(motion.angular_momentum_kg_m2_per_s) > 1);
   const auto rigid_parts =
-      craft.sample_parts({solved.ut_sec, solved.state, solved.output_frame_id}, frame);
+      craft.sample_parts({solved.ut_sec, solved.state, solved.output_origin_id}, frame);
   const auto check_parts = [&](const std::vector<flop::world::CoordState> &parts) {
     REQUIRE(parts.size() == solved_parts.size());
     for (std::size_t index = 0; index < parts.size(); ++index) {
@@ -703,7 +706,7 @@ TEST_CASE("A settled Box2D craft returns to rails at the committed tick on reque
   CHECK_FALSE(universe.return_to_rails(id));
   const auto rails = universe.sample_live_craft(id).value();
   CHECK(rails.ut_sec == solved.ut_sec);
-  CHECK(rails.output_frame_id == solved.output_frame_id);
+  CHECK(rails.output_origin_id == solved.output_origin_id);
   CHECK(rails.state == solved.state);
   CHECK(craft.newtonian().angle_rad() == heading);
   CHECK(
@@ -714,7 +717,7 @@ TEST_CASE("A settled Box2D craft returns to rails at the committed tick on reque
   universe.enable_local_physics(id, id, colliders, WELD, {1e6, 0.001}, SUBSTEPS);
   const auto &restored = *universe.local_physics_world();
   const auto transform =
-      flop::world::CoordTransform::between(universe.reference_frames(), restored.snapshot(), frame);
+      flop::world::CoordTransform::between(universe.orbital_origins(), restored.snapshot(), frame);
   auto round_trip = restored.part_states();
   for (auto &part : round_trip)
     part = transform.transform_state(part);
@@ -767,17 +770,17 @@ TEST_CASE("Flight sprites and mounted lights follow committed Box2D part poses")
   view::CameraState camera{id};
   camera.position_meters = {0.4, -0.6};
   camera.orientation_rad = 0.3;
-  const view::FrameBuildContext context{
-      universe, {{"Sun", "white", {}, {}, {}}, {"Hamswell", "white", {}, {}, {}}}
+  const view::FlightBuildInputs context{
+      universe, id, {{"Sun", "white", {}, {}, {}}, {"Hamswell", "white", {}, {}, {}}}
   };
   const auto sample = universe.sample_live_craft(id).value();
-  const orbit::OrbitState center{sample.ut_sec, sample.state, sample.output_frame_id};
+  const orbit::OrbitState center{sample.ut_sec, sample.state, sample.output_origin_id};
   const world::CoordFrameSnapshot camera_frame{
       .origin = center,
       .origin_offset_meters = camera.position_meters,
   };
   const auto transform =
-      world::CoordTransform::between(universe.reference_frames(), physics.snapshot(), camera_frame);
+      world::CoordTransform::between(universe.orbital_origins(), physics.snapshot(), camera_frame);
   auto solved = physics.part_states();
   for (auto &state : solved)
     state = transform.transform_state(state);
@@ -786,7 +789,7 @@ TEST_CASE("Flight sprites and mounted lights follow committed Box2D part poses")
 
   const auto projection = camera.projection(context.viewport);
   const auto check_draw = [&](const std::vector<world::CoordState> &states) {
-    const auto draw = camera.build_frame(context);
+    const auto draw = flop::view::build_flight(camera, context);
     CHECK(draw.ut_sec == universe.ut_sec());
     REQUIRE(draw.sprites.size() == states.size());
     for (std::size_t index = 0; index < states.size(); ++index) {
@@ -817,7 +820,7 @@ TEST_CASE("Flight sprites and mounted lights follow committed Box2D part poses")
   }
   REQUIRE(universe.return_to_rails(id));
   const auto rails = universe.sample_live_craft(id).value();
-  const orbit::OrbitState rails_center{rails.ut_sec, rails.state, rails.output_frame_id};
+  const orbit::OrbitState rails_center{rails.ut_sec, rails.state, rails.output_origin_id};
   check_draw(craft.sample_parts(
       rails_center, {.origin = rails_center, .origin_offset_meters = camera.position_meters}
   ));

@@ -47,9 +47,9 @@ TEST_CASE("The first scene assembles bodies, visuals, and the saved craft") {
   CHECK(hamswell->atmosphere.has_value());
 
   // This moon's folder sorts before its parent's. Frame links must resolve by name.
-  const auto moon = scene.universe->frame_id("Cratos");
-  const auto parent = scene.universe->frame_id("Discus");
-  CHECK(scene.universe->reference_frames().frame(moon).parent == parent);
+  const auto moon = scene.universe->origin_id("Cratos");
+  const auto parent = scene.universe->origin_id("Discus");
+  CHECK(scene.universe->orbital_origins().origin(moon).parent == parent);
 
   // the save's single craft was placed and selectable by its returned id
   REQUIRE(scene.craft.size() == 1);
@@ -72,8 +72,7 @@ TEST_CASE("The flight scene starts on rails with a full local physics shadow") {
   const auto &craft = universe.craft(id);
   const double starting_inertia = craft.mass_properties().moment_of_inertia_kg_m2;
 
-  universe.controls().submit(flop::world::ControlManager::SelectCraft{id});
-  universe.controls().submit(flop::world::ControlManager::SetThrottle{1});
+  universe.controls().submit(flop::world::CommandRouter::SetThrottle{id, 1});
   constexpr auto dt = flop::app::TickScheduler::REAL_TIME_STEP_SEC;
   REQUIRE_FALSE(universe.tick(dt).blocked);
   CHECK(physics->snapshot().origin.epoch == universe.ut_sec());
@@ -103,8 +102,7 @@ TEST_CASE("Controllable warp repeats fixed Universe ticks through 20x") {
 
   const auto id = scene.craft.front();
   for (auto *world : {&universe, &reference}) {
-    world->controls().submit(flop::world::ControlManager::SelectCraft{id});
-    world->controls().submit(flop::world::ControlManager::SetThrottle{1});
+    world->controls().submit(flop::world::CommandRouter::SetThrottle{id, 1});
   }
   const auto schedule = schedule_scene_ticks(scene, scheduler, {.warp_steps = 4}, step);
   REQUIRE(schedule.fixed_step_count == 1);
@@ -124,34 +122,33 @@ TEST_CASE("Controllable warp repeats fixed Universe ticks through 20x") {
 
 TEST_CASE("The 20x warp gate uses the current physical commands") {
   using namespace flop::app;
-  using Controls = flop::world::ControlManager;
+  using Controls = flop::world::CommandRouter;
   const AssetResolver resolver{std::filesystem::path(FLOP_TEST_ASSET_ROOT)};
   auto scene = load_game_scene(resolver, true);
   auto &universe = *scene.universe;
   auto &controls = universe.controls();
   const auto id = scene.craft.front();
   constexpr double dt = TickScheduler::REAL_TIME_STEP_SEC;
-  constexpr FrameActions increase{.warp_steps = 1};
+  constexpr SchedulerActions increase{.warp_steps = 1};
   TickScheduler scheduler;
-  controls.submit(Controls::SelectCraft{id});
   REQUIRE(schedule_scene_ticks(scene, scheduler, {.warp_steps = 4}, 0).warp == 20);
 
   const auto turning = schedule_scene_ticks(
-      scene, scheduler, increase, 0, flop::input::PilotActions{.steering = 1.0}
+      scene, scheduler, increase, 0, std::array{flop::world::PilotSample{id, 0, 1}}
   );
   CHECK(turning.warp_limited);
   CHECK(turning.warp == 20);
   CHECK_FALSE(controls.pilot_locked());
 
-  controls.submit(Controls::SetThrottle{1.0});
+  controls.submit(Controls::SetThrottle{id, 1.0});
   const auto burning = schedule_scene_ticks(scene, scheduler, increase, 0);
   CHECK(burning.warp_limited);
   CHECK(burning.warp == 20);
   REQUIRE_FALSE(universe.tick(dt).blocked);
   CHECK_FALSE(universe.can_return_to_rails(id));
 
-  controls.submit(Controls::SetThrottle{0.0});
-  controls.submit(Controls::ToggleAutoSteer{});
+  controls.submit(Controls::SetThrottle{id, 0.0});
+  controls.submit(Controls::ToggleAutoSteer{id});
   const auto &craft = universe.craft(id);
   const double target = craft.newtonian().angle_rad() + 0.5;
   controls.submit(Controls::AimAutoSteer{id, target});
@@ -169,7 +166,7 @@ TEST_CASE("The 20x warp gate uses the current physical commands") {
   CHECK(craft.newtonian().angle_rad() == angle);
   CHECK(craft.newtonian().angular_momentum_kg_m2_per_s() == momentum);
 
-  controls.submit(Controls::SetThrottle{1});
+  controls.submit(Controls::SetThrottle{id, 1});
   REQUIRE(schedule_scene_ticks(scene, scheduler, {}, 0).warp == 50);
   CHECK(craft.control().throttle() == 0);
   const auto batch = simulation_batch(fast.warp);
@@ -180,7 +177,7 @@ TEST_CASE("The 20x warp gate uses the current physical commands") {
   CHECK(craft.find_auto_steer_command()->auto_steer_target_rad() == Catch::Approx(target));
 
   const auto rails = universe.sample_live_craft(id).value();
-  controls.submit(Controls::SetThrottle{0.3});
+  controls.submit(Controls::SetThrottle{id, 0.3});
   const auto slow = schedule_scene_ticks(scene, scheduler, {.warp_steps = -1}, dt);
   REQUIRE(slow.warp == 20);
   CHECK_FALSE(controls.pilot_locked());
@@ -203,10 +200,9 @@ TEST_CASE("Fixed-tick autosteer follows the same trajectory at 1x and 20x") {
   const double start_heading = normal.universe->craft(id).newtonian().angle_rad();
   const double requested_heading = start_heading + 0.5;
   for (auto *scene : {&normal, &fast}) {
-    using Controls = world::ControlManager;
+    using Controls = world::CommandRouter;
     auto &controls = scene->universe->controls();
-    controls.submit(Controls::SelectCraft{id});
-    controls.submit(Controls::ToggleAutoSteer{});
+    controls.submit(Controls::ToggleAutoSteer{id});
     controls.submit(Controls::AimAutoSteer{id, requested_heading});
     REQUIRE_FALSE(scene->universe->tick(0).blocked);
     REQUIRE(scene->universe->craft(id).find_auto_steer_command()->auto_steer_enabled());

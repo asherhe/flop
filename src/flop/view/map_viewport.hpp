@@ -70,8 +70,8 @@ struct MapTimedPoint {
 };
 
 struct MapArcPick {
-  orbit::FrameId frame;
-  orbit::FrameId attachment;
+  orbit::OriginId origin_id;
+  orbit::OriginId attachment;
   std::vector<MapTimedPoint> points;
   double epoch{};
   Color color{};
@@ -81,7 +81,7 @@ struct MapArcPick {
 
 struct MapManeuverGrip {
   app::ManeuverId node;
-  orbit::FrameId attachment;
+  orbit::OriginId attachment;
   Vec2d drawable;
   Vec2d direction;
   unsigned axis;
@@ -138,6 +138,7 @@ struct PresentedMap {
   Vec2d camera_position_meters;
   std::vector<PresentedMapLabel> labels{};
   MapManeuverPresentation maneuver{};
+  world::CraftId subject{world::CraftId::invalid};
 
   [[nodiscard]] Vec2d to_drawable(Vec2d logical_pixels) const;
   [[nodiscard]] Vec2d clamp_to_map(Vec2d logical_pixels) const;

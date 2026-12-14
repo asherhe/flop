@@ -51,7 +51,7 @@ public:
 
   // predict the interval in the current frame without committing or recentering.
   [[nodiscard]] std::optional<PreparedStep> prepare_step(
-      const orbit::RefFrameManager &frames, double end_ut_sec
+      const orbit::OriginHierarchy &origins, double end_ut_sec
   ) const;
   // finish with the tracked object's solved endpoint, returning the shared committed interval.
   [[nodiscard]] std::shared_ptr<const CoordFrameStep> finish_step(
@@ -60,13 +60,13 @@ public:
 
   // if the reference orbit has incomplete coverage, leave the frame at its previous UT
   [[nodiscard]] std::optional<ComovingFrameStep> advance(
-      const orbit::RefFrameManager &frames, const orbit::OrbitState &attached_state
+      const orbit::OriginHierarchy &origins, const orbit::OrbitState &attached_state
   );
 
   // relative acceleration for an object in the origin's patched-conic gravity field.
   // both locations share the primary's acceleration.
   [[nodiscard]] Vec2d local_gravity_at(
-      const orbit::RefFrameManager &frames, Vec2d local_position_meters
+      const orbit::OriginHierarchy &origins, Vec2d local_position_meters
   ) const;
 
 private:

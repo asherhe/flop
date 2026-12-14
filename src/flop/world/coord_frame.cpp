@@ -5,7 +5,7 @@
 #include <stdexcept>
 #include <utility>
 
-#include "flop/orbit/ref_frame.hpp"
+#include "flop/orbit/origin.hpp"
 
 namespace flop::world {
 namespace {
@@ -55,15 +55,15 @@ CoordFrameSnapshot FixedFrame::snapshot(const CoordFrameSnapshot &parent) const 
 }
 
 CoordTransform CoordTransform::between(
-    const orbit::RefFrameManager &frames,
+    const orbit::OriginHierarchy &origins,
     const CoordFrameSnapshot &source,
     const CoordFrameSnapshot &destination
 ) {
   if (source.origin.epoch != destination.origin.epoch) {
-    throw std::invalid_argument("Coordinate frames need the same UT");
+    throw std::invalid_argument("Coordinate origins need the same UT");
   }
   const auto offset =
-      frames.offset(source.origin.frame_id, destination.origin.frame_id, source.origin.epoch);
+      origins.offset(source.origin.origin_id, destination.origin.origin_id, source.origin.epoch);
   const Vec2d displacement = relative_origin(
       source.origin.state.position,
       destination.origin.state.position,
@@ -121,23 +121,23 @@ CoordState CoordTransform::transform_state(const CoordState &state) const {
 }
 
 orbit::StateVectors CoordFrameSnapshot::to_local(
-    const orbit::RefFrameManager &frames, const orbit::OrbitState &state
+    const orbit::OriginHierarchy &origins, const orbit::OrbitState &state
 ) const {
   // supply the orbital coordinates as the source anchor so close positions
   // cancel before adding any local detail
-  return CoordTransform::between(frames, CoordFrameSnapshot{state}, *this).transform_motion({});
+  return CoordTransform::between(origins, CoordFrameSnapshot{state}, *this).transform_motion({});
 }
 
 orbit::OrbitState CoordFrameSnapshot::from_local(
-    const orbit::RefFrameManager &frames,
+    const orbit::OriginHierarchy &origins,
     const orbit::StateVectors &state,
-    orbit::FrameId output_frame_id
+    orbit::OriginId output_origin_id
 ) const {
-  const CoordFrameSnapshot destination{{origin.epoch, {}, output_frame_id}};
+  const CoordFrameSnapshot destination{{origin.epoch, {}, output_origin_id}};
   return {
       origin.epoch,
-      CoordTransform::between(frames, *this, destination).transform_motion(state),
-      output_frame_id
+      CoordTransform::between(origins, *this, destination).transform_motion(state),
+      output_origin_id
   };
 }
 

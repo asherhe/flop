@@ -51,8 +51,8 @@ using flop::craft::plugin::ResourcePlugin;
 // synthetic Hamswell frame used by every scenario: a single infinite-SOI parent
 constexpr double mu_hamswell = 8.82e13;
 
-flop::orbit::RefFrameManager frames() {
-  return flop::orbit::RefFrameManager(
+flop::orbit::OriginHierarchy origins() {
+  return flop::orbit::OriginHierarchy(
       {{"Hamswell", mu_hamswell, {}, {}, std::numeric_limits<double>::infinity()}}
   );
 }
@@ -171,7 +171,7 @@ CraftConfig pod_first_config(double fuel_units = initial_fuel_units) {
 
 flop::testing::StubUniverseContext primary_context() {
   return flop::testing::StubUniverseContext(
-      frames(), {{"NTO", "N2O4", nto_density_kg_per_unit, ResourceFlow::stage}}
+      origins(), {{"NTO", "N2O4", nto_density_kg_per_unit, ResourceFlow::stage}}
   );
 }
 
@@ -293,7 +293,7 @@ TEST_CASE("Headless burn integrates fresh mass, combined torque, and reseeds eac
 
     const auto seed_after = craft.orbit_state();
     CHECK(seed_after.epoch == Catch::Approx(now_ut));
-    CHECK(seed_after.frame_id == seed_before.frame_id);
+    CHECK(seed_after.origin_id == seed_before.origin_id);
     CHECK(seed_after.state.position.approx(coast_state.position, 1e-9, 1e-6));
     CHECK((seed_after.state.velocity - coast_state.velocity).approx(kick, 1e-9, 1e-8));
     CHECK(craft.state_at(now_ut) == seed_after.state);
@@ -419,7 +419,7 @@ TEST_CASE("Headless throttle cut stops the burn and holds the seed while coastin
     craft.step(ut, 1.0);
     CHECK(craft.orbit_state().epoch == coasting_seed.epoch);
     CHECK(craft.orbit_state().state == coasting_seed.state);
-    CHECK(craft.orbit_state().frame_id == coasting_seed.frame_id);
+    CHECK(craft.orbit_state().origin_id == coasting_seed.origin_id);
     CHECK(craft.seed_revision() == coasting_revision);
     CHECK(craft.forecast().forecast_revision == forecast_revision);
     CHECK(craft.forecast().source_seed_revision == coasting_revision);
@@ -494,7 +494,7 @@ TEST_CASE("Headless partial final burn scales thrust and latches flame-out on th
 TEST_CASE("Headless mixed-density burn preserves the configured unit ratio") {
   // two stage-flow propellants with densities 1 and 2 kg/unit, ratio 1:1
   flop::testing::StubUniverseContext context(
-      frames(),
+      origins(),
       {{"NTO", "N2O4", 1.0, ResourceFlow::stage}, {"UDMH", "UDMH", 2.0, ResourceFlow::stage}}
   );
 

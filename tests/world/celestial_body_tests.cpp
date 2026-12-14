@@ -23,7 +23,7 @@ constexpr double G = 6.67430e-11;
 // a body never dereferences its context during construction or frame queries,
 // so any valid stub is sufficient for these tests
 const flop::testing::StubUniverseContext CONTEXT{
-    flop::orbit::RefFrameManager{{{"root", 100, {}, {}, std::numeric_limits<double>::infinity()}}}
+    flop::orbit::OriginHierarchy{{{"root", 100, {}, {}, std::numeric_limits<double>::infinity()}}}
 };
 
 } // namespace
@@ -44,7 +44,7 @@ TEST_CASE("Celestial body owns its config and derives gravity and mass") {
 
 TEST_CASE("Celestial body supplies root and child frame definitions") {
   const CelestialBody root(ROOT, G, CONTEXT);
-  const auto root_frame = root.ref_frame_definition();
+  const auto root_frame = root.origin_definition();
   CHECK(root_frame.name == "root");
   CHECK(root_frame.gravitational_parameter == 100);
   CHECK_FALSE(root_frame.parent_name.has_value());
@@ -52,7 +52,7 @@ TEST_CASE("Celestial body supplies root and child frame definitions") {
   CHECK(std::isinf(root_frame.sphere_of_influence_radius));
 
   const CelestialBody child(CHILD, G, CONTEXT);
-  const auto child_frame = child.ref_frame_definition(root.gravitational_parameter());
+  const auto child_frame = child.origin_definition(root.gravitational_parameter());
   REQUIRE(child_frame.parent_name.has_value());
   CHECK(*child_frame.parent_name == "root");
   REQUIRE(child_frame.orbit_about_parent.has_value());
@@ -109,17 +109,17 @@ TEST_CASE("Celestial body rejects invalid physical and orbit config") {
 TEST_CASE("Celestial body checks parent gravity and derived orbit domain") {
   const CelestialBody root(ROOT, G, CONTEXT);
   const CelestialBody child(CHILD, G, CONTEXT);
-  CHECK_THROWS_AS(root.ref_frame_definition(100), std::invalid_argument);
-  CHECK_THROWS_AS(child.ref_frame_definition(), std::invalid_argument);
-  CHECK_THROWS_AS(child.ref_frame_definition(0), std::invalid_argument);
+  CHECK_THROWS_AS(root.origin_definition(100), std::invalid_argument);
+  CHECK_THROWS_AS(child.origin_definition(), std::invalid_argument);
+  CHECK_THROWS_AS(child.origin_definition(0), std::invalid_argument);
   CHECK_THROWS_AS(
-      child.ref_frame_definition(std::numeric_limits<double>::infinity()), std::invalid_argument
+      child.origin_definition(std::numeric_limits<double>::infinity()), std::invalid_argument
   );
   CHECK_THROWS_AS(CelestialBody(ROOT, 0, CONTEXT), std::invalid_argument);
 
   auto large_orbit = CHILD;
   large_orbit.orbit->semimajor_axis_meters = 1e300;
   CHECK_THROWS_AS(
-      CelestialBody(large_orbit, G, CONTEXT).ref_frame_definition(1e300), std::invalid_argument
+      CelestialBody(large_orbit, G, CONTEXT).origin_definition(1e300), std::invalid_argument
   );
 }

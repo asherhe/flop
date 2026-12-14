@@ -3,9 +3,9 @@
 #include <limits>
 #include <stdexcept>
 
+#include "flop/orbit/origin.hpp"
 #include "flop/orbit/prediction/encounter.hpp"
 #include "flop/orbit/prediction/encounter_search.hpp"
-#include "flop/orbit/ref_frame.hpp"
 
 namespace flop::orbit {
 namespace {
@@ -98,34 +98,34 @@ bool stays_outside_sphere(double mu, const detail::Sample &start, double radius,
 } // namespace
 
 bool detail::child_stays_outside_soi(
-    const RefFrameManager &frames,
+    const OriginHierarchy &origins,
     const UniversalPropagator &subject,
-    FrameId target,
+    OriginId target,
     double begin_ut,
     double end_ut
 ) {
-  const auto &child = frames.frame(target);
-  const double mu = frames.frame(child.parent.value()).gravitational_parameter;
+  const auto &child = origins.origin(target);
+  const double mu = origins.origin(child.parent.value()).gravitational_parameter;
   const Sample at_begin{
       begin_ut,
       subject.state_at(begin_ut),
-      frames.propagator_about_parent(target).state_at(begin_ut)
+      origins.propagator_about_parent(target).state_at(begin_ut)
   };
   return stays_outside_sphere(mu, at_begin, child.sphere_of_influence_radius, end_ut);
 }
 
 SOISearchResult detail::search_child_entry(
-    const RefFrameManager &frames,
+    const OriginHierarchy &origins,
     const OrbitState &subject,
-    FrameId target,
+    OriginId target,
     double begin_ut,
     double end_ut,
     std::size_t step_limit,
     std::optional<double> candidate_ut
 ) {
   detail::validate_interval(begin_ut, end_ut);
-  const auto &parent = frames.frame(subject.frame_id);
-  const auto &center = frames.frame(target);
+  const auto &parent = origins.origin(subject.origin_id);
+  const auto &center = origins.origin(target);
   if (center.parent != parent.id) {
     throw std::invalid_argument("SOI intercept target must be a child of the subject's frame");
   }
@@ -138,7 +138,7 @@ SOISearchResult detail::search_child_entry(
   const detail::Search search(
       mu,
       first,
-      &frames.propagator_about_parent(target),
+      &origins.propagator_about_parent(target),
       subject,
       &center.orbit_about_parent.value()
   );
@@ -151,14 +151,14 @@ SOISearchResult detail::search_child_entry(
 }
 
 SOISearchResult first_soi_entry(
-    const RefFrameManager &frames,
+    const OriginHierarchy &origins,
     const OrbitState &subject,
-    FrameId target,
+    OriginId target,
     double begin_ut,
     double end_ut,
     std::size_t step_limit
 ) {
-  return detail::search_child_entry(frames, subject, target, begin_ut, end_ut, step_limit);
+  return detail::search_child_entry(origins, subject, target, begin_ut, end_ut, step_limit);
 }
 
 } // namespace flop::orbit

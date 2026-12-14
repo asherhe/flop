@@ -8,7 +8,7 @@
 
 namespace flop::orbit {
 
-class RefFrameManager;
+class OriginHierarchy;
 
 // states at a local minimum of separation, in their shared reference frame
 struct Encounter {
@@ -40,7 +40,7 @@ inline constexpr std::size_t DEFAULT_ENCOUNTER_STEP_LIMIT = 250000;
 // minima at a shared boundary belong to the interval ending there.
 // the step limit bounds adaptive sampling. bracket refinement is separate.
 [[nodiscard]] EncounterSearchResult closest_approaches(
-    const RefFrameManager &frames,
+    const OriginHierarchy &origins,
     const OrbitState &first,
     const OrbitState &second,
     double begin_ut,
@@ -50,8 +50,8 @@ inline constexpr std::size_t DEFAULT_ENCOUNTER_STEP_LIMIT = 250000;
 
 // Propagate each orbit in its own frame and report both states in the
 // first orbit's frame. Frame origins are evaluated at each query time.
-[[nodiscard]] EncounterSearchResult closest_approaches_in_first_frame(
-    const RefFrameManager &frames,
+[[nodiscard]] EncounterSearchResult closest_approaches_in_first_origin(
+    const OriginHierarchy &origins,
     const OrbitState &first,
     const OrbitState &second,
     double begin_ut,
@@ -61,10 +61,10 @@ inline constexpr std::size_t DEFAULT_ENCOUNTER_STEP_LIMIT = 250000;
 
 // Compare the orbit with a body center. Report both states in the orbit's
 // frame, including the origin offset and velocity at the encounter time.
-[[nodiscard]] EncounterSearchResult closest_approaches_to_frame_origin(
-    const RefFrameManager &frames,
+[[nodiscard]] EncounterSearchResult closest_approaches_to_origin(
+    const OriginHierarchy &origins,
     const OrbitState &orbit,
-    FrameId target,
+    OriginId target,
     double begin_ut,
     double end_ut,
     std::size_t step_limit = DEFAULT_ENCOUNTER_STEP_LIMIT
@@ -79,9 +79,9 @@ inline constexpr std::size_t DEFAULT_ENCOUNTER_STEP_LIMIT = 250000;
 // to express the state in the capturing body's frame, subtract that body's position
 // and velocity evaluated at the time of capture.
 [[nodiscard]] SOISearchResult first_soi_entry(
-    const RefFrameManager &frames,
+    const OriginHierarchy &origins,
     const OrbitState &subject,
-    FrameId target,
+    OriginId target,
     double begin_ut,
     double end_ut,
     std::size_t step_limit = DEFAULT_ENCOUNTER_STEP_LIMIT
@@ -95,7 +95,7 @@ inline constexpr std::size_t DEFAULT_ENCOUNTER_STEP_LIMIT = 250000;
 // position and velocity relative to its parent at the time of escape.
 // the step limit applies to the numerical fallback.
 [[nodiscard]] SOISearchResult first_soi_escape(
-    const RefFrameManager &frames,
+    const OriginHierarchy &origins,
     const OrbitState &subject,
     double begin_ut,
     double end_ut,

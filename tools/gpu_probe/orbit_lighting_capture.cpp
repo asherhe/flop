@@ -23,7 +23,7 @@
 #include "flop/config/decode/save.hpp"
 #include "flop/render/renderer.hpp"
 #include "flop/render/shader/shader_embed.hpp"
-#include "flop/view/frame.hpp"
+#include "flop/view/flight_view.hpp"
 #include "flop/view/lighting.hpp"
 #include "flop/view/map_scene.hpp"
 #include "flop/view/view_state.hpp"
@@ -94,27 +94,27 @@ void check_live_trajectory(
 ) {
   auto scene = app::load_game_scene(resolver);
   auto &universe = *scene.universe;
-  universe.controls().submit(world::ControlManager::SelectCraft{scene.craft.at(0)});
   universe.tick(0.0);
 
   view::MapViewState map;
-  map.camera = view::make_map_camera(universe, capture_extent);
+  map.camera = view::make_map_camera(universe, scene.craft.at(0), capture_extent);
   map.post_process.solar_exposure_stops =
       map.solar_exposure.update(map.camera.offset_to_sun(universe), universe.ut_sec());
-  map.body_orbits = view::sample_body_orbits(universe.reference_frames());
-  const auto paths = map.trajectory.update(universe);
+  map.body_orbits = view::sample_body_orbits(universe.orbital_origins());
+  const auto paths = map.trajectory.update(universe, scene.craft.at(0));
   for (bool fullscreen : {true, false}) {
     map.presentation.advance(1, fullscreen);
     auto viewport = map.presentation.viewport(capture_extent).value();
-    auto frame = view::build_map_frame(
-        universe,
-        map.camera,
-        capture_extent,
-        paths,
-        map.body_orbits,
-        scene.body_visuals,
-        {},
-        &viewport
+    auto frame = view::build_map_view(
+        {universe,
+         scene.craft.at(0),
+         map.camera,
+         capture_extent,
+         paths,
+         map.body_orbits,
+         scene.body_visuals,
+         {},
+         &viewport}
     );
     if (frame.draw.trajectory_strips.empty() || !frame.draw.sweep.active)
       throw std::runtime_error("the startup orbit did not generate a swept trajectory");
@@ -385,7 +385,7 @@ void capture_atmosphere(
     // Center the close-up on a diagonal stretch of the sunlit horizon.
     camera.position_meters =
         close ? Vec2d{-radius, 0}.rotate(camera.orientation_rad - 0.5) : Vec2d{};
-    auto map = view::build_map_frame(universe, camera, capture_extent);
+    auto map = view::build_map_view({universe, world::CraftId::invalid, camera, capture_extent});
     const auto body = std::ranges::find(map.draw.bodies, name, &view::MapDiscDraw::name);
     if (body == map.draw.bodies.end()) throw std::runtime_error("missing map body");
     view::MapDrawData isolated{};
@@ -415,13 +415,16 @@ void capture_atmosphere(
   if (mode == Capture::mask) {
     check_map_mask(renderer, scene(300), visuals, output);
     const auto full = view::MapViewport::full(capture_extent, capture_extent);
-    auto overview = view::build_map_frame(universe, camera, capture_extent);
+    auto overview =
+        view::build_map_view({universe, world::CraftId::invalid, camera, capture_extent});
     check_grid_contrast(
         renderer, std::move(overview.draw), visuals, settings, full, output / "polar-grid.png"
     );
 
     auto inset = view::MapPresentation{}.viewport(capture_extent).value();
-    auto minimap = view::build_map_frame(universe, camera, capture_extent, {}, {}, {}, {}, &inset);
+    auto minimap = view::build_map_view(
+        {universe, world::CraftId::invalid, camera, capture_extent, {}, {}, {}, {}, &inset}
+    );
     inset.drawable = {inset.destination.width, inset.destination.height};
     inset.destination = {0, 0, inset.drawable.width, inset.drawable.height};
     check_grid_contrast(
@@ -552,7 +555,6 @@ void capture_orbits(
         craft::CraftOrbitState{destination, {position, radial.perpendicular() * speed}, ut};
     configuration.initial_attitude = {attitude, 0.0};
     const auto id = universe.add_craft(std::move(configuration), save.part_types);
-    universe.controls().submit(world::ControlManager::SelectCraft{id});
     universe.tick(0.0);
 
     view::FlightViewState flight;
@@ -561,11 +563,11 @@ void capture_orbits(
     camera.orientation_rad = attitude;
     flight.post_process.solar_exposure_stops =
         flight.solar_exposure.update(camera.offset_to_sun(universe), universe.ut_sec());
-    auto frame = camera.build_frame({universe, visuals, nullptr, capture_extent});
+    auto frame = flop::view::build_flight(camera, {universe, id, visuals, nullptr, capture_extent});
     frame.post_process = flight.post_process;
     if (frame.sprites.empty() || frame.sprites.front().sun.color[0] <= 0.0f)
       throw std::runtime_error(std::string(destination) + ": missing sunlit craft");
-    renderer.prepare_scene(universe);
+    renderer.prepare_scene(flop::view::collect_materials(universe));
     const auto pixels = renderer.readback_frame(frame);
     const auto path = output / (std::string(destination) + ".png");
     write_capture(path, pixels);

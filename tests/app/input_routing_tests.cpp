@@ -15,7 +15,12 @@ using namespace flop;
 using namespace flop::platform;
 using namespace flop::view;
 
-const InputRouteContext flight{ViewMode::flight, {100, 60}, {200, 180}};
+const InputRouteContext flight{
+    .active = ViewMode::flight,
+    .logical = {100, 60},
+    .drawable = {200, 180},
+    .pilot = world::CraftId{1}
+};
 
 const PresentedMap presented{
     {{200, 180}, {120, 100}, {20, 30, 160, 120}, {0, 0, 120, 100}},
@@ -23,7 +28,13 @@ const PresentedMap presented{
     {{120, 100}, 2.0},
     {3, 4}
 };
-const InputRouteContext map{ViewMode::map, {100, 60}, {200, 180}, &presented};
+const InputRouteContext map{
+    .active = ViewMode::map,
+    .logical = {100, 60},
+    .drawable = {200, 180},
+    .presented_map = &presented,
+    .pilot = world::CraftId{1}
+};
 
 RoutedInput route(
     InputRouter &router, const InputRouteContext &context, std::initializer_list<InputEvent> events
@@ -95,7 +106,7 @@ TEST_CASE("Toggling the map keeps a flight drag and piloting available") {
   CHECK(controls.pilot.throttle_rate == 0);
   CHECK(controls.scheduler.warp_steps == 1);
   REQUIRE(controls.commands.size() == 1);
-  CHECK(std::holds_alternative<world::ControlManager::SetThrottle>(controls.commands.front()));
+  CHECK(std::holds_alternative<world::CommandRouter::SetThrottle>(controls.commands.front()));
   CHECK(route(router, map, {KeyInput{InputKey::s, true}}).pilot.throttle_rate == -1);
   CHECK(route(router, map, {KeyInput{InputKey::s, false}}).pilot.throttle_rate == 0);
   CHECK(route(router, map, {KeyInput{InputKey::left_shift, true}}).pilot.throttle_rate == 0);
@@ -613,9 +624,9 @@ TEST_CASE("Map label moves ease from their current offset") {
 }
 
 TEST_CASE("Only endpoints of the same SOI crossing at the same UI texel coalesce") {
-  const OrbitMarkerId exit{world::CraftId{2}, orbit::FrameId{1}, OrbitMarkerKind::soi_escape, 100};
+  const OrbitMarkerId exit{world::CraftId{2}, orbit::OriginId{1}, OrbitMarkerKind::soi_escape, 100};
   auto entry = exit;
-  entry.frame = orbit::FrameId{2};
+  entry.origin_id = orbit::OriginId{2};
   CHECK(coincident_soi_markers(exit, {20, 30}, entry, {20, 30}));
   CHECK_FALSE(coincident_soi_markers(exit, {20, 30}, entry, {20, 31}));
   entry.epoch += 1;
@@ -627,7 +638,7 @@ TEST_CASE("Only endpoints of the same SOI crossing at the same UI texel coalesce
 
 TEST_CASE("Forecast pins survive reseeding and SOI endpoints share one pin") {
   const world::CraftId craft{1};
-  const orbit::FrameId planet{1}, moon{2};
+  const orbit::OriginId planet{1}, moon{2};
   std::array<MapOrbitMarkerDraw, 3> markers{};
   auto &periapsis = markers[0];
   periapsis.id = {craft, planet, OrbitMarkerKind::periapsis, 10};
@@ -641,7 +652,7 @@ TEST_CASE("Forecast pins survive reseeding and SOI endpoints share one pin") {
   exit.forecast_interval = {10, 70};
   auto &entry = markers[2];
   entry = exit;
-  entry.id.frame = planet;
+  entry.id.origin_id = planet;
   entry.forecast_interval = {70, 100};
   MapMarkerTracker tracker;
   CHECK(tracker.update(markers, 10, craft, {}, {}).empty());
@@ -670,7 +681,7 @@ TEST_CASE("Forecast pins survive reseeding and SOI endpoints share one pin") {
 
 TEST_CASE("An ambiguous forecast refresh does not transfer a marker pin") {
   const world::CraftId craft{1};
-  const orbit::FrameId planet{1}, moon{2};
+  const orbit::OriginId planet{1}, moon{2};
   std::array<MapOrbitMarkerDraw, 2> markers{};
   markers[0].id = {craft, planet, OrbitMarkerKind::soi_capture, 20};
   markers[0].id.crossing = SoiCrossing{planet, moon};
@@ -691,7 +702,7 @@ TEST_CASE("An ambiguous forecast refresh does not transfer a marker pin") {
 
 TEST_CASE("Autosteer takes the E press and captures drag and hold input from its drawn layout") {
   using craft::AutoSteerMode;
-  using world::ControlManager;
+  using world::CommandRouter;
   const auto id = static_cast<world::CraftId>(1);
   const Viewport logical{640, 240}, drawable{1280, 720};
   const auto grid = UiGrid::make(drawable).value();
@@ -713,6 +724,7 @@ TEST_CASE("Autosteer takes the E press and captures drag and hold input from its
       logical, layout_auto_steer(draw, appearance, drawable, grid).value()
   };
   InputRouteContext context{ViewMode::flight, logical, drawable};
+  context.pilot = widget.layout.craft;
   context.presented_auto_steer = &widget;
   InputRouter router;
   const auto toggle = route(
@@ -725,7 +737,7 @@ TEST_CASE("Autosteer takes the E press and captures drag and hold input from its
       }
   );
   REQUIRE(toggle.commands.size() == 1);
-  CHECK(std::holds_alternative<ControlManager::ToggleAutoSteer>(toggle.commands.front()));
+  CHECK(std::holds_alternative<CommandRouter::ToggleAutoSteer>(toggle.commands.front()));
 
   const Vec2d handle{384, 120};
   CHECK(route(router, context, {PointerEdge{PointerButton::left, handle, true}}).commands.empty());
@@ -733,7 +745,7 @@ TEST_CASE("Autosteer takes the E press and captures drag and hold input from its
   CHECK(drag.camera.empty());
   CHECK(drag.auto_steer_dragging);
   REQUIRE(drag.commands.size() == 1);
-  const auto aim = std::get<ControlManager::AimAutoSteer>(drag.commands.front());
+  const auto aim = std::get<CommandRouter::AimAutoSteer>(drag.commands.front());
   CHECK(aim.craft == id);
   CHECK(aim.angle_rad == Catch::Approx(-std::numbers::pi / 2.0));
   const auto release =
@@ -753,7 +765,7 @@ TEST_CASE("Autosteer takes the E press and captures drag and hold input from its
   CHECK(hold.camera.empty());
   CHECK(hold.picks.empty());
   REQUIRE(hold.commands.size() == 1);
-  const auto selected = std::get<ControlManager::SelectAutoSteerHold>(hold.commands.front());
+  const auto selected = std::get<CommandRouter::SelectAutoSteerHold>(hold.commands.front());
   CHECK(selected.mode == AutoSteerMode::prograde);
   CHECK(selected.angle_rad == Catch::Approx(std::numbers::pi / 2.0));
 
@@ -769,7 +781,7 @@ TEST_CASE("Autosteer takes the E press and captures drag and hold input from its
   );
   REQUIRE(burn.commands.size() == 1);
   CHECK(
-      std::get<ControlManager::SelectAutoSteerHold>(burn.commands.front()).mode ==
+      std::get<CommandRouter::SelectAutoSteerHold>(burn.commands.front()).mode ==
       AutoSteerMode::maneuver
   );
 
@@ -778,6 +790,59 @@ TEST_CASE("Autosteer takes the E press and captures drag and hold input from its
       route(router, context, {WindowInput::resized, PointerMotion{{320, 160}, {-64, 40}}});
   CHECK(stale.commands.empty());
   CHECK_FALSE(stale.auto_steer_dragging);
+}
+
+TEST_CASE("Only the pilot of the displayed craft can use its autosteer widget") {
+  const auto subject = world::CraftId{1};
+  const auto other = GENERATE(world::CraftId::invalid, world::CraftId{2});
+  const auto mode = GENERATE(ViewMode::flight, ViewMode::map);
+  const Viewport size{1280, 720};
+  const auto grid = UiGrid::make(size).value();
+  const AutoSteerDraw draw{
+      subject,
+      {640, 360},
+      0,
+      true,
+      craft::AutoSteerMode::manual,
+      {0, 1},
+      {1, 0},
+      {0, -1},
+      AutoSteerPlacement::craft_center
+  };
+  const PresentedAutoSteer widget{size, layout_auto_steer(draw, {1.0}, size, grid).value()};
+  const Vec2d handle = grid.to_drawable(widget.layout.buttons.front().center);
+  const Vec2d hold = grid.to_drawable(widget.layout.buttons[1].center);
+  const Vec2d delta{30, 30};
+  PresentedMap map{MapViewport::full(size, size), size, {size, 2.0}, {}};
+  map.subject = subject;
+  InputRouteContext context{mode, size, size, mode == ViewMode::map ? &map : nullptr};
+  context.presented_auto_steer = &widget;
+  InputRouter router;
+  const PointerEdge press{PointerButton::left, handle, true};
+  const PointerMotion move{handle + delta, delta};
+  const PointerEdge release{PointerButton::left, handle + delta, false};
+  const PointerEdge press_hold{PointerButton::left, hold, true};
+  const PointerEdge release_hold{PointerButton::left, hold, false};
+
+  context.pilot = other;
+  const auto denied = route(router, context, {press_hold, release_hold, press, move, release});
+  CHECK(denied.commands.empty());
+  CHECK(denied.camera.empty());
+  CHECK(denied.picks.empty());
+  CHECK_FALSE(denied.auto_steer_hovered);
+  CHECK_FALSE(denied.auto_steer_dragging);
+
+  context.pilot = subject;
+  REQUIRE(route(router, context, {press, move}).auto_steer_dragging);
+  context.pilot = other;
+  const auto lost = route(router, context, {move, release});
+  CHECK_FALSE(lost.auto_steer_dragging);
+  CHECK(lost.commands.empty());
+
+  context.pilot = subject;
+  (void)route(router, context, {press_hold});
+  context.pilot = other;
+  CHECK(route(router, context, {release_hold}).commands.empty());
 }
 
 TEST_CASE("Full-map autosteer captures its buttons before map interactions") {
@@ -812,6 +877,7 @@ TEST_CASE("Full-map autosteer captures its buttons before map interactions") {
   });
 
   InputRouteContext context{ViewMode::map, drawable, drawable, &full};
+  context.pilot = widget.layout.craft;
   context.presented_auto_steer = &widget;
   InputRouter router;
   const auto select = route(
@@ -828,9 +894,7 @@ TEST_CASE("Full-map autosteer captures its buttons before map interactions") {
   CHECK(select.selection.pinned.empty());
   CHECK_FALSE(select.selection.hovered);
   REQUIRE(select.commands.size() == 1);
-  CHECK(
-      std::holds_alternative<world::ControlManager::SelectAutoSteerHold>(select.commands.front())
-  );
+  CHECK(std::holds_alternative<world::CommandRouter::SelectAutoSteerHold>(select.commands.front()));
 
   draw.maneuver = draw.prograde;
   widget.layout = layout_auto_steer(draw, {1.0}, drawable, grid).value();
@@ -847,7 +911,7 @@ TEST_CASE("Full-map autosteer captures its buttons before map interactions") {
        PointerEdge{PointerButton::left, maneuver, false}}
   );
   REQUIRE(burn.commands.size() == 1);
-  const auto held = std::get<world::ControlManager::SelectAutoSteerHold>(burn.commands.front());
+  const auto held = std::get<world::CommandRouter::SelectAutoSteerHold>(burn.commands.front());
   CHECK(held.mode == AutoSteerMode::maneuver);
   CHECK(held.angle_rad == Catch::Approx(-std::numbers::pi / 2));
   CHECK(burn.picks.empty());
@@ -862,7 +926,7 @@ TEST_CASE("Full-map autosteer captures its buttons before map interactions") {
   );
   CHECK(drag.camera.empty());
   REQUIRE(drag.commands.size() == 1);
-  CHECK(std::holds_alternative<world::ControlManager::AimAutoSteer>(drag.commands.front()));
+  CHECK(std::holds_alternative<world::CommandRouter::AimAutoSteer>(drag.commands.front()));
 
   const auto switched = route(
       router,
@@ -976,7 +1040,8 @@ TEST_CASE("The visible planet disc can be focused when its icon and center are o
   REQUIRE(anchor);
   CHECK_FALSE(frame.viewport.to_drawable(disc.center_pixels));
   frame.labels = {{planet, {}, {}, anchor, disc}};
-  const InputRouteContext context{ViewMode::flight, frame.logical, frame.viewport.drawable, &frame};
+  InputRouteContext context{ViewMode::flight, frame.logical, frame.viewport.drawable, &frame};
+  context.pilot = world::CraftId{1};
   const Vec2d surface{250, 65};
   InputRouter router;
 
@@ -1039,7 +1104,8 @@ TEST_CASE("The minimap menu stays within its crop and lets outside input through
       {first, {760, 220, 16, 16}, {700, 220, 48, 16}, Vec2d{768, 228}},
       {second, {470, 34, 16, 16}, {490, 34, 48, 16}, Vec2d{478, 42}}
   };
-  const InputRouteContext context{ViewMode::flight, frame.logical, frame.viewport.drawable, &frame};
+  InputRouteContext context{ViewMode::flight, frame.logical, frame.viewport.drawable, &frame};
+  context.pilot = world::CraftId{1};
   InputRouter router;
 
   const auto opened = route(
@@ -1141,4 +1207,29 @@ TEST_CASE("A context menu follows the presented label and keeps its moved rows c
   CHECK_FALSE(selected.context_menu);
   CHECK(selected.camera.empty());
   CHECK(selected.picks.empty());
+}
+
+TEST_CASE("keyboard actions bind the pilot at issue time and never follow view focus") {
+  InputRouter router;
+  InputRouteContext context{ViewMode::flight, {100, 60}, {200, 180}};
+  const auto keys = {
+      InputEvent{KeyInput{InputKey::z, true}},
+      InputEvent{KeyInput{InputKey::e, true}},
+      InputEvent{KeyInput{InputKey::w, true}}
+  };
+  const auto spectator = route(router, context, keys);
+  CHECK(spectator.commands.empty());
+  CHECK(spectator.pilot.throttle_rate == 0);
+  context.pilot = world::CraftId{5};
+  const auto a = route(router, context, keys);
+  REQUIRE(a.commands.size() == 2);
+  CHECK(a.pilot.throttle_rate == 1);
+  context.pilot = world::CraftId{9};
+  const auto b = route(router, context, {KeyInput{InputKey::x, true}});
+  CHECK(b.pilot.throttle_rate == 0);
+  CHECK(std::get<world::CommandRouter::SetThrottle>(a.commands[0]).craft == world::CraftId{5});
+  CHECK(std::get<world::CommandRouter::ToggleAutoSteer>(a.commands[1]).craft == world::CraftId{5});
+  REQUIRE(b.commands.size() == 1);
+  CHECK(std::get<world::CommandRouter::SetThrottle>(b.commands[0]).craft == world::CraftId{9});
+  CHECK(route(router, context, {WindowInput::focus_lost}).release_pilot);
 }

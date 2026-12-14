@@ -1,4 +1,5 @@
 add_library(flop_core STATIC
+    flop/app/game.cpp
     flop/app/game_scene.cpp
     flop/app/maneuver_planner.cpp
     flop/app/tick_scheduler.cpp
@@ -15,8 +16,8 @@ add_library(flop_core STATIC
     flop/config/body_catalog.cpp
     flop/config/decode/material.cpp
     flop/config/load.cpp
-    flop/input/pilot_control.cpp
-    flop/orbit/ref_frame.cpp
+    flop/input/pilot_controller.cpp
+    flop/orbit/origin.cpp
     flop/orbit/state.cpp
     flop/orbit/prediction/encounter.cpp
     flop/orbit/prediction/patched_conics.cpp
@@ -25,7 +26,8 @@ add_library(flop_core STATIC
     flop/orbit/propagators/universal.cpp
     flop/physics/local_physics_world.cpp
     flop/view/auto_steer.cpp
-    flop/view/frame.cpp
+    flop/view/flight_view.cpp
+    flop/view/screen.cpp
     flop/view/input_router.cpp
     flop/view/lighting.cpp
     flop/view/maneuver_editor.cpp
@@ -38,7 +40,7 @@ add_library(flop_core STATIC
     flop/world/particle_manager.cpp
     flop/view/trajectory_mesh.cpp
     flop/view/trajectory_path.cpp
-    flop/world/control_manager.cpp
+    flop/world/command_router.cpp
     flop/world/celestial_body.cpp
     flop/world/comoving_frame.cpp
     flop/world/coord_frame.cpp

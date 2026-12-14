@@ -31,7 +31,7 @@ enum class TickPhase : std::uint8_t { control, actuation };
 struct StepState {
   double ut_sec;
   double dt_sec;
-  orbit::FrameId frame_id{};
+  orbit::OriginId origin_id{};
   orbit::StateVectors state{};
   bool pilot_locked{};
   // Sign of angular momentum in the supplied orbital frame.

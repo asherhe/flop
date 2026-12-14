@@ -4,6 +4,7 @@
 #include <cmath>
 #include <exception>
 #include <numbers>
+#include <tuple>
 #include <utility>
 
 #include "flop/craft/plugins/engine.hpp"
@@ -33,8 +34,8 @@ std::optional<ManeuverBurnWindow> make_burn_window(
       verified_maneuver_site(universe, node.craft, node.site.ut_sec).value_or(node.site);
   const auto orientation = orbit::orbital_orientation(site.state);
   if (orientation == 0) return {};
-  const orbit::OrbitState reference{site.ut_sec, site.state, site.frame};
-  const double mu = universe.reference_frames().frame(site.frame).gravitational_parameter;
+  const orbit::OrbitState reference{site.ut_sec, site.state, site.origin_id};
+  const double mu = universe.orbital_origins().origin(site.origin_id).gravitational_parameter;
   try {
     const double period = orbit::geometry(mu, reference).period;
     const double duration = estimate_burn_duration(craft, node.remaining_delta_v()).value_or(0);
@@ -157,7 +158,7 @@ bool ManeuverNode::move_to(ManeuverSite destination) {
   const auto original = components();
   auto moved = *this;
   moved.site = destination;
-  moved.authored_frame = destination.frame;
+  moved.authored_origin = destination.origin_id;
   if (!moved.set_components(original)) return false;
   moved.delivered_delta_v = {};
   *this = moved;
@@ -169,7 +170,7 @@ const ManeuverNode *ManeuverPlanner::find(ManeuverId id) const {
   return match == nodes_.end() ? nullptr : &*match;
 }
 
-ManeuverNode *ManeuverPlanner::find(ManeuverId id) {
+ManeuverNode *ManeuverPlanner::mutable_node(ManeuverId id) {
   return const_cast<ManeuverNode *>(std::as_const(*this).find(id));
 }
 
@@ -199,11 +200,12 @@ ManeuverNeighbors ManeuverPlanner::neighbors(const ManeuverNode &node) const {
 
 ManeuverId ManeuverPlanner::add(world::CraftId craft, ManeuverSite site) {
   const auto id = next_id_++;
-  nodes_.push_back({id, craft, site, {}, {}, {}, site.frame});
+  nodes_.push_back({id, craft, site, {}, {}, {}, site.origin_id});
   return id;
 }
 
 void ManeuverPlanner::erase(ManeuverId id) {
+  incoming_.erase(id);
   std::erase_if(nodes_, [id](const ManeuverNode &node) {
     return node.id == id && !node.execution;
   });
@@ -227,13 +229,21 @@ bool ManeuverPlanner::missed_at_handoff(const ManeuverNode &node) const {
   return completed && node.site.ut_sec < completed->actual_exit.epoch;
 }
 
+bool ManeuverPlanner::request_finish(ManeuverId id) {
+  const auto *node = find(id);
+  if (!node || !node->execution) return false;
+  finish_requests_.push_back(id);
+  return true;
+}
+
 bool ManeuverPlanner::finish_burn(ManeuverId id, world::Universe &universe) {
   const auto *node = find(id);
   if (!node || !node->execution) return false;
   const auto craft_id = node->craft;
   const auto actual = universe.sample_live_craft(craft_id);
   if (!actual) return false;
-  completed_burns_.push_back({*node, {actual->ut_sec, actual->state, actual->output_frame_id}});
+  incoming_.erase(id);
+  completed_burns_.push_back({*node, {actual->ut_sec, actual->state, actual->output_origin_id}});
   std::erase_if(nodes_, [id](const auto &node) { return node.id == id; });
   for (auto &craft : universe.crafts()) {
     if (static_cast<world::CraftId>(craft.runtime_id()) != craft_id) continue;
@@ -316,14 +326,14 @@ void ManeuverPlanner::record_burns(
     if (!impulse || impulse->global_delta_v_m_per_s == Vec2d{}) continue;
     const auto burn = std::ranges::find(burns, impulse->craft_id, &TrackedManeuverBurn::craft);
     if (burn == burns.end()) continue;
-    auto *node = find(burn->node);
+    auto *node = mutable_node(burn->node);
     if (!node) continue;
     if (node->execution) node->execution->last_impulse_ut = impulse->ut_sec;
     if (!burn->window.covers_time(impulse->ut_sec)) continue;
-    const auto reference_frame = burn->window.reference.frame_id;
+    const auto reference_frame = burn->window.reference.origin_id;
     const auto position =
-        impulse->before.position + universe.reference_frames()
-                                       .offset(impulse->frame, reference_frame, impulse->ut_sec)
+        impulse->before.position + universe.orbital_origins()
+                                       .offset(impulse->origin_id, reference_frame, impulse->ut_sec)
                                        .position;
     if (!burn->window.covers_position(position)) continue;
 
@@ -331,10 +341,10 @@ void ManeuverPlanner::record_burns(
       const auto &reference = burn->window.reference;
       auto planned_exit = reference;
       planned_exit.state.velocity += node->planned_delta_v - node->delivered_delta_v;
-      node->site = {reference.epoch, reference.frame_id, reference.state};
+      node->site = {reference.epoch, reference.origin_id, reference.state};
       node->execution = ManeuverExecution{
           burn->window,
-          {impulse->ut_sec, impulse->before, impulse->frame},
+          {impulse->ut_sec, impulse->before, impulse->origin_id},
           planned_exit,
           impulse->ut_sec
       };
@@ -362,9 +372,116 @@ const orbit::OrbitForecast *request_maneuver_coverage(
   return &(*craft).predict_patches(universe.ut_sec(), ut_sec, 1024);
 }
 
-void ManeuverPlanner::refresh_sites(const world::Universe &universe) {
-  for (auto &node : nodes_)
-    node.refresh_site(universe);
+bool ManeuverPlanner::commit_edit(const ManeuverNode &draft) {
+  auto *node = mutable_node(draft.id);
+  if (!node || node->execution || node->craft != draft.craft ||
+      node->edit_revision != draft.edit_revision || !is_finite(draft.planned_delta_v))
+    return false;
+  if (node->site.ut_sec != draft.site.ut_sec) {
+    if (!std::isfinite(draft.site.ut_sec) || !neighbors(*node).allows(draft.site.ut_sec))
+      return false;
+    node->site = draft.site;
+    node->authored_origin = draft.authored_origin;
+    node->delivered_delta_v = {};
+  }
+  node->planned_delta_v = draft.planned_delta_v;
+  node->requested_time = draft.requested_time;
+  node->edit_status = ManeuverEditStatus::ready;
+  ++node->edit_revision;
+  return true;
+}
+
+// resolve the chain in flight order, independently of display horizons and redraws
+void ManeuverPlanner::update_plans(world::Universe &universe) {
+  for (const auto id : finish_requests_)
+    finish_burn(id, universe);
+  finish_requests_.clear();
+  if (nodes_.empty()) return;
+  std::vector<ManeuverNode *> ordered;
+  for (auto &node : nodes_) {
+    if (missed_at_handoff(node)) continue;
+    if (const auto *active = executing(node.craft);
+        active && std::pair{node.site.ut_sec, node.id} < std::pair{active->site.ut_sec, active->id})
+      continue;
+    ordered.push_back(&node);
+  }
+  std::ranges::sort(ordered, {}, [](const auto *node) {
+    return std::tuple{node->craft, node->site.ut_sec, node->id};
+  });
+  const auto &origins = universe.orbital_origins();
+  const ManeuverNode *previous = nullptr;
+  bool chain_valid = true;
+  for (auto *node : ordered) {
+    if (previous && previous->craft != node->craft) {
+      previous = nullptr;
+      chain_valid = true;
+    }
+    const auto *parent = std::exchange(previous, node);
+    if (!chain_valid) continue;
+    if (node->execution) {
+      node->requested_time.reset();
+      continue;
+    }
+    auto &request = node->requested_time;
+    const auto fail = [&](ManeuverEditStatus status) {
+      request.reset();
+      node->edit_status = status;
+    };
+    if (request && (!std::isfinite(request->ut) || request->ut < universe.ut_sec()))
+      fail(ManeuverEditStatus::passed);
+    if (request && !neighbors(*node).allows(request->ut))
+      fail(ManeuverEditStatus::crosses_neighbor);
+    if (!request && node->site.ut_sec < universe.ut_sec()) continue;
+
+    const double ut = request ? request->ut : node->site.ut_sec;
+    try {
+      const orbit::OrbitPatchSegments *coverage = nullptr;
+      if (!parent) {
+        const auto *forecast = request_maneuver_coverage(universe, node->craft, ut);
+        if (forecast) coverage = &forecast->segments;
+      } else {
+        orbit::OrbitState seed{parent->site.ut_sec, parent->site.state, parent->site.origin_id};
+        seed.state.velocity += parent->remaining_delta_v();
+        if (parent->execution) seed = parent->execution->planned_exit;
+        auto it = incoming_.find(node->id);
+        if (it == incoming_.end() || it->second.seed != seed) {
+          it =
+              incoming_
+                  .insert_or_assign(
+                      node->id,
+                      IncomingOrbit{seed, orbit::build_patches(origins, seed, seed.epoch, ut, 1024)}
+                  )
+                  .first;
+        } else if (it->second.coverage.searched_through < ut) {
+          (void)orbit::extend_patches(origins, it->second.coverage, ut, 1024);
+        }
+        coverage = &it->second.coverage;
+      }
+      const auto point = coverage ? coverage->sample_at(ut, origins) : std::nullopt;
+      if (!point) {
+        chain_valid = false;
+        if (request &&
+            (!coverage || !coverage->endpoint_resolved || coverage->searched_through >= ut))
+          fail(ManeuverEditStatus::unavailable);
+        continue;
+      }
+      ManeuverSite site{ut, point->native_origin_id, point->state};
+      if (!request) node->site = site;
+      else {
+        const auto *patch = coverage->patch_at(ut);
+        if (request->source && (!patch || patch->orbit != *request->source))
+          fail(ManeuverEditStatus::changed_orbit);
+        else if (!node->move_to(site)) fail(ManeuverEditStatus::no_direction);
+        else {
+          request.reset();
+          ++node->edit_revision;
+        }
+      }
+    } catch (const std::exception &) {
+      if (request) fail(ManeuverEditStatus::unavailable);
+      chain_valid = false;
+    }
+  }
 }
 
 std::optional<ManeuverSite> verified_maneuver_site(
@@ -374,14 +491,14 @@ std::optional<ManeuverSite> verified_maneuver_site(
   const auto committed = universe.sample_live_craft(id);
   if (!committed || !committed->craft) return {};
   if (ut_sec == committed->ut_sec)
-    return ManeuverSite{ut_sec, committed->output_frame_id, committed->state};
+    return ManeuverSite{ut_sec, committed->output_origin_id, committed->state};
 
   const auto *craft = universe.find_craft(id);
   const auto &forecast = craft->forecast();
   if (forecast.source_seed_revision != committed->craft->seed_revision) return {};
-  const auto sample = forecast.segments.sample_at(ut_sec, universe.reference_frames());
+  const auto sample = forecast.segments.sample_at(ut_sec, universe.orbital_origins());
   if (!sample) return {};
-  return ManeuverSite{ut_sec, sample->native_frame_id, sample->state};
+  return ManeuverSite{ut_sec, sample->native_origin_id, sample->state};
 }
 
 std::optional<orbit::OrbitState> maneuver_preview_seed(
@@ -395,7 +512,7 @@ std::optional<orbit::OrbitState> maneuver_preview_seed(
   auto state = site->state;
   state.velocity += node.remaining_delta_v();
   if (!is_finite(state.velocity)) return {};
-  return orbit::OrbitState{site->ut_sec, state, site->frame};
+  return orbit::OrbitState{site->ut_sec, state, site->origin_id};
 }
 
 } // namespace flop::app

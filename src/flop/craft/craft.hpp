@@ -15,9 +15,9 @@
 #include "flop/craft/newtonian.hpp"
 #include "flop/craft/parts/part.hpp"
 #include "flop/craft/resources.hpp"
+#include "flop/orbit/origin.hpp"
 #include "flop/orbit/prediction/patched_conics.hpp"
 #include "flop/orbit/propagators/universal.hpp"
-#include "flop/orbit/ref_frame.hpp"
 #include "flop/world/coord_frame.hpp"
 #include "flop/world/universe_context.hpp"
 
@@ -98,7 +98,7 @@ public:
   ) const;
 
   // frame the craft's orbit is currently expressed in
-  [[nodiscard]] orbit::FrameId frame_id() const noexcept { return orbit_state_.frame_id; }
+  [[nodiscard]] orbit::OriginId origin_id() const noexcept { return orbit_state_.origin_id; }
 
   // reuse matching coverage and search forward from its end, publishing even a partial extension.
   // a request starting before cached coverage starts a new search from the live seed.

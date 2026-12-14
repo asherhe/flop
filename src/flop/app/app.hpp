@@ -4,10 +4,10 @@
 #include <memory>
 #include <optional>
 
-#include "flop/app/game_scene.hpp"
+#include "flop/app/game.hpp"
 #include "flop/app/maneuver_planner.hpp"
 #include "flop/app/tick_scheduler.hpp"
-#include "flop/input/pilot_control.hpp"
+#include "flop/input/pilot_controller.hpp"
 #include "flop/platform/input_mapper.hpp"
 #include "flop/platform/sdl_platform.hpp"
 #include "flop/render/renderer.hpp"
@@ -26,20 +26,16 @@ struct AppState {
   // long-lived resources, borrowed by the frame phases. platform and renderer
   // are non-movable and held behind pointers; the renderer claims the platform
   // window, so platform must outlive it (see teardown order in App::run).
-  GameScene scene;
+  Game game;
   std::unique_ptr<platform::SDLPlatform> platform;
   std::unique_ptr<render::Renderer> renderer;
 
   // loop-local state, each owned by exactly one frame phase
   platform::InputMapper input;
   view::InputRouter input_router;
-  ManeuverPlanner maneuvers;
-  view::ManeuverMap maneuver_map;
-  TickScheduler scheduler;
-  input::PilotControl pilot_control;
+  input::PilotController pilot;
   view::ViewState views;
   view::Announcement announcement;
-  bool physics_blocked{};
   bool tonemap_preview{};
 
   // wall-clock mark used to measure elapsed real time between frames

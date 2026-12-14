@@ -4,6 +4,8 @@
 #include <cmath>
 #include <string_view>
 
+#include "flop/input/bindings.hpp"
+
 namespace flop::view {
 namespace {
 
@@ -85,31 +87,39 @@ void TonemapGesture::apply(ViewState &views) const {
 }
 
 void InputRouter::game_key(const platform::KeyInput &key, RoutedInput &result) {
-  using platform::InputKey;
+  using input::Action;
+  const auto action = input::binding(key.key);
   if (key.repeat) return;
-  switch (key.key) {
-  case InputKey::w: held_.throttle_up = key.pressed; return;
-  case InputKey::s: held_.throttle_down = key.pressed; return;
-  case InputKey::a: held_.steer_ccw = key.pressed; return;
-  case InputKey::d: held_.steer_cw = key.pressed; return;
+  switch (action) {
+  case Action::throttle_up: held_.throttle_up = key.pressed; return;
+  case Action::throttle_down: held_.throttle_down = key.pressed; return;
+  case Action::steer_ccw: held_.steer_ccw = key.pressed; return;
+  case Action::steer_cw: held_.steer_cw = key.pressed; return;
   default: break;
   }
   if (!key.pressed) return;
-  switch (key.key) {
-  case InputKey::m:
+  switch (action) {
+  case Action::toggle_map:
     result.active = result.active == ViewMode::flight ? ViewMode::map : ViewMode::flight;
     break;
-  case InputKey::e:
+  case Action::toggle_auto_steer:
     auto_steer_capture_.reset();
-    result.commands.emplace_back(world::ControlManager::ToggleAutoSteer{});
+    if (pilot_ != world::CraftId::invalid)
+      result.commands.emplace_back(world::CommandRouter::ToggleAutoSteer{pilot_});
     break;
-  case InputKey::x: result.commands.emplace_back(world::ControlManager::SetThrottle{0.0}); break;
-  case InputKey::z: result.commands.emplace_back(world::ControlManager::SetThrottle{1.0}); break;
-  case InputKey::comma: --result.scheduler.warp_steps; break;
-  case InputKey::period: ++result.scheduler.warp_steps; break;
-  case InputKey::slash: result.scheduler.warp_cancel = true; break;
-  case InputKey::escape: result.scheduler.toggle_pause = true; break;
-  case InputKey::o: ++result.scheduler.single_steps; break;
+  case Action::cut_throttle:
+    if (pilot_ != world::CraftId::invalid)
+      result.commands.emplace_back(world::CommandRouter::SetThrottle{pilot_, 0.0});
+    break;
+  case Action::full_throttle:
+    if (pilot_ != world::CraftId::invalid)
+      result.commands.emplace_back(world::CommandRouter::SetThrottle{pilot_, 1.0});
+    break;
+  case Action::warp_down: --result.scheduler.warp_steps; break;
+  case Action::warp_up: ++result.scheduler.warp_steps; break;
+  case Action::cancel_warp: result.scheduler.warp_cancel = true; break;
+  case Action::pause: result.scheduler.toggle_pause = true; break;
+  case Action::single_step: ++result.scheduler.single_steps; break;
   default: break;
   }
 }
@@ -119,11 +129,16 @@ RoutedInput InputRouter::route(
 ) {
   using namespace platform;
   RoutedInput result;
+  if (pilot_ != context.pilot) {
+    pilot_ = context.pilot;
+    held_ = {};
+  }
   result.active = context.active;
   result.selection = context.selection;
   const bool usable_window = usable(context.logical) && usable(context.drawable);
   auto *map = context.presented_map;
-  if (map && (!same_size(map->logical, context.logical) ||
+  if (map && ((context.maneuver_map && map->subject != context.maneuver_map->subject()) ||
+              !same_size(map->logical, context.logical) ||
               !same_size(map->viewport.drawable, context.drawable))) {
     map = nullptr;
     result.invalidate_map = true;
@@ -135,6 +150,7 @@ RoutedInput InputRouter::route(
   }
   if (field_focused_ != context.field_focused) {
     held_ = {};
+    result.release_pilot = true;
     capture_.reset();
     field_focused_ = context.field_focused;
   }
@@ -150,7 +166,11 @@ RoutedInput InputRouter::route(
                  !same_size(widget->logical, context.logical) ||
                  !same_size(widget->layout.drawable, context.drawable)))
     widget = nullptr;
-  if (!widget || (auto_steer_capture_ && auto_steer_capture_->craft != widget->layout.craft))
+  // A spectator's widget still covers the map underneath it. Only the assigned
+  // pilot can start or continue a gesture on the displayed craft.
+  const bool can_steer =
+      widget && pilot_ != world::CraftId::invalid && widget->layout.craft == pilot_;
+  if (!can_steer || (auto_steer_capture_ && auto_steer_capture_->craft != pilot_))
     auto_steer_capture_.reset();
 
   const auto invalidate_map = [&] {
@@ -190,9 +210,7 @@ RoutedInput InputRouter::route(
     if (!is_finite(direction)) return;
     if (direction == Vec2d{}) direction = {1.0, 0.0};
     result.commands.emplace_back(
-        world::ControlManager::AimAutoSteer{
-            widget->layout.craft, widget->layout.attitude_for(direction)
-        }
+        world::CommandRouter::AimAutoSteer{pilot_, widget->layout.attitude_for(direction)}
     );
   };
   const auto pointer_over_map = [&] {
@@ -244,8 +262,8 @@ RoutedInput InputRouter::route(
         if (!anchor) return;
         open_menu(
             {{drawable_point - *anchor,
-              {edit ? ContextMenuRow{"[N] Edit maneuver", InputKey::n}
-                    : ContextMenuRow{"[N] Add maneuver", add_maneuver_shortcut}},
+              {edit ? ContextMenuRow{"[N] Edit maneuver", input::maneuver_shortcut}
+                    : ContextMenuRow{"[N] Add maneuver", input::maneuver_shortcut}},
               {},
               map->camera_position_meters + map->projection.unproject(pick->target_pixels)},
              [pick = *pick](InputKey, const InputRouteContext &route, RoutedInput &) {
@@ -326,6 +344,7 @@ RoutedInput InputRouter::route(
       case WindowInput::focus_gained: window_focused_ = true; break;
       case WindowInput::focus_lost:
         window_focused_ = false;
+        result.release_pilot = true;
         pointer_.reset();
         held_ = {};
         invalidate_map();
@@ -398,7 +417,10 @@ RoutedInput InputRouter::route(
               *context.universe,
               map && result.active == ViewMode::map && map->viewport.covers_drawable()
           )) {
-        if (context.maneuver_map->typing()) held_ = {};
+        if (context.maneuver_map->typing()) {
+          held_ = {};
+          result.release_pilot = true;
+        }
         continue;
       }
     }
@@ -430,7 +452,8 @@ RoutedInput InputRouter::route(
           if (object) action->invoke(*object, context, result);
           continue;
         }
-        if (key->key == InputKey::m && key->pressed && !key->repeat) context_menu_.reset();
+        if (input::binding(key->key) == input::Action::toggle_map && key->pressed && !key->repeat)
+          context_menu_.reset();
         game_key(*key, result);
         if (result.active != context.active) {
           widget = nullptr;
@@ -455,7 +478,7 @@ RoutedInput InputRouter::route(
       if (edge->pressed) {
         if (const auto *button = widget_button(edge->pixels)) {
           capture_.reset();
-          auto_steer_capture_ = AutoSteerCapture{widget->layout.craft, button->mode, edge->pixels};
+          if (can_steer) auto_steer_capture_ = AutoSteerCapture{pilot_, button->mode, edge->pixels};
         } else if (const auto view = view_at(edge->pixels)) {
           capture_ = Capture{*view, edge->pixels, edge->pixels};
         }
@@ -471,7 +494,7 @@ RoutedInput InputRouter::route(
           if (const auto *button = widget_button(edge->pixels);
               button && button->mode == capture.mode)
             result.commands.emplace_back(
-                world::ControlManager::SelectAutoSteerHold{
+                world::CommandRouter::SelectAutoSteerHold{
                     capture.craft, button->mode, widget->layout.attitude_for(button->direction)
                 }
             );
@@ -522,7 +545,7 @@ RoutedInput InputRouter::route(
                                auto_steer_capture_->mode == craft::AutoSteerMode::manual;
   if (result.auto_steer_dragging) {
     result.auto_steer_hovered = craft::AutoSteerMode::manual;
-  } else if (window_focused_ && pointer_ && !capture_) {
+  } else if (can_steer && window_focused_ && pointer_ && !capture_) {
     if (const auto *button = widget_button(*pointer_)) result.auto_steer_hovered = button->mode;
   }
   result.selection.hovered = hovered();
@@ -542,10 +565,11 @@ RoutedInput InputRouter::route(
   }
   result.inset_hovered = inset_hovered_;
   if (context_menu_) result.context_menu = context_menu_->menu;
-  result.pilot = {
-      static_cast<double>(held_.throttle_up) - held_.throttle_down,
-      static_cast<double>(held_.steer_ccw) - held_.steer_cw,
-  };
+  if (pilot_ != world::CraftId::invalid)
+    result.pilot = {
+        static_cast<double>(held_.throttle_up) - held_.throttle_down,
+        static_cast<double>(held_.steer_ccw) - held_.steer_cw,
+    };
   return result;
 }
 

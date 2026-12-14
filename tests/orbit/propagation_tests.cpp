@@ -7,8 +7,8 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "flop/orbit/origin.hpp"
 #include "flop/orbit/propagators/universal.hpp"
-#include "flop/orbit/ref_frame.hpp"
 
 using Catch::Approx;
 using namespace flop;
@@ -99,19 +99,19 @@ TEST_CASE("Universal propagation matches analytic conics independently of epoch 
 }
 
 TEST_CASE("Conic samples use the seed frame gravity and signed steering basis") {
-  const RefFrameManager frames({
+  const OriginHierarchy origins({
       {"root", 32, {}, {}, 0},
       {"child", 16, "root", OrbitState{0, {{8, 0}, {0, 2}}}, 6},
   });
-  const auto child = frames.frame_id("child");
+  const auto child = origins.origin_id("child");
   constexpr double EPOCH_SEC = 12;
   constexpr double UT_SEC = EPOCH_SEC + std::numbers::pi;
   for (double orientation : {-1.0, 1.0}) {
     CAPTURE(orientation);
     const OrbitState seed{EPOCH_SEC, {{4, 0}, {0, orientation * 2}}, child};
-    const auto sample = sample_conic(frames, seed, UT_SEC);
+    const auto sample = sample_conic(origins, seed, UT_SEC);
     CHECK(sample.ut_sec == UT_SEC);
-    CHECK(sample.native_frame_id == child);
+    CHECK(sample.native_origin_id == child);
     check_state(sample.state, {{0, orientation * 4}, {-2, 0}});
     REQUIRE(sample.prograde);
     REQUIRE(sample.radial_out);
@@ -121,17 +121,19 @@ TEST_CASE("Conic samples use the seed frame gravity and signed steering basis") 
 }
 
 TEST_CASE("Conic samples report undefined steering directions independently") {
-  const RefFrameManager frames({{"root", 16, {}, {}, 0}});
-  const auto root = frames.frame_id("root");
-  const auto radial = sample_conic(frames, {0, {{4, 0}, {2, 0}}, root}, 0);
+  const OriginHierarchy origins({{"root", 16, {}, {}, 0}});
+  const auto root = origins.origin_id("root");
+  const auto radial = sample_conic(origins, {0, {{4, 0}, {2, 0}}, root}, 0);
   REQUIRE(radial.prograde);
   CHECK(*radial.prograde == Vec2d{1, 0});
   CHECK_FALSE(radial.radial_out);
 
-  const auto stationary = sample_conic(frames, {0, {{4, 0}, {0, 0}}, root}, 0);
+  const auto stationary = sample_conic(origins, {0, {{4, 0}, {0, 0}}, root}, 0);
   CHECK_FALSE(stationary.prograde);
   CHECK_FALSE(stationary.radial_out);
-  CHECK_THROWS_AS(sample_conic(frames, {0, {{4, 0}, {0, 2}}, FrameId{}}, 0), std::invalid_argument);
+  CHECK_THROWS_AS(
+      sample_conic(origins, {0, {{4, 0}, {0, 2}}, OriginId{}}, 0), std::invalid_argument
+  );
 }
 
 TEST_CASE("Circular phase is retained over many periods and signed elements rotate correctly") {
@@ -151,13 +153,13 @@ TEST_CASE("Circular phase is retained over many periods and signed elements rota
         {Vec2d{RADIUS, 0}.rotate(angle), Vec2d{0, SPEED}.rotate(angle)}
     );
   }
-  constexpr FrameId CENTER{7};
+  constexpr OriginId CENTER{7};
   const auto clockwise = state_at_epoch_from_elements(
       MU, 123, {-RADIUS * SPEED, 0, std::numbers::pi / 2, std::numbers::pi / 2}, CENTER
   );
   check_state(clockwise.state, {{RADIUS, 0}, {0, -SPEED}});
   CHECK(clockwise.epoch == 123);
-  CHECK(clockwise.frame_id == CENTER);
+  CHECK(clockwise.origin_id == CENTER);
 }
 
 TEST_CASE("Apsis queries return the next event in orbital time for both directions") {
@@ -193,7 +195,7 @@ TEST_CASE("Periapsis at zero mean anomaly is valid for all conics") {
   for (double e : {0.2, 1.0, 1.4}) {
     CAPTURE(e);
     const auto seed = state_at_epoch_from_elements(10, 42, {4, e, 0, 0});
-    CHECK(seed.frame_id == FrameId{});
+    CHECK(seed.origin_id == OriginId{});
     CHECK(seed.state.position.approx({1.6 / (1 + e), 0}));
     CHECK(seed.state.velocity.y == Approx(2.5 * (1 + e)));
   }

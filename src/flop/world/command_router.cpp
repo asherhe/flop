@@ -1,0 +1,95 @@
+#include "flop/world/command_router.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <type_traits>
+#include <utility>
+
+#include "flop/craft/craft.hpp"
+#include "flop/craft/plugins/plugins.hpp"
+
+namespace flop::world {
+
+std::vector<CommandRouter::Result> CommandRouter::apply_commands() {
+  std::vector<CommandRouter::Result> results;
+  results.reserve(pending_.size());
+  // take the queue so commands submitted during execution (none today) wait for
+  // the next drain, and so the manager is left empty afterward
+  std::vector<CommandRouter::Command> commands;
+  commands.swap(pending_);
+
+  for (auto &command : commands) {
+    const CommandRouter::Status status = std::visit(
+        [&](auto &value) -> CommandRouter::Status {
+          using T = std::decay_t<decltype(value)>;
+          if constexpr (std::is_same_v<T, ToggleAutoSteer>) {
+            auto *recipient = access_->mutable_craft(value.craft);
+            if (!recipient) return Status::missing_target;
+            auto *pod = recipient->find_auto_steer_command();
+            if (!pod) return Status::unsupported;
+            pod->set_auto_steer_enabled(
+                !pod->auto_steer_enabled(), recipient->newtonian().angle_rad()
+            );
+            return Status::applied;
+          } else if constexpr (
+              std::is_same_v<T, AimAutoSteer> || std::is_same_v<T, SelectAutoSteerHold>
+          ) {
+            auto *recipient = access_->mutable_craft(value.craft);
+            if (!recipient) return Status::missing_target;
+            auto *pod = recipient->find_auto_steer_command();
+            if (!pod || !pod->auto_steer_enabled() || !std::isfinite(value.angle_rad))
+              return Status::unsupported;
+
+            if constexpr (std::is_same_v<T, AimAutoSteer>) {
+              pod->set_auto_steer_mode(craft::AutoSteerMode::manual);
+              pod->set_auto_steer_target(value.angle_rad);
+            } else {
+              pod->select_auto_steer_hold(value.mode, value.angle_rad);
+            }
+            return Status::applied;
+          } else if (pilot_locked_) {
+            return CommandRouter::Status::unsupported;
+          } else if constexpr (std::is_same_v<T, CommandRouter::SetThrottle>) {
+            auto *recipient = access_->mutable_craft(value.craft);
+            if (!recipient) return Status::missing_target;
+            if (!std::isfinite(value.throttle)) return Status::unsupported;
+            recipient->control().set_throttle(value.throttle);
+            return CommandRouter::Status::applied;
+          } else {
+            static_assert(std::is_same_v<T, CommandRouter::SetPluginEnabled>, "unhandled command");
+            craft::Craft *target = access_->mutable_craft(value.target.craft);
+            if (target == nullptr) {
+              return CommandRouter::Status::missing_target;
+            }
+            craft::Part *part = target->find_part(value.target.part);
+            if (part == nullptr) {
+              return CommandRouter::Status::missing_target;
+            }
+            craft::plugin::PartPlugin *plugin = part->find_plugin(value.target.plugin);
+            if (plugin == nullptr) {
+              return CommandRouter::Status::missing_target;
+            }
+            plugin->set_enabled(value.enabled);
+            return CommandRouter::Status::applied;
+          }
+        },
+        command
+    );
+    results.push_back({std::move(command), status});
+  }
+  return results;
+}
+
+CommandRouter::Status CommandRouter::apply_pilot_sample(const PilotSample &sample) {
+  auto *target = access_->mutable_craft(sample.craft);
+  if (!target) return Status::missing_target;
+  if (pilot_locked_ || !std::isfinite(sample.throttle_delta) || !std::isfinite(sample.steering))
+    return Status::unsupported;
+  sample.apply(target->control());
+  return Status::applied;
+}
+
+void CommandRouter::release_steering(CraftId craft) {
+  if (auto *target = access_->mutable_craft(craft)) target->control().set_steering(0);
+}
+} // namespace flop::world
