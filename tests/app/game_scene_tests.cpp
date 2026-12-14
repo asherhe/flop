@@ -9,6 +9,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "flop/app/active_craft.hpp"
 #include "flop/app/game.hpp"
 #include "flop/app/game_scene.hpp"
 #include "flop/app/orbital_test_physics.hpp"
@@ -59,6 +60,100 @@ struct WarpFixture {
   }
 };
 } // namespace
+
+TEST_CASE("Active craft reassignment updates the pilot, displays and physics as one operation") {
+  using namespace flop;
+  using enum app::CraftSwitch::Status;
+  WarpFixture fixture;
+  auto &game = fixture.game;
+  auto &scene = game.scene;
+  auto &universe = *scene.universe;
+  const auto a = scene.craft.front();
+  input::PilotController pilot;
+  view::ViewState views;
+  const auto select = [&](world::CraftId id) {
+    return app::switch_active_craft(scene, pilot, views, id);
+  };
+  REQUIRE(select(a).status == changed);
+  auto &map = views.map;
+  map.camera.focus_on(std::string{"Hamswell"});
+  map.presented.emplace().subject = a;
+  pilot.hold({1, 1});
+
+  SECTION("nearby transfer clears steering and held keys but preserves throttle and plans") {
+    const auto b = fixture.approach(0, 0, 6);
+    const auto &craft = universe.craft(a);
+    const auto node = game.maneuvers.add(a, {100, craft.origin_id(), craft.state_at(100)});
+    map.selection.target = view::Focus{b};
+    universe.controls().apply_pilot_sample({a, 0.5, 1});
+    REQUIRE(select(b).status == changed);
+    CHECK(universe.local_physics_anchor() == b);
+    CHECK(universe.local_physics_world()->contains(a));
+    CHECK(scene.physics_preview_craft == b);
+    CHECK(pilot.craft() == b);
+    CHECK(pilot.sample(1) == world::PilotSample{b, 0, 0});
+    CHECK(craft.control().manual_steering() == 0);
+    CHECK(craft.control().throttle() == 0.5);
+    CHECK(views.flight.camera.anchor() == view::Focus{b});
+    CHECK(map.camera.anchor() == view::Focus{std::string{"Hamswell"}});
+    CHECK_FALSE(map.selection.target);
+    CHECK_FALSE(map.presented);
+    CHECK(map.maneuvers.subject() == b);
+    CHECK(game.maneuvers.earliest(b) == nullptr);
+    REQUIRE(game.maneuvers.earliest(a));
+    CHECK(game.maneuvers.earliest(a)->id == node);
+    const auto flight = view::build_flight(
+        views.flight.camera, {universe, views.flight.subject, scene.body_visuals}
+    );
+    REQUIRE(flight.hud.auto_steer);
+    CHECK(flight.hud.auto_steer->craft == b);
+    const auto hud = view::build_map_hud(universe, map.subject, 0);
+    REQUIRE(hud.auto_steer);
+    CHECK(hud.auto_steer->craft == b);
+    pilot.hold({1, -1});
+    const auto sample = pilot.sample(fixture.step);
+    REQUIRE_FALSE(game.advance(fixture.step, {}, {&sample, 1}).blocked);
+    CHECK(universe.craft(b).control().throttle() > 0);
+    CHECK(craft.control().throttle() == 0.5);
+  }
+
+  SECTION("refused and stale requests do not disturb the current assignment") {
+    const auto b = fixture.approach(90, 20);
+    universe.controls().apply_pilot_sample({a, 0.5, 1});
+    const auto held = pilot.sample(1);
+    const auto result = select(b);
+    CHECK(result.status == blocked);
+    CHECK(result.blocker == a);
+    CHECK(select(world::CraftId::invalid).status == unavailable);
+    CHECK(select(a).status == unchanged);
+    CHECK(pilot.sample(1) == held);
+    CHECK(universe.craft(a).control().manual_steering() == 1);
+    CHECK(scene.physics_preview_craft == a);
+    CHECK(universe.local_physics_anchor() == a);
+    CHECK(views.flight.subject == a);
+    CHECK(views.flight.camera.anchor() == view::Focus{a});
+    CHECK(map.subject == a);
+    CHECK(map.maneuvers.subject() == a);
+    REQUIRE(map.presented);
+    CHECK(map.presented->subject == a);
+  }
+
+  SECTION("switching on rails redirects the next warning and solver restoration") {
+    const auto b = fixture.approach(90, 20);
+    REQUIRE(game.advance(0, {.warp_steps = 5}, {}).schedule.warp == 50);
+    REQUIRE_FALSE(universe.local_physics_world());
+    REQUIRE(select(b).status == changed);
+    CHECK(game.scheduler.warp() == 50);
+    CHECK(universe.controls().pilot_locked());
+    CHECK_FALSE(universe.local_physics_world());
+    const auto update = game.advance(fixture.step, {.warp_steps = 5}, {});
+    REQUIRE(update.schedule.stop);
+    CHECK(update.schedule.stop->reason == app::WarpStopReason::collision_warning);
+    CHECK(update.schedule.stop->neighbor == a);
+    CHECK(universe.local_physics_anchor() == b);
+    CHECK_FALSE(universe.controls().pilot_locked());
+  }
+}
 
 TEST_CASE("collision warning truncates high warp once, then full physics handles contact") {
   using namespace flop::app;

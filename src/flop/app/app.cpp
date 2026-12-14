@@ -16,6 +16,7 @@
 
 #include <SDL3/SDL.h>
 
+#include "flop/app/active_craft.hpp"
 #include "flop/app/game_scene.hpp"
 #include "flop/app/tick_scheduler.hpp"
 #include "flop/app/warp_policy.hpp"
@@ -126,10 +127,8 @@ std::optional<AppState> App::setup(int argc, char **argv, int &exit_code) {
   world::Universe &universe = *state.game.scene.universe;
   const auto first =
       state.game.scene.craft.empty() ? world::CraftId::invalid : state.game.scene.craft.front();
-  state.pilot.assign(universe.controls(), first);
-  state.views.flight.subject = first;
-  state.views.map.subject = first;
-  state.views.map.maneuvers.set_subject(first);
+  if (first != world::CraftId::invalid)
+    (void)switch_active_craft(state.game.scene, state.pilot, state.views, first);
 
   // shader registry is scaffolding: built here, moved into the renderer, then
   // gone. it never reaches the loop.
@@ -161,12 +160,12 @@ std::optional<AppState> App::setup(int argc, char **argv, int &exit_code) {
     return std::nullopt;
   }
 
-  const auto origins = state.game.scene.universe->orbital_origins().origins();
-  const auto root = std::ranges::find_if(origins, [](const auto &frame) { return !frame.parent; });
-  state.views.flight.camera = view::CameraState{
-      state.game.scene.craft.empty() ? view::Focus{root->name}
-                                     : view::Focus{state.game.scene.craft.front()}
-  };
+  if (first == world::CraftId::invalid) {
+    const auto origins = universe.orbital_origins().origins();
+    const auto root =
+        std::ranges::find_if(origins, [](const auto &frame) { return !frame.parent; });
+    state.views.flight.camera.focus_on(root->name);
+  }
   view::Viewport drawable{};
   state.platform->drawable_size(drawable.width, drawable.height);
   state.views.map.camera = view::make_map_camera(universe, first, drawable);
