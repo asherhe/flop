@@ -13,6 +13,9 @@ struct PartColliders;
 
 namespace flop::world {
 
+inline constexpr double BASELINE_MARGIN_METERS = 2.0;
+inline constexpr double ADMISSION_LEAD_SEC = 0.25;
+
 // enclose the undeformed polygons about the point tracked by the orbit
 [[nodiscard]] double interaction_radius_meters(
     const craft::Craft &craft, std::span<const physics::PartColliders> colliders

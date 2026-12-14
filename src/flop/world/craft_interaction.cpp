@@ -11,8 +11,6 @@
 namespace flop::world {
 namespace {
 
-constexpr double BASELINE_MARGIN_METERS = 2.0;
-
 std::optional<double> time_to_impact(Vec2d offset, Vec2d velocity, double distance, double radius) {
   if (distance <= radius) return 0.0;
   const double speed = velocity.length();

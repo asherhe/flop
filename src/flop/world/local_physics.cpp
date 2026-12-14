@@ -13,7 +13,6 @@ namespace flop::world {
 namespace {
 
 constexpr double RAILS_QUIET_SEC = 0.25;
-constexpr double ADMISSION_LEAD_SEC = 0.25;
 constexpr double RELEASE_MARGIN_METERS = 1.0;
 constexpr double RAILS_POSITION_ERROR_METERS = 0.001;
 constexpr double RAILS_ANGLE_ERROR_RAD = 0.001;

@@ -378,7 +378,26 @@ bool App::loop_once(AppState &state) {
         failure.detail.c_str()
     );
   }
-  if (schedule.warp_limited) {
+  if (schedule.warp_limited && schedule.stop) {
+    const auto &stop = *schedule.stop;
+    const auto &universe = *state.game.scene.universe;
+    const auto name = universe.craft(stop.neighbor).name();
+    if (stop.reason == WarpStopReason::collision_warning) {
+      state.announcement.show(
+          std::format(
+              "Potential collision with {} in {:.0f} s. Warp cancelled.",
+              name,
+              *stop.entry_ut_sec - universe.ut_sec()
+          )
+      );
+    } else if (stop.reason == WarpStopReason::physics_required) {
+      state.announcement.show(std::format("Close to {}. Warp cancelled for physics.", name));
+    } else {
+      state.announcement.show(
+          std::format("Incomplete encounter forecast for {}. Warp cancelled.", name)
+      );
+    }
+  } else if (schedule.warp_limited) {
     state.announcement.show(
         std::format(
             "Release thrust and manual steering to warp above x{:g}.", CONTROLLABLE_WARP_LIMIT

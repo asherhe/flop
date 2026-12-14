@@ -9,17 +9,172 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "flop/app/game.hpp"
 #include "flop/app/game_scene.hpp"
+#include "flop/app/orbital_test_physics.hpp"
 #include "flop/app/tick_scheduler.hpp"
 #include "flop/app/warp_policy.hpp"
 #include "flop/config/asset_path.hpp"
+#include "flop/config/decode/save.hpp"
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/physics/local_physics_world.hpp"
 
 namespace {
 using flop::app::load_game_scene;
 using flop::config::AssetResolver;
+
+struct WarpFixture {
+  static constexpr double step = flop::app::TickScheduler::REAL_TIME_STEP_SEC;
+  AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
+  flop::app::Game game;
+  WarpFixture() { game.scene = load_game_scene(resolver, true); }
+
+  // construct an orbit passing the anchor at the chosen UT in its native frame
+  flop::world::CraftId approach(double ut, double speed, double miss = 0) {
+    auto &universe = *game.scene.universe;
+    const auto &anchor = universe.craft(game.scene.craft.front());
+    auto save = flop::config::load_save(resolver, flop::app::scene_save_path());
+    auto &config = save.crafts.front();
+    config.instantiate_ids = true;
+    const auto mu = universe.orbital_origins().origin(anchor.origin_id()).gravitational_parameter;
+    auto target = anchor.state_at(ut);
+    target.position.y += miss;
+    target.velocity.x -= speed;
+    config.orbit->state =
+        flop::orbit::UniversalPropagator(mu, {ut, target, anchor.origin_id()}).state_at(0);
+    const auto id = universe.add_craft(std::move(config), std::move(save.part_types));
+    game.scene.craft.push_back(id);
+    universe.track_local_physics_craft(
+        id,
+        flop::app::orbital_test_colliders(universe.craft(id)),
+        flop::app::ORBITAL_TEST_PREVIEW_WELD
+    );
+    return id;
+  }
+
+  double combined_radius(flop::world::CraftId neighbor) const {
+    const auto &craft = game.scene.universe->craft(neighbor);
+    return 2 *
+           flop::world::interaction_radius_meters(craft, flop::app::orbital_test_colliders(craft));
+  }
+};
 } // namespace
+
+TEST_CASE("collision warning truncates high warp once, then full physics handles contact") {
+  using namespace flop::app;
+  WarpFixture fixture;
+  auto &game = fixture.game;
+  auto &universe = *game.scene.universe;
+  const auto id = fixture.approach(90, 20);
+  const auto anchor = game.scene.craft.front();
+  const auto original = universe.craft(id).orbit_state();
+  const auto warned = game.advance(fixture.step, {.warp_steps = 10}, {});
+  REQUIRE_FALSE(warned.blocked);
+  REQUIRE(warned.schedule.stop);
+  CHECK(warned.schedule.stop->reason == WarpStopReason::collision_warning);
+  CHECK(warned.schedule.limiting_craft == id);
+  REQUIRE(warned.schedule.stop->entry_ut_sec);
+  const auto entry = *warned.schedule.stop->entry_ut_sec;
+  CHECK(entry == Catch::Approx(90 - fixture.combined_radius(id) / 20).margin(0.001));
+  CHECK(universe.ut_sec() == Catch::Approx(entry - 60));
+  CHECK(game.scheduler.warp() == 1);
+  CHECK_FALSE(universe.controls().pilot_locked());
+  CHECK(universe.craft(id).orbit_state() == original);
+  REQUIRE(universe.local_physics_world());
+
+  const auto resumed = game.advance(fixture.step, {.warp_steps = 10}, {});
+  REQUIRE_FALSE(resumed.blocked);
+  REQUIRE(resumed.schedule.stop);
+  CHECK(resumed.schedule.stop->reason == WarpStopReason::physics_required);
+  CHECK(universe.ut_sec() == Catch::Approx(entry - 0.25).margin(0.0001));
+  CHECK(game.scheduler.warp() == 1);
+  CHECK(universe.craft(id).orbit_state() == original);
+  REQUIRE(universe.local_physics_world());
+  CHECK_FALSE(universe.local_physics_authoritative(id));
+  // the bounding circles overlap before the actual part polygons touch
+  while (universe.ut_sec() < 90 && !universe.local_physics_authoritative(id)) {
+    const auto update = game.advance(fixture.step, {}, {});
+    REQUIRE_FALSE(update.blocked);
+    REQUIRE(update.completed_ticks == 1);
+  }
+  CHECK(universe.local_physics_world()->had_contact_impulse(id));
+  CHECK(universe.local_physics_world()->had_contact_impulse(anchor));
+  CHECK(universe.local_physics_authoritative(anchor));
+  CHECK(universe.local_physics_authoritative(id));
+}
+
+TEST_CASE("warning search covers a minute beyond the tick and cancels outstanding catch-up steps") {
+  WarpFixture fixture;
+  auto &game = fixture.game;
+  fixture.approach(62, 20);
+  const auto id = fixture.approach(61, 20);
+  const auto result = game.advance(3 * fixture.step, {.warp_steps = 5}, {});
+  REQUIRE(result.schedule.stop);
+  CHECK(result.schedule.stop->reason == flop::app::WarpStopReason::collision_warning);
+  CHECK(result.schedule.limiting_craft == id);
+  CHECK(result.completed_ticks == 1);
+  CHECK(
+      game.scene.universe->ut_sec() ==
+      Catch::Approx(1 - fixture.combined_radius(id) / 20).margin(0.001)
+  );
+  CHECK(game.scheduler.warp() == 1);
+}
+
+TEST_CASE("an imminent encounter warns immediately on entering rails and allows manual override") {
+  WarpFixture fixture;
+  auto &game = fixture.game;
+  const auto id = fixture.approach(30, 20);
+  const auto first = game.advance(fixture.step, {.warp_steps = 5}, {});
+  REQUIRE(first.schedule.stop);
+  CHECK(first.schedule.stop->reason == flop::app::WarpStopReason::collision_warning);
+  CHECK(first.schedule.limiting_craft == id);
+  CHECK(game.scene.universe->ut_sec() == 0);
+  const auto next = game.advance(fixture.step, {.warp_steps = 5}, {});
+  CHECK_FALSE(next.schedule.stop);
+  CHECK(next.schedule.warp == 50);
+  CHECK(game.scene.universe->ut_sec() == Catch::Approx(50 * fixture.step));
+}
+
+TEST_CASE("controllable warp and clear flybys have no collision warning") {
+  WarpFixture fixture;
+  auto &game = fixture.game;
+  SECTION("only controllable warp requested") {
+    fixture.approach(30, 20);
+    const auto result = game.advance(fixture.step, {.warp_steps = 4}, {});
+    CHECK_FALSE(result.schedule.stop);
+    CHECK(result.schedule.warp == 20);
+  }
+  SECTION("a near miss inside the old rendezvous margin") {
+    const auto id = fixture.approach(30, 20, 12);
+    const auto radius = fixture.combined_radius(id);
+    REQUIRE(radius + 2 < 12);
+    REQUIRE(radius + 10 > 12);
+    const auto result = game.advance(fixture.step, {.warp_steps = 10}, {});
+    CHECK_FALSE(result.schedule.stop);
+    CHECK(result.schedule.warp == 10000);
+    CHECK(game.scene.universe->ut_sec() == Catch::Approx(10000 * fixture.step));
+  }
+}
+
+TEST_CASE("a slow approach reaches the two-meter physics margin before the warning") {
+  WarpFixture fixture;
+  auto &game = fixture.game;
+  const auto id = fixture.approach(500, 0.02);
+  const auto stopped = game.advance(fixture.step, {.warp_steps = 11}, {});
+  REQUIRE(stopped.schedule.stop);
+  CHECK(stopped.schedule.stop->reason == flop::app::WarpStopReason::physics_required);
+  const auto &universe = *game.scene.universe;
+  const auto a = universe.sample_live_craft(game.scene.craft.front());
+  const auto b = universe.sample_live_craft(id);
+  CHECK(
+      (a->state.position - b->state.position).length() ==
+      Catch::Approx(fixture.combined_radius(id) + 2).margin(1e-4)
+  );
+  const auto retry = game.advance(fixture.step, {.warp_steps = 5}, {});
+  REQUIRE(retry.schedule.stop);
+  CHECK(retry.schedule.stop->reason == flop::app::WarpStopReason::physics_required);
+  CHECK(game.scheduler.warp() == 1);
+}
 
 TEST_CASE("The first scene assembles bodies, visuals, and the saved craft") {
   const std::filesystem::path asset_root(FLOP_TEST_ASSET_ROOT);

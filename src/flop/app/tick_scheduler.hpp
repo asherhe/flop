@@ -21,6 +21,15 @@ struct SchedulerActions {
   bool warp_cancel{false};
 };
 
+enum class WarpStopReason { collision_warning, physics_required, incomplete_forecast };
+
+struct WarpStop {
+  world::CraftId neighbor;
+  double ut_sec;
+  WarpStopReason reason;
+  std::optional<double> entry_ut_sec{};
+};
+
 // requests to tick scheduler after handling frame inputs
 struct TickSchedule {
   int fixed_step_count{0};
@@ -30,6 +39,7 @@ struct TickSchedule {
   // a requested warp increase reached a limit
   bool warp_limited{};
   std::optional<world::CraftId> limiting_craft{};
+  std::optional<WarpStop> stop{};
   // real time seconds dropped this frame because the catch-up cap was hit. reported
   // for telemetry
   double discarded_real_time_sec{0.0};
@@ -54,6 +64,9 @@ public:
   TickSchedule advance(double real_dt, SchedulerActions actions, double max_warp);
 
   [[nodiscard]] double requested_warp(SchedulerActions actions) const noexcept;
+
+  // end an accelerated interval without consuming more real time
+  void cancel_warp() noexcept { warp_index_ = 0; }
 
   [[nodiscard]] bool paused() const noexcept { return paused_; }
   [[nodiscard]] double warp() const noexcept;

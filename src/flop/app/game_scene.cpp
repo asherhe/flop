@@ -1,6 +1,9 @@
 #include "flop/app/game_scene.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <limits>
+#include <numeric>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -17,6 +20,74 @@
 
 namespace flop::app {
 namespace {
+constexpr double WARNING_LEAD_SEC = 60.0;
+
+// The first qualifying minimum (or an overlapping endpoint) brackets entry.
+// Shorter queries reuse the pair's existing coverage, including across SOI changes.
+std::optional<double> first_entry(
+    world::Universe &universe,
+    world::CraftId anchor,
+    world::CraftId neighbor,
+    double radius,
+    const world::CraftInteraction &pair
+) {
+  if (pair.distance_meters <= radius) return universe.ut_sec();
+  if (!pair.encounter) return {};
+  double outside = universe.ut_sec();
+  double inside = pair.encounter->ut_sec;
+  for (;;) {
+    const double mid = std::midpoint(outside, inside);
+    if (mid == outside || mid == inside) return inside;
+    if (universe.predict_craft_interaction(anchor, neighbor, radius, mid, 0).encounter)
+      inside = mid;
+    else outside = mid;
+  }
+}
+
+std::optional<WarpStop> next_warp_stop(GameScene &scene, double end_ut_sec) {
+  auto &universe = *scene.universe;
+  if (!scene.physics_preview_craft || universe.craft_count() < 2) return {};
+  const auto anchor = *scene.physics_preview_craft;
+  const double now = universe.ut_sec();
+  const auto radius_of = [&](world::CraftId id) {
+    const auto &craft = universe.craft(id);
+    return world::interaction_radius_meters(craft, orbital_test_colliders(craft));
+  };
+  const double anchor_radius = radius_of(anchor);
+  std::optional<WarpStop> earliest;
+  const auto consider = [&](WarpStop stop) {
+    stop.ut_sec = std::max(stop.ut_sec, now);
+    if (stop.ut_sec <= end_ut_sec && (!earliest || stop.ut_sec < earliest->ut_sec)) earliest = stop;
+  };
+  for (const auto id : universe.craft_ids()) {
+    if (id == anchor) continue;
+    const auto *local = universe.local_physics_world();
+    if (local && local->contains(id) && !universe.can_return_to_rails(id)) {
+      return WarpStop{id, now, WarpStopReason::physics_required};
+    }
+    const double radius = anchor_radius + radius_of(id);
+    const double horizon = end_ut_sec + WARNING_LEAD_SEC;
+    const auto pair = universe.predict_craft_interaction(anchor, id, radius, horizon);
+    if (pair.within_baseline ||
+        (pair.time_to_impact_sec && *pair.time_to_impact_sec <= world::ADMISSION_LEAD_SEC))
+      return WarpStop{id, now, WarpStopReason::physics_required};
+    if (!pair.complete) return WarpStop{id, now, WarpStopReason::incomplete_forecast};
+
+    const double margin_radius = radius + world::BASELINE_MARGIN_METERS;
+    const auto margin = universe.predict_craft_interaction(anchor, id, margin_radius, end_ut_sec);
+    if (const auto entry = first_entry(universe, anchor, id, margin_radius, margin))
+      consider({id, *entry, WarpStopReason::physics_required});
+
+    const auto entry = first_entry(universe, anchor, id, radius, pair);
+    if (!entry) continue;
+    consider({id, *entry - world::ADMISSION_LEAD_SEC, WarpStopReason::physics_required});
+    const auto previous = scene.warned_entries.find(std::minmax(anchor, id));
+    if (previous == scene.warned_entries.end() || std::abs(previous->second - *entry) > 0.001)
+      consider({id, *entry - WARNING_LEAD_SEC, WarpStopReason::collision_warning, entry});
+  }
+  return earliest;
+}
+
 void start_local_physics_preview(world::Universe &universe, world::CraftId id) {
   universe.enable_local_physics(
       id,
@@ -70,6 +141,20 @@ GameScene load_game_scene(const config::AssetResolver &resolver, bool local_phys
   return scene;
 }
 
+void finish_warp_stop(GameScene &scene, TickScheduler &scheduler, TickSchedule &schedule) {
+  const auto &stop = schedule.stop.value();
+  const auto anchor = scene.physics_preview_craft.value();
+  auto &universe = *scene.universe;
+  if (!universe.local_physics_world()) start_local_physics_preview(universe, anchor);
+  if (stop.reason == WarpStopReason::collision_warning)
+    scene.warned_entries[std::minmax(anchor, stop.neighbor)] = stop.entry_ut_sec.value();
+  scheduler.cancel_warp();
+  universe.controls().set_pilot_locked(false);
+  schedule.warp = scheduler.warp();
+  schedule.warp_limited = true;
+  schedule.limiting_craft = stop.neighbor;
+}
+
 TickSchedule schedule_scene_ticks(
     GameScene &scene,
     TickScheduler &scheduler,
@@ -97,9 +182,6 @@ TickSchedule schedule_scene_ticks(
   if (!was_locked && requested_lock) {
     blocker = warp_blocker(universe, samples);
     handoff_blocked = blocker.has_value();
-    if (!handoff_blocked && physics_craft) {
-      handoff_blocked = !universe.return_to_rails_for_warp();
-    }
     if (handoff_blocked) {
       actions.warp_steps = 0;
       actions.warp_cancel = false;
@@ -110,6 +192,18 @@ TickSchedule schedule_scene_ticks(
   schedule.warp_limited = handoff_blocked;
   schedule.limiting_craft = blocker;
   const bool locked = pilot_locked_at_warp(schedule.warp);
+  if (locked && physics_craft) {
+    const double duration = schedule.fixed_step_count * simulation_batch(schedule.warp).tick_sec;
+    schedule.stop = next_warp_stop(scene, universe.ut_sec() + duration);
+    if (schedule.stop && schedule.stop->ut_sec <= universe.ut_sec()) {
+      finish_warp_stop(scene, scheduler, schedule);
+      schedule.fixed_step_count = 0;
+      return schedule;
+    }
+    if (!was_locked && !universe.return_to_rails_for_warp()) {
+      throw std::logic_error("Local physics is not at committed UT");
+    }
+  }
   if (locked && !was_locked)
     for (auto &craft : universe.crafts())
       craft.control().set_steering(0);
