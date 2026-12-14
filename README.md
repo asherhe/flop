@@ -63,6 +63,21 @@ Build presets select targets; CTest presets select registered tests by label. Bu
 the matching target before running a filtered test preset. The labels are `core`
 and `app`; the `tests` test preset runs both groups.
 
+## Part colliders
+
+Define `colliders` on the part type. Each entry is a convex polygon with
+3 to 8 distinct `[x, y]` vertices in metres relative to the part origin.
+Use multiple polygons for a concave outline. For example, a tank with a
+two-metre square profile uses
+
+```yaml
+colliders:
+  - [[-1, -1], [1, -1], [1, 1], [-1, 1]]
+```
+
+The game uses this fixed geometry for contact, inertia and interaction bounds.
+Each part in local physics needs geometry. Saves inherit it from the type.
+
 ## Switching spacecraft
 
 With more than one craft in the save, press `[` or `]` to cycle backward or

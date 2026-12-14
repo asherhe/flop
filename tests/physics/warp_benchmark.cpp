@@ -118,7 +118,7 @@ Scenario load_scenario(const YAML::Node &node) {
 std::vector<physics::PartColliders> load_colliders(
     const craft::Craft &craft, const YAML::Node &shapes
 ) {
-  if (!shapes || shapes.IsNull()) return app::orbital_test_colliders(craft);
+  if (!shapes || shapes.IsNull()) return craft.part_colliders();
   if (!shapes.IsMap()) throw std::invalid_argument("Colliders must be keyed by part type");
   std::vector<physics::PartColliders> result;
   for (const auto &part : craft.parts()) {

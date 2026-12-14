@@ -385,6 +385,12 @@ struct SolverInputs {
 
 } // namespace
 
+void validate_collider_polygon(std::span<const Vec2d> vertices) {
+  const auto polygon = make_polygon(vertices);
+  if (polygon.count != static_cast<int>(vertices.size()))
+    throw std::invalid_argument("Collider vertices must form a strictly convex polygon");
+}
+
 std::vector<double> collider_inertias_per_mass_m2(
     const craft::Craft &craft, std::span<const PartColliders> colliders, const WeldSettings &weld
 ) {

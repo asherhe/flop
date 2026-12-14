@@ -34,6 +34,64 @@ using flop::config::load_part_type;
 using flop::craft::PartTypeConfig;
 } // namespace
 
+TEST_CASE("Part colliders are installed in craft order and stay in part-local metres") {
+  using namespace flop;
+  auto type = ConfigDecoder<PartTypeConfig>::decode(ConfigView(
+      YAML::Load(R"(
+name: Wedge
+mass: 1
+crossfeed: false
+attachment_nodes: []
+plugins: []
+colliders:
+  - [[0, 0], [1, 0], [0, 2]]
+)"),
+      "assets/parts/Wedge/Wedge.yaml"
+  ));
+  type.type_id = "Wedge";
+  auto box = type;
+  box.type_id = "Box";
+  box.colliders.polygons = {{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}};
+  world::Universe universe({{"Root", 3e6, 9.8, 86400, {}}});
+  const auto id = universe.add_craft(
+      {"Two parts",
+       craft::CraftOrbitState{"Root", {{4e6, 0}, {0, 1000}}, 0},
+       {},
+       {{"Wedge", "w", "Wedge", {2, 0}, 0.5, {}, {}}, {"Box", "b", "Box", {-2, 0}, 0, {}, {}}},
+       true},
+      {box, type}
+  );
+  const auto &installed = universe.craft(id);
+  const auto shapes = installed.part_colliders();
+  REQUIRE(shapes.size() == 2);
+  CHECK(shapes[0].polygons == type.colliders.polygons);
+  CHECK(shapes[1].polygons == box.colliders.polygons);
+  REQUIRE(shapes[0].polygons.at(0).size() == 3);
+  CHECK(shapes[0].polygons[0][2] == Vec2d{0, 2});
+}
+
+TEST_CASE("Malformed collider geometry reports the part configuration field") {
+  for (const auto shapes :
+       {"[]",
+        "[[[0,0],[1,0]]]",
+        "[[[0,0],[1,0],[2,0]]]",
+        "[[[0,0],[1,0],[0,1],[0,0]]]",
+        "[[[0,0],[1,0],[0,.nan]]]",
+        "[[[0,0],[1,0],[0,1,2]]]",
+        "[[[0,0],[1,0],[0.2,0.2],[0,1]]]"}) {
+    CAPTURE(shapes);
+    const ConfigView part(
+        YAML::Load(
+            std::string{"name: Bad\nmass: 1\ncrossfeed: false\nattachment_nodes: []\nplugins: "
+                        "[]\ncolliders: "} +
+            shapes
+        ),
+        "assets/parts/Bad/Bad.yaml"
+    );
+    CHECK_THROWS_WITH(ConfigDecoder<PartTypeConfig>::decode(part), ContainsSubstring("colliders"));
+  }
+}
+
 TEST_CASE("Shipped part types decode dry mass and attachment nodes") {
   const AssetResolver resolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT));
   const auto pod = load_part_type(resolver, "TestingCommandPod");
@@ -43,6 +101,10 @@ TEST_CASE("Shipped part types decode dry mass and attachment nodes") {
   CHECK(pod.mass_kg == 800);
   CHECK(tank.mass_kg == 600);
   CHECK(engine.mass_kg == 1200);
+  CHECK(pod.colliders.polygons.size() == 1);
+  CHECK(tank.colliders.polygons.size() == 1);
+  REQUIRE(engine.colliders.polygons.size() == 2);
+  CHECK(engine.colliders.polygons[1].front() == flop::Vec2d{-1, -0.75});
   const auto engine_light = std::ranges::find(
       engine.plugins, "LightPlugin", &flop::craft::plugin::PartPluginConfig::name
   );

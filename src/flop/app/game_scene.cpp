@@ -52,7 +52,7 @@ std::optional<WarpStop> next_warp_stop(GameScene &scene, double end_ut_sec) {
   const auto radius_of = [&](world::CraftId id) {
     if (const auto radius = universe.craft_interaction_radius_meters(id)) return *radius;
     const auto &craft = universe.craft(id);
-    return world::interaction_radius_meters(craft, orbital_test_colliders(craft));
+    return world::interaction_radius_meters(craft, craft.part_colliders());
   };
   const double anchor_radius = radius_of(anchor);
   std::optional<WarpStop> earliest;
@@ -93,7 +93,7 @@ void start_local_physics_preview(world::Universe &universe, world::CraftId id) {
   universe.enable_local_physics(
       id,
       id,
-      orbital_test_colliders(universe.craft(id)),
+      universe.craft(id).part_colliders(),
       ORBITAL_TEST_PREVIEW_WELD,
       {100, 10},
       ORBITAL_TEST_SUBSTEPS,
@@ -102,7 +102,7 @@ void start_local_physics_preview(world::Universe &universe, world::CraftId id) {
   for (const auto other : universe.craft_ids()) {
     if (other == id) continue;
     universe.track_local_physics_craft(
-        other, orbital_test_colliders(universe.craft(other)), ORBITAL_TEST_PREVIEW_WELD
+        other, universe.craft(other).part_colliders(), ORBITAL_TEST_PREVIEW_WELD
     );
   }
 }

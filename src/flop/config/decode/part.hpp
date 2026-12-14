@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -55,6 +56,22 @@ template <> struct ConfigDecoder<craft::PartTypeConfig> {
         {},
         {},
     };
+    if (const auto shapes = document.optional("colliders")) {
+      for (const auto &polygon : shapes->sequence()) {
+        auto &vertices = result.colliders.polygons.emplace_back();
+        for (const auto &point : polygon.sequence()) {
+          const auto [x, y] = point.as<std::array<double, 2>>();
+          vertices.emplace_back(point.checked_finite(x), point.checked_finite(y));
+        }
+        try {
+          physics::validate_collider_polygon(vertices);
+        } catch (const std::invalid_argument &error) {
+          polygon.fail(polygon.mark(), error.what());
+        }
+      }
+      if (result.colliders.polygons.empty())
+        shapes->fail(shapes->mark(), "Expected at least one collider polygon");
+    }
     for (const auto &node : document.required("attachment_nodes").sequence()) {
       result.attachment_nodes.push_back({
           node.required("name").nonempty_string(),

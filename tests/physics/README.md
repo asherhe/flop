@@ -27,7 +27,7 @@ welds:
 
 The game's local physics preview uses the stiffer profile. The four values of a weld profile are linear frequency in hertz, angular frequency in hertz, linear damping ratio, and angular damping ratio. Thrust scaling applies to every engine on the selected craft and changes its fuel draw through the usual engine model. Fuel loads and the initial orbit come from the save. Set `initial_angular_momentum_kg_m2_per_s: 0` to start without spin, and `pulse_sec: 0` to skip the steering pulse.
 
-For other craft, supply one or more convex polygons per installed part type. Vertices are `[x, y]` in metres relative to the authored part origin. For example, a rectangular tank entry looks like this.
+By default the benchmark uses the colliders in the part definitions. To override them for a scenario, supply one or more convex polygons per installed part type. Vertices are `[x, y]` in metres relative to the authored part origin. For example, a rectangular tank entry looks like this.
 
 ```yaml
 colliders:

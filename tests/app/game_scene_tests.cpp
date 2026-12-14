@@ -46,17 +46,14 @@ struct WarpFixture {
     const auto id = universe.add_craft(std::move(config), std::move(save.part_types));
     game.scene.craft.push_back(id);
     universe.track_local_physics_craft(
-        id,
-        flop::app::orbital_test_colliders(universe.craft(id)),
-        flop::app::ORBITAL_TEST_PREVIEW_WELD
+        id, universe.craft(id).part_colliders(), flop::app::ORBITAL_TEST_PREVIEW_WELD
     );
     return id;
   }
 
   double combined_radius(flop::world::CraftId neighbor) const {
     const auto &craft = game.scene.universe->craft(neighbor);
-    return 2 *
-           flop::world::interaction_radius_meters(craft, flop::app::orbital_test_colliders(craft));
+    return 2 * flop::world::interaction_radius_meters(craft, craft.part_colliders());
   }
 };
 } // namespace

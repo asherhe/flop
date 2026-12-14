@@ -25,6 +25,7 @@ Part &Part::operator=(Part &&other) noexcept {
   dry_mass_kg = other.dry_mass_kg;
   crossfeed = other.crossfeed;
   attachment_nodes = std::move(other.attachment_nodes);
+  colliders = std::move(other.colliders);
   attachments = std::move(other.attachments);
   plugins = std::move(other.plugins);
   installed_plugins_ = std::move(other.installed_plugins_);
