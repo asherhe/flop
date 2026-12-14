@@ -204,9 +204,6 @@ TickSchedule schedule_scene_ticks(
       throw std::logic_error("Local physics is not at committed UT");
     }
   }
-  if (locked && !was_locked)
-    for (auto &craft : universe.crafts())
-      craft.control().set_steering(0);
   controls.set_pilot_locked(locked);
   return schedule;
 }

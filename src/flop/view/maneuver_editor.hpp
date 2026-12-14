@@ -14,12 +14,13 @@ class ManeuverEditor {
 public:
   void select(std::optional<app::ManeuverId> node);
   void cancel_input();
+  [[nodiscard]] bool selected() const { return node_.has_value(); }
   [[nodiscard]] bool typing() const { return edit_.has_value(); }
 
   bool route(
       const platform::InputEvent &event,
       const PresentedMap &map,
-      app::ManeuverPlanner &planner,
+      app::ManeuverInput commands,
       const world::Universe &universe,
       const std::optional<orbit::OrbitState> &source
   );
@@ -39,6 +40,7 @@ private:
     std::string text;
     std::size_t caret;
     bool replace;
+    std::uint64_t revision;
   };
 
   void begin(ManeuverField field, const app::ManeuverNode &node);
@@ -62,6 +64,7 @@ private:
   std::optional<app::ManeuverId> node_;
   std::optional<Edit> edit_;
   bool changed_{};
+  std::uint64_t last_edit_{};
   std::string status_;
   std::optional<std::pair<ManeuverField, int>> pressed_;
   std::optional<ManeuverField> wheel_field_;

@@ -163,6 +163,11 @@ public:
   // references stay valid. the craft retains this Universe as its UniverseContext.
   CraftId add_craft(craft::CraftConfig config, std::vector<craft::PartTypeConfig> part_types = {});
 
+  // Extend the prediction cache of a single craft without exposing mutable craft access.
+  [[nodiscard]] const orbit::OrbitForecast *predict_craft(
+      CraftId id, double end_ut, std::size_t search_steps
+  );
+
   // number of craft currently in the world
   [[nodiscard]] std::size_t craft_count() const noexcept { return craft_order_.size(); }
   // an owning snapshot of craft ids, in the order they were added
@@ -263,6 +268,7 @@ private:
   void publish_tick(double ut_sec) noexcept;
   void update_nozzle_frames();
 
+  std::span<const CraftId> craft_order() const noexcept override { return craft_order_; }
   // mutable lookup is available to the control component through CraftAccess
   [[nodiscard]] craft::Craft *mutable_craft(CraftId id) noexcept override;
 

@@ -89,6 +89,34 @@ CommandRouter::Status CommandRouter::apply_pilot_sample(const PilotSample &sampl
   return Status::applied;
 }
 
+void CommandRouter::set_pilot_locked(bool locked) noexcept {
+  if (locked && !pilot_locked_)
+    for (const auto id : access_->craft_order())
+      release_steering(id);
+  pilot_locked_ = locked;
+}
+
+void CommandRouter::advance_auto_steer(double real_dt_sec) {
+  for (const auto id : access_->craft_order()) {
+    auto *craft = access_->mutable_craft(id);
+    if (auto *pod = craft->find_auto_steer_command()) pod->advance_auto_steer(real_dt_sec);
+  }
+}
+
+void CommandRouter::track_maneuver(CraftId id, std::optional<Vec2d> direction) {
+  auto *target = access_->mutable_craft(id);
+  auto *pod = target ? target->find_auto_steer_command() : nullptr;
+  if (pod && pod->auto_steer_enabled() && pod->auto_steer_mode() == craft::AutoSteerMode::maneuver)
+    pod->track_maneuver_direction(direction);
+}
+
+void CommandRouter::end_maneuver_hold(CraftId id) {
+  auto *target = access_->mutable_craft(id);
+  auto *pod = target ? target->find_auto_steer_command() : nullptr;
+  if (pod && pod->auto_steer_mode() == craft::AutoSteerMode::maneuver)
+    pod->set_auto_steer_mode(craft::AutoSteerMode::manual);
+}
+
 void CommandRouter::release_steering(CraftId craft) {
   if (auto *target = access_->mutable_craft(craft)) target->control().set_steering(0);
 }

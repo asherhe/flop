@@ -8,7 +8,6 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
-#include "flop/app/game.hpp"
 #include "flop/craft/config.hpp"
 #include "flop/craft/craft.hpp"
 #include "flop/craft/ids.hpp"
@@ -16,6 +15,7 @@
 #include "flop/craft/plugins/part_plugin.hpp"
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/craft/resource_type_config.hpp"
+#include "flop/input/pilot_controller.hpp"
 #include "flop/world/command_router.hpp"
 #include "flop/world/craft_id.hpp"
 #include "flop/world/pilot_sample.hpp"
@@ -277,7 +277,6 @@ TEST_CASE("The high-warp pilot lock clears inputs and rejects craft commands") {
   controls.apply_pilot_sample({id, 0.0, 0.5});
   REQUIRE(craft.control().steering() == 0.5);
 
-  controls.release_steering(id);
   controls.set_pilot_locked(true);
   CHECK(craft.control().steering() == 0.0);
   controls.submit(CommandRouter::SetThrottle{id, 1.0});
@@ -390,19 +389,19 @@ TEST_CASE("Autosteer configuration and hold tween remain available with the pilo
   CHECK(command->auto_steer_enabled());
   CHECK(command->auto_steer_mode() == AutoSteerMode::prograde);
   CHECK(command->auto_steer_target_rad() == 0.0);
-  flop::app::advance_auto_steer(universe, 0.05);
+  universe.controls().advance_auto_steer(0.05);
   CHECK(command->auto_steer_target_rad() == Catch::Approx(2.0 * std::numbers::pi - 0.35));
 
   controls.submit(CommandRouter::SelectAutoSteerHold{id, AutoSteerMode::prograde, -0.4});
   (void)controls.apply_commands();
   CHECK(command->auto_steer_mode() == AutoSteerMode::manual);
-  flop::app::advance_auto_steer(universe, 0.2);
+  universe.controls().advance_auto_steer(0.2);
   CHECK(command->auto_steer_target_rad() == Catch::Approx(2.0 * std::numbers::pi - 0.35));
 
   controls.submit(CommandRouter::SelectAutoSteerHold{id, AutoSteerMode::radial_in, 1.5});
   controls.submit(CommandRouter::AimAutoSteer{id, 0.75});
   (void)controls.apply_commands();
-  flop::app::advance_auto_steer(universe, 0.2);
+  universe.controls().advance_auto_steer(0.2);
   CHECK(command->auto_steer_target_rad() == 0.75);
   CHECK(command->auto_steer_mode() == AutoSteerMode::manual);
   controls.submit(CommandRouter::ToggleAutoSteer{id});

@@ -89,7 +89,8 @@ void ManeuverEditor::begin(ManeuverField field, const app::ManeuverNode &node) {
   const auto result = std::to_chars(buffer.data(), buffer.data() + buffer.size(), value);
   std::string text(buffer.data(), result.ptr);
   const auto size = text.size();
-  edit_ = Edit{field, std::move(text), size, true};
+  status_.clear();
+  edit_ = Edit{field, std::move(text), size, true, node.edit_revision};
 }
 
 bool ManeuverEditor::apply(
@@ -180,7 +181,10 @@ bool ManeuverEditor::key(
     if (!node.requested_time) status_.clear();
     break;
   case InputKey::enter:
-    if (const auto number = parse(edit.text)) {
+    if (edit.revision != node.edit_revision) {
+      edit_.reset();
+      status_ = "Maneuver changed. Edit again";
+    } else if (const auto number = parse(edit.text)) {
       if (apply(edit.field, *number, node, universe)) edit_.reset();
     } else {
       status_ = "Enter a finite number";
@@ -241,16 +245,19 @@ void ManeuverEditor::text(std::string_view input) {
 bool ManeuverEditor::route(
     const platform::InputEvent &event,
     const PresentedMap &map,
-    app::ManeuverPlanner &planner,
+    app::ManeuverInput commands,
     const world::Universe &universe,
     const std::optional<orbit::OrbitState> &source
 ) {
   using namespace platform;
   if (!node_ || !map.maneuver.editor || map.maneuver.editor->node != *node_) return false;
   const auto &layout = *map.maneuver.editor;
-  const auto *committed = planner.find(*node_);
+  const auto *committed = commands.plan.find(*node_);
   if (!committed) return false;
-  auto draft = *committed;
+  // Wheel and keyboard events from this editor can arrive in the same update.
+  // Continue only our own pending draft, never another screen's edit.
+  const auto *pending = commands.requests.pending_edit(last_edit_);
+  auto draft = pending && pending->id == committed->id ? *pending : *committed;
   auto *node = &draft;
   changed_ = false;
   const auto handle = [&]() -> bool {
@@ -308,9 +315,10 @@ bool ManeuverEditor::route(
         const auto captured = std::exchange(pressed_, std::nullopt);
         if (control && control->enabled && captured == std::pair{control->field, control->step}) {
           if (control->field == done) {
-            if (planner.request_finish(node->id)) select({});
+            commands.requests.finish(*node);
+            select({});
           } else if (control->field == erase) {
-            planner.erase(node->id);
+            commands.requests.erase(*node, last_edit_);
             select({});
           } else {
             step(control->field, control->step, *node, universe, source);
@@ -325,7 +333,7 @@ bool ManeuverEditor::route(
     return false;
   };
   const bool consumed = handle();
-  if (changed_ && !planner.commit_edit(draft)) status_ = "Maneuver changed";
+  if (changed_) last_edit_ = commands.requests.edit(draft, last_edit_);
   return consumed;
 }
 

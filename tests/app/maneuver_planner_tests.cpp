@@ -186,7 +186,7 @@ TEST_CASE("An executing burn holds the chain steady and Done rebases from the ac
   const auto camera = make_map_camera(universe, craft, size);
   PresentedMap presented{viewport, size, {size, 1}, {}};
   presented.subject = craft;
-  REQUIRE(map.route(KeyInput{InputKey::n, true}, &presented, {}, true, planner, universe));
+  REQUIRE(map.route(KeyInput{InputKey::n, true}, &presented, {}, true, planner.input(), universe));
   auto frame = build_map_view({universe, craft, camera, size});
   map.draw(frame, viewport, camera, planner, universe, {}, true);
   presented.maneuver = std::move(frame.maneuver);
@@ -196,10 +196,20 @@ TEST_CASE("An executing burn holds the chain steady and Done rebases from the ac
   REQUIRE(done != controls.end());
   const Vec2d point{done->rect.x + 4.0, done->rect.y + 4.0};
   REQUIRE(map.route(
-      PointerEdge{PointerButton::left, point, true}, &presented, point, true, planner, universe
+      PointerEdge{PointerButton::left, point, true},
+      &presented,
+      point,
+      true,
+      planner.input(),
+      universe
   ));
   REQUIRE(map.route(
-      PointerEdge{PointerButton::left, point, false}, &presented, point, true, planner, universe
+      PointerEdge{PointerButton::left, point, false},
+      &presented,
+      point,
+      true,
+      planner.input(),
+      universe
   ));
   // Finishing is a planner request. Routing does not change craft state.
   REQUIRE(planner.find(a));
@@ -324,7 +334,7 @@ TEST_CASE("Map maneuver hold follows the remaining burn vector while throttle st
       }
   );
   REQUIRE_FALSE(universe.tick(0).blocked);
-  flop::app::advance_auto_steer(universe, 0.1);
+  universe.controls().advance_auto_steer(0.1);
   planner.update_maneuver_holds(universe);
   CHECK(command->auto_steer_mode() == AutoSteerMode::maneuver);
   CHECK(Vec2d{0, 1}.rotate(command->auto_steer_target_rad()).approx(*direction));
@@ -393,7 +403,10 @@ TEST_CASE("Maneuver N prioritizes the edit, node, label, and timed arc") {
   ManeuverPlanner planner;
   ManeuverMap editor{craft};
   const auto press = [&](Vec2d point) {
-    return editor.route(KeyInput{InputKey::n, true}, &map, point, true, planner, universe);
+    const bool handled =
+        editor.route(KeyInput{InputKey::n, true}, &map, point, true, planner.input(), universe);
+    planner.update_plans(universe);
+    return handled;
   };
   REQUIRE(press({50, 50}));
   REQUIRE(planner.nodes().size() == 1);
@@ -450,7 +463,10 @@ TEST_CASE("Maneuver picking uses the source forecast and respects its branch cut
   predicted.maneuver_source = source;
   map.maneuver.arcs = {live};
   const auto press = [&](Vec2d point) {
-    return editor.route(KeyInput{InputKey::n, true}, &map, point, true, planner, universe);
+    const bool handled =
+        editor.route(KeyInput{InputKey::n, true}, &map, point, true, planner.input(), universe);
+    planner.update_plans(universe);
+    return handled;
   };
   REQUIRE(press({50, 50}));
   REQUIRE(planner.nodes().size() == 1);
@@ -522,7 +538,7 @@ TEST_CASE("Predicted maneuver times can move along their incoming forecast") {
   map.subject = craft;
   map.maneuver.grips.push_back({second, original->origin_id, {50, 50}, {}, 0, 5});
   const auto route = [&](const InputEvent &event, std::optional<Vec2d> point, bool pane = true) {
-    return editor.route(event, &map, point, true, planner, universe, pane);
+    return editor.route(event, &map, point, true, planner.input(), universe, pane);
   };
   REQUIRE(route(KeyInput{InputKey::n, true}, Vec2d{50, 50}));
 
@@ -651,11 +667,16 @@ TEST_CASE("A stationary displacement keeps changing maneuver delta-v in real tim
   map.maneuver.grips.push_back({node, site->origin_id, {50, 50}, {1, 0}, 1, 8});
 
   REQUIRE(editor.route(
-      PointerEdge{PointerButton::left, {50, 50}, true}, &map, Vec2d{50, 50}, true, planner, universe
+      PointerEdge{PointerButton::left, {50, 50}, true},
+      &map,
+      Vec2d{50, 50},
+      true,
+      planner.input(),
+      universe
   ));
-  REQUIRE(
-      editor.route(PointerMotion{{60, 50}, {10, 0}}, &map, Vec2d{60, 50}, true, planner, universe)
-  );
+  REQUIRE(editor.route(
+      PointerMotion{{60, 50}, {10, 0}}, &map, Vec2d{60, 50}, true, planner.input(), universe
+  ));
   editor.advance_drag(0.25);
   editor.advance_drag(0.75);
   REQUIRE(editor.draft());
@@ -669,18 +690,20 @@ TEST_CASE("A stationary displacement keeps changing maneuver delta-v in real tim
   REQUIRE(committed);
   CHECK(committed->approx(*original_direction));
 
-  REQUIRE(
-      editor.route(PointerMotion{{50, 50}, {-10, 0}}, &map, Vec2d{50, 50}, true, planner, universe)
-  );
+  REQUIRE(editor.route(
+      PointerMotion{{50, 50}, {-10, 0}}, &map, Vec2d{50, 50}, true, planner.input(), universe
+  ));
   editor.advance_drag(2.0);
   REQUIRE(editor.route(
       PointerEdge{PointerButton::left, {50, 50}, false},
       &map,
       Vec2d{50, 50},
       true,
-      planner,
+      planner.input(),
       universe
   ));
+  CHECK(planner.find(node)->components().approx({0, 10}));
+  planner.update_plans(universe);
   CHECK(planner.find(node)->components().approx(
       {4000 * std::expm1(10 / 1101.4535850411492) / std::expm1(1.0), 10}
   ));
@@ -735,7 +758,9 @@ TEST_CASE("A focused maneuver keeps full-size grips when the orbit is too small 
   const auto viewport = MapViewport::full(drawable, drawable);
   PresentedMap map{viewport, drawable, {drawable, 1}, {}};
   map.subject = craft;
-  REQUIRE(editor.route(KeyInput{InputKey::n, true}, &map, std::nullopt, true, planner, universe));
+  REQUIRE(
+      editor.route(KeyInput{InputKey::n, true}, &map, std::nullopt, true, planner.input(), universe)
+  );
 
   auto camera = make_map_camera(universe, craft, drawable);
   camera.lens_span_meters *= 1e6;
@@ -780,7 +805,10 @@ TEST_CASE("Periodic hover and labels pick a verified UT on the next pass") {
        period}
   );
   const auto press = [&](Vec2d point) {
-    return editor.route(KeyInput{InputKey::n, true}, &map, point, true, planner, universe);
+    const bool handled =
+        editor.route(KeyInput{InputKey::n, true}, &map, point, true, planner.input(), universe);
+    planner.update_plans(universe);
+    return handled;
   };
   REQUIRE_FALSE(verified_maneuver_site(universe, craft, start + period + 10));
   REQUIRE(press({50, 65}));
@@ -826,6 +854,7 @@ TEST_CASE("The map maneuver editor captures numeric fields and wheel steps") {
   const auto camera = make_map_camera(universe, craft, drawable);
   PresentedMap map{viewport, drawable, {drawable, 1}, {}};
   map.subject = craft;
+  auto pilot = craft;
 
   const auto route = [&](std::initializer_list<InputEvent> events) {
     return router.route(
@@ -835,8 +864,9 @@ TEST_CASE("The map maneuver editor captures numeric fields and wheel steps") {
          .drawable = drawable,
          .presented_map = &map,
          .maneuver_map = &editor,
-         .maneuvers = &planner,
-         .universe = &universe}
+         .maneuvers = planner.input(),
+         .universe = &universe,
+         .pilot = pilot}
     );
   };
   const auto publish_editor = [&](bool show = true) {
@@ -869,55 +899,92 @@ TEST_CASE("The map maneuver editor captures numeric fields and wheel steps") {
   publish_editor();
   REQUIRE(map.maneuver.editor);
   click(prograde, 0);
-  const auto typing = route(
-      {TextInput{"-"},
-       KeyInput{InputKey::enter, true},
-       KeyInput{InputKey::n, true},
-       KeyInput{InputKey::z, true}}
-  );
-  CHECK(typing.commands.empty());
-  CHECK(editor.typing());
-  CHECK(planner.find(node)->components() == Vec2d{});
-  (void)route({TextInput{"12.501"}, KeyInput{InputKey::enter, true}});
-  CHECK_FALSE(editor.typing());
-  CHECK(planner.find(node)->components().approx({-12.51, 0}));
+  SECTION("Changing pilot cancels typed input even without an event") {
+    REQUIRE(editor.typing());
+    pilot = world::CraftId::invalid;
+    (void)route({});
+    CHECK_FALSE(editor.typing());
+    publish_editor();
+    CHECK_FALSE(map.maneuver.editor);
+    REQUIRE(planner.find(node));
+    CHECK(planner.find(node)->components() == Vec2d{});
+  }
+  SECTION("A newer edit from another screen wins over unfinished text") {
+    (void)route({TextInput{"42"}});
+    auto other = *planner.find(node);
+    REQUIRE(other.set_components({7, 0}));
+    planner.input().requests.edit(other);
+    publish_editor();
+    REQUIRE(editor.typing());
+    (void)route({KeyInput{InputKey::enter, true}});
+    publish_editor();
+    CHECK_FALSE(editor.typing());
+    CHECK(planner.find(node)->components().approx({7, 0}));
+    const auto &labels = map.maneuver.editor->labels;
+    CHECK(std::ranges::find(labels, "Maneuver changed. Edit again", &ManeuverEditorLabel::text) !=
+          labels.end());
+  }
+  SECTION("The pilot can edit the selected maneuver") {
+    const auto typing = route(
+        {TextInput{"-"},
+         KeyInput{InputKey::enter, true},
+         KeyInput{InputKey::n, true},
+         KeyInput{InputKey::z, true}}
+    );
+    CHECK(typing.commands.empty());
+    CHECK(editor.typing());
+    CHECK(planner.find(node)->components() == Vec2d{});
+    (void)route({TextInput{"12.501"}, KeyInput{InputKey::enter, true}});
+    CHECK_FALSE(editor.typing());
+    CHECK(planner.find(node)->components() == Vec2d{});
+    planner.update_plans(universe);
+    CHECK(planner.find(node)->components().approx({-12.51, 0}));
 
-  click(delta_v_step, 1);
-  const auto cursor = control_at(prograde, 0);
-  const auto scroll = route({PointerWheel{cursor, 0.5}, PointerWheel{cursor, 0.5}});
-  CHECK(scroll.camera.empty());
-  CHECK(planner.find(node)->components().approx({-7.51, 0}));
-  publish_editor();
-  REQUIRE(map.maneuver.editor);
-  const auto &controls = map.maneuver.editor->controls;
-  const auto radial_value = std::ranges::find_if(controls, [](const auto &control) {
-    return control.field == radial && control.step == 0;
-  });
-  REQUIRE(radial_value != controls.end());
-  CHECK(radial_value->text == "+0.00");
-  CHECK(planner.find(node)->site.ut_sec == site->ut_sec);
+    click(delta_v_step, 1);
+    const auto cursor = control_at(prograde, 0);
+    const auto scroll = route(
+        {PointerWheel{cursor, 0.5},
+         PointerWheel{cursor, 0.5},
+         PointerWheel{cursor, 1},
+         PointerWheel{cursor, -1}}
+    );
+    CHECK(scroll.camera.empty());
+    CHECK(planner.find(node)->components().approx({-12.51, 0}));
+    publish_editor();
+    CHECK(planner.find(node)->components().approx({-7.51, 0}));
+    REQUIRE(map.maneuver.editor);
+    const auto &controls = map.maneuver.editor->controls;
+    const auto radial_value = std::ranges::find_if(controls, [](const auto &control) {
+      return control.field == radial && control.step == 0;
+    });
+    REQUIRE(radial_value != controls.end());
+    CHECK(radial_value->text == "+0.00");
+    CHECK(planner.find(node)->site.ut_sec == site->ut_sec);
 
-  click(time, 1);
-  publish_editor();
-  CHECK(planner.find(node)->site.ut_sec == site->ut_sec + 10);
-  CHECK(planner.find(node)->delivered_delta_v == Vec2d{});
-  CHECK(planner.find(node)->components().approx({-7.51, 0}));
+    click(time, 1);
+    publish_editor();
+    CHECK(planner.find(node)->site.ut_sec == site->ut_sec + 10);
+    CHECK(planner.find(node)->delivered_delta_v == Vec2d{});
+    CHECK(planner.find(node)->components().approx({-7.51, 0}));
 
-  click(time, 0);
-  (void)route({TextInput{"-10"}, KeyInput{InputKey::enter, true}});
-  REQUIRE(editor.typing());
-  const auto escape = route({KeyInput{InputKey::escape, true}});
-  CHECK_FALSE(escape.scheduler.toggle_pause);
-  CHECK_FALSE(editor.typing());
-  CHECK(planner.find(node)->site.ut_sec == site->ut_sec + 10);
+    click(time, 0);
+    (void)route({TextInput{"-10"}, KeyInput{InputKey::enter, true}});
+    REQUIRE(editor.typing());
+    const auto escape = route({KeyInput{InputKey::escape, true}});
+    CHECK_FALSE(escape.scheduler.toggle_pause);
+    CHECK_FALSE(editor.typing());
+    CHECK(planner.find(node)->site.ut_sec == site->ut_sec + 10);
 
-  publish_editor(false);
-  CHECK_FALSE(map.maneuver.editor);
-  publish_editor();
-  click(erase, 0);
-  CHECK(planner.nodes().empty());
-  publish_editor();
-  CHECK_FALSE(map.maneuver.editor);
+    publish_editor(false);
+    CHECK_FALSE(map.maneuver.editor);
+    publish_editor();
+    (void)route({PointerWheel{control_at(prograde, 0), 1}});
+    click(erase, 0);
+    CHECK(planner.find(node));
+    publish_editor();
+    CHECK(planner.nodes().empty());
+    CHECK_FALSE(map.maneuver.editor);
+  }
 }
 
 TEST_CASE("A hyperbolic maneuver preview reaches the SOI beyond one hour") {
@@ -1169,14 +1236,15 @@ TEST_CASE("Maneuver context menus use the captured trajectory point or node") {
   ManeuverPlanner planner;
   ManeuverMap editor{craft};
   InputRouter router;
-  const InputRouteContext context{
+  InputRouteContext context{
       .active = ViewMode::map,
       .logical = size,
       .drawable = size,
       .presented_map = &map,
       .maneuver_map = &editor,
-      .maneuvers = &planner,
-      .universe = &universe
+      .maneuvers = planner.input(),
+      .universe = &universe,
+      .pilot = craft
   };
   const auto input = [&](std::initializer_list<InputEvent> events) {
     return router.route({events.begin(), events.size()}, context);
@@ -1184,6 +1252,17 @@ TEST_CASE("Maneuver context menus use the captured trajectory point or node") {
   const PointerEdge open{PointerButton::right, {120, 120}, true};
   const KeyInput select{InputKey::n, true};
 
+  SECTION("Only the assigned pilot can place a maneuver or use an open menu") {
+    REQUIRE(input({open}).context_menu);
+    for (auto other : {world::CraftId::invalid, world::CraftId{12345}}) {
+      context.pilot = other;
+      CHECK_FALSE(input({select}).context_menu);
+      CHECK_FALSE(input({open}).context_menu);
+      (void)input({select});
+      planner.update_plans(universe);
+      CHECK(planner.nodes().empty());
+    }
+  }
   SECTION("Inspecting an uncovered point uses a local prediction") {
     const auto revision = universe.craft(craft).forecast().forecast_revision;
     for (auto &point : map.maneuver.arcs.front().points)
@@ -1194,16 +1273,19 @@ TEST_CASE("Maneuver context menus use the captured trajectory point or node") {
     CHECK(planner.nodes().empty());
     CHECK(universe.craft(craft).forecast().forecast_revision == revision);
     (void)input({select});
-    REQUIRE(planner.nodes().size() == 1);
-    CHECK(planner.nodes().front().site.ut_sec == now + 160);
+    CHECK(planner.nodes().empty());
     CHECK(universe.craft(craft).forecast().forecast_revision == revision);
     planner.update_plans(universe);
+    REQUIRE(planner.nodes().size() == 1);
+    CHECK(planner.nodes().front().site.ut_sec == now + 160);
     CHECK(verified_maneuver_site(universe, craft, now + 160));
   }
 
   SECTION("The hover shortcut adds a maneuver at the same trajectory point") {
     const auto added = input({PointerMotion{open.pixels, {}}, select});
     CHECK_FALSE(added.context_menu);
+    CHECK(planner.nodes().empty());
+    planner.update_plans(universe);
     REQUIRE(planner.nodes().size() == 1);
     CHECK(planner.nodes().front().site.ut_sec == now + 40);
   }
@@ -1214,6 +1296,8 @@ TEST_CASE("Maneuver context menus use the captured trajectory point or node") {
     CHECK(menu.context_menu->rows.front().text == "[N] Add maneuver");
     CHECK(menu.context_menu->rows.front().enabled);
     CHECK_FALSE(input({PointerMotion{{420, 300}, {}}, select}).context_menu);
+    CHECK(planner.nodes().empty());
+    planner.update_plans(universe);
     REQUIRE(planner.nodes().size() == 1);
     CHECK(planner.nodes().front().site.ut_sec == now + 40);
   }
@@ -1310,8 +1394,7 @@ TEST_CASE(
     views.map.presentation.advance(1, true);
     RoutedInput input;
     input.active = ViewMode::map;
-    input::PilotController pilot(a);
-    pilot.hold({1, 0.5});
+    const world::PilotSample sample{a, 0.005, 0.5};
     universe.controls().submit(world::CommandRouter::SetThrottle{a, 0.2});
     auto &planner = game.maneuvers;
     REQUIRE(request_maneuver_coverage(universe, b, 120));
@@ -1333,7 +1416,7 @@ TEST_CASE(
       draw();
     CHECK(planner.find(first)->site.ut_sec == 60);
     for (int tick = 0; tick < 3; ++tick) {
-      const auto update = game.advance(TickScheduler::REAL_TIME_STEP_SEC, {}, {&pilot, 1});
+      const auto update = game.advance(TickScheduler::REAL_TIME_STEP_SEC, {}, {&sample, 1});
       REQUIRE(update.completed_ticks == 1);
       for (int i = 0; i < builds; ++i)
         draw();
@@ -1382,7 +1465,7 @@ TEST_CASE("a subject change cancels a maneuver drag and rejects stale presented 
   map.subject = b;
   map.maneuver.grips.push_back({node, universe.origin_id("Hamswell"), {50, 50}, {1, 0}, 1, 6});
   const auto route = [&](InputEvent event) {
-    return editor.route(event, &map, Vec2d{50, 50}, true, planner, universe);
+    return editor.route(event, &map, Vec2d{50, 50}, true, planner.input(), universe);
   };
   REQUIRE(route(PointerEdge{PointerButton::left, {50, 50}, true}));
   REQUIRE(editor.dragging());
@@ -1397,4 +1480,43 @@ TEST_CASE("a subject change cancels a maneuver drag and rejects stale presented 
   REQUIRE(planner.nodes().size() == 1);
   CHECK(planner.find(node)->craft == b);
   CHECK(planner.find(node)->planned_delta_v == Vec2d{});
+}
+
+TEST_CASE("Paused game updates drain maneuver input once and reject stale requests") {
+  Game game;
+  game.scene = load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));
+  auto &world = *game.scene.universe;
+  const auto craft = game.scene.craft.front();
+  const auto now = world.ut_sec();
+  auto &planner = game.maneuvers;
+  auto input = planner.input();
+  REQUIRE(request_maneuver_coverage(world, craft, now + 120));
+  const auto first =
+      input.requests.create(craft, verified_maneuver_site(world, craft, now + 60).value(), nullptr);
+  CHECK_FALSE(input.plan.find(first));
+  REQUIRE(game.advance(0, {.toggle_pause = true}, {}).schedule.paused);
+  REQUIRE(input.plan.find(first));
+  auto left = *input.plan.find(first);
+  auto right = left;
+  REQUIRE(left.set_components({10, 0}));
+  REQUIRE(right.set_components({20, 0}));
+  const auto ticket = input.requests.edit(left);
+  input.requests.edit(right);
+  input.requests.erase(right);
+  const auto stale_child =
+      input.requests.create(craft, verified_maneuver_site(world, craft, now + 120).value(), &right);
+  CHECK(input.plan.find(first)->planned_delta_v == Vec2d{});
+  CHECK(game.advance(0, {}, {}).completed_ticks == 0);
+  CHECK_FALSE(input.requests.pending_edit(ticket));
+  REQUIRE(input.plan.find(first));
+  CHECK(input.plan.find(first)->planned_delta_v == left.planned_delta_v);
+  CHECK_FALSE(input.plan.find(stale_child));
+  const auto revision = input.plan.find(first)->edit_revision;
+  CHECK(game.advance(0, {}, {}).completed_ticks == 0);
+  CHECK(input.plan.find(first)->edit_revision == revision);
+  input.requests.erase(*input.plan.find(first));
+  CHECK_FALSE(input.plan.nodes().empty());
+  CHECK(game.advance(0, {}, {}).completed_ticks == 0);
+  CHECK(input.plan.nodes().empty());
+  CHECK(world.ut_sec() == now);
 }

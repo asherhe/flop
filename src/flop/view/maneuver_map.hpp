@@ -42,7 +42,7 @@ public:
       const PresentedMap *map,
       std::optional<Vec2d> pointer,
       bool map_accessible,
-      app::ManeuverPlanner &planner,
+      app::ManeuverInput input,
       const world::Universe &universe,
       bool editor_available = true
   );
@@ -59,9 +59,7 @@ public:
       const world::Universe &universe
   ) const;
   bool invoke_context_action(
-      const ManeuverContextPick &pick,
-      app::ManeuverPlanner &planner,
-      const world::Universe &universe
+      const ManeuverContextPick &pick, app::ManeuverInput input, const world::Universe &universe
   );
 
   [[nodiscard]] std::span<const TrajectoryPath> update_preview(
@@ -87,6 +85,12 @@ public:
       const world::Universe &universe, const std::optional<Focus> &target
   );
   void advance_drag(double real_dt_sec);
+  void close_editor() {
+    focus_.reset();
+    editor_.select({});
+    cancel_drag();
+    clear_hover();
+  }
   void cancel_drag() { drag_.reset(); }
   void clear_hover() { pointer_.reset(); }
   void cancel_editor_input() { editor_.cancel_input(); }

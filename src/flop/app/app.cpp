@@ -335,7 +335,7 @@ bool App::loop_once(AppState &state) {
        .tonemap_preview = state.tonemap_preview,
        .presented_auto_steer = presented_widget ? &*presented_widget : nullptr,
        .maneuver_map = &state.views.map.maneuvers,
-       .maneuvers = &state.game.maneuvers,
+       .maneuvers = state.game.maneuvers.input(),
        .universe = state.game.scene.universe.get(),
        .pilot = state.pilot.craft()}
   );
@@ -363,9 +363,9 @@ bool App::loop_once(AppState &state) {
   state.pilot.hold(input.pilot);
   for (const auto &command : input.commands)
     router.submit(command);
-  const auto result = state.game.advance(
-      real_elapsed, input.scheduler, {&state.pilot, 1}, std::chrono::milliseconds(8)
-  );
+  const auto sample = state.pilot.sample(TickScheduler::REAL_TIME_STEP_SEC);
+  const auto result =
+      state.game.advance(real_elapsed, input.scheduler, {&sample, 1}, std::chrono::milliseconds(8));
   const auto &schedule = result.schedule;
   if (result.blocked) {
     const auto &failure = *result.blocked;
