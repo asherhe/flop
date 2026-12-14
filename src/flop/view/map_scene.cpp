@@ -715,7 +715,8 @@ MapViewSnapshot build_map_view(const MapBuildInputs &inputs) {
        layout,
        maneuver_preview,
        preview_encounters,
-       time_edit_paths] = inputs;
+       time_edit_paths,
+       other_routes] = inputs;
   const double ut = universe.ut_sec();
   auto projection = camera.projection(viewport);
   const auto crop = layout ? layout->source : PixelRect{0, 0, viewport.width, viewport.height};
@@ -764,12 +765,13 @@ MapViewSnapshot build_map_view(const MapBuildInputs &inputs) {
   };
   const auto active = std::ranges::find(result.samples, Focus{subject}, &MapSample::id);
   // A route only answers to SOIs it enters, plus the craft's current primary.
-  const auto on_route = [&](orbit::OriginId frame, std::span<const TrajectoryPath> paths) {
-    return (active != result.samples.end() && active->origin_id == frame) ||
-           std::ranges::any_of(paths, [&](const auto &path) {
-             return path.origin_id == frame && !path.samples.empty();
-           });
-  };
+  const auto on_route =
+      [&](orbit::OriginId frame, const MapSample *owner, std::span<const TrajectoryPath> paths) {
+        return (owner && owner->origin_id == frame) ||
+               std::ranges::any_of(paths, [&](const auto &path) {
+                 return path.origin_id == frame && !path.samples.empty();
+               });
+      };
   struct SoiContainment {
     orbit::OriginId body;
     double containment;
@@ -793,16 +795,16 @@ MapViewSnapshot build_map_view(const MapBuildInputs &inputs) {
   };
   // Lines placed in a frame fade while the viewport sits inside a smaller SOI
   // nested below it. Zooming in never fades a line in the innermost frame.
-  const auto context_visibility =
-      [&](orbit::OriginId attachment, bool route, std::span<const TrajectoryPath> paths = {}) {
-        double visibility = 1;
-        for (const auto &soi : containments) {
-          if ((!route || on_route(soi.body, paths.empty() ? trajectories : paths)) &&
-              nested_below(soi.body, attachment))
-            visibility *= 1 - soi.containment;
-        }
-        return static_cast<float>(visibility);
-      };
+  const auto context_visibility = [&](orbit::OriginId attachment,
+                                      const MapSample *owner = nullptr,
+                                      std::span<const TrajectoryPath> paths = {}) {
+    double visibility = 1;
+    for (const auto &soi : containments) {
+      if ((paths.empty() || on_route(soi.body, owner, paths)) && nested_below(soi.body, attachment))
+        visibility *= 1 - soi.containment;
+    }
+    return static_cast<float>(visibility);
+  };
   result.draw.labels.reserve(result.samples.size());
   std::vector<ProjectedSoi> projected_sois;
   projected_sois.reserve(universe.bodies().size());
@@ -867,7 +869,7 @@ MapViewSnapshot build_map_view(const MapBuildInputs &inputs) {
     const double extent =
         body_orbit_extent_pixels(orbit.path, origins, result.projection.pixels_per_meter);
     const float opacity =
-        context_visibility(orbit.path.origin_id, false) *
+        context_visibility(orbit.path.origin_id) *
         static_cast<float>(
             smoothstep(zoom_out_fade_end_pixels, zoom_out_fade_start_pixels, extent)
         );
@@ -953,25 +955,35 @@ MapViewSnapshot build_map_view(const MapBuildInputs &inputs) {
   std::vector<std::vector<double>> route_times;
   std::vector<std::size_t> route_patches;
   std::optional<std::size_t> live_patch;
-  const auto draw_route = [&](std::span<const TrajectoryPath> paths,
+  const auto draw_route = [&](CraftRoute route,
                               std::optional<Color> forecast_color = {},
                               bool pick_only = false) {
+    const auto paths = route.paths;
+    const bool passive = route.craft != subject;
+    const auto sample =
+        passive ? std::ranges::find(result.samples, Focus{route.craft}, &MapSample::id) : active;
+    const auto *owner = sample == result.samples.end() ? nullptr : &*sample;
+    if (passive && !owner) return;
     const bool preview = forecast_color.has_value();
+    const bool subject_route = !passive && !preview;
+    const auto route_color = passive
+                                 ? other_craft_trajectory_color.srgb_to_linear()
+                                 : forecast_color.value_or(craft_trajectory_color.srgb_to_linear());
     for (std::size_t i = 0; i < paths.size(); ++i) {
       const auto &path = paths[i];
       if (path.samples.empty()) continue;
       double start_ut = path.samples.front().ut_sec;
       std::optional<TrajectorySample> live_start;
       // An SOI crossing can interrupt even a bound orbit before the craft returns.
-      if (!preview && !path.closed && active != result.samples.end() &&
-          path.origin_id == active->origin_id && start_ut <= active->ut_sec) {
+      if (!preview && !path.closed && owner && path.origin_id == owner->origin_id &&
+          start_ut <= owner->ut_sec) {
         // Keep the verified samples cached and replace the elapsed portion with the live endpoint.
-        if (active->ut_sec >= path.samples.back().ut_sec) continue;
-        start_ut = active->ut_sec;
-        live_start = TrajectorySample{start_ut, active->state.position};
-        live_patch = i;
+        if (owner->ut_sec >= path.samples.back().ut_sec) continue;
+        start_ut = owner->ut_sec;
+        live_start = TrajectorySample{start_ut, owner->state.position};
+        if (subject_route) live_patch = i;
       }
-      if (!preview)
+      if (subject_route)
         sweep_patches[i] = {
             start_ut, path.samples.back().ut_sec, path.closed, {}, path.orbit_epoch
         };
@@ -979,7 +991,7 @@ MapViewSnapshot build_map_view(const MapBuildInputs &inputs) {
       // The attachment body stays at its current position. Only motion within
       // that body's frame is evaluated at the forecast time.
       const auto draw_path = [&](orbit::OriginId attachment, Vec2d origin, float opacity) {
-        if (!pick_only)
+        if (!pick_only && !passive)
           result.maneuver_placements.push_back(
               {path.origin_id,
                attachment,
@@ -994,13 +1006,13 @@ MapViewSnapshot build_map_view(const MapBuildInputs &inputs) {
             attachment,
             origin,
             result.projection,
-            trajectory_width_pixels,
+            passive ? 2.0 : trajectory_width_pixels,
             strips,
             live_start,
             &strip_times
         );
         if (strips.empty()) return;
-        if (!preview) {
+        if (subject_route) {
           auto &visible = sweep_patches[i].visible;
           visible.insert(visible.end(), intervals.begin(), intervals.end());
           const auto first_strip = result.draw.trajectory_strips.size();
@@ -1009,7 +1021,7 @@ MapViewSnapshot build_map_view(const MapBuildInputs &inputs) {
           );
         }
         const auto first_strip = result.draw.trajectory_strips.size();
-        auto color = forecast_color.value_or(craft_trajectory_color.srgb_to_linear());
+        auto color = route_color;
         color.a *= opacity;
         if (!pick_only) append_strips(result.draw.trajectory_strips, color);
         const auto period = !preview && path.closed && attachment == path.origin_id &&
@@ -1018,6 +1030,14 @@ MapViewSnapshot build_map_view(const MapBuildInputs &inputs) {
                                 : std::nullopt;
         for (std::size_t j = 0; j < strip_times.size(); ++j) {
           auto &times = strip_times[j];
+          if (!preview && path.fade_out_begin_ut) {
+            auto &opacities = result.draw.trajectory_strips[first_strip + j].vertex_opacity;
+            opacities.reserve(times.size());
+            for (const double time : times) {
+              opacities.push_back(end_opacity(path, time));
+            }
+          }
+          if (passive) continue;
           const auto &vertices =
               pick_only ? strips[j] : result.draw.trajectory_strips[first_strip + j].vertices;
           auto &picks = pick_only ? result.maneuver.time_edit_arcs : result.maneuver.arcs;
@@ -1042,13 +1062,6 @@ MapViewSnapshot build_map_view(const MapBuildInputs &inputs) {
             dash_trajectory_strip(result.draw.trajectory_strips[first_strip + j], path, times);
             continue;
           }
-          if (path.fade_out_begin_ut) {
-            auto &opacities = result.draw.trajectory_strips[first_strip + j].vertex_opacity;
-            opacities.reserve(times.size());
-            for (const double time : times) {
-              opacities.push_back(end_opacity(path, time));
-            }
-          }
           route_times.push_back(std::move(times));
           route_patches.push_back(i);
         }
@@ -1062,13 +1075,13 @@ MapViewSnapshot build_map_view(const MapBuildInputs &inputs) {
               return other.origin_id == *parent && !other.samples.empty();
             }))
           draw_path(
-              *parent, camera_relative(*parent, {}, ut), context_visibility(*parent, true, paths)
+              *parent, camera_relative(*parent, {}, ut), context_visibility(*parent, owner, paths)
           );
       }
       const auto origin = camera_relative(path.origin_id, {}, ut);
-      const float native_opacity = context_visibility(path.origin_id, true, paths);
+      const float native_opacity = context_visibility(path.origin_id, owner, paths);
       draw_path(path.origin_id, origin, native_opacity);
-      if (pick_only) continue;
+      if (pick_only || passive) continue;
 
       const auto add_marker = [&](const TrajectoryMarker &marker, const TrajectorySample &sample) {
         const bool apsis =
@@ -1127,12 +1140,17 @@ MapViewSnapshot build_map_view(const MapBuildInputs &inputs) {
       }
     }
   };
-  draw_route(trajectories);
+  // Draw other craft underneath. Only the subject contributes to the sweep and editing.
+  for (const auto &route : other_routes) {
+    if (route.craft != subject) draw_route(route);
+  }
+  const auto subject_begin = result.draw.trajectory_strips.size();
+  draw_route({subject, trajectories});
   const auto timeline = SweepTimeline::make(sweep_patches);
   if (!timeline.empty()) {
     result.draw.sweep.active = true;
-    for (std::size_t k = 0; k < result.draw.trajectory_strips.size(); ++k) {
-      auto &strip = result.draw.trajectory_strips[k];
+    for (std::size_t k = 0; k < route_times.size(); ++k) {
+      auto &strip = result.draw.trajectory_strips[subject_begin + k];
       const auto &times = route_times[k];
       if (times.size() != strip.vertices.size()) continue;
       strip.sweep.reserve(times.size());
@@ -1151,7 +1169,7 @@ MapViewSnapshot build_map_view(const MapBuildInputs &inputs) {
         {active->ut_sec, active->state, active->origin_id},
         camera_relative(active->origin_id, {}, ut),
         result.projection,
-        context_visibility(active->origin_id, true),
+        context_visibility(active->origin_id, &*active, trajectories),
         sweep_position,
         result.draw.trajectory_strips
     );
@@ -1166,10 +1184,10 @@ MapViewSnapshot build_map_view(const MapBuildInputs &inputs) {
     const auto slot = (forecast_colors.size() + 1) % maneuver_trajectory_palette.size();
     const auto color = maneuver_trajectory_palette[slot].srgb_to_linear();
     forecast_colors.emplace_back(maneuver_preview.front().maneuver_source, color);
-    draw_route(maneuver_preview.first(count), color);
+    draw_route({subject, maneuver_preview.first(count)}, color);
     maneuver_preview = maneuver_preview.subspan(count);
   }
-  draw_route(time_edit_paths, Color{}, true);
+  draw_route({subject, time_edit_paths}, Color{}, true);
   const auto draw_encounter = [&](const MapEncounter &event,
                                   unsigned number,
                                   bool preview,

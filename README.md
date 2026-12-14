@@ -80,6 +80,10 @@ Each part in local physics needs geometry. Saves inherit it from the type.
 
 ## Switching spacecraft
 
+The map and inset show other craft's predicted paths as thin gray lines behind
+the piloted craft's blue trajectory. The sweep, event markers, and maneuver
+editing follow the piloted craft. Focusing the camera leaves that choice alone.
+
 With more than one craft in the save, press `[` or `]` to cycle backward or
 forward in save order. Cycling wraps at either end. In the tonemap preview
 these keys still adjust exposure.

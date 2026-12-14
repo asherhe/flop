@@ -20,6 +20,7 @@
 namespace flop::view {
 
 inline constexpr Color craft_trajectory_color{0.33f, 0.68f, 0.88f, 1.0f};
+inline constexpr Color other_craft_trajectory_color{0.72f, 0.79f, 0.84f, 0.65f};
 // sRGB swatches at the live blue's OKLCH lightness (0.715) and chroma (0.113).
 // The live route uses slot zero. Dashed routes retain their existing opacity.
 inline constexpr std::array maneuver_trajectory_palette{

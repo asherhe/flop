@@ -19,6 +19,7 @@
 #include "flop/view/map_viewport.hpp"
 #include "flop/view/orthographic_projection.hpp"
 #include "flop/view/planet_grid.hpp"
+#include "flop/view/screen.hpp"
 #include "flop/view/screen_shake.hpp"
 #include "flop/view/ui_grid.hpp"
 
@@ -1162,6 +1163,65 @@ TEST_CASE("Route lines in their own frame ignore zoom in both directions") {
   }
 }
 
+TEST_CASE("The map and inset show both orbits but only the subject owns the sweep and edits") {
+  using namespace flop;
+  world::Universe world({{"Root", 1000, 100, 86400, {}}});
+  const double mu = world.body("Root").gravitational_parameter();
+  const auto add = [&](double radius) {
+    return world.add_craft(
+        {"Test",
+         craft::CraftOrbitState{"Root", {{radius, 0}, {0, std::sqrt(mu / radius)}}, 0},
+         {},
+         {{"Pod", "a", "A", {}, 0, {}, {}}},
+         true},
+        {{"Pod", "Pod", 1, true, {}}}
+    );
+  };
+  const auto inner = add(5000);
+  const auto outer = add(8000);
+  view::ViewState views;
+  views.map.camera.focus_on(std::string{"Root"});
+  views.map.camera.lens_span_meters = 30000;
+  const view::Viewport size{1280, 720};
+  const std::vector<config::BodyVisualConfig> visuals{{"Root", "white", {}, {}, {}}};
+  app::ManeuverPlanner planner;
+  const bool full = GENERATE(true, false);
+  views.active = full ? view::ViewMode::map : view::ViewMode::flight;
+  views.map.presentation.advance(1, full);
+  for (const auto subject : {inner, outer}) {
+    views.flight.subject = views.map.subject = subject;
+    views.flight.camera.focus_on(subject);
+    const auto screen = view::build_screen(
+        views, {.active = views.active}, size, size, 0.016, world, visuals, planner
+    );
+    REQUIRE(screen.map);
+    const auto &map = *screen.map;
+    const auto &strips = map.draw.trajectory_strips;
+    // The active craft can also have a separate, fading lookback strip.
+    REQUIRE(strips.size() >= 2);
+    REQUIRE(map.visible_trajectories.size() == 1);
+    REQUIRE(map.visible_trajectories.front().first_strip == 1);
+    const auto &active = strips[1];
+    CHECK(strips.front().sweep.empty());
+    CHECK(strips.front().color.a < active.color.a);
+    CHECK_FALSE(active.sweep.empty());
+    const auto radius = [&](const view::MapOrbitStripDraw &strip) {
+      return map.projection.unproject((strip.vertices.at(0) + strip.vertices.at(1)) / 2).length();
+    };
+    CHECK(radius(strips.front()) == Catch::Approx(subject == inner ? 8000 : 5000).margin(1));
+    CHECK(radius(active) == Catch::Approx(subject == inner ? 5000 : 8000).margin(1));
+    CHECK(map.maneuver_placements.size() == 1);
+    REQUIRE(map.maneuver.arcs.size() == 1);
+    CHECK(
+        map.projection.unproject(map.maneuver.arcs.front().points.at(0).target).length() ==
+        Catch::Approx(radius(active))
+    );
+    for (const auto &marker : map.draw.orbit_markers)
+      CHECK(marker.id.craft == subject);
+    REQUIRE_FALSE(world.tick(0.1).blocked);
+  }
+}
+
 TEST_CASE("The active orbit stays opaque when inspecting it away from the craft") {
   using namespace flop;
   world::Universe world(
@@ -1679,6 +1739,23 @@ TEST_CASE("The map draws the verified prefix while its forecast request is incom
     const auto &next = frame.draw.trajectory_strips[1].vertices;
     REQUIRE(next.size() >= 4);
     CHECK(((strip[strip.size() - 2] + strip.back()) * 0.5).approx((next[0] + next[1]) * 0.5));
+
+    // The same crossing as a background route still starts at its own live symbol.
+    const std::array others{view::CraftRoute{id, coast}};
+    const auto background = view::build_map_view(
+        {.universe = world,
+         .subject = world::CraftId::invalid,
+         .camera = camera,
+         .viewport = size,
+         .other_routes = others}
+    );
+    REQUIRE(background.draw.trajectory_strips.size() >= 2);
+    const auto &vertices = background.draw.trajectory_strips.front().vertices;
+    CHECK(((vertices.at(0) + vertices.at(1)) * 0.5)
+              .approx(frame.draw.craft_symbols.front().center_pixels));
+    CHECK(background.draw.orbit_markers.empty());
+    CHECK(background.maneuver.arcs.empty());
+    CHECK_FALSE(background.draw.sweep.active);
   }
 }
 

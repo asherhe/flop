@@ -190,6 +190,11 @@ inline constexpr std::size_t map_forecast_horizon_passes = 8;
 [[nodiscard]] CameraState make_map_camera(
     const world::Universe &universe, world::CraftId craft_id, Viewport viewport
 );
+struct CraftRoute {
+  world::CraftId craft;
+  std::span<const TrajectoryPath> paths;
+};
+
 // Approach spans are ordered by event time. The map can group its next two events.
 struct MapBuildInputs {
   const world::Universe &universe;
@@ -204,6 +209,7 @@ struct MapBuildInputs {
   std::span<const TrajectoryPath> maneuver_preview = {};
   std::span<const MapEncounter> preview_encounters = {};
   std::span<const TrajectoryPath> time_edit_paths = {};
+  std::span<const CraftRoute> other_routes = {};
 };
 [[nodiscard]] MapViewSnapshot build_map_view(const MapBuildInputs &inputs);
 } // namespace flop::view

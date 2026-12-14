@@ -57,7 +57,6 @@ struct CraftSwitch {
     return std::holds_alternative<view::OrbitMarkerId>(id);
   });
   map.marker_tracker = {};
-  map.trajectory = {};
   views.presented_auto_steer.reset();
   views.auto_steer = {};
   return {changed};
