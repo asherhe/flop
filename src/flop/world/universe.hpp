@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -21,6 +22,7 @@
 #include "flop/world/coord_frame.hpp"
 #include "flop/world/craft_access.hpp"
 #include "flop/world/craft_id.hpp"
+#include "flop/world/craft_interaction.hpp"
 #include "flop/world/particle_manager.hpp"
 #include "flop/world/universe_context.hpp"
 
@@ -186,6 +188,15 @@ public:
   // the craft with the given id, or nullptr if there is none
   [[nodiscard]] const craft::Craft *find_craft(CraftId id) const noexcept override;
 
+  // compare committed motion and coasting forecasts without changing solver membership
+  [[nodiscard]] CraftInteraction predict_craft_interaction(
+      CraftId first,
+      CraftId second,
+      double combined_radius_meters,
+      double end_ut_sec,
+      std::size_t step_limit = orbit::DEFAULT_ENCOUNTER_STEP_LIMIT
+  );
+
   // submit simulation commands and apply held pilot input
   [[nodiscard]] CommandRouter &controls() noexcept { return controls_; }
   [[nodiscard]] const CommandRouter &controls() const noexcept { return controls_; }
@@ -227,6 +238,12 @@ public:
 
 private:
   struct LocalPhysics;
+  struct EncounterCache {
+    std::uint64_t first_revision;
+    std::uint64_t second_revision;
+    double searched_through_ut_sec;
+    std::vector<CraftApproach> approaches;
+  };
   struct CraftEntry {
     std::unique_ptr<craft::Craft> craft;
     orbit::OrbitState published_seed;
@@ -254,6 +271,7 @@ private:
   // map grows. craft_order_ preserves insertion order for deterministic enumeration.
   std::unordered_map<CraftId, CraftEntry> craft_;
   std::vector<CraftId> craft_order_;
+  std::map<std::pair<CraftId, CraftId>, EncounterCache> encounters_;
   // next craft id to assign; increments on every add and is never reset
   std::uint64_t next_craft_id_{1};
   CommandRouter controls_{*this};

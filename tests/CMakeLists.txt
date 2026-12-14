@@ -26,6 +26,7 @@ add_executable(flop_core_tests
     world/celestial_body_tests.cpp
     world/comoving_frame_tests.cpp
     world/command_router_tests.cpp
+    world/craft_interaction_tests.cpp
     world/local_frame_tests.cpp
     world/craft_ownership_tests.cpp
     world/universe_tests.cpp

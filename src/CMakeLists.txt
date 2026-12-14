@@ -43,6 +43,7 @@ add_library(flop_core STATIC
     flop/world/command_router.cpp
     flop/world/celestial_body.cpp
     flop/world/comoving_frame.cpp
+    flop/world/craft_interaction.cpp
     flop/world/local_physics.cpp
     flop/world/coord_frame.cpp
     flop/world/universe.cpp
