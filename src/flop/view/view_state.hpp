@@ -93,7 +93,7 @@ private:
 
 struct MapViewState {
   world::CraftId subject{};
-  CameraState camera;
+  CameraState camera{{}, CameraZoom::map};
   MapPresentation presentation;
   // Map objects own their edge treatment. Fullscreen SMAA softens the planet grid.
   PostProcessSettings post_process{.antialiasing = false, .view_exposure_stops = 2.0f};

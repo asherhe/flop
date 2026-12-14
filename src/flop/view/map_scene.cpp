@@ -691,7 +691,7 @@ CameraState make_map_camera(
   const auto catalog = origins.origins();
   const auto root = std::ranges::find_if(catalog, [](const auto &frame) { return !frame.parent; });
   const auto &primary = craft ? origins.origin(craft->output_origin_id) : *root;
-  CameraState camera{craft ? Focus{craft_id} : Focus{primary.name}};
+  CameraState camera{craft ? Focus{craft_id} : Focus{primary.name}, CameraZoom::map};
   const double distance = craft ? craft->state.position.length() : 0.0;
   const double radius = universe.body(primary.name).config().radius_meters;
   const int short_side = std::min(viewport.width, viewport.height);
@@ -699,6 +699,7 @@ CameraState make_map_camera(
   // fit the primary and craft with padding on the shorter axis
   camera.lens_span_meters *=
       camera.projection(viewport).pixels_per_meter * (2.5 * (radius + distance) / pixels);
+  camera.lens_span_meters = camera.clamp_span(camera.lens_span_meters);
   return camera;
 }
 

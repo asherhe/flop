@@ -76,7 +76,7 @@ TEST_CASE("Map focus smoothly recenters and fits a body on the shorter viewport 
   );
   const view::Viewport viewport{800, 1000};
   const Vec2d center{400, 500};
-  view::CameraState camera{std::string("Root")};
+  view::CameraState camera{std::string("Root"), view::CameraZoom::map};
   camera.lens_span_meters = 2.5e11;
   camera.position_meters = {3e9, 2e9};
   const auto child = [&] {
@@ -128,7 +128,7 @@ TEST_CASE("Map craft focus frames a closed orbit or the local area on an escape"
       {{"Pod", "Pod", 1, true, {}}}
   );
   const view::Viewport viewport{800, 600};
-  view::CameraState camera{std::string("Root")};
+  view::CameraState camera{std::string("Root"), view::CameraZoom::map};
   REQUIRE(camera.frame_focus(craft, universe, viewport));
   camera.advance_focus(0.25);
   CHECK(camera.anchor() == view::Focus{craft});
@@ -773,7 +773,7 @@ TEST_CASE("Map trajectory patches meet at their timed crossing through camera ch
           {{view::OrbitMarkerKind::periapsis, {crossing_ut + 700, {2e4, 18e4}}}}
       },
   };
-  view::CameraState camera{std::string{"Root"}};
+  view::CameraState camera{std::string{"Root"}, view::CameraZoom::map};
   camera.position_meters = origin;
   camera.lens_span_meters = 3e6;
 
@@ -1033,7 +1033,7 @@ TEST_CASE("A moon's orbit follows its moving parent and its SOI follows the moon
   );
   const auto paths = view::sample_body_orbits(world.orbital_origins());
   REQUIRE(paths.size() == 2);
-  view::CameraState camera{std::string{"Root"}};
+  view::CameraState camera{std::string{"Root"}, view::CameraZoom::map};
   camera.position_meters = world.body_state("Planet", world.ut_sec()).position;
   camera.lens_span_meters = 1e5;
   const auto check_geometry = [&](view::Viewport size) {

@@ -2,6 +2,7 @@
 #include <cmath>
 #include <initializer_list>
 #include <numbers>
+#include <tuple>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -277,12 +278,23 @@ TEST_CASE("Flight wheel zoom anchors each event at its pointer on a rotated came
   }
 }
 
+TEST_CASE("Flight and map zoom clamp at their view limits") {
+  for (const auto [mode, minimum, maximum] :
+       {std::tuple{CameraZoom::flight, 0.2, 200.0}, std::tuple{CameraZoom::map, 20.0, 2e12}}) {
+    CameraState camera{{}, mode};
+    camera.update({.zoom = 1000}, 800, 600, 800, 600);
+    CHECK(camera.lens_span_meters == minimum);
+    camera.update({.zoom = -1000}, 800, 600, 800, 600);
+    CHECK(camera.lens_span_meters == maximum);
+  }
+}
+
 TEST_CASE("Map wheel zoom anchors the displayed point through a fitted crop and a zoom limit") {
   InputRouter router;
   auto shown = presented;
   shown.viewport.projection_scale = 0.35;
-  CameraState camera;
-  camera.lens_span_meters = 2 * (720.0 / 1e12);
+  CameraState camera{{}, CameraZoom::map};
+  camera.lens_span_meters = 40;
   const auto target = shown.viewport.target;
   const auto update_projection = [&] {
     shown.projection = camera.projection(target);
@@ -306,7 +318,7 @@ TEST_CASE("Map wheel zoom anchors the displayed point through a fitted crop and 
       gesture.drawable.width,
       gesture.drawable.height
   );
-  CHECK(camera.lens_span_meters == 720.0 / 1e12);
+  CHECK(camera.lens_span_meters == 20);
   update_projection();
   const auto after = shown.pick(pointer);
   REQUIRE(after);

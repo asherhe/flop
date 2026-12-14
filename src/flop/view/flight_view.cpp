@@ -17,8 +17,6 @@
 namespace flop::view {
 namespace {
 constexpr double LENS_REFERENCE_HEIGHT = 720.0;
-constexpr double MIN_LENS_SPAN_METERS = LENS_REFERENCE_HEIGHT / 1e12;
-constexpr double MAX_LENS_SPAN_METERS = LENS_REFERENCE_HEIGHT / 1e-12;
 constexpr double FOCUS_TWEEN_SEC = 0.25;
 
 Vec2d drawable_pixels(Vec2d pixels, Viewport logical, Viewport drawable) {
@@ -228,6 +226,11 @@ HudDrawData build_map_hud(
   return hud;
 }
 
+double CameraState::clamp_span(double span) const {
+  // Unity's orthographic size is half the vertical span at the reference height.
+  return zoom_ == CameraZoom::flight ? std::clamp(span, 0.2, 200.0) : std::clamp(span, 20.0, 2e12);
+}
+
 bool CameraState::frame_focus(
     const Focus &object, const world::Universe &universe, Viewport viewport
 ) {
@@ -264,11 +267,7 @@ bool CameraState::frame_focus(
   const int short_side = std::min(viewport.width, viewport.height);
   const double pixels = short_side > 0 ? short_side : LENS_REFERENCE_HEIGHT;
   const double span = LENS_REFERENCE_HEIGHT * (2.5 * radius_meters / pixels);
-  focus_tween_ = {
-      position_meters,
-      lens_span_meters,
-      std::clamp(span, MIN_LENS_SPAN_METERS, MAX_LENS_SPAN_METERS)
-  };
+  focus_tween_ = {position_meters, lens_span_meters, clamp_span(span)};
   return true;
 }
 
@@ -306,9 +305,7 @@ void CameraState::update(
   const auto transform = projection(drawable);
   position_meters +=
       transform.to_anchor_axes(Vec2d{-delta.x, delta.y} / transform.pixels_per_meter);
-  const double next_span = std::clamp(
-      lens_span_meters / std::exp(input.zoom * 0.15), MIN_LENS_SPAN_METERS, MAX_LENS_SPAN_METERS
-  );
+  const double next_span = clamp_span(lens_span_meters / std::exp(input.zoom * 0.15));
   if (input.zoom_pivot && next_span != lens_span_meters) {
     const auto pivot = drawable_pixels(*input.zoom_pivot, logical, drawable);
     position_meters +=

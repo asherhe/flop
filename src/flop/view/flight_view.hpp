@@ -27,12 +27,15 @@ struct FlightBuildInputs {
   std::optional<Vec2d> maneuver_direction{};
 };
 struct FlightDrawData;
+enum class CameraZoom { flight, map };
 struct CameraState {
-  explicit CameraState(Focus anchor = {}) : anchor_(std::move(anchor)) {}
+  explicit CameraState(Focus anchor = {}, CameraZoom zoom = CameraZoom::flight) :
+      anchor_(std::move(anchor)), zoom_(zoom) {}
   CameraState(CameraState &&) noexcept = default;
   CameraState &operator=(CameraState &&) noexcept = default;
 
   [[nodiscard]] const Focus &anchor() const { return anchor_; }
+  [[nodiscard]] double clamp_span(double span) const;
 
   void focus_on(const Focus &object) {
     anchor_ = object;
@@ -75,6 +78,7 @@ private:
   Vec2d shake_offset_pixels_{};
   double shake_time_sec_{};
   Focus anchor_;
+  CameraZoom zoom_;
   std::optional<FocusTween> focus_tween_;
 };
 struct SceneMaterials {
