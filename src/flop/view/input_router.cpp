@@ -43,6 +43,11 @@ struct LabelAction {
   void (*invoke)(const Focus &, const InputRouteContext &, RoutedInput &);
 };
 
+bool can_select_pilot(const Focus &object, const InputRouteContext &context) {
+  const auto *id = std::get_if<world::CraftId>(&object);
+  return id && context.pilot != world::CraftId::invalid && *id != context.pilot;
+}
+
 constexpr LabelAction label_actions[]{
     {platform::InputKey::f,
      true,
@@ -58,6 +63,12 @@ constexpr LabelAction label_actions[]{
      [](const Focus &object, const InputRouteContext &, RoutedInput &result) {
        result.selection.target =
            result.selection.target == object ? std::nullopt : std::optional{object};
+     }},
+    {platform::InputKey::p,
+     false,
+     [](const Focus &, const MapSelection &) -> std::string_view { return "[P] Pilot"; },
+     [](const Focus &object, const InputRouteContext &context, RoutedInput &result) {
+       if (can_select_pilot(object, context)) result.switch_to = std::get<world::CraftId>(object);
      }},
 };
 
@@ -132,6 +143,8 @@ RoutedInput InputRouter::route(
   if (pilot_ != context.pilot) {
     pilot_ = context.pilot;
     context_menu_.reset();
+    capture_.reset();
+    auto_steer_capture_.reset();
     held_ = {};
   }
   result.active = context.active;
@@ -144,8 +157,7 @@ RoutedInput InputRouter::route(
     map = nullptr;
     result.invalidate_map = true;
   }
-  if (context.maneuver_map && !context.can_edit_maneuvers())
-    context.maneuver_map->close_editor();
+  if (context.maneuver_map && !context.can_edit_maneuvers()) context.maneuver_map->close_editor();
   if (!map && context.maneuver_map) {
     context.maneuver_map->cancel_drag();
     context.maneuver_map->clear_hover();
@@ -270,16 +282,14 @@ RoutedInput InputRouter::route(
               {},
               map->camera_position_meters + map->projection.unproject(pick->target_pixels)},
              [pick = *pick](InputKey, const InputRouteContext &route, RoutedInput &) {
-               return route.can_edit_maneuvers() &&
-                      route.maneuver_map->invoke_context_action(
-                          pick, *route.maneuvers, *route.universe
-                      );
+               return route.can_edit_maneuvers() && route.maneuver_map->invoke_context_action(
+                                                        pick, *route.maneuvers, *route.universe
+                                                    );
              },
              [pick = *pick](InputKey, const InputRouteContext &route) {
-               return route.can_edit_maneuvers() &&
-                      route.maneuver_map->context_action_available(
-                          pick, route.maneuvers->plan, *route.universe
-                      );
+               return route.can_edit_maneuvers() && route.maneuver_map->context_action_available(
+                                                        pick, route.maneuvers->plan, *route.universe
+                                                    );
              }}
         );
         return;
@@ -299,6 +309,7 @@ RoutedInput InputRouter::route(
     ContextMenu menu{drawable_point - *anchor, {}, *label};
     for (const auto &action : label_actions) {
       if (hit_disc && !action.on_body_disc) continue;
+      if (action.shortcut == InputKey::p && !can_select_pilot(*object, context)) continue;
       menu.rows.push_back(
           {std::string{action.menu_text(*object, result.selection)}, action.shortcut}
       );
@@ -347,6 +358,7 @@ RoutedInput InputRouter::route(
       case WindowInput::focus_gained: window_focused_ = true; break;
       case WindowInput::focus_lost:
         window_focused_ = false;
+        result.switch_to.reset();
         result.release_pilot = true;
         pointer_.reset();
         held_ = {};
@@ -454,7 +466,20 @@ RoutedInput InputRouter::route(
           if (object) action->invoke(*object, context, result);
           continue;
         }
-        if (input::binding(key->key) == input::Action::toggle_map && key->pressed && !key->repeat)
+        const auto binding = input::binding(key->key);
+        if ((binding == input::Action::next_craft || binding == input::Action::previous_craft) &&
+            key->pressed && !key->repeat && context.universe && pilot_ != world::CraftId::invalid) {
+          const auto ids = context.universe->craft_ids();
+          const auto current = std::ranges::find(ids, result.switch_to.value_or(pilot_));
+          if (current != ids.end() && ids.size() > 1) {
+            const auto index = static_cast<std::size_t>(current - ids.begin());
+            const auto offset = binding == input::Action::next_craft ? 1 : ids.size() - 1;
+            result.switch_to = ids[(index + offset) % ids.size()];
+            context_menu_.reset();
+          }
+          continue;
+        }
+        if (binding == input::Action::toggle_map && key->pressed && !key->repeat)
           context_menu_.reset();
         game_key(*key, result);
         if (result.active != context.active) {

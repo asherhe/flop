@@ -155,6 +155,64 @@ TEST_CASE("Active craft reassignment updates the pilot, displays and physics as 
   }
 }
 
+TEST_CASE("Cycling craft drains the old pilot's commands before attempting the switch") {
+  using namespace flop;
+  using namespace flop::platform;
+  WarpFixture fixture;
+  auto &game = fixture.game;
+  auto &scene = game.scene;
+  auto &universe = *scene.universe;
+  const auto a = scene.craft.front();
+  input::PilotController pilot;
+  view::ViewState views;
+  view::InputRouter router;
+  view::Announcement announcement;
+  REQUIRE(
+      app::switch_active_craft(scene, pilot, views, a).status == app::CraftSwitch::Status::changed
+  );
+  const auto route = [&](std::initializer_list<InputEvent> events, bool preview = false) {
+    return router.route(
+        {events.begin(), events.size()},
+        {.logical = {1280, 720},
+         .drawable = {1280, 720},
+         .tonemap_preview = preview,
+         .universe = &universe,
+         .pilot = pilot.craft()}
+    );
+  };
+  const KeyInput next{InputKey::right_bracket, true};
+  const KeyInput previous{InputKey::left_bracket, true};
+  CHECK_FALSE(route({next}).switch_to);
+  const auto b = fixture.approach(90, 20);
+  const auto c = fixture.approach(120, 30);
+  CHECK(route({previous}).switch_to == c);
+  CHECK(route({next, next}).switch_to == c);
+  CHECK_FALSE(route({next}, true).switch_to);
+  CHECK_FALSE(route({KeyInput{InputKey::right_bracket, true, true}}).switch_to);
+  CHECK_FALSE(route({next, WindowInput::focus_lost, WindowInput::focus_gained}).switch_to);
+  const auto advance = [&](view::RoutedInput input) {
+    for (const auto &command : input.commands)
+      universe.controls().submit(command);
+    pilot.hold(input.pilot);
+    const auto sample = pilot.sample(fixture.step);
+    REQUIRE_FALSE(game.advance(0, {}, {&sample, 1}).blocked);
+    app::handle_craft_switch(scene, pilot, views, input, announcement);
+  };
+  advance(route({KeyInput{InputKey::z, true}, next}));
+  CHECK(universe.craft(a).control().throttle() == 1);
+  CHECK(universe.craft(b).control().throttle() == 0);
+  CHECK(pilot.craft() == a);
+  CHECK(announcement.draw().text.starts_with("Cannot switch"));
+  CHECK(announcement.draw().text.find(universe.craft(a).name()) != std::string_view::npos);
+  advance(route({KeyInput{InputKey::x, true}, next}));
+  CHECK(pilot.craft() == b);
+  CHECK(announcement.draw().text.starts_with("Piloting"));
+  CHECK(route({next}).switch_to == c);
+  advance(route({next}));
+  CHECK(pilot.craft() == c);
+  CHECK(route({next}).switch_to == a);
+}
+
 TEST_CASE("collision warning truncates high warp once, then full physics handles contact") {
   using namespace flop::app;
   WarpFixture fixture;
@@ -266,9 +324,91 @@ TEST_CASE("a slow approach reaches the two-meter physics margin before the warni
       Catch::Approx(fixture.combined_radius(id) + 2).margin(1e-4)
   );
   const auto retry = game.advance(fixture.step, {.warp_steps = 5}, {});
-  REQUIRE(retry.schedule.stop);
-  CHECK(retry.schedule.stop->reason == flop::app::WarpStopReason::physics_required);
+  CHECK_FALSE(retry.schedule.stop);
+  CHECK(retry.schedule.warp_limited);
+  CHECK(retry.schedule.limiting_craft == id);
+  CHECK(game.scheduler.warp() == 20);
+  CHECK(retry.completed_ticks == 20);
+}
+
+TEST_CASE("A current physics requirement caps an increase without leaving controllable warp") {
+  WarpFixture fixture;
+  auto &game = fixture.game;
+  auto &universe = *game.scene.universe;
+  const auto *solver = universe.local_physics_world();
+  REQUIRE(solver);
+  flop::world::CraftId neighbor;
+  SECTION("inside the distance margin") {
+    neighbor = fixture.approach(0, 0, 6);
+  }
+  SECTION("outside the margin but less than a quarter second from overlap") {
+    neighbor = fixture.approach(0.2, 100);
+    const auto pair = universe.predict_craft_interaction(
+        game.scene.craft.front(), neighbor, fixture.combined_radius(neighbor), universe.ut_sec()
+    );
+    REQUIRE_FALSE(pair.within_baseline);
+    REQUIRE(pair.time_to_impact_sec);
+    REQUIRE(*pair.time_to_impact_sec < flop::world::ADMISSION_LEAD_SEC);
+  }
+  REQUIRE(game.advance(fixture.step / 2, {.warp_steps = 3}, {}).schedule.warp == 10);
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    const auto limited = game.advance(0, {.warp_steps = 2}, {});
+    REQUIRE(limited.schedule.warp_limited);
+    CHECK(limited.schedule.limiting_craft == neighbor);
+    CHECK_FALSE(limited.schedule.stop);
+    CHECK(limited.schedule.warp == 20);
+    CHECK(game.scheduler.warp() == 20);
+    CHECK_FALSE(universe.controls().pilot_locked());
+    CHECK(universe.local_physics_world() == solver);
+    CHECK(game.scene.warned_entries.empty());
+  }
+  const auto continued = game.advance(fixture.step / 2, {}, {});
+  CHECK_FALSE(continued.blocked);
+  CHECK(continued.completed_ticks == 20);
+  CHECK(universe.ut_sec() == Catch::Approx(20 * fixture.step));
+}
+
+TEST_CASE("Increasing warp on rails still stops at a future physics boundary") {
+  WarpFixture fixture;
+  auto &game = fixture.game;
+  const auto id = fixture.approach(500, 0.02);
+  REQUIRE(game.advance(0, {.warp_steps = 5}, {}).schedule.warp == 50);
+  REQUIRE_FALSE(game.scene.universe->local_physics_world());
+  const auto result = game.advance(fixture.step, {.warp_steps = 6}, {});
+  REQUIRE(result.schedule.stop);
+  CHECK(result.schedule.stop->reason == flop::app::WarpStopReason::physics_required);
+  CHECK(result.schedule.limiting_craft == id);
+  CHECK(game.scene.universe->ut_sec() > 0);
   CHECK(game.scheduler.warp() == 1);
+  CHECK_FALSE(game.scene.universe->controls().pilot_locked());
+  CHECK(game.scene.universe->local_physics_world());
+}
+
+TEST_CASE("A close pair selected during rails warp forces 1x even on a warp increase") {
+  using namespace flop;
+  WarpFixture fixture;
+  auto &game = fixture.game;
+  auto &scene = game.scene;
+  const auto a = scene.craft.front();
+  const auto neighbor = fixture.approach(0, 0, 6);
+  const auto distant = fixture.approach(90, 20);
+  input::PilotController pilot{a};
+  view::ViewState views;
+  const auto select = [&](world::CraftId id) {
+    return app::switch_active_craft(scene, pilot, views, id).status;
+  };
+  REQUIRE(select(distant) == app::CraftSwitch::Status::changed);
+  REQUIRE(game.advance(0, {.warp_steps = 5}, {}).schedule.warp == 50);
+  REQUIRE_FALSE(scene.universe->local_physics_world());
+  REQUIRE(select(a) == app::CraftSwitch::Status::changed);
+  const auto result = game.advance(fixture.step, {.warp_steps = 1}, {});
+  REQUIRE(result.schedule.stop);
+  CHECK(result.schedule.stop->reason == app::WarpStopReason::physics_required);
+  CHECK(result.schedule.limiting_craft == neighbor);
+  CHECK(result.completed_ticks == 0);
+  CHECK(game.scheduler.warp() == 1);
+  CHECK(scene.universe->local_physics_anchor() == a);
+  CHECK_FALSE(scene.universe->controls().pilot_locked());
 }
 
 TEST_CASE("The first scene assembles bodies, visuals, and the saved craft") {

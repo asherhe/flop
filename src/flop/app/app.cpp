@@ -247,7 +247,7 @@ bool present_frame(
           input.active == view::ViewMode::map ? state.views.map.camera : state.views.flight.camera;
       announced_focus = &camera.anchor();
     }
-    if (announced_focus) {
+    if (announced_focus && !input.switch_to) {
       const auto name = focus_name(universe, *announced_focus);
       if (!name.empty()) state.announcement.show(std::format("Focus: {}", name));
     }
@@ -324,7 +324,7 @@ bool App::loop_once(AppState &state) {
   const auto &presented_widget = state.views.presented_auto_steer;
   state.views.map.maneuvers.set_subject(state.views.map.subject);
   state.views.map.maneuvers.advance_drag(real_elapsed);
-  const auto input = state.input_router.route(
+  auto input = state.input_router.route(
       frame->events,
       {.active = state.views.active,
        .logical = logical,
@@ -377,6 +377,9 @@ bool App::loop_once(AppState &state) {
         failure.detail.c_str()
     );
   }
+  // Finish the previous pilot's addressed input before testing the handoff.
+  // A warp stop takes priority over the normal switch announcement.
+  handle_craft_switch(state.game.scene, state.pilot, state.views, input, state.announcement);
   if (schedule.warp_limited && schedule.stop) {
     const auto &stop = *schedule.stop;
     const auto &universe = *state.game.scene.universe;
@@ -396,13 +399,22 @@ bool App::loop_once(AppState &state) {
           std::format("Incomplete encounter forecast for {}. Warp cancelled.", name)
       );
     }
-  } else if (schedule.warp_limited) {
-    state.announcement.show(
-        std::format(
-            "Release thrust and manual steering to warp above x{:g}.", CONTROLLABLE_WARP_LIMIT
-        )
-    );
-  } else if (result.budget_limited) {
+  } else if (!input.switch_to && schedule.warp_limited) {
+    if (schedule.limiting_craft && *schedule.limiting_craft != state.pilot.craft()) {
+      const auto &neighbor = state.game.scene.universe->craft(*schedule.limiting_craft);
+      state.announcement.show(
+          std::format(
+              "Warp limited to x{:g}. {} needs local physics.", schedule.warp, neighbor.name()
+          )
+      );
+    } else {
+      state.announcement.show(
+          std::format(
+              "Release thrust and manual steering to warp above x{:g}.", CONTROLLABLE_WARP_LIMIT
+          )
+      );
+    }
+  } else if (!input.switch_to && result.budget_limited) {
     const double completed_warp = double(result.completed_ticks) / schedule.fixed_step_count;
     state.announcement.show(
         std::format(
@@ -411,7 +423,7 @@ bool App::loop_once(AppState &state) {
             completed_warp
         )
     );
-  } else if (input.scheduler.warp_cancel || input.scheduler.warp_steps != 0) {
+  } else if (!input.switch_to && (input.scheduler.warp_cancel || input.scheduler.warp_steps != 0)) {
     state.announcement.show(std::format("Time Warp: x{:.0f}", schedule.warp));
   }
   return present_frame(state, input, logical, drawable, real_elapsed);

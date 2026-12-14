@@ -189,21 +189,32 @@ TickSchedule schedule_scene_ticks(
     }
   }
 
-  auto schedule = scheduler.advance(real_dt, actions, std::numeric_limits<double>::infinity());
+  // Preview the requested interval without consuming the clock's accumulated time.
+  auto proposed = scheduler;
+  auto schedule = proposed.advance(real_dt, actions, std::numeric_limits<double>::infinity());
   schedule.warp_limited = handoff_blocked;
   schedule.limiting_craft = blocker;
   const bool locked = pilot_locked_at_warp(schedule.warp);
   if (locked && physics_craft) {
     const double duration = schedule.fixed_step_count * simulation_batch(schedule.warp).tick_sec;
     schedule.stop = next_warp_stop(scene, universe.ut_sec() + duration);
-    if (schedule.stop && schedule.stop->ut_sec <= universe.ut_sec()) {
-      finish_warp_stop(scene, scheduler, schedule);
-      schedule.fixed_step_count = 0;
-      return schedule;
+    // A craft that already needs physics prevents departure. A crossing later in
+    // this very first interval is still a stop, as is any stop while on rails.
+    if (!was_locked && schedule.stop && schedule.stop->reason == WarpStopReason::physics_required &&
+        schedule.stop->ut_sec <= universe.ut_sec()) {
+      auto limited = scheduler.advance(real_dt, actions, CONTROLLABLE_WARP_LIMIT);
+      limited.limiting_craft = schedule.stop->neighbor;
+      return limited;
     }
-    if (!was_locked && !universe.return_to_rails_for_warp()) {
-      throw std::logic_error("Local physics is not at committed UT");
-    }
+  }
+  scheduler = proposed;
+  if (schedule.stop && schedule.stop->ut_sec <= universe.ut_sec()) {
+    finish_warp_stop(scene, scheduler, schedule);
+    schedule.fixed_step_count = 0;
+    return schedule;
+  }
+  if (locked && physics_craft && !was_locked && !universe.return_to_rails_for_warp()) {
+    throw std::logic_error("Local physics is not at committed UT");
   }
   controls.set_pilot_locked(locked);
   return schedule;
