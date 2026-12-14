@@ -104,9 +104,6 @@ TickSchedule schedule_scene_ticks(
   schedule.warp_limited = handoff_blocked;
   schedule.limiting_craft = blocker;
   const bool locked = pilot_locked_at_warp(schedule.warp);
-  if (locked && !was_locked)
-    for (auto &craft : universe.crafts())
-      craft.control().set_steering(0);
   controls.set_pilot_locked(locked);
   return schedule;
 }

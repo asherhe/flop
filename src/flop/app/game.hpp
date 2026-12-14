@@ -6,7 +6,7 @@
 
 #include "flop/app/game_scene.hpp"
 #include "flop/app/maneuver_planner.hpp"
-#include "flop/input/pilot_controller.hpp"
+#include "flop/world/pilot_sample.hpp"
 
 namespace flop::app {
 
@@ -18,8 +18,6 @@ struct GameUpdate {
   std::optional<world::BlockedTick> blocked;
 };
 
-void advance_auto_steer(world::Universe &universe, double real_dt_sec);
-
 // one clock and one set of plans for all input sources and all views
 struct Game {
   GameScene scene;
@@ -27,11 +25,12 @@ struct Game {
   ManeuverPlanner maneuvers;
   bool physics_blocked{};
 
-  // Supply all current pilots each update, even while paused.
+  // One addressed sample per pilot, including while paused. Throttle deltas
+  // are measured per fixed real-time step, independent of simulation warp.
   [[nodiscard]] GameUpdate advance(
       double real_elapsed,
       SchedulerActions actions,
-      std::span<const input::PilotController> pilots,
+      std::span<const world::PilotSample> samples,
       std::optional<std::chrono::steady_clock::duration> accelerated_budget = {}
   );
 

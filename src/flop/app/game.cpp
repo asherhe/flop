@@ -4,31 +4,21 @@
 #include <stdexcept>
 
 #include "flop/app/warp_policy.hpp"
-#include "flop/craft/plugins/plugins.hpp"
 
 namespace flop::app {
-
-void advance_auto_steer(world::Universe &universe, double real_dt_sec) {
-  for (auto &craft : universe.crafts())
-    if (auto *pod = craft.find_auto_steer_command()) pod->advance_auto_steer(real_dt_sec);
-}
 
 GameUpdate Game::advance(
     double real_elapsed,
     SchedulerActions actions,
-    std::span<const input::PilotController> pilots,
+    std::span<const world::PilotSample> samples,
     std::optional<std::chrono::steady_clock::duration> accelerated_budget
 ) {
   auto &universe = *scene.universe;
   auto &controls = universe.controls();
-  std::vector<world::PilotSample> samples;
-  samples.reserve(pilots.size());
-  for (const auto &pilot : pilots) {
-    if (pilot.craft() == world::CraftId::invalid) continue;
-    if (std::ranges::find(samples, pilot.craft(), &world::PilotSample::craft) != samples.end())
+  for (const auto &sample : samples)
+    if (sample.craft != world::CraftId::invalid &&
+        std::ranges::count(samples, sample.craft, &world::PilotSample::craft) > 1)
       throw std::invalid_argument("Two input sources assigned to the same craft");
-    samples.push_back(pilot.sample(TickScheduler::REAL_TIME_STEP_SEC));
-  }
 
   // A source can disappear without calling release(). Reconcile by craft before
   // the warp preview, even when this update won't run a physics tick.
@@ -37,10 +27,10 @@ GameUpdate Game::advance(
       controls.release_steering(id);
   piloted_craft_.clear();
   for (const auto &sample : samples)
-    piloted_craft_.push_back(sample.craft);
+    if (sample.craft != world::CraftId::invalid) piloted_craft_.push_back(sample.craft);
 
   GameUpdate result;
-  advance_auto_steer(universe, real_elapsed);
+  controls.advance_auto_steer(real_elapsed);
   result.schedule =
       schedule_scene_ticks(scene, scheduler, actions, real_elapsed, samples, &result.commands);
   maneuvers.update_plans(universe);
@@ -59,7 +49,7 @@ GameUpdate Game::advance(
       // only integrate when the first tick in this real-time step will run
       if (tick == 0 && !controls.pilot_locked())
         for (const auto &sample : samples)
-          controls.apply_pilot_sample(sample);
+          if (sample.craft != world::CraftId::invalid) controls.apply_pilot_sample(sample);
       const auto burns = maneuvers.prepare_burns(universe);
       const auto outcome = universe.tick(batch.tick_sec);
       if (outcome.blocked) {

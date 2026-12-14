@@ -25,7 +25,7 @@ struct InputRouteContext {
   bool tonemap_preview{};
   const PresentedAutoSteer *presented_auto_steer{};
   ManeuverMap *maneuver_map{};
-  app::ManeuverPlanner *maneuvers{};
+  std::optional<app::ManeuverInput> maneuvers{};
   const world::Universe *universe{};
   world::CraftId pilot{world::CraftId::invalid};
 };

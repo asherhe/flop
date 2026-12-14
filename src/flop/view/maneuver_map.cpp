@@ -44,34 +44,8 @@ struct ArcPick {
   std::optional<ManeuverTrajectorySource> source;
 };
 
-const app::ManeuverNode *forecast_first(const app::ManeuverPlanner &planner, world::CraftId craft) {
-  if (const auto *active = planner.executing(craft)) return active;
-  const app::ManeuverNode *first = nullptr;
-  for (const auto &node : planner.nodes()) {
-    if (node.craft == craft && !planner.missed_at_handoff(node) &&
-        (!first || std::pair{node.site.ut_sec, node.id} < std::pair{first->site.ut_sec, first->id}))
-      first = &node;
-  }
-  return first;
-}
-
-bool can_add_to_route(
-    const app::ManeuverPlanner &planner,
-    world::CraftId craft,
-    std::optional<ManeuverTrajectorySource> source,
-    double ut
-) {
-  if (!source) {
-    const auto *first = forecast_first(planner, craft);
-    return !first || (!first->execution && ut < first->site.ut_sec);
-  }
-  const auto *producer = planner.find(source->node);
-  if (!producer || producer->craft != craft || ut <= producer->site.ut_sec) return false;
-  const auto producer_order = std::pair{producer->site.ut_sec, producer->id};
-  return std::ranges::none_of(planner.nodes(), [&](const auto &node) {
-    return node.craft == craft && !planner.missed_at_handoff(node) && node.site.ut_sec <= ut &&
-           std::pair{node.site.ut_sec, node.id} > producer_order;
-  });
+std::optional<app::ManeuverId> predecessor(std::optional<ManeuverTrajectorySource> source) {
+  return source ? std::optional{source->node} : std::nullopt;
 }
 
 double next_pass_ut(double ut, double now, double period) {
@@ -206,7 +180,7 @@ std::vector<ArcPick> nearby_arcs(
 ) {
   const double pick_radius = 18.0 * viewport.source.width / viewport.destination.width;
   return arc_candidates(arcs, point, ut, pick_radius, [&](const auto &arc, double candidate_ut) {
-    return can_add_to_route(planner, craft, arc.maneuver_source, candidate_ut);
+    return planner.can_insert(craft, predecessor(arc.maneuver_source), candidate_ut);
   });
 }
 
@@ -252,7 +226,7 @@ std::optional<app::ManeuverSite> ManeuverMap::placement_site(
     std::optional<double> periodic_epoch,
     std::optional<ManeuverTrajectorySource> source
 ) const {
-  if (ut < universe.ut_sec() || !can_add_to_route(planner, craft, source, ut)) return {};
+  if (ut < universe.ut_sec() || !planner.can_insert(craft, predecessor(source), ut)) return {};
   if (!source) return pick_live_site(universe, craft, ut, frame, periodic_epoch);
   const auto forecast = std::ranges::find(previews_, *source, &PreviewForecast::source);
   if (forecast == previews_.end()) return {};
@@ -379,12 +353,16 @@ bool ManeuverMap::context_action_available(
 }
 
 bool ManeuverMap::invoke_context_action(
-    const ManeuverContextPick &pick, app::ManeuverPlanner &planner, const world::Universe &universe
+    const ManeuverContextPick &pick, app::ManeuverInput input, const world::Universe &universe
 ) {
-  const auto action = resolve_context_action(pick, planner, universe);
+  const auto action = resolve_context_action(pick, input.plan, universe);
   if (!action) return false;
   if (const auto *id = std::get_if<app::ManeuverId>(&*action)) focus_ = *id;
-  else focus_ = planner.add(subject_, std::get<app::ManeuverSite>(*action));
+  else {
+    const auto &placement = std::get<ManeuverPlacement>(pick.action);
+    const auto *parent = placement.source ? input.plan.find(placement.source->node) : nullptr;
+    focus_ = input.requests.create(subject_, std::get<app::ManeuverSite>(*action), parent);
+  }
   drag_.reset();
   editor_.select(focus_);
   editor_.cancel_input();
@@ -397,15 +375,16 @@ bool ManeuverMap::route(
     const PresentedMap *map,
     std::optional<Vec2d> pointer,
     bool map_accessible,
-    app::ManeuverPlanner &planner,
+    app::ManeuverInput input,
     const world::Universe &universe,
     bool editor_available
 ) {
   using namespace platform;
+  const auto &planner = input.plan;
   const auto craft = subject_;
   if (focus_) {
     const auto *node = planner.find(*focus_);
-    if (!node || node->craft != craft) {
+    if ((!node || node->craft != craft) && !input.requests.creating(*focus_)) {
       focus_.reset();
       drag_.reset();
     }
@@ -422,11 +401,11 @@ bool ManeuverMap::route(
       editor_.route(
           event,
           *map,
-          planner,
+          input,
           universe,
           source_orbit(*focused, planner.neighbors(*focused), universe)
       )) {
-    if (!planner.find(*focus_)) focus_.reset();
+    if (!editor_.selected()) focus_.reset();
     return true;
   }
   if (!pointer_ || !pointer || (*pointer - *pointer_).length() > 2) candidate_index_ = 0;
@@ -456,7 +435,7 @@ bool ManeuverMap::route(
       }
       if (target) {
         if (const auto pick = context_pick(*map, *pointer_, planner, universe)) {
-          invoke_context_action(*pick, planner, universe);
+          invoke_context_action(*pick, input, universe);
           return true;
         }
       }
@@ -542,7 +521,7 @@ bool ManeuverMap::route(
     if (const auto *node = planner.find(drag_->draft.id)) drag_->draft = *node;
   }
   if (release) {
-    (void)planner.commit_edit(drag_->draft);
+    input.requests.edit(drag_->draft);
     drag_.reset();
   }
   return true;
@@ -619,7 +598,7 @@ std::span<const TrajectoryPath> ManeuverMap::update_preview(
     const auto *node = planner.find(drag_->draft.id);
     if (!node || node->execution) drag_.reset();
   }
-  const auto *first = forecast_first(planner, craft);
+  const auto *first = planner.first_in_route(craft);
 
   std::vector<app::ManeuverNode> nodes;
   for (const auto &node : planner.nodes()) {
@@ -744,7 +723,7 @@ void ManeuverMap::draw(
   const auto &origins = universe.orbital_origins();
   const auto anchor = std::ranges::find(frame.samples, camera.anchor(), &MapSample::id);
   if (anchor == frame.samples.end()) return;
-  const auto *first = forecast_first(planner, craft);
+  const auto *first = planner.first_in_route(craft);
   for (const auto &node : planner.nodes()) {
     if (node.craft != craft) continue;
     const auto output = std::ranges::find_if(previews_, [&](const auto &preview) {

@@ -20,6 +20,7 @@
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/craft/plugins/resource.hpp"
 #include "flop/craft/resource_type_config.hpp"
+#include "flop/input/pilot_controller.hpp"
 #include "flop/math/utils.hpp"
 #include "flop/world/command_router.hpp"
 #include "flop/world/pilot_sample.hpp"
@@ -1060,9 +1061,7 @@ TEST_CASE("Removing a pilot releases only its steering before scheduling") {
   auto &world = *game.scene.universe;
   const auto a = world.add_craft(burn_craft(), craft_types());
   const auto b = world.add_craft(burn_craft(), craft_types());
-  std::vector pilots{input::PilotController(a), input::PilotController(b)};
-  pilots[0].hold({0, 0.75});
-  pilots[1].hold({0, -0.5});
+  std::vector<PilotSample> pilots{{a, 0, 0.75}, {b, 0, -0.5}};
   world.controls().submit(CommandRouter::SetThrottle{a, 0.6});
   REQUIRE(game.advance(app::TickScheduler::REAL_TIME_STEP_SEC, {}, pilots).completed_ticks == 1);
   const auto &first = world.craft(a).control();
@@ -1099,14 +1098,15 @@ TEST_CASE("two pilots share one clock and keep throttle on each craft through ta
   const auto &second = world.craft(b);
   constexpr double step = app::TickScheduler::REAL_TIME_STEP_SEC;
   std::array pilots{input::PilotController(a), input::PilotController(b)};
-  const std::array conflicting{input::PilotController(a), input::PilotController(a)};
+  const auto samples = [&] { return std::array{pilots[0].sample(step), pilots[1].sample(step)}; };
+  const std::array conflicting{PilotSample{a, 0, 0}, PilotSample{a, 0, 0}};
   REQUIRE_THROWS_AS(game.advance(step, {}, conflicting), std::invalid_argument);
   CHECK(world.ut_sec() == 0);
   router.submit(CommandRouter::SetThrottle{a, 0.6});
   router.submit(CommandRouter::SetThrottle{b, 0.1});
   pilots[0].hold({1, 0.5});
   pilots[1].hold({-1, -0.25});
-  const auto result = game.advance(step, {}, pilots);
+  const auto result = game.advance(step, {}, samples());
   REQUIRE_FALSE(result.blocked);
   REQUIRE(result.commands.size() == 2);
   REQUIRE(result.completed_ticks == 1);
@@ -1121,16 +1121,16 @@ TEST_CASE("two pilots share one clock and keep throttle on each craft through ta
   pilots[0].assign(router, b);
   CHECK(first.control().manual_steering() == 0);
   pilots[0].hold({1, -1});
-  REQUIRE(game.advance(step, {}, pilots).completed_ticks == 1);
+  REQUIRE(game.advance(step, {}, samples()).completed_ticks == 1);
   CHECK(first.control().throttle() == Approx(0.605));
   CHECK(second.control().throttle() == Approx(0.1));
   CHECK(second.control().manual_steering() == -1);
   pilots[0].release(router);
   router.submit(CommandRouter::SetThrottle{b, 0});
-  REQUIRE(game.advance(0, {.warp_steps = 4}, pilots).schedule.warp == 20);
+  REQUIRE(game.advance(0, {.warp_steps = 4}, samples()).schedule.warp == 20);
   const auto fuel = tank_fuel(first);
   const auto other_fuel = tank_fuel(second);
-  const auto limited = game.advance(step, {.warp_steps = 1}, pilots);
+  const auto limited = game.advance(step, {.warp_steps = 1}, samples());
   REQUIRE(limited.schedule.warp_limited);
   CHECK(limited.schedule.limiting_craft == a);
   CHECK(limited.schedule.warp == 20);
@@ -1150,7 +1150,7 @@ TEST_CASE(
   auto &world = *game.scene.universe;
   const auto a = world.add_craft(burn_craft(), craft_types());
   const auto b = world.add_craft(burn_craft(), craft_types());
-  std::array pilots{input::PilotController(a), input::PilotController(b)};
+  std::array pilots{PilotSample{a, 0, 0}, PilotSample{b, 0, 0}};
   auto &router = world.controls();
   router.submit(CommandRouter::SetThrottle{a, 0.4});
   router.submit(CommandRouter::SetThrottle{CraftId::invalid, 1});
@@ -1162,7 +1162,7 @@ TEST_CASE(
   CHECK(paused.commands[2].status == CommandRouter::Status::applied);
   CHECK(world.craft(a).control().throttle() == 0);
   CHECK(world.ut_sec() == 0);
-  pilots[1].hold({1, 0});
+  pilots[1].throttle_delta = 0.005;
   const auto preview = game.advance(1, {.warp_steps = 1}, pilots);
   CHECK(preview.commands.empty());
   CHECK(preview.schedule.limiting_craft == b);

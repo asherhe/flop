@@ -414,6 +414,14 @@ CraftId Universe::add_craft(
   return id;
 }
 
+const orbit::OrbitForecast *Universe::predict_craft(
+    CraftId id, double end_ut, std::size_t search_steps
+) {
+  if (!std::isfinite(end_ut) || end_ut < ut_sec_) return nullptr;
+  auto *craft = mutable_craft(id);
+  return craft ? &craft->predict_patches(ut_sec_, end_ut, search_steps) : nullptr;
+}
+
 std::vector<CraftId> Universe::craft_ids() const {
   return craft_order_;
 }

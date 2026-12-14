@@ -199,7 +199,7 @@ ManeuverNeighbors ManeuverPlanner::neighbors(const ManeuverNode &node) const {
 }
 
 ManeuverId ManeuverPlanner::add(world::CraftId craft, ManeuverSite site) {
-  const auto id = next_id_++;
+  const auto id = requests_.next_id_++;
   nodes_.push_back({id, craft, site, {}, {}, {}, site.origin_id});
   return id;
 }
@@ -229,11 +229,112 @@ bool ManeuverPlanner::missed_at_handoff(const ManeuverNode &node) const {
   return completed && node.site.ut_sec < completed->actual_exit.epoch;
 }
 
-bool ManeuverPlanner::request_finish(ManeuverId id) {
-  const auto *node = find(id);
-  if (!node || !node->execution) return false;
-  finish_requests_.push_back(id);
-  return true;
+ManeuverId ManeuverRequests::create(
+    world::CraftId craft, ManeuverSite site, const ManeuverNode *predecessor
+) {
+  const auto id = next_id_++;
+  pending_.emplace_back(
+      Create{id, craft, site, predecessor ? std::optional{Target{*predecessor}} : std::nullopt}
+  );
+  return id;
+}
+
+bool ManeuverRequests::creating(ManeuverId id) const {
+  return std::ranges::any_of(pending_, [id](const auto &request) {
+    const auto *create = std::get_if<Create>(&request);
+    return create && create->id == id;
+  });
+}
+
+std::uint64_t ManeuverRequests::edit(const ManeuverNode &draft, std::uint64_t previous) {
+  if (const auto *prior = pending_edit(previous); prior && prior->id == draft.id) {
+    pending_[previous - first_ticket_] = draft;
+    return previous;
+  }
+  pending_.emplace_back(draft);
+  return first_ticket_ + pending_.size() - 1;
+}
+
+const ManeuverNode *ManeuverRequests::pending_edit(std::uint64_t ticket) const {
+  if (ticket < first_ticket_) return nullptr;
+  const auto index = ticket - first_ticket_;
+  return index < pending_.size() ? std::get_if<ManeuverNode>(&pending_[index]) : nullptr;
+}
+
+void ManeuverRequests::erase(const ManeuverNode &node, std::uint64_t previous) {
+  // Deleting immediately after editing cancels this editor's pending draft.
+  if (const auto *prior = pending_edit(previous); prior && prior->id == node.id)
+    pending_[previous - first_ticket_] = Erase{Target{node}};
+  else pending_.emplace_back(Erase{Target{node}});
+}
+
+void ManeuverRequests::finish(const ManeuverNode &node) {
+  pending_.emplace_back(Finish{Target{node}});
+}
+
+const ManeuverNode *ManeuverPlanner::first_in_route(world::CraftId craft) const {
+  if (const auto *active = executing(craft)) return active;
+  const ManeuverNode *first = nullptr;
+  for (const auto &node : nodes_) {
+    if (node.craft == craft && !missed_at_handoff(node) &&
+        (!first || std::pair{node.site.ut_sec, node.id} < std::pair{first->site.ut_sec, first->id}))
+      first = &node;
+  }
+  return first;
+}
+
+bool ManeuverPlanner::can_insert(
+    world::CraftId craft, std::optional<ManeuverId> predecessor, double ut
+) const {
+  if (!std::isfinite(ut)) return false;
+  if (!predecessor) {
+    const auto *first = first_in_route(craft);
+    return !first || (!first->execution && ut < first->site.ut_sec);
+  }
+  const auto *producer = find(*predecessor);
+  if (!producer || producer->craft != craft || missed_at_handoff(*producer) ||
+      ut <= producer->site.ut_sec)
+    return false;
+  const auto producer_order = std::pair{producer->site.ut_sec, producer->id};
+  return std::ranges::none_of(nodes_, [&](const auto &node) {
+    return node.craft == craft && !missed_at_handoff(node) && node.site.ut_sec <= ut &&
+           std::pair{node.site.ut_sec, node.id} > producer_order;
+  });
+}
+
+void ManeuverPlanner::apply_requests(world::Universe &universe) {
+  using Requests = ManeuverRequests;
+  const auto current = [&](const Requests::Target &target) {
+    const auto *node = find(target.id);
+    return node && node->craft == target.craft && node->edit_revision == target.revision;
+  };
+  for (const auto &request : requests_.pending_) {
+    if (const auto *create = std::get_if<Requests::Create>(&request)) {
+      const auto &parent = create->predecessor;
+      const auto &site = create->site;
+      if (!universe.find_craft(create->craft) || site.ut_sec < universe.ut_sec() ||
+          !universe.orbital_origins().has_origin(site.origin_id) ||
+          !is_finite(site.state.position) || !is_finite(site.state.velocity) ||
+          (parent && !current(*parent)) ||
+          !can_insert(
+              create->craft, parent ? std::optional{parent->id} : std::nullopt, site.ut_sec
+          ))
+        continue;
+      nodes_.push_back({create->id, create->craft, site, {}, {}, {}, site.origin_id});
+    } else if (const auto *draft = std::get_if<ManeuverNode>(&request)) {
+      const auto *node = find(draft->id);
+      if (node &&
+          (draft->site.ut_sec == node->site.ut_sec || draft->site.ut_sec >= universe.ut_sec()))
+        commit_edit(*draft);
+    } else if (const auto *remove = std::get_if<Requests::Erase>(&request)) {
+      if (current(remove->target)) erase(remove->target.id);
+    } else {
+      const auto &target = std::get<Requests::Finish>(request).target;
+      if (current(target)) finish_burn(target.id, universe);
+    }
+  }
+  requests_.first_ticket_ += requests_.pending_.size();
+  requests_.pending_.clear();
 }
 
 bool ManeuverPlanner::finish_burn(ManeuverId id, world::Universe &universe) {
@@ -245,13 +346,7 @@ bool ManeuverPlanner::finish_burn(ManeuverId id, world::Universe &universe) {
   incoming_.erase(id);
   completed_burns_.push_back({*node, {actual->ut_sec, actual->state, actual->output_origin_id}});
   std::erase_if(nodes_, [id](const auto &node) { return node.id == id; });
-  for (auto &craft : universe.crafts()) {
-    if (static_cast<world::CraftId>(craft.runtime_id()) != craft_id) continue;
-    if (auto *command = craft.find_auto_steer_command();
-        command && command->auto_steer_mode() == craft::AutoSteerMode::maneuver)
-      command->set_auto_steer_mode(craft::AutoSteerMode::manual);
-    break;
-  }
+  universe.controls().end_maneuver_hold(craft_id);
   return true;
 }
 
@@ -293,14 +388,14 @@ std::optional<Vec2d> ManeuverPlanner::steering_direction(
 }
 
 void ManeuverPlanner::update_maneuver_holds(world::Universe &universe) const {
-  for (auto &craft : universe.crafts()) {
-    auto *command = craft.find_auto_steer_command();
+  for (const auto &craft : std::as_const(universe).crafts()) {
+    const auto *command = craft.find_auto_steer_command();
     if (!command || !command->auto_steer_enabled() ||
         command->auto_steer_mode() != craft::AutoSteerMode::maneuver)
       continue;
+    const auto id = static_cast<world::CraftId>(craft.runtime_id());
     const auto direction = steering_direction(craft, universe);
-    if (direction || !executing(static_cast<world::CraftId>(craft.runtime_id())))
-      command->track_maneuver_direction(direction);
+    if (direction || !executing(id)) universe.controls().track_maneuver(id, direction);
   }
 }
 
@@ -363,13 +458,7 @@ void ManeuverPlanner::record_burns(
 const orbit::OrbitForecast *request_maneuver_coverage(
     world::Universe &universe, world::CraftId id, double ut_sec
 ) {
-  if (!std::isfinite(ut_sec) || ut_sec < universe.ut_sec()) return nullptr;
-  auto crafts = universe.crafts();
-  const auto craft = std::ranges::find_if(crafts, [id](const auto &value) {
-    return static_cast<world::CraftId>(value.runtime_id()) == id;
-  });
-  if (craft == crafts.end()) return nullptr;
-  return &(*craft).predict_patches(universe.ut_sec(), ut_sec, 1024);
+  return universe.predict_craft(id, ut_sec, 1024);
 }
 
 bool ManeuverPlanner::commit_edit(const ManeuverNode &draft) {
@@ -393,9 +482,7 @@ bool ManeuverPlanner::commit_edit(const ManeuverNode &draft) {
 
 // resolve the chain in flight order, independently of display horizons and redraws
 void ManeuverPlanner::update_plans(world::Universe &universe) {
-  for (const auto id : finish_requests_)
-    finish_burn(id, universe);
-  finish_requests_.clear();
+  apply_requests(universe);
   if (nodes_.empty()) return;
   std::vector<ManeuverNode *> ordered;
   for (auto &node : nodes_) {

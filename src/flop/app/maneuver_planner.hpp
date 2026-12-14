@@ -5,6 +5,7 @@
 #include <optional>
 #include <span>
 #include <unordered_map>
+#include <variant>
 #include <vector>
 
 #include "flop/orbit/prediction/patched_conics.hpp"
@@ -105,6 +106,52 @@ struct CompletedManeuverBurn {
   orbit::OrbitState actual_exit;
 };
 
+class ManeuverPlanner;
+
+// The input side can reserve an ID for focus and submit changes. Only the
+// planner can drain the queue, in order, during the shared game update.
+class ManeuverRequests {
+public:
+  [[nodiscard]] ManeuverId create(
+      world::CraftId craft, ManeuverSite site, const ManeuverNode *predecessor
+  );
+  [[nodiscard]] bool creating(ManeuverId id) const;
+  std::uint64_t edit(const ManeuverNode &draft, std::uint64_t previous = 0);
+  [[nodiscard]] const ManeuverNode *pending_edit(std::uint64_t ticket) const;
+  void erase(const ManeuverNode &node, std::uint64_t previous = 0);
+  void finish(const ManeuverNode &node);
+
+private:
+  friend class ManeuverPlanner;
+  struct Target {
+    world::CraftId craft;
+    ManeuverId id;
+    std::uint64_t revision;
+    explicit Target(const ManeuverNode &node) :
+        craft(node.craft), id(node.id), revision(node.edit_revision) {}
+  };
+  struct Create {
+    ManeuverId id;
+    world::CraftId craft;
+    ManeuverSite site;
+    std::optional<Target> predecessor;
+  };
+  struct Erase {
+    Target target;
+  };
+  struct Finish {
+    Target target;
+  };
+  std::vector<std::variant<Create, ManeuverNode, Erase, Finish>> pending_;
+  std::uint64_t first_ticket_{1};
+  ManeuverId next_id_{1};
+};
+
+struct ManeuverInput {
+  const ManeuverPlanner &plan;
+  ManeuverRequests &requests;
+};
+
 class ManeuverPlanner {
 public:
   [[nodiscard]] std::span<const ManeuverNode> nodes() const { return nodes_; }
@@ -113,7 +160,11 @@ public:
   [[nodiscard]] ManeuverNeighbors neighbors(const ManeuverNode &node) const;
   ManeuverId add(world::CraftId craft, ManeuverSite site);
   void erase(ManeuverId id);
-  bool request_finish(ManeuverId id);
+  [[nodiscard]] ManeuverInput input() { return {*this, requests_}; }
+  [[nodiscard]] const ManeuverNode *first_in_route(world::CraftId craft) const;
+  [[nodiscard]] bool can_insert(
+      world::CraftId craft, std::optional<ManeuverId> predecessor, double ut
+  ) const;
   bool commit_edit(const ManeuverNode &draft);
   void update_plans(world::Universe &universe);
   [[nodiscard]] const ManeuverNode *executing(world::CraftId craft) const;
@@ -149,9 +200,9 @@ private:
   };
   std::unordered_map<ManeuverId, IncomingOrbit> incoming_;
   std::vector<ManeuverNode> nodes_;
-  std::vector<ManeuverId> finish_requests_;
+  void apply_requests(world::Universe &universe);
+  ManeuverRequests requests_;
   std::vector<CompletedManeuverBurn> completed_burns_;
-  ManeuverId next_id_{1};
 };
 
 [[nodiscard]] std::optional<double> estimate_burn_duration(

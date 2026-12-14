@@ -255,7 +255,7 @@ RoutedInput InputRouter::route(
     const auto drawable_point = map->to_drawable(pointer);
     if (context.maneuver_map && context.maneuvers && context.universe) {
       if (const auto pick = context.maneuver_map->context_pick(
-              *map, pointer, *context.maneuvers, *context.universe
+              *map, pointer, context.maneuvers->plan, *context.universe
           )) {
         const bool edit = std::holds_alternative<app::ManeuverId>(pick->action);
         const auto anchor = map->viewport.to_drawable_unclipped(pick->target_pixels);
@@ -275,7 +275,7 @@ RoutedInput InputRouter::route(
              [pick = *pick](InputKey, const InputRouteContext &route) {
                return route.maneuver_map && route.maneuvers && route.universe &&
                       route.maneuver_map->context_action_available(
-                          pick, *route.maneuvers, *route.universe
+                          pick, route.maneuvers->plan, *route.universe
                       );
              }}
         );
