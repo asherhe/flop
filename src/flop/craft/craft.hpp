@@ -49,6 +49,7 @@ public:
   // patch pointers are valid until the forecast changes
   [[nodiscard]] const orbit::OrbitForecast &forecast() const noexcept { return forecast_; }
   [[nodiscard]] std::span<const Part> parts() const noexcept override { return parts_; }
+  [[nodiscard]] std::vector<physics::PartColliders> part_colliders() const;
   [[nodiscard]] std::span<Part> mutable_parts() noexcept override { return parts_; }
   [[nodiscard]] const Part &part(std::string_view id) const;
   // mutable access to an installed part, for feeding pilot input into a part's

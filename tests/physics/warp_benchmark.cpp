@@ -118,7 +118,7 @@ Scenario load_scenario(const YAML::Node &node) {
 std::vector<physics::PartColliders> load_colliders(
     const craft::Craft &craft, const YAML::Node &shapes
 ) {
-  if (!shapes || shapes.IsNull()) return app::orbital_test_colliders(craft);
+  if (!shapes || shapes.IsNull()) return craft.part_colliders();
   if (!shapes.IsMap()) throw std::invalid_argument("Colliders must be keyed by part type");
   std::vector<physics::PartColliders> result;
   for (const auto &part : craft.parts()) {
@@ -246,7 +246,7 @@ Measurement measure(const Scenario &scenario, const WeldProfile &profile, StepMo
       if (tick.blocked) throw std::runtime_error(tick.blocked->detail);
       ++result.ticks;
       bool inside = true;
-      for (const auto &weld : physics.weld_separations()) {
+      for (const auto &weld : physics.weld_separations(scene.id)) {
         if (!std::isfinite(weld.linear_meters) || !std::isfinite(weld.angular_rad)) {
           throw std::runtime_error("Non-finite weld separation");
         }

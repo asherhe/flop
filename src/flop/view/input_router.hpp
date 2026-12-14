@@ -75,6 +75,8 @@ struct RoutedInput {
   std::optional<craft::AutoSteerMode> auto_steer_hovered;
   bool auto_steer_dragging{};
   std::optional<ContextMenu> context_menu{};
+  // Resolve at the end of the frame. Commands in this batch still address the current pilot.
+  std::optional<world::CraftId> switch_to{};
 };
 
 class InputRouter {

@@ -42,6 +42,7 @@ public:
   double dry_mass_kg{};
   bool crossfeed{};
   std::vector<AttachmentNodeConfig> attachment_nodes;
+  physics::PartColliders colliders;
   std::vector<PartAttachmentConfig> attachments;
   std::vector<plugin::PartPluginConfig> plugins;
 

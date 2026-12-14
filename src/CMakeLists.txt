@@ -43,6 +43,8 @@ add_library(flop_core STATIC
     flop/world/command_router.cpp
     flop/world/celestial_body.cpp
     flop/world/comoving_frame.cpp
+    flop/world/craft_interaction.cpp
+    flop/world/local_physics.cpp
     flop/world/coord_frame.cpp
     flop/world/universe.cpp
 )
@@ -77,9 +79,11 @@ if(FLOP_BUILD_GAME)
     target_include_directories(flop SYSTEM PRIVATE "${stb_SOURCE_DIR}")
 
     # copy assets alongside executable
+    set(FLOP_RUNTIME_ASSETS_DIR "${FLOP_ASSETS_DIR}" CACHE PATH
+        "Assets to package alongside the desktop game")
     add_custom_target(flop_assets
         COMMAND "${CMAKE_COMMAND}" -E copy_directory_if_different
-            "${FLOP_ASSETS_DIR}"
+            "${FLOP_RUNTIME_ASSETS_DIR}"
             "$<TARGET_FILE_DIR:flop>/assets"
         COMMENT "Copying runtime assets"
         VERBATIM

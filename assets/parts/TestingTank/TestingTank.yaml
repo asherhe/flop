@@ -4,6 +4,9 @@ name: Testing Tank
 mass: 0.6 # t
 crossfeed: true
 
+colliders:
+  - [[-1, -1], [1, -1], [1, 1], [-1, 1]]
+
 attachment_nodes:
   - name: top
     pos: { x: 0.0, y: 1.0 }

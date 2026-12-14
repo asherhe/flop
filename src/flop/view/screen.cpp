@@ -48,8 +48,16 @@ ScreenDrawData build_screen(
   if (!full_map) screen.flight = build_flight();
   if (!viewport) return screen;
   screen.viewport = viewport;
-  const auto paths = map.trajectory.update(universe, map.subject);
-  const auto encounters = map.trajectory.encounters(universe, map.selection.target);
+  std::erase_if(map.trajectories, [&](const auto &entry) {
+    return !universe.find_craft(entry.first);
+  });
+  auto &trajectory = map.trajectories[map.subject];
+  const auto paths = trajectory.update(universe, map.subject);
+  const auto encounters = trajectory.encounters(universe, map.selection.target);
+  std::vector<CraftRoute> other_routes;
+  for (const auto id : universe.craft_ids()) {
+    if (id != map.subject) other_routes.push_back({id, map.trajectories[id].update(universe, id)});
+  }
   const auto preview = map.maneuvers.update_preview(planner, universe);
   const auto preview_encounters = map.maneuvers.preview_encounters(universe, map.selection.target);
   auto snapshot = view::build_map_view(
@@ -64,14 +72,15 @@ ScreenDrawData build_screen(
        &*viewport,
        preview,
        preview_encounters,
-       map.maneuvers.time_edit_paths()}
+       map.maneuvers.time_edit_paths(),
+       other_routes}
   );
   const auto retired = map.marker_tracker.update(
       snapshot.draw.orbit_markers,
       snapshot.ut_sec,
       map.subject,
       map.selection.target,
-      map.trajectory.coverage()
+      trajectory.coverage()
   );
   std::erase_if(map.selection.pinned, [&](const view::MapLabelId &id) {
     if (const auto *marker = std::get_if<view::OrbitMarkerId>(&id))
@@ -123,7 +132,7 @@ ScreenDrawData build_screen(
                        )
                      : view::HudDrawData{};
   if (input.active == view::ViewMode::map && viewport->covers_drawable()) {
-    const auto coverage = map.trajectory.coverage();
+    const auto coverage = trajectory.coverage();
     if (coverage.orbit_limited)
       map_hud.text.push_back({"Trajectory forecast limited", view::HudAnchor::top_left, {8, 8}});
     else if (coverage.encounter_limited)

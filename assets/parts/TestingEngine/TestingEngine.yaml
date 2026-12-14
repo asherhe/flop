@@ -4,6 +4,10 @@ name: Testing Engine
 mass: 1.2 # t
 crossfeed: true
 
+colliders:
+  - [[-0.75, 0.1], [0.75, 0.1], [0.75, 0.75], [-0.75, 0.75]]
+  - [[-1, -0.75], [1, -0.75], [0.4, 0.1], [-0.4, 0.1]]
+
 attachment_nodes:
   - name: top
     pos: { x: 0.0, y: 0.75 }

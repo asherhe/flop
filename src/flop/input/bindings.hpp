@@ -15,6 +15,8 @@ enum class Action {
   cut_throttle,
   toggle_auto_steer,
   toggle_map,
+  previous_craft,
+  next_craft,
   warp_down,
   warp_up,
   cancel_warp,
@@ -36,6 +38,8 @@ inline constexpr auto maneuver_shortcut = platform::InputKey::n;
   case InputKey::x: return Action::cut_throttle;
   case InputKey::e: return Action::toggle_auto_steer;
   case InputKey::m: return Action::toggle_map;
+  case InputKey::left_bracket: return Action::previous_craft;
+  case InputKey::right_bracket: return Action::next_craft;
   case InputKey::comma: return Action::warp_down;
   case InputKey::period: return Action::warp_up;
   case InputKey::slash: return Action::cancel_warp;

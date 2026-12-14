@@ -968,6 +968,56 @@ TEST_CASE("Full-map autosteer captures its buttons before map interactions") {
   REQUIRE(uncovered.selection.pinned.size() == 1);
 }
 
+TEST_CASE("Map pilot requests use the displayed craft without changing focus or targeting") {
+  const auto a = world::CraftId{1};
+  const auto b = world::CraftId{2};
+  auto frame = presented;
+  frame.viewport = MapViewport::full({800, 600}, {800, 600});
+  frame.logical = {400, 300};
+  frame.subject = a;
+  frame.labels = {
+      {Focus{b}, {80, 80, 16, 16}, {}, Vec2d{88, 88}},
+      {Focus{a}, {320, 320, 16, 16}, {}, Vec2d{328, 328}},
+      {Focus{std::string{"Moon"}}, {640, 480, 16, 16}, {}, Vec2d{648, 488}}
+  };
+  InputRouteContext context{ViewMode::map, frame.logical, frame.viewport.drawable, &frame};
+  context.pilot = a;
+  InputRouter router;
+  const KeyInput pilot{InputKey::p, true};
+  const Vec2d neighbor{44, 44};
+  const auto requested = route(router, context, {PointerMotion{neighbor, {}}, pilot});
+  CHECK(requested.switch_to == b);
+  CHECK(requested.camera.empty());
+  CHECK_FALSE(requested.selection.target);
+  CHECK_FALSE(route(router, context, {PointerMotion{{164, 164}, {}}, pilot}).switch_to);
+  CHECK_FALSE(route(router, context, {PointerMotion{{324, 244}, {}}, pilot}).switch_to);
+  context.selection.pinned = {Focus{b}};
+  CHECK(route(router, context, {PointerMotion{{205, 125}, {}}, pilot}).switch_to == b);
+  context.field_focused = true;
+  CHECK_FALSE(route(router, context, {pilot}).switch_to);
+  context.field_focused = false;
+  const auto opened = route(router, context, {PointerEdge{PointerButton::right, neighbor, true}});
+  REQUIRE(opened.context_menu);
+  REQUIRE(opened.context_menu->rows.size() == 3);
+  CHECK(opened.context_menu->rows.back().shortcut == InputKey::p);
+  const auto grid = map_ui_grid(frame.viewport);
+  REQUIRE(grid);
+  const auto layout = opened.context_menu->layout(*grid, frame.labels);
+  REQUIRE(layout);
+  const auto &rect = layout->bounds;
+  const auto click = grid->to_drawable({rect.x + 2.0, rect.y + rect.height - 2.0}) / 2;
+  const auto clicked = route(
+      router,
+      context,
+      {PointerEdge{PointerButton::left, click, true},
+       PointerEdge{PointerButton::left, click, false}}
+  );
+  CHECK(clicked.switch_to == b);
+  CHECK_FALSE(clicked.context_menu);
+  CHECK(clicked.camera.empty());
+  CHECK(clicked.picks.empty());
+}
+
 TEST_CASE("Map label shortcuts and context menus act on the same object") {
   const bool spacecraft = GENERATE(false, true);
   CAPTURE(spacecraft);

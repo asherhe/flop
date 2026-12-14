@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <vector>
 
@@ -99,7 +100,7 @@ struct MapViewState {
   PostProcessSettings post_process{.antialiasing = false, .view_exposure_stops = 2.0f};
   SolarExposure solar_exposure;
   ManeuverMap maneuvers;
-  MapTrajectory trajectory;
+  std::map<world::CraftId, MapTrajectory> trajectories;
   MapMarkerTracker marker_tracker;
   std::vector<BodyOrbitPath> body_orbits;
   MapSelection selection;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -15,18 +16,19 @@
 #include "flop/craft/config.hpp"
 #include "flop/craft/craft.hpp"
 #include "flop/craft/resource_registry.hpp"
+#include "flop/physics/part_colliders.hpp"
 #include "flop/world/body_id.hpp"
 #include "flop/world/celestial_body.hpp"
 #include "flop/world/command_router.hpp"
 #include "flop/world/coord_frame.hpp"
 #include "flop/world/craft_access.hpp"
 #include "flop/world/craft_id.hpp"
+#include "flop/world/craft_interaction.hpp"
 #include "flop/world/particle_manager.hpp"
 #include "flop/world/universe_context.hpp"
 
 namespace flop::physics {
 class LocalPhysicsWorld;
-struct PartColliders;
 struct WeldSettings;
 } // namespace flop::physics
 
@@ -67,7 +69,7 @@ struct AppliedDeltaV {
 
 using TickFact = std::variant<AppliedSOICrossing, AppliedDeltaV>;
 
-// Manual worlds keep authority until an explicit handoff. Event-driven worlds start on rails.
+// manual assemblies keep authority until handoff. event-driven assemblies start on rails
 enum class LocalPhysicsPolicy : std::uint8_t { manual, event_driven };
 
 enum class TickBlockReason : std::uint8_t {
@@ -191,11 +193,23 @@ public:
   // the craft with the given id, or nullptr if there is none
   [[nodiscard]] const craft::Craft *find_craft(CraftId id) const noexcept override;
 
+  // available once colliders have been installed, including after release to rails
+  [[nodiscard]] std::optional<double> craft_interaction_radius_meters(CraftId id) const;
+
+  // compare committed motion and coasting forecasts without changing solver membership
+  [[nodiscard]] CraftInteraction predict_craft_interaction(
+      CraftId first,
+      CraftId second,
+      double combined_radius_meters,
+      double end_ut_sec,
+      std::size_t step_limit = orbit::DEFAULT_ENCOUNTER_STEP_LIMIT
+  );
+
   // submit simulation commands and apply held pilot input
   [[nodiscard]] CommandRouter &controls() noexcept { return controls_; }
   [[nodiscard]] const CommandRouter &controls() const noexcept { return controls_; }
 
-  // Run one explicitly registered craft in a local world. The anchor may be a separate craft.
+  // start a shared local world. the anchor may be a separate craft on rails
   void enable_local_physics(
       CraftId craft_id,
       CraftId anchor_id,
@@ -205,12 +219,29 @@ public:
       int substeps,
       LocalPhysicsPolicy policy = LocalPhysicsPolicy::manual
   );
-  // A handoff requires a continuous quiet window at committed simulation times.
+  // join the current frame and use its substep count
+  void add_local_physics_craft(
+      CraftId craft_id,
+      std::span<const physics::PartColliders> colliders,
+      const physics::WeldSettings &weld,
+      LocalPhysicsPolicy policy = LocalPhysicsPolicy::manual
+  );
+  // track an event-driven neighbor for the lifetime of this self-anchored local world
+  void track_local_physics_craft(
+      CraftId craft_id,
+      std::vector<physics::PartColliders> colliders,
+      const physics::WeldSettings &weld
+  );
+  // Switch a tracked craft into the anchor role at committed UT. On rejection
+  // return the first craft that would have to leave physics but cannot.
+  [[nodiscard]] std::optional<CraftId> switch_local_physics_anchor(CraftId destination);
+  [[nodiscard]] std::optional<CraftId> local_physics_anchor() const noexcept;
+  // a physical assembly needs a continuous quiet window before removal
   [[nodiscard]] bool can_return_to_rails(CraftId craft_id) const;
   // Request a handoff at committed UT. Returns false while the craft is ineligible.
   bool return_to_rails(CraftId craft_id);
-  // Explicit warp handoff uses the committed aggregate even while the assembly flexes.
-  bool return_to_rails_for_warp(CraftId craft_id);
+  // high warp releases the entire world using each craft's committed aggregate
+  bool return_to_rails_for_warp();
   [[nodiscard]] const physics::LocalPhysicsWorld *local_physics_world() const noexcept;
   [[nodiscard]] bool local_physics_authoritative(CraftId craft_id) const noexcept;
   [[nodiscard]] const ParticleManager &particles() const noexcept { return particles_; }
@@ -225,15 +256,24 @@ public:
 
 private:
   struct LocalPhysics;
+  struct EncounterCache {
+    std::uint64_t first_revision;
+    std::uint64_t second_revision;
+    double searched_through_ut_sec;
+    std::vector<CraftApproach> approaches;
+  };
   struct CraftEntry {
     std::unique_ptr<craft::Craft> craft;
     orbit::OrbitState published_seed;
     std::uint64_t published_seed_revision;
+    std::vector<physics::PartColliders> colliders{};
   };
 
   [[nodiscard]] LiveOrbitSample sample_craft_orbit(
       const CraftEntry &entry, orbit::OriginId output_origin_id
   ) const;
+  void release_local_craft(CraftId id);
+  void publish_rails_motion(CraftId id);
   void publish_tick(double ut_sec) noexcept;
   void update_nozzle_frames();
 
@@ -252,6 +292,7 @@ private:
   // map grows. craft_order_ preserves insertion order for deterministic enumeration.
   std::unordered_map<CraftId, CraftEntry> craft_;
   std::vector<CraftId> craft_order_;
+  std::map<std::pair<CraftId, CraftId>, EncounterCache> encounters_;
   // next craft id to assign; increments on every add and is never reset
   std::uint64_t next_craft_id_{1};
   CommandRouter controls_{*this};

@@ -4,6 +4,9 @@ name: Testing Command Pod
 mass: 0.8 # t
 crossfeed: true
 
+colliders:
+  - [[-0.95, -1], [0.95, -1], [0.55, 1], [-0.55, 1]]
+
 attachment_nodes:
   - name: top
     pos: { x: 0.0, y: 1.0 }

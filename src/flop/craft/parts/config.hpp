@@ -5,6 +5,7 @@
 
 #include "flop/craft/plugins/config.hpp"
 #include "flop/math/vec2.hpp"
+#include "flop/physics/part_colliders.hpp"
 
 namespace flop::craft {
 
@@ -20,6 +21,7 @@ struct PartTypeConfig {
   bool crossfeed;
   std::vector<AttachmentNodeConfig> attachment_nodes;
   std::vector<plugin::PartPluginConfig> plugins;
+  physics::PartColliders colliders{};
 };
 
 struct PartAttachmentConfig {

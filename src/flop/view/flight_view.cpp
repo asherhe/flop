@@ -441,6 +441,9 @@ FlightDrawData build_flight(const CameraState &camera, const FlightBuildInputs &
           context.maneuver_direction
       );
     }
+    const auto craft_radius = universe.craft_interaction_radius_meters(id);
+    const bool draw_sprites = !craft_radius || *craft_radius * pixels_per_meter >= 1.0;
+
     // assume position within craft has negligible effect
     Vec2d body_to_sun{};
     Vec2d to_sun{};
@@ -488,7 +491,27 @@ FlightDrawData build_flight(const CameraState &camera, const FlightBuildInputs &
       for (const auto &plugin : part.installed_plugins()) {
         if (!plugin->enabled()) continue;
         if (const auto *sprite = dynamic_cast<const craft::plugin::SpritePlugin *>(plugin.get())) {
+          if (!draw_sprites) continue;
           const double sprite_angle = pose.angle_rad;
+          // A sprite may extend beyond its collider. Test its projected quad independently
+          // of the craft center and the reach of any mounted lights.
+          const auto size = sprite->config().size_meters;
+          const auto pivot = sprite->config().pivot;
+          const std::array<Vec2d, 4> corners{{
+              {-pivot.x * size.x, -pivot.y * size.y},
+              {(1.0 - pivot.x) * size.x, -pivot.y * size.y},
+              {(1.0 - pivot.x) * size.x, (1.0 - pivot.y) * size.y},
+              {-pivot.x * size.x, (1.0 - pivot.y) * size.y},
+          }};
+          std::array<PointF, 4> pixels;
+          for (std::size_t i = 0; i < corners.size(); ++i)
+            pixels[i] = project(part_position + corners[i].rotate(sprite_angle));
+          const auto [left, right] = std::ranges::minmax(pixels, {}, &PointF::x);
+          const auto [top, bottom] = std::ranges::minmax(pixels, {}, &PointF::y);
+          if (right.x < 0 || left.x > result.viewport.width || bottom.y < 0 ||
+              top.y > result.viewport.height)
+            continue;
+
           result.sprites.push_back({
               id,
               part.part_id(),
@@ -497,11 +520,9 @@ FlightDrawData build_flight(const CameraState &camera, const FlightBuildInputs &
               project(part_position),
               sprite_angle - camera.orientation_rad,
               sprite->visual(),
+              pixels,
           });
 
-          const auto &visual = sprite->config();
-          const auto size = visual.size_meters;
-          const auto pivot = visual.pivot;
           result.sprites.back().sun = to_sprite_local(sunlight, sprite_angle);
           const float a = static_cast<float>(sprite_angle);
           const float c = std::cos(a), s = std::sin(a);
@@ -518,16 +539,6 @@ FlightDrawData build_flight(const CameraState &camera, const FlightBuildInputs &
               shine_rgb[2] * shine.intensity,
               0
           };
-
-          const std::array<Vec2d, 4> corners{{
-              {-pivot.x * size.x, -pivot.y * size.y},
-              {(1.0 - pivot.x) * size.x, -pivot.y * size.y},
-              {(1.0 - pivot.x) * size.x, (1.0 - pivot.y) * size.y},
-              {-pivot.x * size.x, (1.0 - pivot.y) * size.y},
-          }};
-          for (std::size_t i = 0; i < corners.size(); ++i)
-            result.sprites.back().corners_pixels[i] =
-                project(part_position + corners[i].rotate(sprite_angle));
         } else if (
             const auto *light = dynamic_cast<const craft::plugin::LightPlugin *>(plugin.get())
         ) {

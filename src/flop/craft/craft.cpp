@@ -69,6 +69,7 @@ Craft::Craft(
     part.dry_mass_kg = type->mass_kg;
     part.crossfeed = type->crossfeed;
     part.attachment_nodes = type->attachment_nodes;
+    part.colliders = type->colliders;
     part.attachments = placement.attachments;
     part.plugins = std::move(plugins);
     parts_.push_back(std::move(part));
@@ -108,6 +109,17 @@ Craft::Craft(
   // resource registry
   resources_ = CraftResources(parts_, context);
   newtonian_ = CraftNewtonian(config.initial_attitude);
+}
+
+std::vector<physics::PartColliders> Craft::part_colliders() const {
+  std::vector<physics::PartColliders> result;
+  result.reserve(parts_.size());
+  for (const auto &part : parts_) {
+    if (part.colliders.polygons.empty())
+      throw std::invalid_argument("Missing colliders for part type " + part.type_id);
+    result.push_back(part.colliders);
+  }
+  return result;
 }
 
 const Part &Craft::part(std::string_view id) const {

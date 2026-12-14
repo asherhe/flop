@@ -50,8 +50,11 @@ GameUpdate Game::advance(
       if (tick == 0 && !controls.pilot_locked())
         for (const auto &sample : samples)
           if (sample.craft != world::CraftId::invalid) controls.apply_pilot_sample(sample);
+      const auto &stop = result.schedule.stop;
+      const bool stopping = stop && universe.ut_sec() + batch.tick_sec >= stop->ut_sec;
+      const double duration = stopping ? stop->ut_sec - universe.ut_sec() : batch.tick_sec;
       const auto burns = maneuvers.prepare_burns(universe);
-      const auto outcome = universe.tick(batch.tick_sec);
+      const auto outcome = universe.tick(duration);
       if (outcome.blocked) {
         physics_blocked = true;
         result.blocked = outcome.blocked;
@@ -60,6 +63,10 @@ GameUpdate Game::advance(
       ++result.completed_ticks;
       maneuvers.record_burns(burns, universe, outcome);
       maneuvers.update_maneuver_holds(universe);
+      if (stopping) {
+        finish_warp_stop(scene, scheduler, result.schedule);
+        return result;
+      }
     }
   }
   return result;
