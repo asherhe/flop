@@ -200,6 +200,31 @@ TEST_CASE("The saved three-part craft coasts in Box2D without startup preload") 
   ));
 }
 
+TEST_CASE("A failed reseed preserves the live assembly until a valid replacement is ready") {
+  OrbitalCraftFixture fixture;
+  auto &physics = fixture.physics;
+  const auto &origins = fixture.universe.orbital_origins();
+  const auto &seed = fixture.craft.orbit_state();
+  physics.apply_impulse_at_part_center(0, {120, 0});
+  const auto disturbed = physics.part_state(0);
+  REQUIRE(disturbed.velocity_m_per_s.x > 0);
+
+  auto invalid = fixture.colliders;
+  invalid.back().polygons.clear();
+  CHECK_THROWS_AS(
+      physics.reseed(fixture.craft, origins, seed, invalid, WELD), std::invalid_argument
+  );
+  CHECK(physics.part_state(0).velocity_m_per_s == disturbed.velocity_m_per_s);
+  CHECK(physics.weld_separations().size() == 2);
+  CHECK(physics.snapshot().origin.epoch == seed.epoch);
+
+  physics.reseed(fixture.craft, origins, seed, fixture.colliders, WELD);
+  CHECK(physics.part_state(0).velocity_m_per_s == Vec2d{});
+  physics.step(DT_SEC, SUBSTEPS);
+  CHECK(peak_separation(physics).linear_meters < 1e-6);
+  CHECK(physics.snapshot().origin.epoch == Approx(seed.epoch + DT_SEC));
+}
+
 TEST_CASE("The saved three-part craft's Box2D welds settle after a transverse disturbance") {
   OrbitalCraftFixture fixture;
   auto &physics = fixture.physics;

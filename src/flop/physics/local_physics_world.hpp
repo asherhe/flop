@@ -119,7 +119,6 @@ private:
   void advance_coasting_frame(double dt_sec);
   struct Solver;
   world::CoordFrameSnapshot frame_;
-  world::CraftId craft_id_;
   std::unique_ptr<Solver> solver_;
   bool awaiting_frame_finish_{};
 };
