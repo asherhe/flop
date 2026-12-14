@@ -92,7 +92,7 @@ TickSchedule schedule_scene_ticks(
     blocker = warp_blocker(universe, samples);
     handoff_blocked = blocker.has_value();
     if (!handoff_blocked && physics_craft) {
-      handoff_blocked = !universe.return_to_rails_for_warp(*physics_craft);
+      handoff_blocked = !universe.return_to_rails_for_warp();
     }
     if (handoff_blocked) {
       actions.warp_steps = 0;

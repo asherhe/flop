@@ -246,7 +246,7 @@ Measurement measure(const Scenario &scenario, const WeldProfile &profile, StepMo
       if (tick.blocked) throw std::runtime_error(tick.blocked->detail);
       ++result.ticks;
       bool inside = true;
-      for (const auto &weld : physics.weld_separations()) {
+      for (const auto &weld : physics.weld_separations(scene.id)) {
         if (!std::isfinite(weld.linear_meters) || !std::isfinite(weld.angular_rad)) {
           throw std::runtime_error("Non-finite weld separation");
         }

@@ -67,7 +67,7 @@ struct AppliedDeltaV {
 
 using TickFact = std::variant<AppliedSOICrossing, AppliedDeltaV>;
 
-// Manual worlds keep authority until an explicit handoff. Event-driven worlds start on rails.
+// manual assemblies keep authority until handoff. event-driven assemblies start on rails
 enum class LocalPhysicsPolicy : std::uint8_t { manual, event_driven };
 
 enum class TickBlockReason : std::uint8_t {
@@ -190,7 +190,7 @@ public:
   [[nodiscard]] CommandRouter &controls() noexcept { return controls_; }
   [[nodiscard]] const CommandRouter &controls() const noexcept { return controls_; }
 
-  // Run one explicitly registered craft in a local world. The anchor may be a separate craft.
+  // start a shared local world. the anchor may be a separate craft on rails
   void enable_local_physics(
       CraftId craft_id,
       CraftId anchor_id,
@@ -200,12 +200,19 @@ public:
       int substeps,
       LocalPhysicsPolicy policy = LocalPhysicsPolicy::manual
   );
-  // A handoff requires a continuous quiet window at committed simulation times.
+  // join the current frame and use its substep count
+  void add_local_physics_craft(
+      CraftId craft_id,
+      std::span<const physics::PartColliders> colliders,
+      const physics::WeldSettings &weld,
+      LocalPhysicsPolicy policy = LocalPhysicsPolicy::manual
+  );
+  // a physical assembly needs a continuous quiet window before removal
   [[nodiscard]] bool can_return_to_rails(CraftId craft_id) const;
   // Request a handoff at committed UT. Returns false while the craft is ineligible.
   bool return_to_rails(CraftId craft_id);
-  // Explicit warp handoff uses the committed aggregate even while the assembly flexes.
-  bool return_to_rails_for_warp(CraftId craft_id);
+  // high warp releases the entire world using each craft's committed aggregate
+  bool return_to_rails_for_warp();
   [[nodiscard]] const physics::LocalPhysicsWorld *local_physics_world() const noexcept;
   [[nodiscard]] bool local_physics_authoritative(CraftId craft_id) const noexcept;
   [[nodiscard]] const ParticleManager &particles() const noexcept { return particles_; }
@@ -229,6 +236,7 @@ private:
   [[nodiscard]] LiveOrbitSample sample_craft_orbit(
       const CraftEntry &entry, orbit::OriginId output_origin_id
   ) const;
+  void release_local_craft(CraftId id);
   void publish_tick(double ut_sec) noexcept;
   void update_nozzle_frames();
 

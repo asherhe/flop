@@ -66,7 +66,7 @@ TEST_CASE("The flight scene starts on rails with a full local physics shadow") {
   const auto id = scene.craft.front();
   const auto *physics = universe.local_physics_world();
   REQUIRE(physics);
-  REQUIRE(physics->part_states().size() == 3);
+  REQUIRE(physics->part_states(id).size() == 3);
   CHECK_FALSE(universe.local_physics_authoritative(id));
   CHECK(std::isinf(flop::app::warp_ceiling(universe)));
   const auto &craft = universe.craft(id);
@@ -77,14 +77,14 @@ TEST_CASE("The flight scene starts on rails with a full local physics shadow") {
   REQUIRE_FALSE(universe.tick(dt).blocked);
   CHECK(physics->snapshot().origin.epoch == universe.ut_sec());
   CHECK(universe.local_physics_authoritative(id));
-  CHECK(physics->assembly_motion().center_of_mass.velocity.length() > 0.001);
+  CHECK(physics->assembly_motion(id).center_of_mass.velocity.length() > 0.001);
 
   const auto loaded = craft.mass_properties();
   double expected_inertia{};
   for (std::size_t index = 0; index < craft.parts().size(); ++index) {
     const auto offset = craft.parts()[index].position_meters - loaded.center_of_mass_meters;
-    expected_inertia +=
-        physics->part_inertia_kg_m2(index) + physics->part_mass_kg(index) * offset.dot(offset);
+    expected_inertia += physics->part_inertia_kg_m2(id, index) +
+                        physics->part_mass_kg(id, index) * offset.dot(offset);
   }
   CHECK(loaded.moment_of_inertia_kg_m2 < starting_inertia);
   CHECK(loaded.moment_of_inertia_kg_m2 == Catch::Approx(expected_inertia).margin(0.001));
