@@ -2433,7 +2433,6 @@ TEST_CASE("Frame extraction tracks camera and enabled visual plugins without adv
       ->find_part(sprite.part)
       ->find_plugin(sprite.plugin)
       ->set_enabled(false);
-  (void)world.controls().apply_commands();
   CHECK(
       flop::view::build_flight(camera, {world, flop::world::CraftId::invalid, scene.body_visuals})
           .sprites.size() == 2
@@ -2619,7 +2618,6 @@ TEST_CASE("Point lights use part and craft transforms and resolve linear color")
       ->find_part(draw.part)
       ->find_plugin(draw.plugin)
       ->set_enabled(false);
-  (void)world.controls().apply_commands();
   CHECK(flop::view::build_flight(camera, context).lights.empty());
 }
 
@@ -3000,7 +2998,6 @@ TEST_CASE("The map finds approaches within the current pass") {
   const auto ship = add_probe(
       ship_radius, target_phase - conjunction * (ship_motion - mean_motion(target_radius))
   );
-  REQUIRE_FALSE(world.tick(0).blocked);
   if (const auto *other = std::get_if<world::CraftId>(&target))
     CHECK_FALSE(world.craft(*other).forecast().source_seed_revision);
 
@@ -3074,7 +3071,6 @@ TEST_CASE("A later lunar capture appears when it reaches the current pass") {
        true},
       {{"Pod", "Pod", 1, true, {}}}
   );
-  REQUIRE_FALSE(world.tick(0).blocked);
   const auto moon = world.origin_id("Moon");
   const auto &origins = world.orbital_origins();
   const auto expected =

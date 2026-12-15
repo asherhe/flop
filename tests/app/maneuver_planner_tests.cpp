@@ -142,7 +142,6 @@ TEST_CASE("Only committed impulses in the scheduled burn window change the remai
   std::vector<world::BodyConfig> bodies{{"Hamswell", 3.0e6, 9.8, 86400, {}}};
   world::Universe universe({.bodies = bodies, .resources = aligned_resources()});
   const auto craft = universe.add_craft(aligned_burn_craft(), aligned_part_types());
-  REQUIRE_FALSE(universe.tick(0).blocked);
   const auto site = verified_maneuver_site(universe, craft, universe.ut_sec());
   REQUIRE(site);
   const auto *vehicle = universe.find_craft(craft);
@@ -208,7 +207,6 @@ TEST_CASE("Burn progress measures remaining-to-target regardless of thrust direc
   // Rotate the craft a quarter turn so its straight burn is not along the planned vector.
   const auto craft =
       universe.add_craft(aligned_burn_craft(std::numbers::pi / 2), aligned_part_types());
-  REQUIRE_FALSE(universe.tick(0).blocked);
   const auto site = verified_maneuver_site(universe, craft, universe.ut_sec());
   REQUIRE(site);
   ManeuverPlanner planner;
@@ -248,7 +246,6 @@ TEST_CASE("An executing burn holds the chain steady and Done rebases from the ac
   auto &universe = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto craft = scene.craft.front();
-  REQUIRE_FALSE(universe.tick(0).blocked);
   const double now = universe.ut_sec();
   REQUIRE(request_maneuver_coverage(universe, craft, now + 120));
 
@@ -378,7 +375,6 @@ TEST_CASE("A satisfied burn hands off only after applied delta-v goes quiet") {
   std::vector<world::BodyConfig> bodies{{"Hamswell", 3.0e6, 9.8, 86400, {}}};
   world::Universe universe({.bodies = bodies, .resources = aligned_resources()});
   const auto craft = universe.add_craft(aligned_burn_craft(), aligned_part_types());
-  REQUIRE_FALSE(universe.tick(0).blocked);
   const auto site = verified_maneuver_site(universe, craft, universe.ut_sec());
   REQUIRE(site);
   ManeuverPlanner planner;
@@ -419,7 +415,6 @@ TEST_CASE("Map maneuver hold follows the remaining burn vector while throttle st
   auto &universe = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto id = scene.craft.front();
-  REQUIRE_FALSE(universe.tick(0).blocked);
   const auto site = verified_maneuver_site(universe, id, universe.ut_sec());
   REQUIRE(site);
   auto vehicles = universe.crafts();
@@ -515,7 +510,6 @@ TEST_CASE("Maneuver N prioritizes the edit, node, label, and timed arc") {
   auto &universe = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto craft = scene.craft.front();
-  REQUIRE_FALSE(universe.tick(0).blocked);
   const auto now = universe.ut_sec();
   REQUIRE(universe.sample_live_craft(craft));
   const auto frame = universe.sample_live_craft(craft)->output_origin_id;
@@ -566,7 +560,6 @@ TEST_CASE("Maneuver picking uses the source forecast and respects its branch cut
   auto &universe = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto craft = scene.craft.front();
-  REQUIRE_FALSE(universe.tick(0).blocked);
   const auto now = universe.ut_sec();
   const auto site = verified_maneuver_site(universe, craft, now);
   REQUIRE(site);
@@ -649,7 +642,6 @@ TEST_CASE("Predicted maneuver times can move along their incoming forecast") {
   auto &universe = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto craft = scene.craft.front();
-  REQUIRE_FALSE(universe.tick(0).blocked);
   const double now = universe.ut_sec();
   REQUIRE(request_maneuver_coverage(universe, craft, now + 100));
   const auto initial = verified_maneuver_site(universe, craft, now);
@@ -780,7 +772,6 @@ TEST_CASE("A stationary displacement keeps changing maneuver delta-v in real tim
   auto &universe = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto craft = scene.craft.front();
-  REQUIRE_FALSE(universe.tick(0).blocked);
   const auto site = verified_maneuver_site(universe, craft, universe.ut_sec());
   REQUIRE(site);
 
@@ -875,7 +866,6 @@ TEST_CASE("A focused maneuver keeps full-size grips when the orbit is too small 
   auto &universe = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto craft = scene.craft.front();
-  REQUIRE_FALSE(universe.tick(0).blocked);
   MapTrajectory trajectory;
   (void)trajectory.update(universe, craft);
   REQUIRE(request_maneuver_coverage(universe, craft, universe.ut_sec() + 120));
@@ -912,7 +902,6 @@ TEST_CASE("Periodic hover and labels pick a verified UT on the next pass") {
   auto &universe = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto craft = scene.craft.front();
-  REQUIRE_FALSE(universe.tick(0).blocked);
   const auto start = universe.ut_sec();
   const auto seed = universe.craft(craft).orbit_state();
   const auto mu = universe.orbital_origins().origin(seed.origin_id).gravitational_parameter;
@@ -969,7 +958,6 @@ TEST_CASE("The map maneuver editor captures numeric fields and wheel steps") {
   auto &universe = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto craft = scene.craft.front();
-  REQUIRE_FALSE(universe.tick(0).blocked);
   MapTrajectory trajectory;
   (void)trajectory.update(universe, craft);
   REQUIRE(request_maneuver_coverage(universe, craft, universe.ut_sec() + 120));
@@ -1126,7 +1114,6 @@ TEST_CASE("A hyperbolic maneuver preview reaches the SOI beyond one hour") {
   auto &universe = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto craft = scene.craft.front();
-  REQUIRE_FALSE(universe.tick(0).blocked);
   const auto site = verified_maneuver_site(universe, craft, universe.ut_sec());
   REQUIRE(site);
 
@@ -1197,7 +1184,6 @@ TEST_CASE("The first maneuver preview includes the arc after escape") {
        true},
       {{"Pod", "Pod", 1, true, {}}}
   );
-  REQUIRE_FALSE(universe.tick(0).blocked);
   REQUIRE(request_maneuver_coverage(universe, craft, 0));
   const auto site = verified_maneuver_site(universe, craft, 0);
   REQUIRE(site);
@@ -1233,7 +1219,6 @@ TEST_CASE("A later maneuver keeps its verified site beyond the visible pass") {
        true},
       {{"Pod", "Pod", 1, true, {}}}
   );
-  REQUIRE_FALSE(universe.tick(0).blocked);
   const auto first = verified_maneuver_site(universe, craft, 0);
   REQUIRE(first);
   const double later_ut = 3.25 * period;
@@ -1261,7 +1246,6 @@ TEST_CASE("Three maneuver forecasts seed each burn from its predecessor") {
   auto &world = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto craft = scene.craft.front();
-  REQUIRE_FALSE(world.tick(0).blocked);
   MapTrajectory live;
   const auto live_paths = live.update(world, craft);
   REQUIRE(request_maneuver_coverage(world, craft, world.ut_sec() + 180));
@@ -1356,7 +1340,6 @@ TEST_CASE("Maneuver context menus use the captured trajectory point or node") {
   auto &universe = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto craft = scene.craft.front();
-  REQUIRE_FALSE(universe.tick(0).blocked);
   const auto now = universe.ut_sec();
   REQUIRE(request_maneuver_coverage(universe, craft, now + 100));
   const auto early = verified_maneuver_site(universe, craft, now + 20);

@@ -250,7 +250,6 @@ TEST_CASE("Shipped engine plumes remain attached through motion and camera chang
   REQUIRE(plugin);
   disable_trail(*plugin);
   static_cast<flop::world::CraftAccess &>(world).mutable_craft(id)->control().set_throttle(1.0);
-  (void)world.controls().apply_commands();
   flop::world::ParticleManager particles;
   const auto sample_attached = [&] {
     const auto sample = world.sample_live_craft(id).value();
@@ -415,7 +414,6 @@ TEST_CASE("shipped engine light uses world time and remains stable between ticks
   REQUIRE(dormant != before.lights.end());
   CHECK(dormant->color[0] == 0.0f);
   static_cast<flop::world::CraftAccess &>(world).mutable_craft(id)->control().set_throttle(1.0);
-  (void)world.controls().apply_commands();
   world.tick(0.02);
   const auto first = light->strength();
   CHECK(first > 0.0);
