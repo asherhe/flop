@@ -25,6 +25,9 @@ struct FlightBuildInputs {
   const world::ParticleManager *particles{};
   Viewport viewport{1280, 720};
   std::optional<Vec2d> maneuver_direction{};
+  // Animated autosteer target bearing for the subject; overrides the committed target so the
+  // marker eases between holds. Presentation only.
+  std::optional<double> auto_steer_target_rad{};
 };
 struct FlightDrawData;
 enum class CameraZoom { flight, map };
@@ -157,7 +160,8 @@ struct HudDrawData {
     const world::Universe &world,
     world::CraftId id,
     double camera_orientation_rad,
-    std::optional<Vec2d> maneuver_direction = {}
+    std::optional<Vec2d> maneuver_direction = {},
+    std::optional<double> auto_steer_target_rad = {}
 );
 
 struct ParticleDraw {

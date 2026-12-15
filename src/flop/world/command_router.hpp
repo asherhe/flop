@@ -39,9 +39,6 @@ public:
   explicit CommandRouter(CraftAccess &access) : access_(&access) {}
 
   void set_pilot_locked(bool locked) noexcept;
-  void advance_auto_steer(double real_dt_sec);
-  void track_maneuver(CraftId id, std::optional<Vec2d> direction);
-  void end_maneuver_hold(CraftId id);
   [[nodiscard]] bool pilot_locked() const noexcept { return pilot_locked_; }
 
   [[nodiscard]] bool has_pending() const noexcept { return !pending_.empty(); }

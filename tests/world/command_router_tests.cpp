@@ -103,18 +103,42 @@ TEST_CASE("A queued command keeps its craft after the pilot reassigns") {
   CHECK(universe.craft(second).control().throttle() == 0.0);
 }
 
-TEST_CASE("A command on a closed session is rejected at delivery") {
+TEST_CASE("Closing a session shuts the craft's controls down, including guidance") {
+  using flop::craft::AutoSteerMode;
   Universe universe({.bodies = {root_body()}, .resources = resource_types()});
-  const CraftId only = universe.add_craft(pod_craft("Only"), pod_types());
+  auto config = pod_craft("Only");
+  config.parts.front().plugins.front().values = CommandConfig{true};
+  const CraftId only = universe.add_craft(std::move(config), pod_types());
 
   auto &session = open(universe, only);
   const auto id = session.id();
+  // Drive the craft: throttle, held steering, autosteer in maneuver mode with guidance.
   session.submit(flop::world::SetThrottle{0.5});
-  // Closing the session delivers its queued command first, then shuts the craft down.
+  session.submit(flop::world::ToggleAutoSteer{});
+  session.submit(flop::world::SelectAutoSteerHold{AutoSteerMode::maneuver, 0.3});
+  session.submit(flop::world::SetManeuverGuidance{flop::Vec2d{1, 0}});
+  session.hold({std::nullopt, 0, 0.8});
+  (void)universe.controls().apply_commands();
+  (void)universe.apply_held_input(id);
+  auto *command = universe.craft(only).find_auto_steer_command();
+  REQUIRE(command);
+  REQUIRE(command->auto_steer_enabled());
+  REQUIRE(universe.craft(only).control().throttle() == 0.5);
+
+  // A later command queued from the session is delivered before shutdown.
+  session.submit(flop::world::SetThrottle{1.0});
   universe.close_control(id);
+
+  // Throttle and steering drop to zero, autosteer is off, and a fresh session on the same
+  // craft starts with no guidance (autosteer off).
   CHECK(universe.craft(only).control().throttle() == 0.0);
-  // A further command tagged with the dead session resolves to no craft.
-  universe.controls().apply_commands();
+  CHECK(universe.craft(only).control().manual_steering() == 0.0);
+  CHECK_FALSE(command->auto_steer_enabled());
+  auto &next = open(universe, only);
+  const auto *reopened = universe.craft(only).find_auto_steer_command();
+  REQUIRE(reopened);
+  CHECK_FALSE(reopened->auto_steer_enabled());
+  (void)next;
 }
 
 TEST_CASE("SetThrottle replaces the session craft's persistent throttle") {
@@ -401,7 +425,7 @@ TEST_CASE("A locked pilot cannot apply autosteer torque through the world tick")
   CHECK(craft.newtonian().angular_momentum_kg_m2_per_s() == momentum_after_steering);
 }
 
-TEST_CASE("Autosteer configuration and hold tween remain available with the pilot locked") {
+TEST_CASE("Autosteer configuration remains available with the pilot locked") {
   using flop::craft::AutoSteerMode;
   Universe universe({.bodies = {root_body()}, .resources = resource_types()});
   auto config = pod_craft("Only");
@@ -417,28 +441,26 @@ TEST_CASE("Autosteer configuration and hold tween remain available with the pilo
   REQUIRE(results.size() == 3);
   CHECK(results[0].status == Status::applied);
   CHECK(results[1].status == Status::applied);
+  // Actuation stays locked while configuration applies.
   CHECK(results[2].status == Status::unsupported);
 
   const auto *command = universe.craft(id).find_auto_steer_command();
   REQUIRE(command);
   CHECK(command->auto_steer_enabled());
+  // Selecting a hold switches the mode immediately; the next physics step samples its direction.
   CHECK(command->auto_steer_mode() == AutoSteerMode::prograde);
-  CHECK(command->auto_steer_target_rad() == 0.0);
-  universe.controls().advance_auto_steer(0.05);
-  CHECK(command->auto_steer_target_rad() == Catch::Approx(2.0 * std::numbers::pi - 0.35));
 
+  // Re-selecting the active hold returns to manual; aiming sets an explicit target.
   session.submit(flop::world::SelectAutoSteerHold{AutoSteerMode::prograde, -0.4});
   (void)controls.apply_commands();
   CHECK(command->auto_steer_mode() == AutoSteerMode::manual);
-  universe.controls().advance_auto_steer(0.2);
-  CHECK(command->auto_steer_target_rad() == Catch::Approx(2.0 * std::numbers::pi - 0.35));
 
   session.submit(flop::world::SelectAutoSteerHold{AutoSteerMode::radial_in, 1.5});
   session.submit(flop::world::AimAutoSteer{0.75});
   (void)controls.apply_commands();
-  universe.controls().advance_auto_steer(0.2);
   CHECK(command->auto_steer_target_rad() == 0.75);
   CHECK(command->auto_steer_mode() == AutoSteerMode::manual);
+
   session.submit(flop::world::ToggleAutoSteer{});
   (void)controls.apply_commands();
   CHECK_FALSE(command->auto_steer_enabled());

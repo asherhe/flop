@@ -6,6 +6,27 @@
 #include "flop/app/warp_policy.hpp"
 
 namespace flop::app {
+namespace {
+
+// Forward computed maneuver guidance through every session the app holds for a guided craft,
+// attached or detached, so a detached guided burn keeps following the remaining vector.
+void forward_guidance(
+    world::Universe &universe,
+    const ManeuverPlanner &maneuvers,
+    std::span<const world::ControlSessionId> pilots
+) {
+  const auto guidance = maneuvers.maneuver_guidance(universe);
+  if (guidance.empty()) return;
+  for (const auto id : pilots) {
+    auto *session = universe.control(id);
+    if (!session) continue;
+    for (const auto &entry : guidance)
+      if (entry.craft == session->craft())
+        session->submit(world::SetManeuverGuidance{entry.direction});
+  }
+}
+
+} // namespace
 
 GameUpdate Game::advance(
     double real_elapsed,
@@ -24,11 +45,10 @@ GameUpdate Game::advance(
   }
 
   GameUpdate result;
-  controls.advance_auto_steer(real_elapsed);
   result.schedule =
       schedule_scene_ticks(scene, scheduler, actions, real_elapsed, previews, &result.commands);
   maneuvers.update_plans(universe);
-  maneuvers.update_maneuver_holds(universe);
+  forward_guidance(universe, maneuvers, pilots);
   if (physics_blocked) return result;
 
   const auto batch = simulation_batch(result.schedule.warp);
@@ -56,7 +76,7 @@ GameUpdate Game::advance(
       }
       ++result.completed_ticks;
       maneuvers.record_burns(burns, universe, outcome);
-      maneuvers.update_maneuver_holds(universe);
+      forward_guidance(universe, maneuvers, pilots);
       if (stopping) {
         finish_warp_stop(scene, scheduler, result.schedule);
         return result;

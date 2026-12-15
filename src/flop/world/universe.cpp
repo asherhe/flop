@@ -388,11 +388,15 @@ void Universe::close_control(ControlSessionId id) {
   // Commands already queued from the session are delivered first.
   const auto results = controls_.apply_commands();
   (void)results;
-  // Shut down the craft's controls: throttle and steering to zero, autosteer off.
+  // Shut down the craft's controls: throttle and steering to zero, autosteer off, and clear
+  // any maneuver guidance. Guidance belongs to the session; a new session starts with none.
   if (auto *vehicle = mutable_craft(craft)) {
     vehicle->control().set_throttle(0);
     vehicle->control().set_steering(0);
-    if (auto *pod = vehicle->find_auto_steer_command()) pod->set_auto_steer_enabled(false, 0);
+    if (auto *pod = vehicle->find_auto_steer_command()) {
+      pod->clear_maneuver_guidance();
+      pod->set_auto_steer_enabled(false, 0);
+    }
   }
   craft_sessions_.erase(craft);
   sessions_.erase(found);

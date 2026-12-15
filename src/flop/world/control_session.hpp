@@ -7,6 +7,7 @@
 
 #include "flop/craft/autosteer.hpp"
 #include "flop/craft/ids.hpp"
+#include "flop/math/vec2.hpp"
 #include "flop/world/craft_id.hpp"
 
 namespace flop::world {
@@ -46,9 +47,24 @@ struct SelectAutoSteerHold {
   craft::AutoSteerMode mode;
   double angle_rad;
 };
+// Maneuver guidance supplied by the planner. The direction aims autosteer in maneuver mode;
+// an absent direction holds the current target. Guidance never changes throttle, autosteer
+// enablement or autosteer mode.
+struct SetManeuverGuidance {
+  std::optional<Vec2d> direction;
+};
+// Clears maneuver guidance only. Autosteer in maneuver mode holds its current target until
+// the session changes mode.
+struct EndManeuverGuidance {};
 
-using CraftCommand =
-    std::variant<SetThrottle, SetPluginEnabled, ToggleAutoSteer, AimAutoSteer, SelectAutoSteerHold>;
+using CraftCommand = std::variant<
+    SetThrottle,
+    SetPluginEnabled,
+    ToggleAutoSteer,
+    AimAutoSteer,
+    SelectAutoSteerHold,
+    SetManeuverGuidance,
+    EndManeuverGuidance>;
 
 // The held piloting axes for one universe step, latched by the session and applied once per
 // advancing step. These are not authoritative: CraftControl holds the craft's actual throttle

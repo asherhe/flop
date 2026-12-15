@@ -1067,37 +1067,6 @@ TEST_CASE("Game accounts for a burn only after every craft passes preflight") {
   }
 }
 
-TEST_CASE("Independent hold transitions advance once per real update while paused") {
-  using namespace flop;
-  app::Game game;
-  game.scene.universe = std::make_unique<Universe>(
-      UniverseConfig{.bodies = std::vector{root_body()}, .resources = resource_types()}
-  );
-  auto &world = *game.scene.universe;
-  auto config = burn_craft();
-  config.parts.front().plugins.front().values = CommandConfig{true};
-  const auto a = world.add_craft(config, craft_types());
-  const auto b = world.add_craft(config, craft_types());
-  for (auto id : {a, b}) {
-    const auto session = world.open_control(id);
-    REQUIRE(session);
-    world.control(*session)->submit(flop::world::ToggleAutoSteer{});
-    world.control(*session)->submit(
-        flop::world::SelectAutoSteerHold{craft::AutoSteerMode::prograde, id == a ? 0.4 : 0.8}
-    );
-  }
-  const auto paused = game.advance(0, {.toggle_pause = true}, {});
-  REQUIRE(paused.commands.size() == 4);
-  const auto *first = world.craft(a).find_auto_steer_command();
-  const auto *second = world.craft(b).find_auto_steer_command();
-  REQUIRE(first);
-  REQUIRE(second);
-  REQUIRE(game.advance(0.05, {}, {}).completed_ticks == 0);
-  CHECK(first->auto_steer_target_rad() == Approx(0.35));
-  CHECK(second->auto_steer_target_rad() == Approx(0.7));
-  CHECK(world.ut_sec() == 0);
-}
-
 TEST_CASE("Detaching a pilot releases only its steering before scheduling") {
   using namespace flop;
   app::Game game;

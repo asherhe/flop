@@ -4,6 +4,7 @@
 #include <cmath>
 #include <numbers>
 
+#include "flop/math/utils.hpp"
 #include "flop/view/font7x9.hpp"
 
 namespace flop::view {
@@ -37,6 +38,28 @@ AutoSteerAppearance AutoSteerPresentation::advance(
   scale_ = std::lerp(start_scale_, enabled ? 1.0 : 0.0, ease);
 
   return {scale_, hovered, dragging};
+}
+
+double AutoSteerMarker::advance(double committed_target_rad, double real_dt_sec) {
+  const double committed = wrap_angle(committed_target_rad);
+  if (!seeded_) {
+    seeded_ = true;
+    displayed_rad_ = committed;
+    start_rad_ = committed;
+    target_rad_ = committed;
+    return displayed_rad_;
+  }
+  // A new committed target starts a fresh sweep from the angle shown this frame.
+  if (shortest_angle_delta(target_rad_, committed) != 0.0) {
+    start_rad_ = displayed_rad_;
+    target_rad_ = committed;
+    elapsed_sec_ = 0.0;
+  }
+  elapsed_sec_ = std::min(elapsed_sec_ + std::max(0.0, real_dt_sec), sweep_sec);
+  const double t = sweep_sec > 0.0 ? elapsed_sec_ / sweep_sec : 1.0;
+  const double ease = t * t * (3.0 - 2.0 * t);
+  displayed_rad_ = wrap_angle(start_rad_ + shortest_angle_delta(start_rad_, target_rad_) * ease);
+  return displayed_rad_;
 }
 
 std::optional<std::size_t> AutoSteerLayout::button_at(Vec2d texels) const {

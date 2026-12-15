@@ -349,7 +349,6 @@ bool ManeuverPlanner::finish_burn(ManeuverId id, world::Universe &universe) {
   incoming_.erase(id);
   completed_burns_.push_back({*node, {actual->ut_sec, actual->state, actual->output_origin_id}});
   std::erase_if(nodes_, [id](const auto &node) { return node.id == id; });
-  universe.controls().end_maneuver_hold(craft_id);
   return true;
 }
 
@@ -392,16 +391,22 @@ std::optional<Vec2d> ManeuverPlanner::steering_direction(
   return remaining / magnitude;
 }
 
-void ManeuverPlanner::update_maneuver_holds(world::Universe &universe) const {
-  for (const auto &craft : std::as_const(universe).crafts()) {
+std::vector<ManeuverGuidance> ManeuverPlanner::maneuver_guidance(
+    const world::Universe &universe
+) const {
+  std::vector<ManeuverGuidance> guidance;
+  for (const auto &craft : universe.crafts()) {
     const auto *command = craft.find_auto_steer_command();
     if (!command || !command->auto_steer_enabled() ||
         command->auto_steer_mode() != craft::AutoSteerMode::maneuver)
       continue;
     const auto id = static_cast<world::CraftId>(craft.runtime_id());
     const auto direction = steering_direction(craft, universe);
-    if (direction || !executing(id)) universe.controls().track_maneuver(id, direction);
+    // While a burn is executing, hold the current target between refreshes rather than
+    // emitting an empty vector that would do nothing. Only skip once nothing is tracked.
+    if (direction || !executing(id)) guidance.push_back({id, direction});
   }
+  return guidance;
 }
 
 std::vector<TrackedManeuverBurn> ManeuverPlanner::prepare_burns(

@@ -50,6 +50,17 @@ std::vector<CommandRouter::Result> CommandRouter::apply_commands() {
                         pod->select_auto_steer_hold(value.mode, value.angle_rad);
                       }
                       return Status::applied;
+                    } else if constexpr (std::is_same_v<T, SetManeuverGuidance>) {
+                      // Guidance only aims autosteer; it never changes mode or enablement.
+                      auto *pod = recipient->find_auto_steer_command();
+                      if (!pod) return Status::unsupported;
+                      pod->track_maneuver_direction(value.direction);
+                      return Status::applied;
+                    } else if constexpr (std::is_same_v<T, EndManeuverGuidance>) {
+                      auto *pod = recipient->find_auto_steer_command();
+                      if (!pod) return Status::unsupported;
+                      pod->clear_maneuver_guidance();
+                      return Status::applied;
                     } else if (pilot_locked_) {
                       return CommandRouter::Status::unsupported;
                     } else if constexpr (std::is_same_v<T, SetThrottle>) {
@@ -95,27 +106,6 @@ void CommandRouter::set_pilot_locked(bool locked) noexcept {
     for (const auto id : access_->craft_order())
       release_steering(id);
   pilot_locked_ = locked;
-}
-
-void CommandRouter::advance_auto_steer(double real_dt_sec) {
-  for (const auto id : access_->craft_order()) {
-    auto *craft = access_->mutable_craft(id);
-    if (auto *pod = craft->find_auto_steer_command()) pod->advance_auto_steer(real_dt_sec);
-  }
-}
-
-void CommandRouter::track_maneuver(CraftId id, std::optional<Vec2d> direction) {
-  auto *target = access_->mutable_craft(id);
-  auto *pod = target ? target->find_auto_steer_command() : nullptr;
-  if (pod && pod->auto_steer_enabled() && pod->auto_steer_mode() == craft::AutoSteerMode::maneuver)
-    pod->track_maneuver_direction(direction);
-}
-
-void CommandRouter::end_maneuver_hold(CraftId id) {
-  auto *target = access_->mutable_craft(id);
-  auto *pod = target ? target->find_auto_steer_command() : nullptr;
-  if (pod && pod->auto_steer_mode() == craft::AutoSteerMode::maneuver)
-    pod->set_auto_steer_mode(craft::AutoSteerMode::manual);
 }
 
 void CommandRouter::release_steering(CraftId craft) {

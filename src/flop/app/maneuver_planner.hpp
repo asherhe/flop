@@ -112,6 +112,13 @@ struct CompletedManeuverBurn {
   orbit::OrbitState actual_exit;
 };
 
+// Maneuver guidance the planner computes for one craft. The app forwards it through every
+// session it holds for that craft, so a detached guided burn keeps following the vector.
+struct ManeuverGuidance {
+  world::CraftId craft;
+  std::optional<Vec2d> direction;
+};
+
 class ManeuverPlanner;
 
 // The input side can reserve an ID for focus and submit changes. Only the
@@ -188,7 +195,11 @@ public:
       const world::Universe &universe,
       const ManeuverNode *draft = nullptr
   ) const;
-  void update_maneuver_holds(world::Universe &universe) const;
+  // Compute maneuver guidance for every craft running autosteer in maneuver mode. The caller
+  // forwards it through the sessions it holds; the planner never touches controls.
+  [[nodiscard]] std::vector<ManeuverGuidance> maneuver_guidance(
+      const world::Universe &universe
+  ) const;
   [[nodiscard]] std::vector<TrackedManeuverBurn> prepare_burns(
       const world::Universe &universe
   ) const;

@@ -29,6 +29,12 @@ ScreenDrawData build_screen(
       input.auto_steer_dragging,
       real_elapsed
   );
+  // Ease the drawn target marker between holds; the simulation switches targets at once.
+  const std::optional<double> marker_target =
+      command ? std::optional{views.auto_steer_marker.advance(
+                    command->auto_steer_target_rad(), real_elapsed
+                )}
+              : std::nullopt;
   const auto maneuver_direction = [&] {
     return active ? planner.steering_direction(
                         *active, universe, full_map ? map.maneuvers.draft() : nullptr
@@ -39,7 +45,13 @@ ScreenDrawData build_screen(
     auto &flight = views.flight;
     auto draw_data = view::build_flight(
         flight.camera,
-        {universe, flight.subject, visuals, &universe.particles(), drawable, maneuver_direction()}
+        {universe,
+         flight.subject,
+         visuals,
+         &universe.particles(),
+         drawable,
+         maneuver_direction(),
+         marker_target}
     );
     draw_data.post_process = flight.post_process;
     draw_data.hud.auto_steer_appearance = appearance;
@@ -128,7 +140,11 @@ ScreenDrawData build_screen(
     );
   auto map_hud = input.active == view::ViewMode::map && viewport->covers_drawable()
                      ? view::build_map_hud(
-                           universe, map.subject, map.camera.orientation_rad, maneuver_direction()
+                           universe,
+                           map.subject,
+                           map.camera.orientation_rad,
+                           maneuver_direction(),
+                           marker_target
                        )
                      : view::HudDrawData{};
   if (input.active == view::ViewMode::map && viewport->covers_drawable()) {

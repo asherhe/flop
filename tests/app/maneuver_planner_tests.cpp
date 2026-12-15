@@ -77,6 +77,17 @@ void submit_command(world::Universe &universe, world::CraftId craft, Command com
   }
   universe.control(id)->submit(std::move(command));
 }
+
+// Compute maneuver guidance and forward it through each craft's session, as the app does,
+// then drain so it applies before the next step.
+void apply_guidance(world::Universe &universe, const ManeuverPlanner &planner) {
+  for (const auto &entry : planner.maneuver_guidance(universe)) {
+    const auto id = universe.session_for_craft(entry.craft);
+    if (id != world::ControlSessionId::invalid)
+      universe.control(id)->submit(world::SetManeuverGuidance{entry.direction});
+  }
+  (void)universe.controls().apply_commands();
+}
 } // namespace
 
 TEST_CASE("Maneuver time edits carry local components and reset delivered delta-v") {
@@ -439,8 +450,7 @@ TEST_CASE("Map maneuver hold follows the remaining burn vector while throttle st
       }
   );
   REQUIRE_FALSE(universe.tick(0).blocked);
-  universe.controls().advance_auto_steer(0.1);
-  planner.update_maneuver_holds(universe);
+  apply_guidance(universe, planner);
   CHECK(command->auto_steer_mode() == AutoSteerMode::maneuver);
   CHECK(Vec2d{0, 1}.rotate(command->auto_steer_target_rad()).approx(*direction));
 
@@ -467,7 +477,7 @@ TEST_CASE("Map maneuver hold follows the remaining burn vector while throttle st
   REQUIRE(planner.find(first));
   const auto remaining = planner.find(first)->remaining_delta_v();
   REQUIRE(remaining.length() > 0);
-  planner.update_maneuver_holds(universe);
+  apply_guidance(universe, planner);
   CHECK(command->auto_steer_mode() == AutoSteerMode::maneuver);
   CHECK(
       Vec2d{0, 1}
@@ -475,12 +485,15 @@ TEST_CASE("Map maneuver hold follows the remaining burn vector while throttle st
           .approx(remaining / remaining.length(), 1e-6, 1e-9)
   );
 
-  // Finishing hands off: autosteer returns to manual and guidance never touched throttle.
+  // Finishing clears guidance only: autosteer holds its current target in maneuver mode and
+  // guidance never touched throttle.
+  const auto held_target = command->auto_steer_target_rad();
   craft.control().set_throttle(0.25);
   REQUIRE(planner.finish_burn(first, universe));
-  planner.update_maneuver_holds(universe);
+  apply_guidance(universe, planner);
   CHECK_FALSE(planner.steering_direction(craft, universe));
-  CHECK(command->auto_steer_mode() == AutoSteerMode::manual);
+  CHECK(command->auto_steer_mode() == AutoSteerMode::maneuver);
+  CHECK(command->auto_steer_target_rad() == held_target);
   CHECK(craft.control().throttle() == 0.25);
 }
 

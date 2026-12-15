@@ -116,6 +116,7 @@ struct ViewState {
   FlightViewState flight;
   MapViewState map;
   AutoSteerPresentation auto_steer;
+  AutoSteerMarker auto_steer_marker;
   std::optional<PresentedAutoSteer> presented_auto_steer;
 };
 

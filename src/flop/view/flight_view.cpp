@@ -100,7 +100,8 @@ std::optional<AutoSteerDraw> auto_steer_draw(
     double camera_orientation_rad,
     Vec2d center,
     AutoSteerPlacement placement,
-    std::optional<Vec2d> maneuver_direction = {}
+    std::optional<Vec2d> maneuver_direction = {},
+    std::optional<double> target_override_rad = {}
 ) {
   const auto *command = craft.find_auto_steer_command();
   if (!command || !sample.craft) return std::nullopt;
@@ -111,13 +112,14 @@ std::optional<AutoSteerDraw> auto_steer_draw(
     const auto rotated = direction.rotate(-camera_orientation_rad);
     return Vec2d{rotated.x, -rotated.y};
   };
+  const double target_rad = target_override_rad.value_or(command->auto_steer_target_rad());
   return AutoSteerDraw{
       static_cast<world::CraftId>(craft.runtime_id()),
       center,
       camera_orientation_rad,
       command->auto_steer_enabled(),
       command->auto_steer_mode(),
-      to_screen(Vec2d{0, 1}.rotate(command->auto_steer_target_rad())),
+      to_screen(Vec2d{0, 1}.rotate(target_rad)),
       to_screen(directions.prograde),
       to_screen(directions.radial_out),
       placement,
@@ -207,7 +209,8 @@ HudDrawData build_map_hud(
     const world::Universe &world,
     world::CraftId id,
     double camera_orientation_rad,
-    std::optional<Vec2d> maneuver_direction
+    std::optional<Vec2d> maneuver_direction,
+    std::optional<double> auto_steer_target_rad
 ) {
   HudDrawData hud;
   const auto *craft = world.find_craft(id);
@@ -219,7 +222,8 @@ HudDrawData build_map_hud(
         camera_orientation_rad,
         {},
         AutoSteerPlacement::bottom_right,
-        maneuver_direction
+        maneuver_direction,
+        auto_steer_target_rad
     );
     append_auto_steer_status(hud, HudAnchor::bottom_right, {-8, -8});
   }
@@ -438,7 +442,8 @@ FlightDrawData build_flight(const CameraState &camera, const FlightBuildInputs &
           camera.orientation_rad,
           projection.project(center),
           AutoSteerPlacement::craft_center,
-          context.maneuver_direction
+          context.maneuver_direction,
+          context.auto_steer_target_rad
       );
     }
     const auto craft_radius = universe.craft_interaction_radius_meters(id);

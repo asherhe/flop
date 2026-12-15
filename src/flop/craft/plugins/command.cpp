@@ -9,8 +9,6 @@
 namespace flop::craft::plugin {
 namespace {
 
-constexpr double hold_transition_sec = 0.1;
-
 double available_steering_torque(const CraftContext &ctx) {
   double torque = 0.0;
   for (const auto &part : ctx.parts()) {
@@ -45,7 +43,6 @@ void CommandPlugin::set_auto_steer_enabled(bool enabled, double current_angle_ra
   if (!config_.auto_steerable || auto_steer_enabled_ == enabled) return;
 
   auto_steer_enabled_ = enabled;
-  hold_transition_.reset();
   previous_target_.reset();
   previous_target_time_.reset();
   braking_.reset();
@@ -56,7 +53,6 @@ void CommandPlugin::set_auto_steer_enabled(bool enabled, double current_angle_ra
 
 void CommandPlugin::set_auto_steer_mode(AutoSteerMode mode) noexcept {
   auto_steer_mode_ = mode;
-  hold_transition_.reset();
   previous_target_.reset();
   previous_target_time_.reset();
   braking_.reset();
@@ -64,38 +60,23 @@ void CommandPlugin::set_auto_steer_mode(AutoSteerMode mode) noexcept {
 }
 
 void CommandPlugin::select_auto_steer_hold(AutoSteerMode mode, double angle_rad) noexcept {
+  // The hold switch is immediate: set the mode and let the next physics step sample its
+  // direction. The angle seeds the target so capture starts from the committed attitude.
   if (mode == auto_steer_mode_ || mode == AutoSteerMode::manual) {
     set_auto_steer_mode(AutoSteerMode::manual);
     return;
   }
-
   set_auto_steer_mode(mode);
-  hold_transition_ = HoldTransition{
-      auto_steer_target_rad_, shortest_angle_delta(auto_steer_target_rad_, wrap_angle(angle_rad))
-  };
-}
-
-void CommandPlugin::advance_auto_steer(double real_dt_sec) noexcept {
-  if (!hold_transition_ || !(real_dt_sec > 0.0)) return;
-
-  previous_target_.reset();
-  previous_target_time_.reset();
-  auto &transition = *hold_transition_;
-  transition.elapsed_sec = std::min(transition.elapsed_sec + real_dt_sec, hold_transition_sec);
-  const double remaining = 1.0 - transition.elapsed_sec / hold_transition_sec;
-  const double progress = 1.0 - remaining * remaining * remaining;
-  auto_steer_target_rad_ = wrap_angle(transition.start_rad + transition.delta_rad * progress);
-  if (transition.elapsed_sec == hold_transition_sec) hold_transition_.reset();
+  set_auto_steer_target(angle_rad);
 }
 
 void CommandPlugin::track_maneuver_direction(std::optional<Vec2d> global_direction) noexcept {
+  // Guidance aims autosteer in maneuver mode and never changes the mode. An absent or
+  // degenerate direction holds the current target.
   if (!auto_steer_enabled_ || auto_steer_mode_ != AutoSteerMode::maneuver) return;
-  if (!global_direction || !is_finite(*global_direction) || *global_direction == Vec2d{}) {
-    set_auto_steer_mode(AutoSteerMode::manual);
-  } else if (!hold_transition_) {
-    auto_steer_target_rad_ =
-        wrap_angle(std::atan2(global_direction->y, global_direction->x) - std::numbers::pi / 2);
-  }
+  if (!global_direction || !is_finite(*global_direction) || *global_direction == Vec2d{}) return;
+  auto_steer_target_rad_ =
+      wrap_angle(std::atan2(global_direction->y, global_direction->x) - std::numbers::pi / 2);
 }
 
 void CommandPlugin::set_auto_steer_target(double angle_rad) noexcept {
@@ -110,12 +91,10 @@ void CommandPlugin::set_auto_steer_target(double angle_rad) noexcept {
 void CommandPlugin::tick(CraftContext &ctx, const StepState &step) {
   if (!auto_steer_enabled_) return;
 
-  if (!hold_transition_) {
-    if (const auto direction = hold_direction(auto_steer_mode_, step)) {
-      // The craft's nose points along local +Y at zero attitude.
-      auto_steer_target_rad_ =
-          wrap_angle(std::atan2(direction->y, direction->x) - std::numbers::pi / 2.0);
-    }
+  if (const auto direction = hold_direction(auto_steer_mode_, step)) {
+    // The craft's nose points along local +Y at zero attitude.
+    auto_steer_target_rad_ =
+        wrap_angle(std::atan2(direction->y, direction->x) - std::numbers::pi / 2.0);
   }
   if (step.pilot_locked) {
     braking_.reset();
@@ -149,8 +128,8 @@ void CommandPlugin::tick(CraftContext &ctx, const StepState &step) {
   // Target samples are taken at simulation timestamps. Explicit retargets and
   // control handoffs clear history, so they cannot appear as a target spin.
   double target_rate = 0.0;
-  const bool sampled_target = !hold_transition_ && auto_steer_mode_ != AutoSteerMode::manual &&
-                              auto_steer_mode_ != AutoSteerMode::maneuver;
+  const bool sampled_target =
+      auto_steer_mode_ != AutoSteerMode::manual && auto_steer_mode_ != AutoSteerMode::maneuver;
   if (sampled_target && previous_target_ && previous_target_time_) {
     const double elapsed = step.ut_sec - *previous_target_time_;
     if (positive_finite(elapsed)) {
@@ -161,7 +140,7 @@ void CommandPlugin::tick(CraftContext &ctx, const StepState &step) {
     previous_target_ = auto_steer_target_rad_;
     previous_target_time_ = step.ut_sec;
   } else {
-    // Transition and maneuver targets are updated on render frames, not at
+    // Maneuver targets are supplied as guidance between simulation steps, not at
     // simulation timestamps; treating them as tick samples aliases their rate.
     previous_target_.reset();
     previous_target_time_.reset();
