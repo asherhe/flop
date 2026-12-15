@@ -366,6 +366,82 @@ craft::Craft *Universe::mutable_craft(CraftId id) noexcept {
   return found == craft_.end() ? nullptr : found->second.craft.get();
 }
 
+CraftId Universe::session_craft(ControlSessionId id) const noexcept {
+  const auto found = sessions_.find(id);
+  return found == sessions_.end() ? CraftId::invalid : found->second->craft();
+}
+
+std::optional<ControlSessionId> Universe::open_control(CraftId craft) {
+  const auto *vehicle = find_craft(craft);
+  if (!vehicle || craft_sessions_.contains(craft) || !vehicle->find_auto_steer_command())
+    return std::nullopt;
+  const auto id = static_cast<ControlSessionId>(next_session_id_++);
+  sessions_.emplace(id, std::unique_ptr<ControlSession>(new ControlSession(id, craft, *this)));
+  craft_sessions_.emplace(craft, id);
+  return id;
+}
+
+void Universe::close_control(ControlSessionId id) {
+  const auto found = sessions_.find(id);
+  if (found == sessions_.end()) return;
+  const auto craft = found->second->craft();
+  // Commands already queued from the session are delivered first.
+  const auto results = controls_.apply_commands();
+  (void)results;
+  // Shut down the craft's controls: throttle and steering to zero, autosteer off.
+  if (auto *vehicle = mutable_craft(craft)) {
+    vehicle->control().set_throttle(0);
+    vehicle->control().set_steering(0);
+    if (auto *pod = vehicle->find_auto_steer_command()) pod->set_auto_steer_enabled(false, 0);
+  }
+  craft_sessions_.erase(craft);
+  sessions_.erase(found);
+}
+
+ControlSessionId Universe::session_for_craft(CraftId craft) const noexcept {
+  const auto found = craft_sessions_.find(craft);
+  return found == craft_sessions_.end() ? ControlSessionId::invalid : found->second;
+}
+
+ControlSession *Universe::control(ControlSessionId id) noexcept {
+  const auto found = sessions_.find(id);
+  return found == sessions_.end() ? nullptr : found->second.get();
+}
+
+const ControlSession *Universe::control(ControlSessionId id) const noexcept {
+  const auto found = sessions_.find(id);
+  return found == sessions_.end() ? nullptr : found->second.get();
+}
+
+void ControlSession::set_attached(bool attached) noexcept {
+  attached_ = attached;
+  if (!attached_) {
+    // The craft keeps its persistent controls, but held input is cleared and steering released.
+    held_ = {};
+    universe_->controls().release_steering(craft_);
+  }
+}
+
+void ControlSession::submit(CraftCommand command) {
+  universe_->controls().submit(id_, std::move(command));
+}
+
+void ControlSession::hold(HeldInput input) noexcept {
+  // Latch throttle_delta and steering; keep a pending throttle_set until a step consumes it.
+  const auto pending = held_.throttle_set;
+  held_ = input;
+  if (!held_.throttle_set) held_.throttle_set = pending;
+}
+
+CommandRouter::Status Universe::apply_held_input(ControlSessionId id) {
+  auto *session = control(id);
+  if (!session || !session->attached()) return CommandRouter::Status::missing_target;
+  const auto status = controls_.apply_held_input(id, session->held_);
+  // The absolute set applies for one step only; the rate then resumes from the result.
+  if (status == CommandRouter::Status::applied) session->held_.throttle_set.reset();
+  return status;
+}
+
 void Universe::publish_tick(double ut_sec) noexcept {
   for (auto &[id, entry] : craft_) {
     entry.published_seed = entry.craft->orbit_state();

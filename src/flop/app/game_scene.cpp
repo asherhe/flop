@@ -163,7 +163,7 @@ TickSchedule schedule_scene_ticks(
     TickScheduler &scheduler,
     SchedulerActions actions,
     double real_dt,
-    std::span<const world::PilotSample> samples,
+    std::span<const PilotPreview> previews,
     std::vector<world::CommandRouter::Result> *results
 ) {
   auto &universe = *scene.universe;
@@ -183,7 +183,7 @@ TickSchedule schedule_scene_ticks(
   bool handoff_blocked = false;
   std::optional<world::CraftId> blocker;
   if (!was_locked && requested_lock) {
-    blocker = warp_blocker(universe, samples);
+    blocker = warp_blocker(universe, previews);
     handoff_blocked = blocker.has_value();
     if (handoff_blocked) {
       actions.warp_steps = 0;

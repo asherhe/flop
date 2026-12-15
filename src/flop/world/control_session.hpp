@@ -1,0 +1,101 @@
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <variant>
+
+#include "flop/craft/autosteer.hpp"
+#include "flop/craft/ids.hpp"
+#include "flop/world/craft_id.hpp"
+
+namespace flop::world {
+
+class Universe;
+
+// The nominal step is the 1/60 s real-time step controllers sample and the scheduler paces.
+inline constexpr double NOMINAL_STEP_SEC = 1.0 / 60.0;
+
+// Lifetime handle for controlling one craft. Assigned in increasing order and never
+// reused, like CraftId. Zero is invalid.
+enum class ControlSessionId : std::uint64_t { invalid = 0 };
+
+// A plugin instance within the session's craft. The craft is supplied by the session,
+// so a craft command never carries one and cannot follow a controller to another craft.
+struct PluginRef {
+  craft::PartId part;
+  craft::PluginId plugin;
+
+  friend bool operator==(const PluginRef &, const PluginRef &) = default;
+};
+
+// A craft command: today's command alternatives without the craft field. Reachable only
+// through a ControlSession, so a craft without a session cannot change its controls.
+struct SetThrottle {
+  double throttle;
+};
+struct SetPluginEnabled {
+  PluginRef target;
+  bool enabled;
+};
+struct ToggleAutoSteer {};
+struct AimAutoSteer {
+  double angle_rad;
+};
+struct SelectAutoSteerHold {
+  craft::AutoSteerMode mode;
+  double angle_rad;
+};
+
+using CraftCommand =
+    std::variant<SetThrottle, SetPluginEnabled, ToggleAutoSteer, AimAutoSteer, SelectAutoSteerHold>;
+
+// The held piloting axes for one universe step, latched by the session and applied once per
+// advancing step. These are not authoritative: CraftControl holds the craft's actual throttle
+// and steering, and the UI reads those. The struct is intentionally asymmetric because throttle
+// is persistent and steering is per-step: throttle_set is an absolute target (full/cut), applied
+// with precedence for one step; throttle_delta is a per-step increment to the persistent throttle;
+// steering is a per-step manual level the command pod may override.
+struct HeldInput {
+  std::optional<double> throttle_set;
+  double throttle_delta{};
+  double steering{};
+};
+
+// The only path for craft commands and held input. A session wraps the universe's single ordered
+// command queue and adds lifecycle tracking. The universe owns session lifetimes and outlives
+// every other system.
+class ControlSession {
+public:
+  [[nodiscard]] ControlSessionId id() const noexcept { return id_; }
+  [[nodiscard]] CraftId craft() const noexcept { return craft_; }
+  [[nodiscard]] bool attached() const noexcept { return attached_; }
+  // the latched held input awaiting the next advancing step (read-only; the session owns it)
+  [[nodiscard]] const HeldInput &held() const noexcept { return held_; }
+
+  void set_attached(bool attached) noexcept;
+  // Queue a command on the universe's command router, tagged with this session.
+  void submit(CraftCommand command);
+  // Latch the held axes applied on the next advancing step. Overwrites throttle_delta and
+  // steering; latches throttle_set when present.
+  void hold(HeldInput input) noexcept;
+
+private:
+  friend class Universe;
+  ControlSession(ControlSessionId id, CraftId craft, Universe &universe) :
+      id_(id), craft_(craft), universe_(&universe) {}
+
+  ControlSessionId id_;
+  CraftId craft_;
+  Universe *universe_;
+  bool attached_{true};
+  HeldInput held_{};
+};
+
+} // namespace flop::world
+
+template <> struct std::hash<flop::world::ControlSessionId> {
+  [[nodiscard]] std::size_t operator()(flop::world::ControlSessionId id) const noexcept {
+    return std::hash<std::uint64_t>{}(static_cast<std::uint64_t>(id));
+  }
+};

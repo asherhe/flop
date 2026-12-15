@@ -6,11 +6,11 @@
 #include <span>
 #include <vector>
 
+#include "flop/app/pilot_preview.hpp"
 #include "flop/app/tick_scheduler.hpp"
 #include "flop/config/asset_path.hpp"
 #include "flop/config/body_visual_config.hpp"
 #include "flop/world/craft_id.hpp"
-#include "flop/world/pilot_sample.hpp"
 #include "flop/world/universe.hpp"
 
 namespace flop::app {
@@ -48,7 +48,7 @@ void finish_warp_stop(GameScene &scene, TickScheduler &scheduler, TickSchedule &
     TickScheduler &scheduler,
     SchedulerActions actions,
     double real_dt,
-    std::span<const world::PilotSample> samples = {},
+    std::span<const PilotPreview> previews = {},
     std::vector<world::CommandRouter::Result> *results = nullptr
 );
 

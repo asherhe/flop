@@ -1,6 +1,7 @@
 #include "flop/app/app.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -357,14 +358,19 @@ bool App::loop_once(AppState &state) {
   selection = input.selection;
   if (input.invalidate_map) presented.reset();
 
-  auto &router = state.game.scene.universe->controls();
-  if (input.release_pilot) state.pilot.release(router);
-  state.pilot.hold(input.pilot);
-  for (const auto &command : input.commands)
-    router.submit(command);
-  const auto sample = state.pilot.sample(TickScheduler::REAL_TIME_STEP_SEC);
+  auto &universe = *state.game.scene.universe;
+  if (input.release_pilot) state.pilot.release(universe);
+  for (const auto &action : input.pilot)
+    state.pilot.apply(action);
+  // Forward craft commands and the held input through the pilot's session.
+  if (auto *session = universe.control(state.pilot.session())) {
+    for (const auto &command : input.commands)
+      session->submit(command);
+    session->hold(state.pilot.sample());
+  }
+  const std::array<world::ControlSessionId, 1> pilots{state.pilot.session()};
   const auto result =
-      state.game.advance(real_elapsed, input.scheduler, {&sample, 1}, std::chrono::milliseconds(8));
+      state.game.advance(real_elapsed, input.scheduler, pilots, std::chrono::milliseconds(8));
   const auto &schedule = result.schedule;
   if (result.blocked) {
     const auto &failure = *result.blocked;

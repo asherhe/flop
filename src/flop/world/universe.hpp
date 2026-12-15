@@ -194,7 +194,20 @@ public:
       std::size_t step_limit = orbit::DEFAULT_ENCOUNTER_STEP_LIMIT
   );
 
-  // submit simulation commands and apply held pilot input
+  // Control sessions: the only path for craft commands and held pilot input. One session per
+  // craft. open_control returns nullopt if the craft is unknown, already has a session, or has
+  // no CommandPlugin. The session starts attached. The universe owns session lifetimes.
+  [[nodiscard]] std::optional<ControlSessionId> open_control(CraftId craft);
+  void close_control(ControlSessionId id);
+  // the open session controlling this craft, attached or detached, or invalid if none
+  [[nodiscard]] ControlSessionId session_for_craft(CraftId craft) const noexcept;
+  [[nodiscard]] ControlSession *control(ControlSessionId id) noexcept;
+  [[nodiscard]] const ControlSession *control(ControlSessionId id) const noexcept;
+  // apply an attached session's latched held input to its craft, once per advancing step, and
+  // consume its one-shot absolute throttle set.
+  CommandRouter::Status apply_held_input(ControlSessionId id);
+
+  // the world command router (warp and pause later). craft commands enter only through sessions.
   [[nodiscard]] CommandRouter &controls() noexcept { return controls_; }
   [[nodiscard]] const CommandRouter &controls() const noexcept { return controls_; }
 
@@ -269,6 +282,7 @@ private:
   std::span<const CraftId> craft_order() const noexcept override { return craft_order_; }
   // mutable lookup is available to the control component through CraftAccess
   [[nodiscard]] craft::Craft *mutable_craft(CraftId id) noexcept override;
+  [[nodiscard]] CraftId session_craft(ControlSessionId id) const noexcept override;
 
   double ut_sec_;
   double gravitational_constant_;
@@ -285,6 +299,11 @@ private:
   // next craft id to assign; increments on every add and is never reset
   std::uint64_t next_craft_id_{1};
   CommandRouter controls_{*this};
+  // control sessions, behind owning pointers so handed-out ControlSession* stay stable. one
+  // session per craft; ids increase and are never reused.
+  std::unordered_map<ControlSessionId, std::unique_ptr<ControlSession>> sessions_;
+  std::unordered_map<CraftId, ControlSessionId> craft_sessions_;
+  std::uint64_t next_session_id_{1};
   std::unique_ptr<LocalPhysics> local_physics_;
   ParticleManager particles_;
 };

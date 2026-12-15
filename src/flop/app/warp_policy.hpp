@@ -5,8 +5,9 @@
 #include <optional>
 #include <span>
 
+#include "flop/app/pilot_preview.hpp"
 #include "flop/app/tick_scheduler.hpp"
-#include "flop/world/pilot_sample.hpp"
+#include "flop/world/craft_id.hpp"
 #include "flop/world/universe.hpp"
 
 namespace flop::app {
@@ -17,13 +18,17 @@ inline constexpr double CONTROLLABLE_WARP_LIMIT = 20.0;
 }
 
 [[nodiscard]] inline std::optional<world::CraftId> warp_blocker(
-    const world::Universe &universe, std::span<const world::PilotSample> samples
+    const world::Universe &universe, std::span<const PilotPreview> previews
 ) {
   for (const auto &craft : universe.crafts()) {
     auto command = craft.control();
     const auto id = static_cast<world::CraftId>(craft.runtime_id());
-    for (const auto &sample : samples)
-      if (id == sample.craft) sample.apply(command);
+    for (const auto &preview : previews) {
+      if (id != preview.craft) continue;
+      if (preview.held.throttle_set) command.set_throttle(*preview.held.throttle_set);
+      else command.integrate_throttle(preview.held.throttle_delta);
+      command.set_steering(preview.held.steering);
+    }
     if (craft.requires_controllable_warp(command)) return id;
   }
   return {};

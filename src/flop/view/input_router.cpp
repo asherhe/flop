@@ -115,16 +115,13 @@ void InputRouter::game_key(const platform::KeyInput &key, RoutedInput &result) {
     break;
   case Action::toggle_auto_steer:
     auto_steer_capture_.reset();
-    if (pilot_ != world::CraftId::invalid)
-      result.commands.emplace_back(world::CommandRouter::ToggleAutoSteer{pilot_});
+    if (pilot_ != world::CraftId::invalid) result.commands.emplace_back(world::ToggleAutoSteer{});
     break;
   case Action::cut_throttle:
-    if (pilot_ != world::CraftId::invalid)
-      result.commands.emplace_back(world::CommandRouter::SetThrottle{pilot_, 0.0});
+    if (pilot_ != world::CraftId::invalid) result.pilot.emplace_back(input::SetThrottle{0.0});
     break;
   case Action::full_throttle:
-    if (pilot_ != world::CraftId::invalid)
-      result.commands.emplace_back(world::CommandRouter::SetThrottle{pilot_, 1.0});
+    if (pilot_ != world::CraftId::invalid) result.pilot.emplace_back(input::SetThrottle{1.0});
     break;
   case Action::warp_down: --result.scheduler.warp_steps; break;
   case Action::warp_up: ++result.scheduler.warp_steps; break;
@@ -224,9 +221,7 @@ RoutedInput InputRouter::route(
     auto direction = widget->to_ui(pixels) - widget->layout.center;
     if (!is_finite(direction)) return;
     if (direction == Vec2d{}) direction = {1.0, 0.0};
-    result.commands.emplace_back(
-        world::CommandRouter::AimAutoSteer{pilot_, widget->layout.attitude_for(direction)}
-    );
+    result.commands.emplace_back(world::AimAutoSteer{widget->layout.attitude_for(direction)});
   };
   const auto pointer_over_map = [&] {
     return window_focused_ && pointer_ && !auto_steer_capture_ && !widget_button(*pointer_) &&
@@ -521,8 +516,8 @@ RoutedInput InputRouter::route(
           if (const auto *button = widget_button(edge->pixels);
               button && button->mode == capture.mode)
             result.commands.emplace_back(
-                world::CommandRouter::SelectAutoSteerHold{
-                    capture.craft, button->mode, widget->layout.attitude_for(button->direction)
+                world::SelectAutoSteerHold{
+                    button->mode, widget->layout.attitude_for(button->direction)
                 }
             );
         }
@@ -592,11 +587,14 @@ RoutedInput InputRouter::route(
   }
   result.inset_hovered = inset_hovered_;
   if (context_menu_) result.context_menu = context_menu_->menu;
-  if (pilot_ != world::CraftId::invalid)
-    result.pilot = {
-        static_cast<double>(held_.throttle_up) - held_.throttle_down,
-        static_cast<double>(held_.steer_ccw) - held_.steer_cw,
-    };
+  if (pilot_ != world::CraftId::invalid) {
+    result.pilot.emplace_back(
+        input::SetThrottleRate{static_cast<double>(held_.throttle_up) - held_.throttle_down}
+    );
+    result.pilot.emplace_back(
+        input::SetSteering{static_cast<double>(held_.steer_ccw) - held_.steer_cw}
+    );
+  }
   return result;
 }
 

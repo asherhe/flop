@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "flop/app/tick_scheduler.hpp"
+#include "flop/input/pilot_action.hpp"
 #include "flop/input/pilot_controller.hpp"
 #include "flop/platform/frame_input.hpp"
 #include "flop/view/maneuver_map.hpp"
@@ -61,10 +62,10 @@ using FieldInput = std::variant<platform::KeyInput, platform::TextInput>;
 
 struct RoutedInput {
   ViewMode active{ViewMode::flight};
-  input::PilotActions pilot{};
+  std::vector<input::PilotAction> pilot;
   bool release_pilot{};
   app::SchedulerActions scheduler{};
-  std::vector<world::CommandRouter::Command> commands;
+  std::vector<world::CraftCommand> commands;
   std::vector<CameraGesture> camera;
   std::vector<TonemapGesture> tonemap;
   std::vector<PickIntent> picks;

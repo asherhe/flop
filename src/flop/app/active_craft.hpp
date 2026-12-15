@@ -42,7 +42,7 @@ struct CraftSwitch {
     scene.physics_preview_craft = destination;
   }
 
-  pilot.assign(universe.controls(), destination);
+  pilot.assign(universe, destination);
   auto &flight = views.flight;
   auto &map = views.map;
   if (previous == world::CraftId::invalid || flight.camera.anchor() == view::Focus{previous})
