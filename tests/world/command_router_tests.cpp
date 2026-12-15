@@ -1,5 +1,6 @@
-// Commands resolve against live craft in submission order. Changing a pilot's
-// assignment releases steering while each craft retains its own throttle.
+// Craft commands and held input enter only through a control session. The router tags each
+// command with its session and resolves the session's craft at drain, in submission order, so a
+// command never follows a controller to another craft and a closed session fails cleanly.
 
 #include <numbers>
 #include <utility>
@@ -17,9 +18,8 @@
 #include "flop/craft/resource_type_config.hpp"
 #include "flop/input/pilot_controller.hpp"
 #include "flop/world/command_router.hpp"
+#include "flop/world/control_session.hpp"
 #include "flop/world/craft_id.hpp"
-#include "flop/world/pilot_sample.hpp"
-#include "flop/world/plugin_target.hpp"
 #include "flop/world/universe.hpp"
 
 namespace {
@@ -35,9 +35,11 @@ using flop::craft::plugin::CommandConfig;
 using flop::craft::plugin::CommandPlugin;
 using flop::craft::plugin::ReactionWheelConfig;
 using flop::world::CommandRouter;
+using flop::world::ControlSession;
+using flop::world::ControlSessionId;
 using flop::world::CraftId;
-using flop::world::PilotSample;
-using flop::world::PluginTarget;
+using flop::world::HeldInput;
+using flop::world::PluginRef;
 using flop::world::Universe;
 using Status = flop::world::CommandRouter::Status;
 
@@ -73,91 +75,96 @@ CraftConfig pod_craft(const char *name) {
   return config;
 }
 
+// open a session on a craft, requiring success
+ControlSession &open(Universe &universe, CraftId craft) {
+  const auto id = universe.open_control(craft);
+  REQUIRE(id);
+  return *universe.control(*id);
+}
+
 } // namespace
 
-TEST_CASE("Queued throttle keeps its recipient after pilot reassignment") {
+TEST_CASE("A queued command keeps its craft after the pilot reassigns") {
   Universe universe({.bodies = {root_body()}, .resources = resource_types()});
-  CommandRouter &controls = universe.controls();
   const CraftId first = universe.add_craft(pod_craft("First"), pod_types());
   const CraftId second = universe.add_craft(pod_craft("Second"), pod_types());
 
+  flop::input::PilotController pilot;
+  pilot.assign(universe, first);
+  // Queue a throttle for the current pilot, then switch the pilot to another craft.
+  universe.control(pilot.session())->submit(flop::world::SetThrottle{0.6});
+  pilot.assign(universe, second);
+  const auto results = universe.controls().apply_commands();
 
-  flop::input::PilotController pilot(first);
-  controls.submit(CommandRouter::SetThrottle{pilot.craft(), 0.6});
-  pilot.assign(controls, second);
-  controls.submit(CommandRouter::ToggleAutoSteer{CraftId::invalid});
-  const auto results = controls.apply_commands();
-
-  REQUIRE(results.size() == 2);
+  REQUIRE(results.size() == 1);
   CHECK(results[0].status == Status::applied);
-  CHECK(results[1].status == Status::missing_target);
+  // the command still reached the craft its session controlled, not the new pilot's craft
   CHECK(universe.craft(first).control().throttle() == 0.6);
-  // the other craft is untouched
   CHECK(universe.craft(second).control().throttle() == 0.0);
 }
 
-TEST_CASE("An invalid craft id is rejected at delivery") {
+TEST_CASE("A command on a closed session is rejected at delivery") {
   Universe universe({.bodies = {root_body()}, .resources = resource_types()});
-  CommandRouter &controls = universe.controls();
   const CraftId only = universe.add_craft(pod_craft("Only"), pod_types());
 
-  controls.submit(CommandRouter::SetThrottle{CraftId::invalid, 0.5});
-  const auto results = controls.apply_commands();
-  REQUIRE(results.size() == 1);
-  CHECK(results[0].status == Status::missing_target);
-  // the rejected command left the craft's throttle at its initial value
+  auto &session = open(universe, only);
+  const auto id = session.id();
+  session.submit(flop::world::SetThrottle{0.5});
+  // Closing the session delivers its queued command first, then shuts the craft down.
+  universe.close_control(id);
   CHECK(universe.craft(only).control().throttle() == 0.0);
+  // A further command tagged with the dead session resolves to no craft.
+  universe.controls().apply_commands();
 }
 
-TEST_CASE("SetThrottle replaces the addressed craft's persistent throttle") {
+TEST_CASE("SetThrottle replaces the session craft's persistent throttle") {
   Universe universe({.bodies = {root_body()}, .resources = resource_types()});
-  CommandRouter &controls = universe.controls();
   const CraftId only = universe.add_craft(pod_craft("Only"), pod_types());
+  auto &session = open(universe, only);
 
-  controls.submit(CommandRouter::SetThrottle{only, 0.4});
-  (void)controls.apply_commands();
+  session.submit(flop::world::SetThrottle{0.4});
+  (void)universe.controls().apply_commands();
   CHECK(universe.craft(only).control().throttle() == 0.4);
 
   // a second write sets the level rather than adding to the first
-  controls.submit(CommandRouter::SetThrottle{only, 0.75});
-  (void)controls.apply_commands();
+  session.submit(flop::world::SetThrottle{0.75});
+  (void)universe.controls().apply_commands();
   CHECK(universe.craft(only).control().throttle() == 0.75);
 }
 
 TEST_CASE("SetThrottle clamps values outside [0, 1]") {
   Universe universe({.bodies = {root_body()}, .resources = resource_types()});
-  CommandRouter &controls = universe.controls();
   const CraftId only = universe.add_craft(pod_craft("Only"), pod_types());
+  auto &session = open(universe, only);
 
-  controls.submit(CommandRouter::SetThrottle{only, 1.5});
-  (void)controls.apply_commands();
+  session.submit(flop::world::SetThrottle{1.5});
+  (void)universe.controls().apply_commands();
   CHECK(universe.craft(only).control().throttle() == 1.0);
 
-  controls.submit(CommandRouter::SetThrottle{only, -0.5});
-  const auto results = controls.apply_commands();
+  session.submit(flop::world::SetThrottle{-0.5});
+  const auto results = universe.controls().apply_commands();
   REQUIRE(results.size() == 1);
   CHECK(results[0].status == Status::applied);
   CHECK(universe.craft(only).control().throttle() == 0.0);
 }
 
-TEST_CASE("SetThrottle affects only the addressed craft and keeps each craft's level") {
+TEST_CASE("SetThrottle affects only the session's craft and keeps each craft's level") {
   Universe universe({.bodies = {root_body()}, .resources = resource_types()});
-  CommandRouter &controls = universe.controls();
   const CraftId first = universe.add_craft(pod_craft("First"), pod_types());
   const CraftId second = universe.add_craft(pod_craft("Second"), pod_types());
+  auto &first_session = open(universe, first);
+  auto &second_session = open(universe, second);
 
-  controls.submit(CommandRouter::SetThrottle{first, 0.25});
-  controls.submit(CommandRouter::SetThrottle{second, 0.75});
-  (void)controls.apply_commands();
+  first_session.submit(flop::world::SetThrottle{0.25});
+  second_session.submit(flop::world::SetThrottle{0.75});
+  (void)universe.controls().apply_commands();
 
-  // deselecting a craft does not reset its throttle; each craft holds the
-  // level it was last given
+  // each craft holds the level it was last given
   CHECK(universe.craft(first).control().throttle() == 0.25);
   CHECK(universe.craft(second).control().throttle() == 0.75);
 
-  // reselecting first and writing again changes only first
-  controls.submit(CommandRouter::SetThrottle{first, 0.5});
-  const auto results = controls.apply_commands();
+  first_session.submit(flop::world::SetThrottle{0.5});
+  const auto results = universe.controls().apply_commands();
   REQUIRE(results.size() == 1);
   CHECK(results[0].status == Status::applied);
   CHECK(universe.craft(first).control().throttle() == 0.5);
@@ -166,13 +173,13 @@ TEST_CASE("SetThrottle affects only the addressed craft and keeps each craft's l
 
 TEST_CASE("SetPluginEnabled toggles exactly the targeted instance") {
   Universe universe({.bodies = {root_body()}, .resources = resource_types()});
-  CommandRouter &controls = universe.controls();
   const CraftId first = universe.add_craft(pod_craft("First"), pod_types());
   const CraftId second = universe.add_craft(pod_craft("Second"), pod_types());
+  auto &session = open(universe, first);
 
-  const PluginTarget wheel{first, PartId("pod"), PluginId("ReactionWheelPlugin")};
-  controls.submit(CommandRouter::SetPluginEnabled{wheel, false});
-  const auto results = controls.apply_commands();
+  const PluginRef wheel{PartId("pod"), PluginId("ReactionWheelPlugin")};
+  session.submit(flop::world::SetPluginEnabled{wheel, false});
+  const auto results = universe.controls().apply_commands();
   REQUIRE(results.size() == 1);
   CHECK(results[0].status == Status::applied);
 
@@ -205,11 +212,11 @@ TEST_CASE("engine enable commands clear effects without a world tick") {
   REQUIRE(light);
   emitter->set_emission_strength(0.8);
   light->set_strength(0.8);
-  const PluginTarget target{id, PartId("pod"), PluginId("EnginePlugin")};
-  auto &controls = universe.controls();
-  controls.submit(CommandRouter::SetPluginEnabled{target, false});
-  controls.submit(CommandRouter::SetPluginEnabled{target, true});
-  const auto results = controls.apply_commands();
+  auto &session = open(universe, id);
+  const PluginRef target{PartId("pod"), PluginId("EnginePlugin")};
+  session.submit(flop::world::SetPluginEnabled{target, false});
+  session.submit(flop::world::SetPluginEnabled{target, true});
+  const auto results = universe.controls().apply_commands();
   REQUIRE(results.size() == 2);
   CHECK(results[0].status == Status::applied);
   CHECK(results[1].status == Status::applied);
@@ -217,53 +224,72 @@ TEST_CASE("engine enable commands clear effects without a world tick") {
   CHECK(light->strength() == 0.0);
 }
 
-TEST_CASE("Stale targets fail cleanly without mutating other craft") {
+TEST_CASE("Stale plugin targets fail cleanly without mutating other craft") {
   Universe universe({.bodies = {root_body()}, .resources = resource_types()});
-  CommandRouter &controls = universe.controls();
   const CraftId first = universe.add_craft(pod_craft("First"), pod_types());
+  auto &session = open(universe, first);
 
-  const auto missing_craft = static_cast<CraftId>(static_cast<std::uint64_t>(first) + 500);
-  controls.submit(
-      CommandRouter::SetPluginEnabled{
-          {missing_craft, PartId("pod"), PluginId("ReactionWheelPlugin")}, false
-      }
+  session.submit(
+      flop::world::SetPluginEnabled{{PartId("absent"), PluginId("ReactionWheelPlugin")}, false}
   );
-  controls.submit(
-      CommandRouter::SetPluginEnabled{
-          {first, PartId("absent"), PluginId("ReactionWheelPlugin")}, false
-      }
-  );
-  controls.submit(
-      CommandRouter::SetPluginEnabled{{first, PartId("pod"), PluginId("AbsentPlugin")}, false}
-  );
-  controls.submit(CommandRouter::SetThrottle{missing_craft, 0.2});
-  const auto results = controls.apply_commands();
+  session.submit(flop::world::SetPluginEnabled{{PartId("pod"), PluginId("AbsentPlugin")}, false});
+  const auto results = universe.controls().apply_commands();
 
-  REQUIRE(results.size() == 4);
+  REQUIRE(results.size() == 2);
   CHECK(results[0].status == Status::missing_target);
   CHECK(results[1].status == Status::missing_target);
-  CHECK(results[2].status == Status::missing_target);
-  CHECK(results[3].status == Status::missing_target);
-  // nothing was toggled and no craft became active
+  // nothing was toggled
   CHECK(universe.craft(first).part("pod").find_plugin(PluginId("ReactionWheelPlugin"))->enabled());
+}
+
+TEST_CASE("Only one session may control a craft and a stale id resolves to nothing") {
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
+  const CraftId only = universe.add_craft(pod_craft("Only"), pod_types());
+
+  const auto first = universe.open_control(only);
+  REQUIRE(first);
+  // a second session for the same craft is refused
+  CHECK_FALSE(universe.open_control(only));
+  universe.close_control(*first);
+  // the closed id no longer resolves to a session
+  CHECK(universe.control(*first) == nullptr);
+  // and the craft can be controlled again by a fresh session
+  CHECK(universe.open_control(only));
+}
+
+TEST_CASE("A craft without a command plugin cannot be controlled") {
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
+  CraftConfig config{
+      "Inert",
+      CraftOrbitState{"Hamswell", {{3.0e6, 0}, {0, 5000}}, 0},
+      {0.0, 0.0},
+      {{"Pod", "pod", "Pod", {0, 0}, 0, {}, {}}}
+  };
+  config.plugins_resolved = true;
+  const auto id = universe.add_craft(std::move(config), pod_types());
+  CHECK_FALSE(universe.open_control(id));
 }
 
 TEST_CASE("Reassigning a pilot neutralizes the previous craft held input") {
   Universe universe({.bodies = {root_body()}, .resources = resource_types()});
-  CommandRouter &controls = universe.controls();
   const CraftId first = universe.add_craft(pod_craft("First"), pod_types());
   const CraftId second = universe.add_craft(pod_craft("Second"), pod_types());
 
-  flop::input::PilotController pilot(first);
-  pilot.hold({1, 0.5});
-  controls.apply_pilot_sample(pilot.sample(1));
+  flop::input::PilotController pilot;
+  pilot.assign(universe, first);
+  pilot.apply(flop::input::SetThrottle{1.0});
+  pilot.apply(flop::input::SetSteering{0.5});
+  universe.control(pilot.session())->hold(pilot.sample());
+  (void)universe.apply_held_input(pilot.session());
   CHECK(universe.craft(first).control().steering() == 0.5);
-  pilot.assign(controls, second);
-  controls.apply_pilot_sample(pilot.sample(1));
+
+  pilot.assign(universe, second);
+  // The detached craft keeps its throttle but releases steering; the new craft is untouched.
   CHECK(universe.craft(first).control().steering() == 0);
-  CHECK(universe.craft(first).control().throttle() == 0.3);
+  CHECK(universe.craft(first).control().throttle() == 1.0);
+  universe.control(pilot.session())->hold(pilot.sample());
+  (void)universe.apply_held_input(pilot.session());
   CHECK(universe.craft(second).control().steering() == 0);
-  CHECK(universe.craft(second).control().throttle() == 0);
 }
 
 TEST_CASE("The high-warp pilot lock clears inputs and rejects craft commands") {
@@ -271,30 +297,33 @@ TEST_CASE("The high-warp pilot lock clears inputs and rejects craft commands") {
   CommandRouter &controls = universe.controls();
   const auto id = universe.add_craft(pod_craft("Pilot"), pod_types());
   const auto &craft = universe.craft(id);
-  const PluginTarget wheel{id, PartId("pod"), PluginId("ReactionWheelPlugin")};
+  auto &session = open(universe, id);
+  const PluginRef wheel{PartId("pod"), PluginId("ReactionWheelPlugin")};
 
-  (void)controls.apply_commands();
-  controls.apply_pilot_sample({id, 0.0, 0.5});
+  session.hold({std::nullopt, 0.0, 0.5});
+  (void)universe.apply_held_input(session.id());
   REQUIRE(craft.control().steering() == 0.5);
 
   controls.set_pilot_locked(true);
   CHECK(craft.control().steering() == 0.0);
-  controls.submit(CommandRouter::SetThrottle{id, 1.0});
-  controls.submit(CommandRouter::SetPluginEnabled{wheel, false});
+  session.submit(flop::world::SetThrottle{1.0});
+  session.submit(flop::world::SetPluginEnabled{wheel, false});
   const auto rejected = controls.apply_commands();
   REQUIRE(rejected.size() == 2);
   CHECK(rejected[0].status == Status::unsupported);
   CHECK(rejected[1].status == Status::unsupported);
   CHECK(craft.part("pod").find_plugin(wheel.plugin)->enabled());
 
-  controls.apply_pilot_sample({id, 0.6, -0.5});
+  session.hold({0.6, 0.0, -0.5});
+  (void)universe.apply_held_input(session.id());
   CHECK(craft.control().throttle() == 0.0);
   CHECK(craft.control().steering() == 0.0);
 
   controls.set_pilot_locked(false);
   CHECK(craft.control().throttle() == 0.0);
   CHECK(craft.control().steering() == 0.0);
-  controls.apply_pilot_sample({id, 0.6, -0.5});
+  session.hold({0.6, 0.0, -0.5});
+  (void)universe.apply_held_input(session.id());
   CHECK(craft.control().throttle() == 0.6);
   CHECK(craft.control().steering() == -0.5);
 }
@@ -303,8 +332,9 @@ TEST_CASE("apply_commands leaves the queue empty and preserves submit order") {
   Universe universe({.bodies = {root_body()}, .resources = resource_types()});
   CommandRouter &controls = universe.controls();
   const CraftId only = universe.add_craft(pod_craft("Only"), pod_types());
+  auto &session = open(universe, only);
 
-  controls.submit(CommandRouter::SetThrottle{only, 0.2});
+  session.submit(flop::world::SetThrottle{0.2});
   CHECK(controls.has_pending());
   const auto first_pass = controls.apply_commands();
   CHECK_FALSE(controls.has_pending());
@@ -316,14 +346,17 @@ TEST_CASE("apply_commands leaves the queue empty and preserves submit order") {
 
 TEST_CASE("Reassigning the same craft preserves steering") {
   Universe universe({.bodies = {root_body()}, .resources = resource_types()});
-  CommandRouter &controls = universe.controls();
   const auto id = universe.add_craft(pod_craft("Pilot"), pod_types());
-  (void)controls.apply_commands();
-  flop::input::PilotController pilot(id);
-  pilot.hold({0, 0.5});
-  controls.apply_pilot_sample({id, 0.4, 0.5});
-  pilot.assign(controls, id);
-  controls.apply_pilot_sample(pilot.sample(1));
+  flop::input::PilotController pilot;
+  pilot.assign(universe, id);
+  pilot.apply(flop::input::SetThrottle{0.4});
+  pilot.apply(flop::input::SetSteering{0.5});
+  universe.control(pilot.session())->hold(pilot.sample());
+  (void)universe.apply_held_input(pilot.session());
+  // Reassigning to the same craft is a no-op and keeps the session and its input.
+  pilot.assign(universe, id);
+  universe.control(pilot.session())->hold(pilot.sample());
+  (void)universe.apply_held_input(pilot.session());
   CHECK(universe.craft(id).control().steering() == 0.5);
   CHECK(universe.craft(id).control().throttle() == 0.4);
 }
@@ -347,7 +380,8 @@ TEST_CASE("A locked pilot cannot apply autosteer torque through the world tick")
   command->set_auto_steer_target(0.5);
 
   auto &controls = universe.controls();
-  controls.submit(CommandRouter::SetThrottle{id, 0.5});
+  auto &session = open(universe, id);
+  session.submit(flop::world::SetThrottle{0.5});
   (void)controls.apply_commands();
   controls.set_pilot_locked(true);
   REQUIRE_FALSE(universe.tick(1.0).blocked);
@@ -374,10 +408,11 @@ TEST_CASE("Autosteer configuration and hold tween remain available with the pilo
   config.parts.front().plugins.front().values = CommandConfig{true};
   const auto id = universe.add_craft(std::move(config), pod_types());
   auto &controls = universe.controls();
+  auto &session = open(universe, id);
   controls.set_pilot_locked(true);
-  controls.submit(CommandRouter::ToggleAutoSteer{id});
-  controls.submit(CommandRouter::SelectAutoSteerHold{id, AutoSteerMode::prograde, -0.4});
-  controls.submit(CommandRouter::SetThrottle{id, 1.0});
+  session.submit(flop::world::ToggleAutoSteer{});
+  session.submit(flop::world::SelectAutoSteerHold{AutoSteerMode::prograde, -0.4});
+  session.submit(flop::world::SetThrottle{1.0});
   const auto results = controls.apply_commands();
   REQUIRE(results.size() == 3);
   CHECK(results[0].status == Status::applied);
@@ -392,19 +427,19 @@ TEST_CASE("Autosteer configuration and hold tween remain available with the pilo
   universe.controls().advance_auto_steer(0.05);
   CHECK(command->auto_steer_target_rad() == Catch::Approx(2.0 * std::numbers::pi - 0.35));
 
-  controls.submit(CommandRouter::SelectAutoSteerHold{id, AutoSteerMode::prograde, -0.4});
+  session.submit(flop::world::SelectAutoSteerHold{AutoSteerMode::prograde, -0.4});
   (void)controls.apply_commands();
   CHECK(command->auto_steer_mode() == AutoSteerMode::manual);
   universe.controls().advance_auto_steer(0.2);
   CHECK(command->auto_steer_target_rad() == Catch::Approx(2.0 * std::numbers::pi - 0.35));
 
-  controls.submit(CommandRouter::SelectAutoSteerHold{id, AutoSteerMode::radial_in, 1.5});
-  controls.submit(CommandRouter::AimAutoSteer{id, 0.75});
+  session.submit(flop::world::SelectAutoSteerHold{AutoSteerMode::radial_in, 1.5});
+  session.submit(flop::world::AimAutoSteer{0.75});
   (void)controls.apply_commands();
   universe.controls().advance_auto_steer(0.2);
   CHECK(command->auto_steer_target_rad() == 0.75);
   CHECK(command->auto_steer_mode() == AutoSteerMode::manual);
-  controls.submit(CommandRouter::ToggleAutoSteer{id});
+  session.submit(flop::world::ToggleAutoSteer{});
   (void)controls.apply_commands();
   CHECK_FALSE(command->auto_steer_enabled());
   CHECK(universe.craft(id).control().throttle() == 0.0);

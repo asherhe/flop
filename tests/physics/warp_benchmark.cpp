@@ -24,6 +24,7 @@
 #include "flop/config/decode/save.hpp"
 #include "flop/math/utils.hpp"
 #include "flop/world/comoving_frame.hpp"
+#include "flop/world/control_session.hpp"
 
 namespace {
 using namespace flop;
@@ -217,8 +218,12 @@ Measurement measure(const Scenario &scenario, const WeldProfile &profile, StepMo
   if (scenario.auto_steer_deg) {
     using Controls = world::CommandRouter;
     heading_target = craft.newtonian().angle_rad() + *scenario.auto_steer_deg / RAD_TO_DEG;
-    universe.controls().submit(Controls::ToggleAutoSteer{scene.id});
-    universe.controls().submit(Controls::AimAutoSteer{scene.id, *heading_target});
+    const auto session = universe.open_control(scene.id);
+    if (!session) {
+      throw std::invalid_argument("The selected craft could not start autosteer");
+    }
+    universe.control(*session)->submit(world::ToggleAutoSteer{});
+    universe.control(*session)->submit(world::AimAutoSteer{*heading_target});
     const auto commands = universe.controls().apply_commands();
     if (std::ranges::any_of(commands, [](const auto &entry) {
           return entry.status != Controls::Status::applied;

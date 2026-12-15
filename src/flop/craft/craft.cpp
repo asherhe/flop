@@ -160,6 +160,13 @@ plugin::CommandPlugin *Craft::find_auto_steer_command() {
   return const_cast<plugin::CommandPlugin *>(std::as_const(*this).find_auto_steer_command());
 }
 
+bool Craft::has_command_plugin() const {
+  for (const auto &part : parts_)
+    for (const auto &installed : part.installed_plugins())
+      if (dynamic_cast<const plugin::CommandPlugin *>(installed.get())) return true;
+  return false;
+}
+
 bool Craft::requires_controllable_warp(const CraftControl &command) const {
   for (const auto &part : parts_) {
     for (const auto &plugin : part.installed_plugins()) {

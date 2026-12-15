@@ -373,7 +373,7 @@ CraftId Universe::session_craft(ControlSessionId id) const noexcept {
 
 std::optional<ControlSessionId> Universe::open_control(CraftId craft) {
   const auto *vehicle = find_craft(craft);
-  if (!vehicle || craft_sessions_.contains(craft) || !vehicle->find_auto_steer_command())
+  if (!vehicle || craft_sessions_.contains(craft) || !vehicle->has_command_plugin())
     return std::nullopt;
   const auto id = static_cast<ControlSessionId>(next_session_id_++);
   sessions_.emplace(id, std::unique_ptr<ControlSession>(new ControlSession(id, craft, *this)));

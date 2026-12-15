@@ -25,6 +25,7 @@
 #include "flop/view/flight_view.hpp"
 #include "flop/view/map_scene.hpp"
 #include "flop/world/comoving_frame.hpp"
+#include "flop/world/control_session.hpp"
 #include "flop/world/universe.hpp"
 
 namespace {
@@ -324,7 +325,9 @@ TEST_CASE(
   const Vec2d displacement_meters{24, -12};
   auto &craft = load_craft(resolver, universe, displacement_meters);
   const auto anchor_id = static_cast<CraftId>(anchor.runtime_id());
-  universe.controls().submit(CommandRouter::SetThrottle{anchor_id, 0.25});
+  const auto anchor_session = universe.open_control(anchor_id);
+  REQUIRE(anchor_session);
+  universe.control(*anchor_session)->submit(flop::world::SetThrottle{0.25});
   (void)universe.controls().apply_commands();
   REQUIRE(anchor.control().throttle() == 0.25);
 
@@ -715,7 +718,9 @@ TEST_CASE("Universe advances a local physics craft and its separate rails anchor
   const auto id = static_cast<CraftId>(craft.runtime_id());
   const auto anchor_id = static_cast<CraftId>(anchor.runtime_id());
   anchor.control().set_throttle(0.25);
-  universe.controls().submit(CommandRouter::SetThrottle{anchor_id, 0.0});
+  const auto anchor_session = universe.open_control(anchor_id);
+  REQUIRE(anchor_session);
+  universe.control(*anchor_session)->submit(flop::world::SetThrottle{0.0});
   universe.enable_local_physics(id, anchor_id, craft.part_colliders(), WELD, {1e6, 1e6}, SUBSTEPS);
   const auto &physics = *universe.local_physics_world();
   const auto initial_frame = physics.snapshot();

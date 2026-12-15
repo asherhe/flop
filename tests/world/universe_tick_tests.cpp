@@ -23,7 +23,7 @@
 #include "flop/input/pilot_controller.hpp"
 #include "flop/math/utils.hpp"
 #include "flop/world/command_router.hpp"
-#include "flop/world/pilot_sample.hpp"
+#include "flop/world/control_session.hpp"
 #include "flop/world/universe.hpp"
 
 namespace {
@@ -44,8 +44,9 @@ using flop::world::AppliedSOICrossing;
 using flop::world::BodyConfig;
 using flop::world::BodyOrbitConfig;
 using flop::world::CommandRouter;
+using flop::world::ControlSessionId;
 using flop::world::CraftId;
-using flop::world::PilotSample;
+using flop::world::HeldInput;
 using flop::world::TickBlockReason;
 using flop::world::Universe;
 using flop::world::UniverseConfig;
@@ -114,6 +115,33 @@ double tank_fuel(const flop::craft::Craft &craft) {
   return -1;
 }
 
+// Open (or reuse) a session on a craft and apply held input (throttle delta and steering)
+// through it, as a pilot would. Returns the session id for reuse.
+ControlSessionId hold_input(
+    Universe &universe, CraftId craft, double throttle_delta, double steering
+) {
+  auto id = universe.session_for_craft(craft);
+  if (id == ControlSessionId::invalid) {
+    const auto opened = universe.open_control(craft);
+    REQUIRE(opened);
+    id = *opened;
+  }
+  universe.control(id)->hold(HeldInput{std::nullopt, throttle_delta, steering});
+  (void)universe.apply_held_input(id);
+  return id;
+}
+
+// Open (or reuse) a session and submit one throttle set command through it.
+void submit_throttle(Universe &universe, CraftId craft, double throttle) {
+  auto id = universe.session_for_craft(craft);
+  if (id == ControlSessionId::invalid) {
+    const auto opened = universe.open_control(craft);
+    REQUIRE(opened);
+    id = *opened;
+  }
+  universe.control(id)->submit(flop::world::SetThrottle{throttle});
+}
+
 } // namespace
 
 TEST_CASE("tick advances UT by the simulation duration") {
@@ -136,8 +164,8 @@ TEST_CASE("A zero-duration tick drains commands in order without stepping craft"
   const double fuel_before = tank_fuel(craft);
   const double angle_before_rad = craft.newtonian().angle_rad();
 
-  controls.submit(CommandRouter::SetThrottle{id, 0.25});
-  controls.submit(CommandRouter::SetThrottle{id, 0.75});
+  submit_throttle(universe, id, 0.25);
+  submit_throttle(universe, id, 0.75);
   const auto tick = universe.tick(0.0);
 
   CHECK_FALSE(tick.blocked);
@@ -158,7 +186,7 @@ TEST_CASE("Invalid tick durations leave queued commands untouched") {
   );
   CommandRouter &controls = universe.controls();
   const CraftId id = universe.add_craft(burn_craft(), craft_types());
-  controls.submit(CommandRouter::SetThrottle{id, 0.5});
+  submit_throttle(universe, id, 0.5);
 
   for (double dt_sec :
        {-0.4,
@@ -184,7 +212,7 @@ TEST_CASE("The pilot throttle is written to the craft before the step and burns 
 
   // an initial throttle increase of 0.6 from the pilot sample
   const double throttle = 0.6;
-  controls.apply_pilot_sample(PilotSample{id, throttle, 0.0});
+  hold_input(universe, id, throttle, 0.0);
 
   const double fuel_before = tank_fuel(universe.craft(id));
 
@@ -208,7 +236,7 @@ TEST_CASE("Held pilot input only reaches the addressed craft") {
   const CraftId second = universe.add_craft(burn_craft(), craft_types());
 
   (void)controls.apply_commands();
-  controls.apply_pilot_sample(PilotSample{first, 0.5, 0.0});
+  hold_input(universe, first, 0.5, 0.0);
   universe.tick(0.02);
 
   CHECK(universe.craft(first).control().throttle() == Approx(0.5));
@@ -223,7 +251,7 @@ TEST_CASE("The pilot steering is written to the addressed craft before the step"
   const CraftId second = universe.add_craft(burn_craft(), craft_types());
 
   (void)controls.apply_commands();
-  controls.apply_pilot_sample(PilotSample{first, 0.0, -0.25});
+  hold_input(universe, first, 0.0, -0.25);
   universe.tick(0.02);
 
   CHECK(universe.craft(first).control().steering() == Approx(-0.25));
@@ -239,7 +267,7 @@ TEST_CASE("The warp ceiling drops to the powered limit when a craft is burning")
   CHECK(std::isinf(flop::app::warp_ceiling(universe)));
 
   // open the throttle on the craft
-  controls.submit(CommandRouter::SetThrottle{id, 0.5});
+  submit_throttle(universe, id, 0.5);
   (void)controls.apply_commands();
 
   const auto before = tank_fuel(universe.craft(id));
@@ -257,7 +285,7 @@ TEST_CASE("Inactive powered craft continues burning and limits warp") {
   CommandRouter &controls = universe.controls();
   const auto burning = universe.add_craft(burn_craft(), craft_types());
   const auto other = universe.add_craft(burn_craft(), craft_types());
-  controls.submit(CommandRouter::SetThrottle{burning, 0.5});
+  submit_throttle(universe, burning, 0.5);
   (void)controls.apply_commands();
   const double before = tank_fuel(universe.craft(burning));
   universe.tick(0.4);
@@ -270,8 +298,7 @@ TEST_CASE("World tick does not replay a throttle adjustment") {
   CommandRouter &controls = universe.controls();
   const auto id = universe.add_craft(burn_craft(), craft_types());
   (void)controls.apply_commands();
-  const PilotSample sample{id, 0.7, 0.5};
-  controls.apply_pilot_sample(sample);
+  hold_input(universe, id, 0.7, 0.5);
   universe.tick(0.02);
   CHECK(universe.craft(id).control().throttle() == 0.7);
   CHECK(universe.craft(id).control().steering() == 0.5);
@@ -284,8 +311,8 @@ TEST_CASE("Every craft actuates at the same endpoint UT") {
   CommandRouter &controls = universe.controls();
   const auto first = universe.add_craft(burn_craft(), craft_types());
   const auto second = universe.add_craft(burn_craft(), craft_types());
-  controls.submit(CommandRouter::SetThrottle{first, 0.5});
-  controls.submit(CommandRouter::SetThrottle{second, 0.5});
+  submit_throttle(universe, first, 0.5);
+  submit_throttle(universe, second, 0.5);
   universe.tick(0.4);
   CHECK_FALSE(controls.has_pending());
   CHECK(universe.craft(first).orbit_state().epoch == Approx(10.4));
@@ -313,7 +340,7 @@ TEST_CASE("Live craft queries publish the completed tick's UT and seed revision"
   CHECK(initial->craft->primary_origin_id == craft.origin_id());
   CHECK(initial->craft->seed_revision == craft.seed_revision());
 
-  universe.controls().submit(CommandRouter::SetThrottle{id, 0.5});
+  submit_throttle(universe, id, 0.5);
   constexpr double DT_SEC = 0.4;
   const auto seed_before = craft.orbit_state();
   const auto mu = universe.orbital_origins().origin(craft.origin_id()).gravitational_parameter;
@@ -360,7 +387,7 @@ TEST_CASE("Live craft queries publish the completed tick's UT and seed revision"
   CHECK(relative->state.velocity.approx(burned->state.velocity - moon_state.velocity));
 
   const auto seed_after_burn = craft.orbit_state();
-  universe.controls().submit(CommandRouter::SetThrottle{id, 0});
+  submit_throttle(universe, id, 0);
   const auto coast_tick = universe.tick(0.4);
   CHECK_FALSE(coast_tick.blocked);
   CHECK(coast_tick.facts.empty());
@@ -394,7 +421,7 @@ TEST_CASE("Endpoint torque preserves the coasted attitude and exact orbital seed
   const auto expected_state = craft.state_at(universe.ut_sec() + DT_SEC);
 
   universe.tick(0.0);
-  universe.controls().apply_pilot_sample(PilotSample{id, 0.0, 0.5});
+  hold_input(universe, id, 0.0, 0.5);
   const auto tick = universe.tick(DT_SEC);
 
   CHECK_FALSE(tick.blocked);
@@ -425,7 +452,7 @@ TEST_CASE("A numerical preflight failure leaves the last committed orbit readabl
   const auto before = universe.sample_live_craft(first);
   REQUIRE(before);
   REQUIRE(before->craft);
-  universe.controls().submit(CommandRouter::SetThrottle{first, 0.5});
+  submit_throttle(universe, first, 0.5);
   const auto tick = universe.tick(0.4);
   REQUIRE(tick.blocked);
   CHECK(tick.blocked->craft_id == bad);
@@ -569,7 +596,7 @@ TEST_CASE("A powered endpoint resolves the entire same-UT crossing chain before 
                                               mass_before.moment_of_inertia_kg_m2 * endpoint_ut
   );
 
-  universe.controls().submit(CommandRouter::SetThrottle{id, 0.5});
+  submit_throttle(universe, id, 0.5);
   const auto tick = universe.tick(endpoint_ut);
 
   CHECK_FALSE(tick.blocked);
@@ -663,8 +690,8 @@ TEST_CASE("Incomplete coverage for one craft blocks all coast and actuation") {
   const auto ready_revision = ready_craft.seed_revision();
   const auto distant_revision = distant_craft.seed_revision();
 
-  universe.controls().submit(CommandRouter::SetThrottle{ready_id, 0.5});
-  universe.controls().submit(CommandRouter::SetThrottle{distant_id, 0.75});
+  submit_throttle(universe, ready_id, 0.5);
+  submit_throttle(universe, distant_id, 0.75);
   constexpr double DT_SEC = 1e8;
   const auto tick = universe.tick(DT_SEC);
 
@@ -740,7 +767,7 @@ TEST_CASE("Nozzle core and comoving trails run together independently") {
   ready.parts[1].plugins.push_back({"Core", true, core});
   ready.parts[1].plugins.push_back({"TrailA", true, trail});
   const auto id = universe.add_craft(ready, craft_types());
-  universe.controls().submit(CommandRouter::SetThrottle{id, 1.0});
+  submit_throttle(universe, id, 1.0);
   REQUIRE_FALSE(universe.tick(0.1).blocked);
   auto batches = universe.particles().batches();
   REQUIRE(batches.size() == 2);
@@ -766,7 +793,7 @@ TEST_CASE("Nozzle core and comoving trails run together independently") {
   auto &craft = *universe.crafts().begin();
   const auto angle = craft.newtonian().angle_rad();
   craft.newtonian() = flop::craft::CraftNewtonian({angle + 0.5, 0});
-  universe.controls().submit(CommandRouter::SetThrottle{id, 0.0});
+  submit_throttle(universe, id, 0.0);
   REQUIRE_FALSE(universe.tick(1e-6).blocked);
   batches = universe.particles().batches();
   REQUIRE(batches.size() == 2);
@@ -796,17 +823,18 @@ TEST_CASE("Compatible trail emitters share a frame without owning their particle
   ready.parts[1].plugins.push_back({"TrailA", true, plume});
   ready.parts[1].plugins.push_back({"TrailB", true, plume});
   const auto id = universe.add_craft(ready, craft_types());
-  universe.controls().submit(CommandRouter::SetThrottle{id, 1.0});
+  submit_throttle(universe, id, 1.0);
   REQUIRE_FALSE(universe.tick(0.1).blocked);
   auto batches = universe.particles().batches();
   REQUIRE(batches.size() == 1);
   REQUIRE(batches[0].particles->particles().size() == 20);
   const auto age = batches[0].particles->particles().front().age_sec;
-  universe.controls().submit(
-      CommandRouter::SetPluginEnabled{
-          {id, flop::craft::PartId{"engine"}, flop::craft::PluginId{"TrailA"}}, false
-      }
-  );
+  universe.control(universe.session_for_craft(id))
+      ->submit(
+          flop::world::SetPluginEnabled{
+              {flop::craft::PartId{"engine"}, flop::craft::PluginId{"TrailA"}}, false
+          }
+      );
   REQUIRE_FALSE(universe.tick(0.1).blocked);
   batches = universe.particles().batches();
   REQUIRE(batches.size() == 1);
@@ -829,7 +857,7 @@ TEST_CASE("Destroyed emitters preserve trails and isolate lost nozzle frames") {
   ready.orbit->state.position.x = 3000;
   const auto second = universe.add_craft(ready, craft_types());
   for (const auto id : {first, second}) {
-    universe.controls().submit(CommandRouter::SetThrottle{id, 1.0});
+    submit_throttle(universe, id, 1.0);
   }
   REQUIRE_FALSE(universe.tick(0.1).blocked);
   auto batches = universe.particles().batches();
@@ -894,8 +922,8 @@ TEST_CASE("Particle capacity is shared across nozzle frames") {
   ready.parts[1].plugins.push_back({"Core", true, plume});
   const auto first = universe.add_craft(ready, craft_types());
   const auto second = universe.add_craft(ready, craft_types());
-  universe.controls().submit(CommandRouter::SetThrottle{first, 1.0});
-  universe.controls().submit(CommandRouter::SetThrottle{second, 1.0});
+  submit_throttle(universe, first, 1.0);
+  submit_throttle(universe, second, 1.0);
   REQUIRE_FALSE(universe.tick(0.1).blocked);
   const auto batches = universe.particles().batches();
   REQUIRE(batches.size() == 2);
@@ -915,7 +943,7 @@ TEST_CASE("A blocked universe tick leaves existing particles unchanged") {
   plume.rate_per_sec = {100, 100};
   ready.parts[1].plugins.push_back({"ParticlePlugin", true, plume});
   const auto id = universe.add_craft(ready, craft_types());
-  universe.controls().submit(CommandRouter::SetThrottle{id, 0.5});
+  submit_throttle(universe, id, 0.5);
   REQUIRE_FALSE(universe.tick(0.1).blocked);
   const auto &before = universe.particles().batches().front().particles->particles();
   REQUIRE_FALSE(before.empty());
@@ -1001,7 +1029,7 @@ TEST_CASE("Game accounts for a burn only after every craft passes preflight") {
   REQUIRE(draft.set_components({10, 0}));
   REQUIRE(game.maneuvers.commit_edit(draft));
   const auto fuel = tank_fuel(world.craft(id));
-  world.controls().submit(CommandRouter::SetThrottle{id, 0.5});
+  submit_throttle(world, id, 0.5);
   constexpr auto step = app::TickScheduler::REAL_TIME_STEP_SEC;
 
   SECTION("a committed step reports the impulse and spends fuel") {
@@ -1051,9 +1079,11 @@ TEST_CASE("Independent hold transitions advance once per real update while pause
   const auto a = world.add_craft(config, craft_types());
   const auto b = world.add_craft(config, craft_types());
   for (auto id : {a, b}) {
-    world.controls().submit(CommandRouter::ToggleAutoSteer{id});
-    world.controls().submit(
-        CommandRouter::SelectAutoSteerHold{id, craft::AutoSteerMode::prograde, id == a ? 0.4 : 0.8}
+    const auto session = world.open_control(id);
+    REQUIRE(session);
+    world.control(*session)->submit(flop::world::ToggleAutoSteer{});
+    world.control(*session)->submit(
+        flop::world::SelectAutoSteerHold{craft::AutoSteerMode::prograde, id == a ? 0.4 : 0.8}
     );
   }
   const auto paused = game.advance(0, {.toggle_pause = true}, {});
@@ -1068,7 +1098,7 @@ TEST_CASE("Independent hold transitions advance once per real update while pause
   CHECK(world.ut_sec() == 0);
 }
 
-TEST_CASE("Removing a pilot releases only its steering before scheduling") {
+TEST_CASE("Detaching a pilot releases only its steering before scheduling") {
   using namespace flop;
   app::Game game;
   game.scene.universe = std::make_unique<Universe>(
@@ -1077,27 +1107,35 @@ TEST_CASE("Removing a pilot releases only its steering before scheduling") {
   auto &world = *game.scene.universe;
   const auto a = world.add_craft(burn_craft(), craft_types());
   const auto b = world.add_craft(burn_craft(), craft_types());
-  std::vector<PilotSample> pilots{{a, 0, 0.75}, {b, 0, -0.5}};
-  world.controls().submit(CommandRouter::SetThrottle{a, 0.6});
+  const auto sa = *world.open_control(a);
+  const auto sb = *world.open_control(b);
+  world.control(sa)->hold({std::nullopt, 0, 0.75});
+  world.control(sb)->hold({std::nullopt, 0, -0.5});
+  submit_throttle(world, a, 0.6);
+  std::array pilots{sa, sb};
   REQUIRE(game.advance(app::TickScheduler::REAL_TIME_STEP_SEC, {}, pilots).completed_ticks == 1);
   const auto &first = world.craft(a).control();
   const auto &second = world.craft(b).control();
   REQUIRE(first.manual_steering() == 0.75);
   REQUIRE(second.manual_steering() == -0.5);
-  pilots.erase(pilots.begin());
-  const auto paused = game.advance(0, {.toggle_pause = true}, pilots);
+
+  // Detaching the first pilot releases its steering but keeps its throttle; the other is left.
+  world.control(sa)->set_attached(false);
+  std::array remaining{sb};
+  const auto paused = game.advance(0, {.toggle_pause = true}, remaining);
   REQUIRE(paused.schedule.paused);
   CHECK(first.manual_steering() == 0);
   CHECK(first.throttle() == 0.6);
   CHECK(second.manual_steering() == -0.5);
 
-  pilots.clear();
-  const auto limited = game.advance(0, {.warp_steps = 5}, pilots);
+  world.control(sb)->set_attached(false);
+  const std::array<world::ControlSessionId, 0> none{};
+  const auto limited = game.advance(0, {.warp_steps = 5}, none);
   CHECK(second.manual_steering() == 0);
   CHECK(first.throttle() == 0.6);
   CHECK(limited.schedule.limiting_craft == a);
-  world.controls().submit(CommandRouter::SetThrottle{a, 0});
-  const auto warp = game.advance(0, {.warp_steps = 5}, pilots);
+  submit_throttle(world, a, 0);
+  const auto warp = game.advance(0, {.warp_steps = 5}, none);
   CHECK_FALSE(warp.schedule.warp_limited);
   CHECK(warp.schedule.warp == 50);
 }
@@ -1109,22 +1147,28 @@ TEST_CASE("two pilots share one clock and keep throttle on each craft through ta
       UniverseConfig{.bodies = std::vector{root_body()}, .resources = resource_types()}
   );
   auto &world = *game.scene.universe;
-  auto &router = world.controls();
   const auto a = world.add_craft(burn_craft(), craft_types());
   const auto b = world.add_craft(burn_craft(), craft_types());
   const auto &first = world.craft(a);
   const auto &second = world.craft(b);
   constexpr double step = app::TickScheduler::REAL_TIME_STEP_SEC;
-  std::array pilots{input::PilotController(a), input::PilotController(b)};
-  const auto samples = [&] { return std::array{pilots[0].sample(step), pilots[1].sample(step)}; };
-  const std::array conflicting{PilotSample{a, 0, 0}, PilotSample{a, 0, 0}};
-  REQUIRE_THROWS_AS(game.advance(step, {}, conflicting), std::invalid_argument);
+  std::array<input::PilotController, 2> pilots;
+  pilots[0].assign(world, a);
+  pilots[1].assign(world, b);
+  const auto hold_all = [&] {
+    for (auto &pilot : pilots)
+      if (auto *session = world.control(pilot.session())) session->hold(pilot.sample());
+  };
+  const auto sessions = [&] { return std::array{pilots[0].session(), pilots[1].session()}; };
   CHECK(world.ut_sec() == 0);
-  router.submit(CommandRouter::SetThrottle{a, 0.6});
-  router.submit(CommandRouter::SetThrottle{b, 0.1});
-  pilots[0].hold({1, 0.5});
-  pilots[1].hold({-1, -0.25});
-  const auto result = game.advance(step, {}, samples());
+  world.control(pilots[0].session())->submit(flop::world::SetThrottle{0.6});
+  world.control(pilots[1].session())->submit(flop::world::SetThrottle{0.1});
+  pilots[0].apply(input::SetThrottleRate{1});
+  pilots[0].apply(input::SetSteering{0.5});
+  pilots[1].apply(input::SetThrottleRate{-1});
+  pilots[1].apply(input::SetSteering{-0.25});
+  hold_all();
+  const auto result = game.advance(step, {}, sessions());
   REQUIRE_FALSE(result.blocked);
   REQUIRE(result.commands.size() == 2);
   REQUIRE(result.completed_ticks == 1);
@@ -1133,22 +1177,24 @@ TEST_CASE("two pilots share one clock and keep throttle on each craft through ta
   CHECK(second.control().manual_steering() == -0.25);
   CHECK(first.control().throttle() == Approx(0.605));
   CHECK(second.control().throttle() == Approx(0.095));
-  pilots[1].assign(router, CraftId::invalid);
+  pilots[1].release(world);
   CHECK(first.control().manual_steering() == 0.5);
   CHECK(second.control().manual_steering() == 0);
-  pilots[0].assign(router, b);
+  pilots[0].assign(world, b);
   CHECK(first.control().manual_steering() == 0);
-  pilots[0].hold({1, -1});
-  REQUIRE(game.advance(step, {}, samples()).completed_ticks == 1);
+  pilots[0].apply(input::SetThrottleRate{1});
+  pilots[0].apply(input::SetSteering{-1});
+  hold_all();
+  REQUIRE(game.advance(step, {}, sessions()).completed_ticks == 1);
   CHECK(first.control().throttle() == Approx(0.605));
   CHECK(second.control().throttle() == Approx(0.1));
   CHECK(second.control().manual_steering() == -1);
-  pilots[0].release(router);
-  router.submit(CommandRouter::SetThrottle{b, 0});
-  REQUIRE(game.advance(0, {.warp_steps = 4}, samples()).schedule.warp == 20);
+  pilots[0].release(world);
+  submit_throttle(world, b, 0);
+  REQUIRE(game.advance(0, {.warp_steps = 4}, sessions()).schedule.warp == 20);
   const auto fuel = tank_fuel(first);
   const auto other_fuel = tank_fuel(second);
-  const auto limited = game.advance(step, {.warp_steps = 1}, samples());
+  const auto limited = game.advance(step, {.warp_steps = 1}, sessions());
   REQUIRE(limited.schedule.warp_limited);
   CHECK(limited.schedule.limiting_craft == a);
   CHECK(limited.schedule.warp == 20);
@@ -1170,19 +1216,20 @@ TEST_CASE(
   auto &world = *game.scene.universe;
   const auto a = world.add_craft(burn_craft(), craft_types());
   const auto b = world.add_craft(burn_craft(), craft_types());
-  std::array pilots{PilotSample{a, 0, 0}, PilotSample{b, 0, 0}};
-  auto &router = world.controls();
-  router.submit(CommandRouter::SetThrottle{a, 0.4});
-  router.submit(CommandRouter::SetThrottle{CraftId::invalid, 1});
-  router.submit(CommandRouter::SetThrottle{a, 0});
+  const auto sa = *world.open_control(a);
+  const auto sb = *world.open_control(b);
+  std::array pilots{sa, sb};
+  world.control(sa)->submit(flop::world::SetThrottle{0.4});
+  world.control(sa)->submit(flop::world::SetThrottle{1});
+  world.control(sa)->submit(flop::world::SetThrottle{0});
   const auto paused = game.advance(0, {.toggle_pause = true, .warp_steps = 4}, pilots);
   REQUIRE(paused.commands.size() == 3);
   CHECK(paused.commands[0].status == CommandRouter::Status::applied);
-  CHECK(paused.commands[1].status == CommandRouter::Status::missing_target);
+  CHECK(paused.commands[1].status == CommandRouter::Status::applied);
   CHECK(paused.commands[2].status == CommandRouter::Status::applied);
   CHECK(world.craft(a).control().throttle() == 0);
   CHECK(world.ut_sec() == 0);
-  pilots[1].throttle_delta = 0.005;
+  world.control(sb)->hold({std::nullopt, 0.005, 0});
   const auto preview = game.advance(1, {.warp_steps = 1}, pilots);
   CHECK(preview.commands.empty());
   CHECK(preview.schedule.limiting_craft == b);

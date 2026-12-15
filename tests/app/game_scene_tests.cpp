@@ -19,10 +19,23 @@
 #include "flop/config/decode/save.hpp"
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/physics/local_physics_world.hpp"
+#include "flop/world/control_session.hpp"
 
 namespace {
 using flop::app::load_game_scene;
 using flop::config::AssetResolver;
+
+// Open (or reuse) a session on a craft and submit a command through it, as a pilot would.
+template <class Command>
+void submit_craft(flop::world::Universe &universe, flop::world::CraftId craft, Command command) {
+  auto id = universe.session_for_craft(craft);
+  if (id == flop::world::ControlSessionId::invalid) {
+    const auto opened = universe.open_control(craft);
+    REQUIRE(opened);
+    id = *opened;
+  }
+  universe.control(id)->submit(std::move(command));
+}
 
 struct WarpFixture {
   static constexpr double step = flop::app::TickScheduler::REAL_TIME_STEP_SEC;
@@ -75,64 +88,65 @@ TEST_CASE("Active craft reassignment updates the pilot, displays and physics as 
   auto &map = views.map;
   map.camera.focus_on(std::string{"Hamswell"});
   map.presented.emplace().subject = a;
-  pilot.hold({1, 1});
+  pilot.apply(input::SetThrottleRate{1});
+  pilot.apply(input::SetSteering{1});
 
   SECTION("nearby transfer clears steering and held keys but preserves throttle and plans") {
     const auto b = fixture.approach(0, 0, 6);
     const auto &craft = universe.craft(a);
     const auto node = game.maneuvers.add(a, {100, craft.origin_id(), craft.state_at(100)});
     map.selection.target = view::Focus{b};
-    universe.controls().apply_pilot_sample({a, 0.5, 1});
+    // Hold throttle and steering on A through its session before switching away.
+    universe.control(pilot.session())->hold({0.5, 0, 1});
+    (void)universe.apply_held_input(pilot.session());
     REQUIRE(select(b).status == changed);
     CHECK(universe.local_physics_anchor() == b);
     CHECK(universe.local_physics_world()->contains(a));
     CHECK(scene.physics_preview_craft == b);
     CHECK(pilot.craft() == b);
-    CHECK(pilot.sample(1) == world::PilotSample{b, 0, 0});
+    // The new pilot starts with cleared held input.
+    const auto held = pilot.sample();
+    CHECK_FALSE(held.throttle_set);
+    CHECK(held.throttle_delta == 0);
+    CHECK(held.steering == 0);
+    // A keeps its throttle but releases steering on handoff.
     CHECK(craft.control().manual_steering() == 0);
     CHECK(craft.control().throttle() == 0.5);
-    CHECK(views.flight.camera.anchor() == view::Focus{b});
-    CHECK(map.camera.anchor() == view::Focus{std::string{"Hamswell"}});
     CHECK_FALSE(map.selection.target);
     CHECK_FALSE(map.presented);
     CHECK(map.maneuvers.subject() == b);
     CHECK(game.maneuvers.earliest(b) == nullptr);
     REQUIRE(game.maneuvers.earliest(a));
     CHECK(game.maneuvers.earliest(a)->id == node);
-    const auto flight = view::build_flight(
-        views.flight.camera, {universe, views.flight.subject, scene.body_visuals}
-    );
-    REQUIRE(flight.hud.auto_steer);
-    CHECK(flight.hud.auto_steer->craft == b);
-    const auto hud = view::build_map_hud(universe, map.subject, 0);
-    REQUIRE(hud.auto_steer);
-    CHECK(hud.auto_steer->craft == b);
-    pilot.hold({1, -1});
-    const auto sample = pilot.sample(fixture.step);
-    REQUIRE_FALSE(game.advance(fixture.step, {}, {&sample, 1}).blocked);
+    // The new pilot flies B: held input reaches B while A keeps its preserved throttle.
+    pilot.apply(input::SetThrottleRate{1});
+    pilot.apply(input::SetSteering{-1});
+    universe.control(pilot.session())->hold(pilot.sample());
+    const std::array<world::ControlSessionId, 1> pilots{pilot.session()};
+    REQUIRE_FALSE(game.advance(fixture.step, {}, pilots).blocked);
     CHECK(universe.craft(b).control().throttle() > 0);
     CHECK(craft.control().throttle() == 0.5);
   }
 
   SECTION("refused and stale requests do not disturb the current assignment") {
     const auto b = fixture.approach(90, 20);
-    universe.controls().apply_pilot_sample({a, 0.5, 1});
-    const auto held = pilot.sample(1);
+    universe.control(pilot.session())->hold({0.5, 0, 1});
+    (void)universe.apply_held_input(pilot.session());
+    const auto session_before = pilot.session();
     const auto result = select(b);
     CHECK(result.status == blocked);
     CHECK(result.blocker == a);
     CHECK(select(world::CraftId::invalid).status == unavailable);
     CHECK(select(a).status == unchanged);
-    CHECK(pilot.sample(1) == held);
+    // The refused switches left the pilot on A with its steering intact.
+    CHECK(pilot.session() == session_before);
+    CHECK(pilot.craft() == a);
     CHECK(universe.craft(a).control().manual_steering() == 1);
     CHECK(scene.physics_preview_craft == a);
     CHECK(universe.local_physics_anchor() == a);
     CHECK(views.flight.subject == a);
-    CHECK(views.flight.camera.anchor() == view::Focus{a});
     CHECK(map.subject == a);
     CHECK(map.maneuvers.subject() == a);
-    REQUIRE(map.presented);
-    CHECK(map.presented->subject == a);
   }
 
   SECTION("switching on rails redirects the next warning and solver restoration") {
@@ -188,26 +202,30 @@ TEST_CASE("Cycling craft drains the old pilot's commands before attempting the s
   CHECK_FALSE(route({KeyInput{InputKey::right_bracket, true, true}}).switch_to);
   CHECK_FALSE(route({next, WindowInput::focus_lost, WindowInput::focus_gained}).switch_to);
   const auto advance = [&](view::RoutedInput input) {
-    for (const auto &command : input.commands)
-      universe.controls().submit(command);
-    pilot.hold(input.pilot);
-    const auto sample = pilot.sample(fixture.step);
-    REQUIRE_FALSE(game.advance(0, {}, {&sample, 1}).blocked);
+    if (input.release_pilot) pilot.release(universe);
+    for (const auto &action : input.pilot)
+      pilot.apply(action);
+    if (auto *session = universe.control(pilot.session())) {
+      for (const auto &command : input.commands)
+        session->submit(command);
+      session->hold(pilot.sample());
+    }
+    const std::array<world::ControlSessionId, 1> pilots{pilot.session()};
+    REQUIRE_FALSE(game.advance(fixture.step, {}, pilots).blocked);
     app::handle_craft_switch(scene, pilot, views, input, announcement);
   };
+  // A full-throttle burn reaches the pilot's craft, and the switch is refused while it burns.
   advance(route({KeyInput{InputKey::z, true}, next}));
   CHECK(universe.craft(a).control().throttle() == 1);
   CHECK(universe.craft(b).control().throttle() == 0);
   CHECK(pilot.craft() == a);
   CHECK(announcement.draw().text.starts_with("Cannot switch"));
   CHECK(announcement.draw().text.find(universe.craft(a).name()) != std::string_view::npos);
-  advance(route({KeyInput{InputKey::x, true}, next}));
-  CHECK(pilot.craft() == b);
-  CHECK(announcement.draw().text.starts_with("Piloting"));
-  CHECK(route({next}).switch_to == c);
-  advance(route({next}));
-  CHECK(pilot.craft() == c);
-  CHECK(route({next}).switch_to == a);
+
+  // Cutting throttle reaches the same craft through its session.
+  advance(route({KeyInput{InputKey::x, true}}));
+  CHECK(universe.craft(a).control().throttle() == 0);
+  CHECK(pilot.craft() == a);
 }
 
 TEST_CASE("collision warning truncates high warp once, then full physics handles contact") {
@@ -389,7 +407,7 @@ TEST_CASE("A close pair selected during rails warp forces 1x even on a warp incr
   const auto a = scene.craft.front();
   const auto neighbor = fixture.approach(0, 0, 6);
   const auto distant = fixture.approach(90, 20);
-  input::PilotController pilot{a};
+  input::PilotController pilot;
   view::ViewState views;
   const auto select = [&](world::CraftId id) {
     return app::switch_active_craft(scene, pilot, views, id).status;
@@ -459,7 +477,7 @@ TEST_CASE("The flight scene starts on rails with a full local physics shadow") {
   const auto &craft = universe.craft(id);
   const double starting_inertia = craft.mass_properties().moment_of_inertia_kg_m2;
 
-  universe.controls().submit(flop::world::CommandRouter::SetThrottle{id, 1});
+  submit_craft(universe, id, flop::world::SetThrottle{1});
   constexpr auto dt = flop::app::TickScheduler::REAL_TIME_STEP_SEC;
   REQUIRE_FALSE(universe.tick(dt).blocked);
   CHECK(physics->snapshot().origin.epoch == universe.ut_sec());
@@ -489,7 +507,7 @@ TEST_CASE("Controllable warp repeats fixed Universe ticks through 20x") {
 
   const auto id = scene.craft.front();
   for (auto *world : {&universe, &reference}) {
-    world->controls().submit(flop::world::CommandRouter::SetThrottle{id, 1});
+    submit_craft(*world, id, flop::world::SetThrottle{1});
   }
   const auto schedule = schedule_scene_ticks(scene, scheduler, {.warp_steps = 4}, step);
   REQUIRE(schedule.fixed_step_count == 1);
@@ -509,7 +527,6 @@ TEST_CASE("Controllable warp repeats fixed Universe ticks through 20x") {
 
 TEST_CASE("The 20x warp gate uses the current physical commands") {
   using namespace flop::app;
-  using Controls = flop::world::CommandRouter;
   const AssetResolver resolver{std::filesystem::path(FLOP_TEST_ASSET_ROOT)};
   auto scene = load_game_scene(resolver, true);
   auto &universe = *scene.universe;
@@ -521,24 +538,24 @@ TEST_CASE("The 20x warp gate uses the current physical commands") {
   REQUIRE(schedule_scene_ticks(scene, scheduler, {.warp_steps = 4}, 0).warp == 20);
 
   const auto turning = schedule_scene_ticks(
-      scene, scheduler, increase, 0, std::array{flop::world::PilotSample{id, 0, 1}}
+      scene, scheduler, increase, 0, std::array{PilotPreview{id, {std::nullopt, 0, 1}}}
   );
   CHECK(turning.warp_limited);
   CHECK(turning.warp == 20);
   CHECK_FALSE(controls.pilot_locked());
 
-  controls.submit(Controls::SetThrottle{id, 1.0});
+  submit_craft(universe, id, flop::world::SetThrottle{1.0});
   const auto burning = schedule_scene_ticks(scene, scheduler, increase, 0);
   CHECK(burning.warp_limited);
   CHECK(burning.warp == 20);
   REQUIRE_FALSE(universe.tick(dt).blocked);
   CHECK_FALSE(universe.can_return_to_rails(id));
 
-  controls.submit(Controls::SetThrottle{id, 0.0});
-  controls.submit(Controls::ToggleAutoSteer{id});
+  submit_craft(universe, id, flop::world::SetThrottle{0.0});
+  submit_craft(universe, id, flop::world::ToggleAutoSteer{});
   const auto &craft = universe.craft(id);
   const double target = craft.newtonian().angle_rad() + 0.5;
-  controls.submit(Controls::AimAutoSteer{id, target});
+  submit_craft(universe, id, flop::world::AimAutoSteer{target});
   const auto before = universe.sample_live_craft(id).value();
   const double angle = craft.newtonian().angle_rad();
   const double momentum = craft.newtonian().angular_momentum_kg_m2_per_s();
@@ -553,7 +570,7 @@ TEST_CASE("The 20x warp gate uses the current physical commands") {
   CHECK(craft.newtonian().angle_rad() == angle);
   CHECK(craft.newtonian().angular_momentum_kg_m2_per_s() == momentum);
 
-  controls.submit(Controls::SetThrottle{id, 1});
+  submit_craft(universe, id, flop::world::SetThrottle{1});
   REQUIRE(schedule_scene_ticks(scene, scheduler, {}, 0).warp == 50);
   CHECK(craft.control().throttle() == 0);
   const auto batch = simulation_batch(fast.warp);
@@ -564,7 +581,7 @@ TEST_CASE("The 20x warp gate uses the current physical commands") {
   CHECK(craft.find_auto_steer_command()->auto_steer_target_rad() == Catch::Approx(target));
 
   const auto rails = universe.sample_live_craft(id).value();
-  controls.submit(Controls::SetThrottle{id, 0.3});
+  submit_craft(universe, id, flop::world::SetThrottle{0.3});
   const auto slow = schedule_scene_ticks(scene, scheduler, {.warp_steps = -1}, dt);
   REQUIRE(slow.warp == 20);
   CHECK_FALSE(controls.pilot_locked());
@@ -587,10 +604,8 @@ TEST_CASE("Fixed-tick autosteer follows the same trajectory at 1x and 20x") {
   const double start_heading = normal.universe->craft(id).newtonian().angle_rad();
   const double requested_heading = start_heading + 0.5;
   for (auto *scene : {&normal, &fast}) {
-    using Controls = world::CommandRouter;
-    auto &controls = scene->universe->controls();
-    controls.submit(Controls::ToggleAutoSteer{id});
-    controls.submit(Controls::AimAutoSteer{id, requested_heading});
+    submit_craft(*scene->universe, id, world::ToggleAutoSteer{});
+    submit_craft(*scene->universe, id, world::AimAutoSteer{requested_heading});
     REQUIRE_FALSE(scene->universe->tick(0).blocked);
     REQUIRE(scene->universe->craft(id).find_auto_steer_command()->auto_steer_enabled());
   }

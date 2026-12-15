@@ -65,6 +65,10 @@ public:
   [[nodiscard]] const plugin::CommandPlugin *find_auto_steer_command() const;
   [[nodiscard]] plugin::CommandPlugin *find_auto_steer_command();
 
+  // whether the craft installs a command plugin at all, regardless of whether it is enabled or
+  // auto-steerable. a craft with no command plugin cannot be controlled through a session.
+  [[nodiscard]] bool has_command_plugin() const;
+
   [[nodiscard]] bool requires_controllable_warp(const CraftControl &command) const;
 
   [[nodiscard]] const CraftControl &control() const noexcept override { return control_; }

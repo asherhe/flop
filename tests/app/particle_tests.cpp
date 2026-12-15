@@ -11,6 +11,7 @@
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/view/particle_scene.hpp"
 #include "flop/world/command_router.hpp"
+#include "flop/world/control_session.hpp"
 #include "flop/world/particles.hpp"
 
 namespace {
@@ -97,7 +98,7 @@ TEST_CASE("Exhaust trail advances linearly and transforms the endpoint rebase") 
   REQUIRE(particles.particles().size() == 1);
   const auto before = particles.particles().front();
 
-  world.controls().submit(flop::world::CommandRouter::SetThrottle{id, 1.0});
+  static_cast<flop::world::CraftAccess &>(world).mutable_craft(id)->control().set_throttle(1.0);
   constexpr double dt = 0.5;
   REQUIRE_FALSE(world.tick(dt).blocked);
   const auto sample = world.sample_live_craft(id).value();
@@ -201,7 +202,7 @@ TEST_CASE("Shipped engine emits both the core and the trail") {
   auto scene = flop::app::load_game_scene(resolver);
   auto &world = *scene.universe;
   const auto id = scene.craft.front();
-  world.controls().submit(flop::world::CommandRouter::SetThrottle{id, 1.0});
+  static_cast<flop::world::CraftAccess &>(world).mutable_craft(id)->control().set_throttle(1.0);
   REQUIRE_FALSE(world.tick(0.02).blocked);
   const auto batches = world.particles().batches();
   REQUIRE(batches.size() == 2);
@@ -248,7 +249,7 @@ TEST_CASE("Shipped engine plumes remain attached through motion and camera chang
                            .get_plugin<flop::craft::plugin::ParticlePlugin>();
   REQUIRE(plugin);
   disable_trail(*plugin);
-  world.controls().submit(flop::world::CommandRouter::SetThrottle{id, 1.0});
+  static_cast<flop::world::CraftAccess &>(world).mutable_craft(id)->control().set_throttle(1.0);
   (void)world.controls().apply_commands();
   flop::world::ParticleManager particles;
   const auto sample_attached = [&] {
@@ -371,7 +372,7 @@ TEST_CASE("Shipped engine plumes remain attached through motion and camera chang
   }
   const double old_angle = craft.newtonian().angle_rad();
   craft.newtonian() = flop::craft::CraftNewtonian({old_angle + 0.5, 0});
-  world.controls().submit(flop::world::CommandRouter::SetThrottle{id, 0.0});
+  static_cast<flop::world::CraftAccess &>(world).mutable_craft(id)->control().set_throttle(0.0);
   REQUIRE_FALSE(world.tick(1e-6).blocked);
   particles.step(world, 1e-6);
   const auto after_turn =
@@ -413,7 +414,7 @@ TEST_CASE("shipped engine light uses world time and remains stable between ticks
   });
   REQUIRE(dormant != before.lights.end());
   CHECK(dormant->color[0] == 0.0f);
-  world.controls().submit(flop::world::CommandRouter::SetThrottle{id, 1.0});
+  static_cast<flop::world::CraftAccess &>(world).mutable_craft(id)->control().set_throttle(1.0);
   (void)world.controls().apply_commands();
   world.tick(0.02);
   const auto first = light->strength();

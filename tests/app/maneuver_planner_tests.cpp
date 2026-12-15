@@ -65,6 +65,18 @@ std::vector<craft::ResourceTypeConfig> aligned_resources() {
 std::vector<craft::PartTypeConfig> aligned_part_types() {
   return {{"Pod", "Pod", 400, true, {}}, {"Engine", "Engine", 200, true, {}}};
 }
+
+// Open (or reuse) a session on a craft and submit one command through it, as a pilot would.
+template <class Command>
+void submit_command(world::Universe &universe, world::CraftId craft, Command command) {
+  auto id = universe.session_for_craft(craft);
+  if (id == world::ControlSessionId::invalid) {
+    const auto opened = universe.open_control(craft);
+    REQUIRE(opened);
+    id = *opened;
+  }
+  universe.control(id)->submit(std::move(command));
+}
 } // namespace
 
 TEST_CASE("Maneuver time edits carry local components and reset delivered delta-v") {
@@ -137,7 +149,7 @@ TEST_CASE("Only committed impulses in the scheduled burn window change the remai
   REQUIRE(burn->node == first);
 
   REQUIRE(vehicle->control().throttle() == 0);
-  universe.controls().submit(world::CommandRouter::SetThrottle{craft, 1.0});
+  submit_command(universe, craft, world::SetThrottle{1.0});
   const auto burns = planner.prepare_burns(universe);
   REQUIRE(burns.size() == 1);
   REQUIRE(burns.front().node == first);
@@ -194,7 +206,7 @@ TEST_CASE("Burn progress measures remaining-to-target regardless of thrust direc
   const auto planned = planner.find(id)->planned_delta_v;
   const auto target_velocity = site->state.velocity + planned;
 
-  universe.controls().submit(world::CommandRouter::SetThrottle{craft, 1.0});
+  submit_command(universe, craft, world::SetThrottle{1.0});
   const auto burns = planner.prepare_burns(universe);
   REQUIRE(burns.size() == 1);
   const auto tick = universe.tick(0.2);
@@ -253,7 +265,7 @@ TEST_CASE("An executing burn holds the chain steady and Done rebases from the ac
   const auto planned_b = planner.find(b)->site.state;
   const auto planned_c = planner.find(c)->site.state;
 
-  universe.controls().submit(world::CommandRouter::SetThrottle{craft, 0.5});
+  submit_command(universe, craft, world::SetThrottle{0.5});
   for (int i = 0; i < 2; ++i) {
     const auto burns = planner.prepare_burns(universe);
     const auto tick = universe.tick(0.1);
@@ -362,7 +374,7 @@ TEST_CASE("A satisfied burn hands off only after applied delta-v goes quiet") {
   const auto id = planner.add(craft, *site);
   REQUIRE(set_components(planner, id, {10, 0}));
 
-  universe.controls().submit(world::CommandRouter::SetThrottle{craft, 1.0});
+  submit_command(universe, craft, world::SetThrottle{1.0});
   for (int step = 0; step < 400 && planner.find(id) && !planner.find(id)->burn_satisfied();
        ++step) {
     const auto burns = planner.prepare_burns(universe);
@@ -375,7 +387,7 @@ TEST_CASE("A satisfied burn hands off only after applied delta-v goes quiet") {
   REQUIRE(planner.find(id)->execution);
 
   // Cut thrust, then confirm handoff waits for the quiet settle window to elapse.
-  universe.controls().submit(world::CommandRouter::SetThrottle{craft, 0});
+  submit_command(universe, craft, world::SetThrottle{0});
   auto burns = planner.prepare_burns(universe);
   auto tick = universe.tick(0.1);
   REQUIRE_FALSE(tick.blocked);
@@ -419,9 +431,11 @@ TEST_CASE("Map maneuver hold follows the remaining burn vector while throttle st
   REQUIRE(hud.auto_steer);
   REQUIRE(hud.auto_steer->maneuver);
   CHECK(hud.auto_steer->maneuver->approx({direction->x, -direction->y}));
-  universe.controls().submit(
-      world::CommandRouter::SelectAutoSteerHold{
-          id, AutoSteerMode::maneuver, std::atan2(direction->y, direction->x) - std::numbers::pi / 2
+  submit_command(
+      universe,
+      id,
+      world::SelectAutoSteerHold{
+          AutoSteerMode::maneuver, std::atan2(direction->y, direction->x) - std::numbers::pi / 2
       }
   );
   REQUIRE_FALSE(universe.tick(0).blocked);
@@ -1502,8 +1516,9 @@ TEST_CASE(
     views.map.presentation.advance(1, true);
     RoutedInput input;
     input.active = ViewMode::map;
-    const world::PilotSample sample{a, 0.005, 0.5};
-    universe.controls().submit(world::CommandRouter::SetThrottle{a, 0.2});
+    const auto pilot = universe.open_control(a);
+    REQUIRE(pilot);
+    submit_command(universe, a, world::SetThrottle{0.2});
     auto &planner = game.maneuvers;
     REQUIRE(request_maneuver_coverage(universe, b, 120));
     const auto first = planner.add(b, verified_maneuver_site(universe, b, 60).value());
@@ -1524,7 +1539,9 @@ TEST_CASE(
       draw();
     CHECK(planner.find(first)->site.ut_sec == 60);
     for (int tick = 0; tick < 3; ++tick) {
-      const auto update = game.advance(TickScheduler::REAL_TIME_STEP_SEC, {}, {&sample, 1});
+      universe.control(*pilot)->hold({std::nullopt, 0.005, 0.5});
+      const std::array<world::ControlSessionId, 1> pilots{*pilot};
+      const auto update = game.advance(TickScheduler::REAL_TIME_STEP_SEC, {}, pilots);
       REQUIRE(update.completed_ticks == 1);
       for (int i = 0; i < builds; ++i)
         draw();

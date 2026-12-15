@@ -22,6 +22,7 @@
 #include "flop/view/screen.hpp"
 #include "flop/view/screen_shake.hpp"
 #include "flop/view/ui_grid.hpp"
+#include "flop/world/control_session.hpp"
 
 TEST_CASE("Announcements hold, fade, and restart when replaced") {
   flop::view::Announcement announcement;
@@ -1620,7 +1621,7 @@ TEST_CASE("The map requests forecast coverage and replaces its trajectory after 
   CHECK(loop[1] == loop.back());
 
   const auto before_burn = craft.seed_revision();
-  world.controls().submit(world::CommandRouter::SetThrottle{id, 1.0});
+  static_cast<flop::world::CraftAccess &>(world).mutable_craft(id)->control().set_throttle(1.0);
   REQUIRE_FALSE(world.tick(0.4).blocked);
   REQUIRE(craft.seed_revision() != before_burn);
   const auto updated_paths = trajectory.update(world, id);
@@ -1687,7 +1688,8 @@ TEST_CASE("An active burn updates the open map trajectory through its draw bound
        true},
       {{"Pod", "Pod", 1, true, {}}}
   );
-  world.controls().submit(world::CommandRouter::SetThrottle{id, 1});
+  // This craft has no command pod: set throttle directly for the burn, as a session cannot.
+  static_cast<flop::world::CraftAccess &>(world).mutable_craft(id)->control().set_throttle(1);
   const auto &craft = world.craft(id);
   view::MapTrajectory trajectory;
   for (int tick = 0; tick < 3; ++tick) {
@@ -2363,8 +2365,8 @@ TEST_CASE("Flight HUD follows the view subject and omits apoapsis for an open or
   const auto escape = add("Escape", 200.0);
   auto crafts = world.crafts();
   (*crafts.begin()).control().set_steering(-0.5);
-  world.controls().submit(world::CommandRouter::SetThrottle{bound, 0.4});
-  (void)world.controls().apply_commands();
+  // No command pod on these HUD-fixture craft: set throttle directly.
+  static_cast<flop::world::CraftAccess &>(world).mutable_craft(bound)->control().set_throttle(0.4);
   const std::vector<config::BodyVisualConfig> visuals{{"Root", "white", {}, {}, {}}};
   const view::CameraState camera{bound};
   const auto flight = flop::view::build_flight(camera, {world, bound, visuals});
@@ -2426,11 +2428,11 @@ TEST_CASE("Frame extraction tracks camera and enabled visual plugins without adv
   );
   CHECK(world.ut_sec() == first.ut_sec);
   const auto &sprite = first.sprites.front();
-  world.controls().submit(
-      flop::world::CommandRouter::SetPluginEnabled{
-          {sprite.craft, sprite.part, sprite.plugin}, false
-      }
-  );
+  static_cast<flop::world::CraftAccess &>(world)
+      .mutable_craft(sprite.craft)
+      ->find_part(sprite.part)
+      ->find_plugin(sprite.plugin)
+      ->set_enabled(false);
   (void)world.controls().apply_commands();
   CHECK(
       flop::view::build_flight(camera, {world, flop::world::CraftId::invalid, scene.body_visuals})
@@ -2612,9 +2614,11 @@ TEST_CASE("Point lights use part and craft transforms and resolve linear color")
   context.viewport.width = 0;
   CHECK(flop::view::build_flight(camera, context).lights.empty());
   context.viewport.width = 100;
-  world.controls().submit(
-      world::CommandRouter::SetPluginEnabled{{id, draw.part, draw.plugin}, false}
-  );
+  static_cast<flop::world::CraftAccess &>(world)
+      .mutable_craft(id)
+      ->find_part(draw.part)
+      ->find_plugin(draw.plugin)
+      ->set_enabled(false);
   (void)world.controls().apply_commands();
   CHECK(flop::view::build_flight(camera, context).lights.empty());
 }
@@ -2740,7 +2744,7 @@ TEST_CASE("Map closest approaches project a verified minimum for the selected mo
   const auto previous = events.front();
   const auto previous_pin = view::pin_id(marker->id);
   const auto seed_revision = world.craft(craft).seed_revision();
-  world.controls().submit(world::CommandRouter::SetThrottle{craft, 1});
+  static_cast<flop::world::CraftAccess &>(world).mutable_craft(craft)->control().set_throttle(1);
   REQUIRE_FALSE(world.tick(0.1).blocked);
   REQUIRE(world.craft(craft).seed_revision() != seed_revision);
   const auto updated_paths = prediction.update(world, craft, 4096);
@@ -3416,7 +3420,8 @@ TEST_CASE("Flight engine shake shifts scene projection and picking without movin
   flop::view::CameraState camera{id};
   camera.advance_shake(world, viewport, 0.03);
   CHECK(camera.shake_offset_pixels() == flop::Vec2d{});
-  world.controls().submit(flop::world::CommandRouter::SetThrottle{id, 1.0});
+  auto &control = static_cast<flop::world::CraftAccess &>(world).mutable_craft(id)->control();
+  control.set_throttle(1.0);
   REQUIRE_FALSE(world.tick(0.02).blocked);
   const auto before = flop::view::build_flight(
       camera, {world, id, scene.body_visuals, &world.particles(), viewport}
@@ -3446,7 +3451,7 @@ TEST_CASE("Flight engine shake shifts scene projection and picking without movin
   REQUIRE(picked);
   CHECK(picked->approx(after.sprites[0].camera_relative_meters + position, 0, 1e-4));
   CHECK(after.hud.text.size() == before.hud.text.size());
-  world.controls().submit(flop::world::CommandRouter::SetThrottle{id, 0.0});
+  control.set_throttle(0.0);
   REQUIRE_FALSE(world.tick(0.02).blocked);
   camera.advance_shake(world, viewport, 0.02);
   CHECK(camera.shake_offset_pixels() == flop::Vec2d{});
