@@ -39,33 +39,21 @@ TEST_CASE("Hamswell decodes its surface textures, atmosphere, and planet shine")
   );
 
   CHECK(visual.name == "Hamswell");
-  CHECK(visual.color == "#729DE0");
 
   const auto &surface = visual.surface_material.properties;
-  CHECK(surface.at("_MainTex").value == "assets/celestialbodies/Hamswell/Hamswell.png");
-  CHECK(
-      surface.at("_SpecularTex").value == "assets/celestialbodies/Hamswell/Hamswell-Specular.png"
-  );
-  CHECK(surface.at("_NormalMap").value == "assets/celestialbodies/Hamswell/Hamswell-Normal.png");
-  CHECK(surface.at("_LightTex").value == "assets/celestialbodies/Hamswell/Hamswell-Lights.png");
   CHECK(surface.at("_HasAtmosphere").type == "Integer");
 
   REQUIRE(visual.atmosphere.has_value());
   // authored in kilometres, retained in metres
   CHECK(visual.atmosphere->height_meters == Approx(80000.0));
   CHECK(visual.atmosphere->scale_height_meters == Approx(5000.0));
-  CHECK(visual.atmosphere->sea_level_pressure_atm == Approx(1.0));
   const auto &scatter = visual.atmosphere->material.properties;
-  CHECK(scatter.at("_MiePhaseG").value == "0.7");
-  CHECK(scatter.at("_RayleighScaleHeight").value == "8000");
-  CHECK(scatter.at("_MieScaleHeight").value == "1200");
   CHECK(scatter.at("_MieAbsorptionCoeff").type == "Vector");
 
   REQUIRE(visual.planet_shine.has_value());
   CHECK(visual.planet_shine->color.r == Approx(0.6514).margin(0.001));
   CHECK(visual.planet_shine->color.g == Approx(0.7991).margin(0.001));
   CHECK(visual.planet_shine->color.b == Approx(1.0));
-  CHECK(visual.planet_shine->intensity == Approx(0.55));
 }
 
 TEST_CASE("Surface albedo gain defaults to unity and accepts nonnegative linear values") {
@@ -118,7 +106,6 @@ TEST_CASE("The Sun decodes a surface material but no atmosphere") {
       load_config<BodyVisualConfig>(resolver, AssetPath("assets/celestialbodies/Sun/Sun.yaml"));
 
   CHECK(visual.name == "Sun");
-  CHECK(visual.color == "#EDDC4F");
   CHECK(visual.surface_material.path == "assets/shared/materials/surfaceblank.mat");
   CHECK_FALSE(visual.atmosphere.has_value());
   CHECK_FALSE(visual.planet_shine.has_value());

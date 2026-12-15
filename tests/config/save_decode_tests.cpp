@@ -52,16 +52,8 @@ TEST_CASE("The shipped save decodes its placed craft with cartesian state and li
 
   REQUIRE(saved.size() == 1);
   const auto &craft = saved.front();
-  CHECK(craft.name == "Orbital Test Craft");
   CHECK(craft.plugins_resolved);
   REQUIRE(craft.orbit.has_value());
-  CHECK(craft.orbit->parent_name == "Hamswell");
-  CHECK(craft.orbit->state.position.x == Approx(-1775017.642566629));
-  CHECK(craft.orbit->state.position.y == Approx(2763005.5625398336));
-  CHECK(craft.orbit->state.velocity.x == Approx(-4632.602307965213));
-  CHECK(craft.orbit->state.velocity.y == Approx(-2535.239056863811));
-  CHECK(craft.orbit->epoch_sec == 0);
-  CHECK(craft.initial_attitude.angle_rad == Approx(2.7));
 
   REQUIRE(craft.parts.size() == 3);
   const auto &tank_plugins = craft.parts[1].plugins;

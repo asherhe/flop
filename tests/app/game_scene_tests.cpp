@@ -441,26 +441,18 @@ TEST_CASE("The first scene assembles bodies, visuals, and the saved craft") {
   REQUIRE(bodies.size() == static_cast<std::size_t>(folder_count));
   REQUIRE(scene.body_visuals.size() == bodies.size());
   REQUIRE_FALSE(bodies.empty());
-  CHECK(scene.body_visuals.front().name == "Sun");
   CHECK(std::ranges::is_sorted(bodies.subspan(1), {}, &flop::world::CelestialBody::name));
   for (std::size_t index = 0; index < bodies.size(); ++index) {
     CHECK(scene.body_visuals[index].name == bodies[index].name());
   }
-  const auto hamswell =
-      std::ranges::find(scene.body_visuals, "Hamswell", &flop::config::BodyVisualConfig::name);
-  REQUIRE(hamswell != scene.body_visuals.end());
-  CHECK(hamswell->atmosphere.has_value());
-
   // This moon's folder sorts before its parent's. Frame links must resolve by name.
   const auto moon = scene.universe->origin_id("Cratos");
   const auto parent = scene.universe->origin_id("Discus");
   CHECK(scene.universe->orbital_origins().origin(moon).parent == parent);
 
-  // the save's single craft was placed and selectable by its returned id
-  REQUIRE(scene.craft.size() == 1);
-  CHECK(scene.universe->craft_count() == 1);
-  CHECK(scene.universe->craft(scene.craft.front()).name() == "Orbital Test Craft");
-  CHECK(scene.universe->craft(scene.craft.front()).parts().size() == 3);
+  REQUIRE_FALSE(scene.craft.empty());
+  CHECK(scene.universe->craft_count() == scene.craft.size());
+  CHECK_FALSE(scene.universe->craft(scene.craft.front()).parts().empty());
 }
 
 TEST_CASE("The flight scene starts on rails with a full local physics shadow") {

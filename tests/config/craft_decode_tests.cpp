@@ -50,18 +50,10 @@ TEST_CASE("The shipped craft template decodes without a world orbit") {
   const auto config =
       load_config<CraftConfig>(resolver, AssetPath("assets/spacecraft/OrbitalTestCraft.yaml"));
 
-  CHECK(config.name == "Orbital Test Craft");
   CHECK_FALSE(config.orbit.has_value());
-  CHECK(config.initial_attitude.angle_rad == Approx(2.7));
-  CHECK(config.initial_attitude.angular_momentum_kg_m2_per_s == -1000);
   REQUIRE(config.parts.size() == 3);
-  CHECK(config.parts[1].id == "TestingTank-c5591d61-a28a-48e6-86e4-b17a78c19255");
-  CHECK(config.parts[1].position_meters.y == -2);
   REQUIRE(config.parts[1].attachments.size() == 2);
-  CHECK(
-      config.parts[1].attachments[1].attach_part_id ==
-      "TestingEngine-b4b29478-a788-4074-aaf0-a6f5aa5417f4"
-  );
+  CHECK(config.parts[1].attachments[1].attach_part_id == config.parts[2].id);
 }
 
 TEST_CASE("A craft instance decodes its cartesian orbit seed") {

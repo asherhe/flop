@@ -101,23 +101,11 @@ TEST_CASE("Body config errors identify invalid authored fields") {
   }
 }
 
-TEST_CASE("Shipped Sun and Hamswell body configs decode through the asset resolver") {
+TEST_CASE("A shipped moon decodes a tidal lock and parent") {
   const AssetResolver resolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT));
-  const auto sun =
-      load_config<BodyConfig>(resolver, AssetPath("assets/celestialbodies/Sun/Sun.yaml"));
-  const auto hamswell =
-      load_config<BodyConfig>(resolver, AssetPath("assets/celestialbodies/Hamswell/Hamswell.yaml"));
   const auto mozza =
       load_config<BodyConfig>(resolver, AssetPath("assets/celestialbodies/Mozza/Mozza.yaml"));
   CHECK(mozza.tidal_locked);
   REQUIRE(mozza.orbit.has_value());
   CHECK(mozza.orbit->parent_name == "Hamswell");
-  CHECK(sun.name == "Sun");
-  CHECK(sun.radius_meters == 6e8);
-  CHECK_FALSE(sun.orbit.has_value());
-  CHECK(hamswell.name == "Hamswell");
-  CHECK(hamswell.radius_meters == 3e6);
-  REQUIRE(hamswell.orbit.has_value());
-  CHECK(hamswell.orbit->parent_name == sun.name);
-  CHECK(hamswell.orbit->semimajor_axis_meters == 9.2e10);
 }

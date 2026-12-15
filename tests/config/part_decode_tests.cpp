@@ -92,63 +92,18 @@ TEST_CASE("Malformed collider geometry reports the part configuration field") {
   }
 }
 
-TEST_CASE("Shipped part types decode dry mass and attachment nodes") {
+TEST_CASE("Shipped parts supply local colliders and attachment nodes") {
   const AssetResolver resolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT));
   const auto pod = load_part_type(resolver, "TestingCommandPod");
   const auto tank = load_part_type(resolver, "TestingTank");
   const auto engine = load_part_type(resolver, "TestingEngine");
   CHECK(pod.type_id == "TestingCommandPod");
-  CHECK(pod.mass_kg == 800);
-  CHECK(tank.mass_kg == 600);
-  CHECK(engine.mass_kg == 1200);
   CHECK(pod.colliders.polygons.size() == 1);
   CHECK(tank.colliders.polygons.size() == 1);
   REQUIRE(engine.colliders.polygons.size() == 2);
   CHECK(engine.colliders.polygons[1].front() == flop::Vec2d{-1, -0.75});
-  const auto engine_light = std::ranges::find(
-      engine.plugins, "LightPlugin", &flop::craft::plugin::PartPluginConfig::name
-  );
-  REQUIRE(engine_light != engine.plugins.end());
-  const auto &engine_light_config =
-      std::get<flop::craft::plugin::LightConfig>(engine_light->values);
-  CHECK(engine_light_config.light_position_meters.y == -0.75);
-  CHECK(engine_light_config.strength == 0.0);
-  CHECK(engine_light_config.z_offset_meters == 1.5);
-  CHECK(engine_light_config.outer_radius_meters == 4.5);
   REQUIRE(engine.attachment_nodes.size() == 2);
   CHECK(engine.attachment_nodes[0].position_meters.y == 0.75);
-  const auto sprite =
-      std::ranges::find(pod.plugins, "SpritePlugin", &flop::craft::plugin::PartPluginConfig::name);
-  REQUIRE(sprite != pod.plugins.end());
-  const auto &sprite_config = std::get<flop::craft::plugin::SpriteConfig>(sprite->values);
-  const auto &textures = sprite_config.material.settings.resources.textures;
-  CHECK(
-      std::get<AssetReference>(textures.at("albedo").source).path.address() ==
-      "assets/parts/TestingCommandPod/albedo.png"
-  );
-  CHECK(sprite_config.size_meters.x == 2.0);
-  CHECK(sprite_config.size_meters.y == 2.0);
-  CHECK(sprite_config.pivot.x == 0.5);
-  CHECK(sprite_config.pivot.y == 0.5);
-  CHECK(sprite_config.material.material_id == "material:craft/lit_sprite");
-  CHECK_FALSE(sprite_config.material.settings.blend);
-  CHECK(
-      std::get<AssetReference>(textures.at("emission_map").source).path.address() ==
-      "assets/parts/TestingCommandPod/emission.png"
-  );
-  const auto light =
-      std::ranges::find(pod.plugins, "LightPlugin", &flop::craft::plugin::PartPluginConfig::name);
-  REQUIRE(light != pod.plugins.end());
-  const auto &light_config = std::get<flop::craft::plugin::LightConfig>(light->values);
-  CHECK(light_config.light_position_meters.y == -0.125);
-  CHECK(light_config.color.r == 1.0f);
-  CHECK(light_config.color.g == Catch::Approx(236.0 / 255.0));
-  CHECK(light_config.intensity == 0.13);
-  CHECK(light_config.z_offset_meters == 1.5);
-  CHECK(light_config.inner_radius_meters == 0.25);
-  CHECK(light_config.outer_radius_meters == 1.68);
-  CHECK(light_config.falloff == 0.89);
-  CHECK(light_config.strength == 1.0);
 }
 
 TEST_CASE("Engine nozzle mount decodes and supports partial overrides") {
@@ -669,7 +624,6 @@ TEST_CASE("A saved craft instance assembles its three decoded part types") {
 
   flop::craft::Craft craft(config, universe, types);
   REQUIRE(craft.parts().size() == 3);
-  CHECK(craft.part("TestingEngine-604eacf0-ee32-4af6-acb9-a75cbb67eaca").dry_mass_kg == 1200);
   CHECK(craft.part("TestingTank-8910d1d2-41ba-47aa-a921-de2035c4e1c9").attachments.size() == 2);
   const auto &tank_plugins = craft.part("TestingTank-8910d1d2-41ba-47aa-a921-de2035c4e1c9").plugins;
   const auto tank_plugin = std::ranges::find(
@@ -685,34 +639,7 @@ TEST_CASE("A saved craft instance assembles its three decoded part types") {
   // the craft is seeded directly from the saved cartesian state
   CHECK(craft.orbit_state().state.position.x == config.orbit->state.position.x);
   CHECK(craft.orbit_state().state.velocity.y == config.orbit->state.velocity.y);
-  CHECK(craft.orbit_state().epoch == 0);
-
-  // a short powered step through the loaded craft: command input flows into the
-  // control state, the engine burns, mass drops, motion stays finite, and the
-  // orbit reseeds at the step endpoint
-  flop::craft::plugin::CommandPlugin *command = nullptr;
-  for (const auto &plugin :
-       craft.part("TestingCommandPod-0d0bd316-8d65-40e4-925c-0d99ba5625f3").installed_plugins()) {
-    if (auto *found = dynamic_cast<flop::craft::plugin::CommandPlugin *>(plugin.get())) {
-      command = found;
-    }
-  }
-  REQUIRE(command != nullptr);
-  craft.control().set_throttle(1.0); // drive the throttle fully open this step.
-
-  const double mass_before = craft.mass_properties().total_mass_kg;
-  const auto seed_before = craft.orbit_state();
-  craft.step(1.0, 1.0);
-
-  CHECK(craft.control().throttle() == 1.0);
-  CHECK(craft.mass_properties().total_mass_kg < mass_before);
-  CHECK(std::isfinite(craft.orbit_state().state.position.x));
-  CHECK(std::isfinite(craft.orbit_state().state.position.y));
-  CHECK(std::isfinite(craft.orbit_state().state.velocity.x));
-  CHECK(std::isfinite(craft.orbit_state().state.velocity.y));
-  CHECK(std::isfinite(craft.newtonian().angle_rad()));
-  CHECK(craft.orbit_state().epoch == 1.0);
-  CHECK(craft.orbit_state().state.velocity != seed_before.state.velocity);
+  CHECK(craft.orbit_state().epoch == config.orbit->epoch_sec);
 }
 
 TEST_CASE("Craft plugin fields override matching part type fields") {

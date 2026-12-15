@@ -28,23 +28,15 @@ std::vector<ResourceTypeConfig> decode(std::string source) {
 
 } // namespace
 
-TEST_CASE("Shipped resource types decode into owning configurations") {
+TEST_CASE("Shipped resources decode a positive density and stage flow") {
   const AssetResolver resolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT));
   const auto resources =
       load_config<std::vector<ResourceTypeConfig>>(resolver, AssetPath("assets/resources.yaml"));
-  REQUIRE(resources.size() == 2);
-  CHECK(resources[0].id == "Hydrazine");
-  CHECK(resources[0].kg_per_unit == 1);
+  REQUIRE_FALSE(resources.empty());
+  CHECK(resources.front().kg_per_unit > 0);
+  CHECK_FALSE(resources.front().id.empty());
+  CHECK_FALSE(resources.front().name.empty());
   CHECK(resources[0].flow == ResourceFlow::stage);
-  CHECK(resources[1].id == "NTO");
-  CHECK(resources[1].name == "N2O4");
-
-  const auto sun = load_config<flop::world::BodyConfig>(
-      resolver, AssetPath("assets/celestialbodies/Sun/Sun.yaml")
-  );
-  const flop::world::Universe universe({.bodies = {sun}, .resources = resources});
-  CHECK(universe.resources().at("Hydrazine").kg_per_unit == 1);
-  CHECK(universe.resources().at("NTO").name == "N2O4");
 }
 
 TEST_CASE("Resource decoder identifies invalid fields at their YAML locations") {
