@@ -52,7 +52,7 @@ colliders:
   auto box = type;
   box.type_id = "Box";
   box.colliders.polygons = {{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}};
-  world::Universe universe({{"Root", 3e6, 9.8, 86400, {}}});
+  world::Universe universe({.bodies = {{"Root", 3e6, 9.8, 86400, {}}}});
   const auto id = universe.add_craft(
       {"Two parts",
        craft::CraftOrbitState{"Root", {{4e6, 0}, {0, 1000}}, 0},
@@ -654,7 +654,7 @@ TEST_CASE("A saved craft instance assembles its three decoded part types") {
   const auto resources = load_config<std::vector<flop::craft::ResourceTypeConfig>>(
       resolver, AssetPath("assets/resources.yaml")
   );
-  const flop::world::Universe universe({sun, hamswell}, resources);
+  const flop::world::Universe universe({.bodies = {sun, hamswell}, .resources = resources});
   const std::vector<PartTypeConfig> types{
       load_part_type(resolver, "TestingCommandPod"),
       load_part_type(resolver, "TestingTank"),
@@ -745,7 +745,7 @@ parts:
   );
   auto config = ConfigDecoder<flop::craft::CraftConfig>::decode(craft_view);
   flop::config::resolve_craft_plugins(config, craft_view, {&pod, 1});
-  const flop::world::Universe universe({{"Primary", 1000, 1, 3600, std::nullopt}});
+  const flop::world::Universe universe({.bodies = {{"Primary", 1000, 1, 3600, std::nullopt}}});
   const flop::craft::Craft craft(config, universe, {pod});
   const auto &plugins = craft.part("pod_1").plugins;
   const auto wheel = std::ranges::find(

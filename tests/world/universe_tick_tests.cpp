@@ -48,6 +48,7 @@ using flop::world::CraftId;
 using flop::world::PilotSample;
 using flop::world::TickBlockReason;
 using flop::world::Universe;
+using flop::world::UniverseConfig;
 
 flop::world::BodyConfig root_body() {
   return {"Hamswell", 3.0e6, 9.8, 86400, {}};
@@ -116,7 +117,7 @@ double tank_fuel(const flop::craft::Craft &craft) {
 } // namespace
 
 TEST_CASE("tick advances UT by the simulation duration") {
-  Universe universe({root_body()}, resource_types());
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
   CommandRouter &controls = universe.controls();
   universe.tick(0.4);
   CHECK(universe.ut_sec() == Approx(0.4));
@@ -125,7 +126,9 @@ TEST_CASE("tick advances UT by the simulation duration") {
 }
 
 TEST_CASE("A zero-duration tick drains commands in order without stepping craft") {
-  Universe universe({root_body()}, resource_types(), 10.0);
+  Universe universe(
+      {.bodies = {root_body()}, .resources = resource_types(), .initial_ut_sec = 10.0}
+  );
   CommandRouter &controls = universe.controls();
   const CraftId id = universe.add_craft(burn_craft(), craft_types());
   const auto &craft = universe.craft(id);
@@ -150,7 +153,9 @@ TEST_CASE("A zero-duration tick drains commands in order without stepping craft"
 }
 
 TEST_CASE("Invalid tick durations leave queued commands untouched") {
-  Universe universe({root_body()}, resource_types(), 1.0);
+  Universe universe(
+      {.bodies = {root_body()}, .resources = resource_types(), .initial_ut_sec = 1.0}
+  );
   CommandRouter &controls = universe.controls();
   const CraftId id = universe.add_craft(burn_craft(), craft_types());
   controls.submit(CommandRouter::SetThrottle{id, 0.5});
@@ -172,7 +177,7 @@ TEST_CASE("Invalid tick durations leave queued commands untouched") {
 }
 
 TEST_CASE("The pilot throttle is written to the craft before the step and burns over the step") {
-  Universe universe({root_body()}, resource_types());
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
   CommandRouter &controls = universe.controls();
   const CraftId id = universe.add_craft(burn_craft(), craft_types());
   (void)controls.apply_commands();
@@ -197,7 +202,7 @@ TEST_CASE("The pilot throttle is written to the craft before the step and burns 
 }
 
 TEST_CASE("Held pilot input only reaches the addressed craft") {
-  Universe universe({root_body()}, resource_types());
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
   CommandRouter &controls = universe.controls();
   const CraftId first = universe.add_craft(burn_craft(), craft_types());
   const CraftId second = universe.add_craft(burn_craft(), craft_types());
@@ -212,7 +217,7 @@ TEST_CASE("Held pilot input only reaches the addressed craft") {
 }
 
 TEST_CASE("The pilot steering is written to the addressed craft before the step") {
-  Universe universe({root_body()}, resource_types());
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
   CommandRouter &controls = universe.controls();
   const CraftId first = universe.add_craft(burn_craft(), craft_types());
   const CraftId second = universe.add_craft(burn_craft(), craft_types());
@@ -226,7 +231,7 @@ TEST_CASE("The pilot steering is written to the addressed craft before the step"
 }
 
 TEST_CASE("The warp ceiling drops to the powered limit when a craft is burning") {
-  Universe universe({root_body()}, resource_types());
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
   CommandRouter &controls = universe.controls();
   const CraftId id = universe.add_craft(burn_craft(), craft_types());
 
@@ -248,7 +253,7 @@ TEST_CASE("The warp ceiling drops to the powered limit when a craft is burning")
 }
 
 TEST_CASE("Inactive powered craft continues burning and limits warp") {
-  Universe universe({root_body()}, resource_types());
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
   CommandRouter &controls = universe.controls();
   const auto burning = universe.add_craft(burn_craft(), craft_types());
   const auto other = universe.add_craft(burn_craft(), craft_types());
@@ -261,7 +266,7 @@ TEST_CASE("Inactive powered craft continues burning and limits warp") {
 }
 
 TEST_CASE("World tick does not replay a throttle adjustment") {
-  Universe universe({root_body()}, resource_types());
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
   CommandRouter &controls = universe.controls();
   const auto id = universe.add_craft(burn_craft(), craft_types());
   (void)controls.apply_commands();
@@ -273,7 +278,9 @@ TEST_CASE("World tick does not replay a throttle adjustment") {
 }
 
 TEST_CASE("Every craft actuates at the same endpoint UT") {
-  Universe universe({root_body()}, resource_types(), 10.0);
+  Universe universe(
+      {.bodies = {root_body()}, .resources = resource_types(), .initial_ut_sec = 10.0}
+  );
   CommandRouter &controls = universe.controls();
   const auto first = universe.add_craft(burn_craft(), craft_types());
   const auto second = universe.add_craft(burn_craft(), craft_types());
@@ -290,7 +297,9 @@ TEST_CASE("Live craft queries publish the completed tick's UT and seed revision"
   const flop::world::BodyConfig moon{
       "moon", 10, 1, 100, flop::world::BodyOrbitConfig{"Hamswell", 1e7, 0, 0, 0, 0}
   };
-  Universe universe({root_body(), moon}, resource_types(), 10.0);
+  Universe universe(
+      {.bodies = {root_body(), moon}, .resources = resource_types(), .initial_ut_sec = 10.0}
+  );
   auto config = burn_craft();
   config.initial_attitude = {0.2, 250};
   const auto id = universe.add_craft(config, craft_types());
@@ -367,7 +376,9 @@ TEST_CASE("Live craft queries publish the completed tick's UT and seed revision"
 }
 
 TEST_CASE("Endpoint torque preserves the coasted attitude and exact orbital seed") {
-  Universe universe({root_body()}, resource_types(), 10.0);
+  Universe universe(
+      {.bodies = {root_body()}, .resources = resource_types(), .initial_ut_sec = 10.0}
+  );
   auto config = burn_craft();
   config.initial_attitude = {0.2, 250};
   config.parts.front().plugins.push_back(
@@ -401,7 +412,9 @@ TEST_CASE("Endpoint torque preserves the coasted attitude and exact orbital seed
 }
 
 TEST_CASE("A numerical preflight failure leaves the last committed orbit readable") {
-  Universe universe({root_body()}, resource_types(), 10.0);
+  Universe universe(
+      {.bodies = {root_body()}, .resources = resource_types(), .initial_ut_sec = 10.0}
+  );
   const auto first = universe.add_craft(burn_craft(), craft_types());
   auto overflowing = burn_craft();
   // finite components whose orbital radius cannot be represented
@@ -430,7 +443,7 @@ TEST_CASE("A numerical preflight failure leaves the last committed orbit readabl
 
 
 TEST_CASE("Live crossings commit in time order while the display forecast stays separate") {
-  Universe universe({crossing_root(), crossing_moon()}, resource_types());
+  Universe universe({.bodies = {crossing_root(), crossing_moon()}, .resources = resource_types()});
   const auto later_id = universe.add_craft(approaching_craft(-650), craft_types());
   const auto earlier_id = universe.add_craft(approaching_craft(-600), craft_types());
   const auto &origins = universe.orbital_origins();
@@ -508,7 +521,9 @@ TEST_CASE("Live crossings commit in time order while the display forecast stays 
 }
 
 TEST_CASE("A powered endpoint resolves the entire same-UT crossing chain before the kick") {
-  Universe entry_world({crossing_root(), crossing_moon()}, resource_types());
+  Universe entry_world(
+      {.bodies = {crossing_root(), crossing_moon()}, .resources = resource_types()}
+  );
   const auto approach = approaching_craft(-600);
   const auto entry_id = entry_world.add_craft(approach, craft_types());
   const auto &entry_craft = entry_world.craft(entry_id);
@@ -530,7 +545,9 @@ TEST_CASE("A powered endpoint resolves the entire same-UT crossing chain before 
       BodyOrbitConfig{"Moon", moonlet_orbit_radius, 0, 0, moonlet_phase, endpoint_ut}
   };
 
-  Universe universe({crossing_root(), crossing_moon(), moonlet}, resource_types());
+  Universe universe(
+      {.bodies = {crossing_root(), crossing_moon(), moonlet}, .resources = resource_types()}
+  );
   auto config = approach;
   config.initial_attitude = {0.3, 100};
   const auto id = universe.add_craft(config, craft_types());
@@ -597,7 +614,11 @@ TEST_CASE("A powered endpoint resolves the entire same-UT crossing chain before 
 
 TEST_CASE("A forecast ending before the live interval cannot backdate a crossing") {
   constexpr double START_UT = 5.0;
-  Universe universe({crossing_root(), crossing_moon()}, resource_types(), START_UT);
+  Universe universe(
+      {.bodies = {crossing_root(), crossing_moon()},
+       .resources = resource_types(),
+       .initial_ut_sec = START_UT}
+  );
   const auto id = universe.add_craft(approaching_craft(-600), craft_types());
   auto crafts = universe.crafts();
   auto &craft = *crafts.begin();
@@ -617,7 +638,7 @@ TEST_CASE("A forecast ending before the live interval cannot backdate a crossing
 }
 
 TEST_CASE("Incomplete coverage for one craft blocks all coast and actuation") {
-  Universe universe({crossing_root(), crossing_moon()}, resource_types());
+  Universe universe({.bodies = {crossing_root(), crossing_moon()}, .resources = resource_types()});
   auto ready = burn_craft();
   ready.initial_attitude = {0.2, 250};
   ready.orbit->state = {{2000, 0}, {0, std::sqrt(1e8 / 2000)}};
@@ -676,7 +697,7 @@ TEST_CASE("Incomplete coverage for one craft blocks all coast and actuation") {
 }
 
 TEST_CASE("Effect frames track their own craft") {
-  Universe universe({crossing_root(), crossing_moon()}, resource_types());
+  Universe universe({.bodies = {crossing_root(), crossing_moon()}, .resources = resource_types()});
   auto ready = burn_craft();
   ready.orbit->state = {{2000, 0}, {0, std::sqrt(1e8 / 2000)}};
   const auto first = universe.add_craft(ready, craft_types());
@@ -706,7 +727,7 @@ TEST_CASE("Effect frames track their own craft") {
 }
 
 TEST_CASE("Nozzle core and comoving trails run together independently") {
-  Universe universe({crossing_root(), crossing_moon()}, resource_types());
+  Universe universe({.bodies = {crossing_root(), crossing_moon()}, .resources = resource_types()});
   auto ready = burn_craft();
   ready.orbit->state = {{2000, 0}, {0, std::sqrt(1e8 / 2000)}};
   auto &engine = std::get<EngineConfig>(ready.parts[1].plugins[0].values);
@@ -761,7 +782,7 @@ TEST_CASE("Nozzle core and comoving trails run together independently") {
 }
 
 TEST_CASE("Compatible trail emitters share a frame without owning their particles") {
-  Universe universe({crossing_root(), crossing_moon()}, resource_types());
+  Universe universe({.bodies = {crossing_root(), crossing_moon()}, .resources = resource_types()});
   auto ready = burn_craft();
   ready.orbit->state = {{2000, 0}, {0, std::sqrt(1e8 / 2000)}};
   auto &first_engine = std::get<EngineConfig>(ready.parts[1].plugins[0].values);
@@ -794,7 +815,7 @@ TEST_CASE("Compatible trail emitters share a frame without owning their particle
 }
 
 TEST_CASE("Destroyed emitters preserve trails and isolate lost nozzle frames") {
-  Universe universe({crossing_root(), crossing_moon()}, resource_types());
+  Universe universe({.bodies = {crossing_root(), crossing_moon()}, .resources = resource_types()});
   auto ready = burn_craft();
   ready.orbit->state = {{2000, 0}, {0, std::sqrt(1e8 / 2000)}};
   auto &engine = std::get<EngineConfig>(ready.parts[1].plugins[0].values);
@@ -862,7 +883,7 @@ TEST_CASE("Destroyed emitters preserve trails and isolate lost nozzle frames") {
 }
 
 TEST_CASE("Particle capacity is shared across nozzle frames") {
-  Universe universe({crossing_root(), crossing_moon()}, resource_types());
+  Universe universe({.bodies = {crossing_root(), crossing_moon()}, .resources = resource_types()});
   auto ready = burn_craft();
   ready.orbit->state = {{2000, 0}, {0, std::sqrt(1e8 / 2000)}};
   auto &engine = std::get<EngineConfig>(ready.parts[1].plugins[0].values);
@@ -884,7 +905,7 @@ TEST_CASE("Particle capacity is shared across nozzle frames") {
 }
 
 TEST_CASE("A blocked universe tick leaves existing particles unchanged") {
-  Universe universe({crossing_root(), crossing_moon()}, resource_types());
+  Universe universe({.bodies = {crossing_root(), crossing_moon()}, .resources = resource_types()});
   auto ready = burn_craft();
   ready.orbit->state = {{2000, 0}, {0, std::sqrt(1e8 / 2000)}};
   auto &engine = std::get<EngineConfig>(ready.parts[1].plugins[0].values);
@@ -930,7 +951,7 @@ TEST_CASE("A grazing flyby commits the same crossing with split ticks and a warm
   auto config = burn_craft();
   config.orbit = CraftOrbitState{"Root", {{1, 0}, {0, 1.49999}}, 0};
   const auto run = [&](bool split_tick, bool warm_forecast) {
-    Universe universe(bodies, resource_types(), begin);
+    Universe universe({.bodies = bodies, .resources = resource_types(), .initial_ut_sec = begin});
     const auto id = universe.add_craft(config, craft_types());
     if (warm_forecast) {
       auto crafts = universe.crafts();
@@ -968,7 +989,9 @@ TEST_CASE("A grazing flyby commits the same crossing with split ticks and a warm
 TEST_CASE("Game accounts for a burn only after every craft passes preflight") {
   using namespace flop;
   app::Game game;
-  game.scene.universe = std::make_unique<Universe>(std::vector{root_body()}, resource_types());
+  game.scene.universe = std::make_unique<Universe>(
+      UniverseConfig{.bodies = std::vector{root_body()}, .resources = resource_types()}
+  );
   auto &world = *game.scene.universe;
   const auto id = world.add_craft(burn_craft(), craft_types());
   const auto site = app::verified_maneuver_site(world, id, world.ut_sec());
@@ -1019,7 +1042,9 @@ TEST_CASE("Game accounts for a burn only after every craft passes preflight") {
 TEST_CASE("Independent hold transitions advance once per real update while paused") {
   using namespace flop;
   app::Game game;
-  game.scene.universe = std::make_unique<Universe>(std::vector{root_body()}, resource_types());
+  game.scene.universe = std::make_unique<Universe>(
+      UniverseConfig{.bodies = std::vector{root_body()}, .resources = resource_types()}
+  );
   auto &world = *game.scene.universe;
   auto config = burn_craft();
   config.parts.front().plugins.front().values = CommandConfig{true};
@@ -1046,7 +1071,9 @@ TEST_CASE("Independent hold transitions advance once per real update while pause
 TEST_CASE("Removing a pilot releases only its steering before scheduling") {
   using namespace flop;
   app::Game game;
-  game.scene.universe = std::make_unique<Universe>(std::vector{root_body()}, resource_types());
+  game.scene.universe = std::make_unique<Universe>(
+      UniverseConfig{.bodies = std::vector{root_body()}, .resources = resource_types()}
+  );
   auto &world = *game.scene.universe;
   const auto a = world.add_craft(burn_craft(), craft_types());
   const auto b = world.add_craft(burn_craft(), craft_types());
@@ -1078,7 +1105,9 @@ TEST_CASE("Removing a pilot releases only its steering before scheduling") {
 TEST_CASE("two pilots share one clock and keep throttle on each craft through takeover") {
   using namespace flop;
   app::Game game;
-  game.scene.universe = std::make_unique<Universe>(std::vector{root_body()}, resource_types());
+  game.scene.universe = std::make_unique<Universe>(
+      UniverseConfig{.bodies = std::vector{root_body()}, .resources = resource_types()}
+  );
   auto &world = *game.scene.universe;
   auto &router = world.controls();
   const auto a = world.add_craft(burn_craft(), craft_types());
@@ -1135,7 +1164,9 @@ TEST_CASE(
 ) {
   using namespace flop;
   app::Game game;
-  game.scene.universe = std::make_unique<Universe>(std::vector{root_body()}, resource_types());
+  game.scene.universe = std::make_unique<Universe>(
+      UniverseConfig{.bodies = std::vector{root_body()}, .resources = resource_types()}
+  );
   auto &world = *game.scene.universe;
   const auto a = world.add_craft(burn_craft(), craft_types());
   const auto b = world.add_craft(burn_craft(), craft_types());

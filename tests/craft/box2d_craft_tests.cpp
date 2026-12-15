@@ -53,13 +53,16 @@ constexpr auto WELD = flop::app::ORBITAL_TEST_BASELINE_WELD;
 
 Universe load_universe(const AssetResolver &resolver) {
   return Universe(
-      {
-          load_config<BodyConfig>(resolver, AssetPath("assets/celestialbodies/Sun/Sun.yaml")),
-          load_config<BodyConfig>(
-              resolver, AssetPath("assets/celestialbodies/Hamswell/Hamswell.yaml")
-          ),
-      },
-      load_config<std::vector<ResourceTypeConfig>>(resolver, AssetPath("assets/resources.yaml"))
+      {.bodies =
+           {
+               load_config<BodyConfig>(resolver, AssetPath("assets/celestialbodies/Sun/Sun.yaml")),
+               load_config<BodyConfig>(
+                   resolver, AssetPath("assets/celestialbodies/Hamswell/Hamswell.yaml")
+               ),
+           },
+       .resources = load_config<std::vector<ResourceTypeConfig>>(
+           resolver, AssetPath("assets/resources.yaml")
+       )}
   );
 }
 

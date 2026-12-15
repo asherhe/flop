@@ -42,7 +42,7 @@ TEST_CASE("Shipped resource types decode into owning configurations") {
   const auto sun = load_config<flop::world::BodyConfig>(
       resolver, AssetPath("assets/celestialbodies/Sun/Sun.yaml")
   );
-  const flop::world::Universe universe({sun}, resources);
+  const flop::world::Universe universe({.bodies = {sun}, .resources = resources});
   CHECK(universe.resources().at("Hydrazine").kg_per_unit == 1);
   CHECK(universe.resources().at("NTO").name == "N2O4");
 }

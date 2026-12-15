@@ -29,7 +29,7 @@ TEST_CASE("Resonant orbits resolve siblings and reject invalid references") {
   moon.name = "moon";
   moon.orbit->resonance = flop::world::OrbitResonance{"child", 2};
   moon.tidal_locked = true;
-  const Universe universe({moon, CHILD, ROOT});
+  const Universe universe({.bodies = {moon, CHILD, ROOT}});
   CHECK(
       universe.body("moon").config().orbit->semimajor_axis_meters ==
       Approx(4 * std::pow(2.0, 2.0 / 3.0))
@@ -39,16 +39,16 @@ TEST_CASE("Resonant orbits resolve siblings and reject invalid references") {
       Approx(2 * 2 * std::numbers::pi * std::sqrt(64.0 / 100.0))
   );
   moon.orbit->resonance->body = "moon";
-  CHECK_THROWS_WITH(Universe({ROOT, moon}), ContainsSubstring("Cyclic"));
+  CHECK_THROWS_WITH(Universe({.bodies = {ROOT, moon}}), ContainsSubstring("Cyclic"));
   moon.orbit->resonance->body = "missing";
-  CHECK_THROWS_WITH(Universe({ROOT, moon}), ContainsSubstring("Unknown resonance"));
+  CHECK_THROWS_WITH(Universe({.bodies = {ROOT, moon}}), ContainsSubstring("Unknown resonance"));
 }
 
 TEST_CASE("Tidally locked rotation periods are resolved from the parent orbit") {
   auto locked = CHILD;
   locked.tidal_locked = true;
   locked.day_length_sec = 0;
-  const Universe universe({locked, ROOT});
+  const Universe universe({.bodies = {locked, ROOT}});
   CHECK(
       universe.body("child").config().day_length_sec ==
       Approx(2 * std::numbers::pi * std::sqrt(64.0 / 100.0))
@@ -56,13 +56,13 @@ TEST_CASE("Tidally locked rotation periods are resolved from the parent orbit") 
   CHECK(universe.body("root").config().day_length_sec == 100);
   auto root = ROOT;
   root.tidal_locked = true;
-  CHECK_THROWS_WITH(Universe({root}), ContainsSubstring("must have an orbit"));
+  CHECK_THROWS_WITH(Universe({.bodies = {root}}), ContainsSubstring("must have an orbit"));
   locked.orbit->parent_name = "missing";
-  CHECK_THROWS_WITH(Universe({ROOT, locked}), ContainsSubstring("Unknown parent"));
+  CHECK_THROWS_WITH(Universe({.bodies = {ROOT, locked}}), ContainsSubstring("Unknown parent"));
 }
 
 TEST_CASE("Universe owns finite UT, gravity, and a nonempty body hierarchy") {
-  const Universe universe({ROOT});
+  const Universe universe({.bodies = {ROOT}});
   CHECK(universe.ut_sec() == 0);
   CHECK(universe.gravitational_constant() == 6.67430e-11);
   REQUIRE(universe.bodies().size() == 1);
@@ -70,7 +70,7 @@ TEST_CASE("Universe owns finite UT, gravity, and a nonempty body hierarchy") {
   CHECK(universe.body("root").mass_kg() == Approx(100 / universe.gravitational_constant()));
   CHECK(universe.orbital_origins().origin(universe.origin_id("root")).name == "root");
 
-  const Universe other({ROOT}, -25, 7e-11);
+  const Universe other({.bodies = {ROOT}, .initial_ut_sec = -25, .gravitational_constant = 7e-11});
   CHECK(other.ut_sec() == -25);
   CHECK(other.body("root").mass_kg() == Approx(100 / 7e-11));
   CHECK(
@@ -84,15 +84,15 @@ TEST_CASE("Universe initializes and owns the shared resource registry") {
   std::vector<flop::craft::ResourceTypeConfig> resource_configs{
       {"NTO", "N2O4", 1.0, ResourceFlow::stage}
   };
-  const Universe universe({ROOT}, resource_configs);
+  const Universe universe({.bodies = {ROOT}, .resources = resource_configs});
   resource_configs.front().name = "changed";
 
   CHECK(universe.resources().at("NTO").name == "N2O4");
   CHECK(universe.resources().at("NTO").kg_per_unit == 1.0);
   CHECK(universe.resources().at("NTO").flow == ResourceFlow::stage);
-  CHECK(Universe({ROOT}).resources().resources().empty());
+  CHECK(Universe({.bodies = {ROOT}}).resources().resources().empty());
   CHECK_THROWS_WITH(
-      Universe({ROOT}, {{"NTO", "N2O4", 0, ResourceFlow::stage}}),
+      Universe({.bodies = {ROOT}, .resources = {{"NTO", "N2O4", 0, ResourceFlow::stage}}}),
       ContainsSubstring("Invalid resource type")
   );
 }
@@ -100,7 +100,9 @@ TEST_CASE("Universe initializes and owns the shared resource registry") {
 TEST_CASE("Universe satisfies the UniverseContext interface") {
   using flop::craft::ResourceFlow;
   using flop::world::UniverseContext;
-  const Universe universe({ROOT}, {{"NTO", "N2O4", 1.0, ResourceFlow::stage}});
+  const Universe universe(
+      {.bodies = {ROOT}, .resources = {{"NTO", "N2O4", 1.0, ResourceFlow::stage}}}
+  );
   const UniverseContext &context = universe;
   CHECK(context.ut_sec() == universe.ut_sec());
   CHECK(context.resources().at("NTO").name == "N2O4");
@@ -109,8 +111,8 @@ TEST_CASE("Universe satisfies the UniverseContext interface") {
 }
 
 TEST_CASE("Universe resolves names independently of input order") {
-  const Universe first({ROOT, CHILD});
-  const Universe reversed({CHILD, ROOT});
+  const Universe first({.bodies = {ROOT, CHILD}});
+  const Universe reversed({.bodies = {CHILD, ROOT}});
   CHECK(first.body("child").name() == reversed.body("child").name());
   CHECK(first.orbital_origins().origin(first.origin_id("child")).parent == first.origin_id("root"));
   CHECK(
@@ -126,7 +128,7 @@ TEST_CASE("Universe resolves names independently of input order") {
 }
 
 TEST_CASE("Universe body motion queries use the supplied UT") {
-  const Universe universe({CHILD, ROOT});
+  const Universe universe({.bodies = {CHILD, ROOT}});
   const double quarter_turn = 100 + 4 * std::numbers::pi / 10;
   const auto root = universe.body_state("root", quarter_turn);
   CHECK(root.position.length() == 0);
@@ -141,7 +143,7 @@ TEST_CASE("Universe body motion queries use the supplied UT") {
 
 TEST_CASE("Live body queries resolve typed IDs in the committed frame catalog") {
   const double quarter_turn_sec = 100 + 4 * std::numbers::pi / 10;
-  const Universe universe({CHILD, ROOT}, quarter_turn_sec);
+  const Universe universe({.bodies = {CHILD, ROOT}, .initial_ut_sec = quarter_turn_sec});
   const auto child = universe.find_body_id("child");
   const auto root = universe.find_body_id("root");
   REQUIRE(child);
@@ -173,7 +175,7 @@ TEST_CASE("Live body queries resolve typed IDs in the committed frame catalog") 
 }
 
 TEST_CASE("Universe rejects invalid body identities and topology") {
-  CHECK_THROWS_WITH(Universe({}), ContainsSubstring("exactly one root"));
+  CHECK_THROWS_WITH(Universe({.bodies = {}}), ContainsSubstring("exactly one root"));
   auto child = CHILD;
   SECTION("duplicate names") {
     child.name = "root";
@@ -190,14 +192,14 @@ TEST_CASE("Universe rejects invalid body identities and topology") {
   SECTION("second root") {
     child.orbit.reset();
   }
-  CHECK_THROWS_AS(Universe({ROOT, child}), std::invalid_argument);
+  CHECK_THROWS_AS(Universe({.bodies = {ROOT, child}}), std::invalid_argument);
 }
 
 TEST_CASE("Universe reports missing parents and rejects multi-body cycles") {
   auto orphan = CHILD;
   orphan.orbit->parent_name = "missing";
   CHECK_THROWS_WITH(
-      Universe({ROOT, orphan}),
+      Universe({.bodies = {ROOT, orphan}}),
       ContainsSubstring("Unknown parent celestial body 'missing' for 'child'")
   );
 
@@ -207,7 +209,9 @@ TEST_CASE("Universe reports missing parents and rejects multi-body cycles") {
   auto second = CHILD;
   second.name = "second";
   second.orbit->parent_name = "first";
-  CHECK_THROWS_WITH(Universe({ROOT, first, second}), ContainsSubstring("Cyclic origin hierarchy"));
+  CHECK_THROWS_WITH(
+      Universe({.bodies = {ROOT, first, second}}), ContainsSubstring("Cyclic origin hierarchy")
+  );
 }
 
 TEST_CASE("Universe rejects invalid body physics and orbit data") {
@@ -221,22 +225,34 @@ TEST_CASE("Universe rejects invalid body physics and orbit data") {
   SECTION("unrepresentable orbital seed") {
     child.orbit->semimajor_axis_meters = 1e300;
   }
-  CHECK_THROWS(Universe({ROOT, child}));
+  CHECK_THROWS(Universe({.bodies = {ROOT, child}}));
 }
 
 TEST_CASE("Universe rejects invalid initial time and gravitational constant") {
   const double infinity = std::numeric_limits<double>::infinity();
   const double nan = std::numeric_limits<double>::quiet_NaN();
-  CHECK_THROWS_AS(Universe({ROOT}, infinity), std::invalid_argument);
-  CHECK_THROWS_AS(Universe({ROOT}, nan), std::invalid_argument);
-  CHECK_THROWS_AS(Universe({ROOT}, 0, 0), std::invalid_argument);
-  CHECK_THROWS_AS(Universe({ROOT}, 0, -1), std::invalid_argument);
-  CHECK_THROWS_AS(Universe({ROOT}, 0, infinity), std::invalid_argument);
-  CHECK_THROWS_AS(Universe({ROOT}, 0, nan), std::invalid_argument);
+  CHECK_THROWS_AS(Universe({.bodies = {ROOT}, .initial_ut_sec = infinity}), std::invalid_argument);
+  CHECK_THROWS_AS(Universe({.bodies = {ROOT}, .initial_ut_sec = nan}), std::invalid_argument);
+  CHECK_THROWS_AS(
+      Universe({.bodies = {ROOT}, .initial_ut_sec = 0, .gravitational_constant = 0}),
+      std::invalid_argument
+  );
+  CHECK_THROWS_AS(
+      Universe({.bodies = {ROOT}, .initial_ut_sec = 0, .gravitational_constant = -1}),
+      std::invalid_argument
+  );
+  CHECK_THROWS_AS(
+      Universe({.bodies = {ROOT}, .initial_ut_sec = 0, .gravitational_constant = infinity}),
+      std::invalid_argument
+  );
+  CHECK_THROWS_AS(
+      Universe({.bodies = {ROOT}, .initial_ut_sec = 0, .gravitational_constant = nan}),
+      std::invalid_argument
+  );
 }
 
 TEST_CASE("Universe ticks strictly forward in supplied simulation seconds") {
-  Universe universe({ROOT}, 100);
+  Universe universe({.bodies = {ROOT}, .initial_ut_sec = 100});
   universe.tick(0);
   CHECK(universe.ut_sec() == 100);
   universe.tick(0.02);
@@ -246,7 +262,7 @@ TEST_CASE("Universe ticks strictly forward in supplied simulation seconds") {
 }
 
 TEST_CASE("Universe rejects invalid ticks without changing UT") {
-  Universe universe({ROOT}, 1);
+  Universe universe({.bodies = {ROOT}, .initial_ut_sec = 1});
   const double infinity = std::numeric_limits<double>::infinity();
   const double nan = std::numeric_limits<double>::quiet_NaN();
   CHECK_THROWS_AS(universe.tick(-1), std::invalid_argument);
@@ -254,7 +270,7 @@ TEST_CASE("Universe rejects invalid ticks without changing UT") {
   CHECK_THROWS_AS(universe.tick(nan), std::invalid_argument);
   CHECK_THROWS_AS(universe.tick(std::numeric_limits<double>::denorm_min()), std::invalid_argument);
   CHECK(universe.ut_sec() == 1);
-  Universe near_limit({ROOT}, std::numeric_limits<double>::max());
+  Universe near_limit({.bodies = {ROOT}, .initial_ut_sec = std::numeric_limits<double>::max()});
   CHECK_THROWS_AS(near_limit.tick(std::numeric_limits<double>::max()), std::invalid_argument);
   CHECK(near_limit.ut_sec() == std::numeric_limits<double>::max());
 }
@@ -264,7 +280,7 @@ TEST_CASE("Sun and Hamswell form a deterministic typed scenario") {
   const BodyConfig hamswell{
       "Hamswell", 3e6, 9.8, 24 * 3600, BodyOrbitConfig{"Sun", 9.2e10, 0.015, 0, 0, 0}
   };
-  Universe universe({hamswell, sun});
+  Universe universe({.bodies = {hamswell, sun}});
   const auto at_epoch = universe.body_state("Hamswell", 0);
   CHECK(at_epoch.position.approx({9.2e10 * (1 - 0.015), 0}));
   CHECK(at_epoch.velocity.y > 0);
@@ -276,7 +292,7 @@ TEST_CASE("Sun and Hamswell form a deterministic typed scenario") {
 }
 
 TEST_CASE("Gravity queries use the selected primary and coordinate frame") {
-  const Universe universe({ROOT, CHILD});
+  const Universe universe({.bodies = {ROOT, CHILD}});
   const auto root = universe.origin_id("root");
   const auto child = universe.origin_id("child");
   const flop::world::GravityField &gravity = universe;
@@ -298,7 +314,7 @@ TEST_CASE("Gravity queries use the selected primary and coordinate frame") {
 }
 
 TEST_CASE("Comoving frame steps retain precise differential gravity and snapshots") {
-  const Universe universe({ROOT});
+  const Universe universe({.bodies = {ROOT}});
   const auto root = universe.origin_id("root");
   const flop::orbit::OrbitState seed{0, {{1e12, 0}, {0, 1e-5}}, root};
   const flop::world::GravityPoint point{seed, {}, root};

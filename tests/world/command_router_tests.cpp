@@ -76,7 +76,7 @@ CraftConfig pod_craft(const char *name) {
 } // namespace
 
 TEST_CASE("Queued throttle keeps its recipient after pilot reassignment") {
-  Universe universe({root_body()}, resource_types());
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
   CommandRouter &controls = universe.controls();
   const CraftId first = universe.add_craft(pod_craft("First"), pod_types());
   const CraftId second = universe.add_craft(pod_craft("Second"), pod_types());
@@ -97,7 +97,7 @@ TEST_CASE("Queued throttle keeps its recipient after pilot reassignment") {
 }
 
 TEST_CASE("An invalid craft id is rejected at delivery") {
-  Universe universe({root_body()}, resource_types());
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
   CommandRouter &controls = universe.controls();
   const CraftId only = universe.add_craft(pod_craft("Only"), pod_types());
 
@@ -110,7 +110,7 @@ TEST_CASE("An invalid craft id is rejected at delivery") {
 }
 
 TEST_CASE("SetThrottle replaces the addressed craft's persistent throttle") {
-  Universe universe({root_body()}, resource_types());
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
   CommandRouter &controls = universe.controls();
   const CraftId only = universe.add_craft(pod_craft("Only"), pod_types());
 
@@ -125,7 +125,7 @@ TEST_CASE("SetThrottle replaces the addressed craft's persistent throttle") {
 }
 
 TEST_CASE("SetThrottle clamps values outside [0, 1]") {
-  Universe universe({root_body()}, resource_types());
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
   CommandRouter &controls = universe.controls();
   const CraftId only = universe.add_craft(pod_craft("Only"), pod_types());
 
@@ -141,7 +141,7 @@ TEST_CASE("SetThrottle clamps values outside [0, 1]") {
 }
 
 TEST_CASE("SetThrottle affects only the addressed craft and keeps each craft's level") {
-  Universe universe({root_body()}, resource_types());
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
   CommandRouter &controls = universe.controls();
   const CraftId first = universe.add_craft(pod_craft("First"), pod_types());
   const CraftId second = universe.add_craft(pod_craft("Second"), pod_types());
@@ -165,7 +165,7 @@ TEST_CASE("SetThrottle affects only the addressed craft and keeps each craft's l
 }
 
 TEST_CASE("SetPluginEnabled toggles exactly the targeted instance") {
-  Universe universe({root_body()}, resource_types());
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
   CommandRouter &controls = universe.controls();
   const CraftId first = universe.add_craft(pod_craft("First"), pod_types());
   const CraftId second = universe.add_craft(pod_craft("Second"), pod_types());
@@ -186,7 +186,7 @@ TEST_CASE("SetPluginEnabled toggles exactly the targeted instance") {
 }
 
 TEST_CASE("engine enable commands clear effects without a world tick") {
-  Universe universe({root_body()}, resource_types());
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
   auto config = pod_craft("Engine test");
   flop::craft::plugin::EngineConfig engine_config;
   engine_config.particle_emitters = {"ParticlePlugin"};
@@ -218,7 +218,7 @@ TEST_CASE("engine enable commands clear effects without a world tick") {
 }
 
 TEST_CASE("Stale targets fail cleanly without mutating other craft") {
-  Universe universe({root_body()}, resource_types());
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
   CommandRouter &controls = universe.controls();
   const CraftId first = universe.add_craft(pod_craft("First"), pod_types());
 
@@ -249,7 +249,7 @@ TEST_CASE("Stale targets fail cleanly without mutating other craft") {
 }
 
 TEST_CASE("Reassigning a pilot neutralizes the previous craft held input") {
-  Universe universe({root_body()}, resource_types());
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
   CommandRouter &controls = universe.controls();
   const CraftId first = universe.add_craft(pod_craft("First"), pod_types());
   const CraftId second = universe.add_craft(pod_craft("Second"), pod_types());
@@ -267,7 +267,7 @@ TEST_CASE("Reassigning a pilot neutralizes the previous craft held input") {
 }
 
 TEST_CASE("The high-warp pilot lock clears inputs and rejects craft commands") {
-  Universe universe({root_body()}, resource_types());
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
   CommandRouter &controls = universe.controls();
   const auto id = universe.add_craft(pod_craft("Pilot"), pod_types());
   const auto &craft = universe.craft(id);
@@ -300,7 +300,7 @@ TEST_CASE("The high-warp pilot lock clears inputs and rejects craft commands") {
 }
 
 TEST_CASE("apply_commands leaves the queue empty and preserves submit order") {
-  Universe universe({root_body()}, resource_types());
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
   CommandRouter &controls = universe.controls();
   const CraftId only = universe.add_craft(pod_craft("Only"), pod_types());
 
@@ -315,7 +315,7 @@ TEST_CASE("apply_commands leaves the queue empty and preserves submit order") {
 }
 
 TEST_CASE("Reassigning the same craft preserves steering") {
-  Universe universe({root_body()}, resource_types());
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
   CommandRouter &controls = universe.controls();
   const auto id = universe.add_craft(pod_craft("Pilot"), pod_types());
   (void)controls.apply_commands();
@@ -329,7 +329,7 @@ TEST_CASE("Reassigning the same craft preserves steering") {
 }
 
 TEST_CASE("A locked pilot cannot apply autosteer torque through the world tick") {
-  Universe universe({root_body()}, resource_types());
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
   auto config = pod_craft("Only");
   config.orbit->state.position = {3.4e6, 0.0};
   config.parts.front().plugins.front().values = CommandConfig{true, 1.0, 0.0, 0.0};
@@ -369,7 +369,7 @@ TEST_CASE("A locked pilot cannot apply autosteer torque through the world tick")
 
 TEST_CASE("Autosteer configuration and hold tween remain available with the pilot locked") {
   using flop::craft::AutoSteerMode;
-  Universe universe({root_body()}, resource_types());
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
   auto config = pod_craft("Only");
   config.parts.front().plugins.front().values = CommandConfig{true};
   const auto id = universe.add_craft(std::move(config), pod_types());

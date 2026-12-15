@@ -42,7 +42,7 @@ CraftId add(Universe &universe, CraftConfig config) {
 }
 
 struct Pair {
-  Universe universe{{{"Root", 3e6, 9.8, 86400, {}}}};
+  Universe universe{flop::world::UniverseConfig{.bodies = {{"Root", 3e6, 9.8, 86400, {}}}}};
   CraftId first = add(universe, pod({3e6, 0}, {0, 5000}));
   CraftId second;
 
@@ -65,7 +65,7 @@ struct Pair {
 } // namespace
 
 TEST_CASE("interaction radius encloses every rotated polygon about the orbital center") {
-  Universe universe({{"Root", 3e6, 9.8, 86400, {}}});
+  Universe universe({.bodies = {{"Root", 3e6, 9.8, 86400, {}}}});
   auto config = pod({3e6, 0}, {0, 5000});
   config.parts.front().position_meters = {10, 1};
   config.parts.push_back({"Pod", "other", "Other", {14, 1}, std::numbers::pi / 2, {}, {}});
@@ -154,8 +154,10 @@ TEST_CASE("a partial search can resume and an orbital kick discards the old mini
 
 TEST_CASE("interaction queries translate different origins and follow orbital transitions") {
   Universe universe(
-      {{"Root", 1000, 100, 100, {}},
-       {"Moon", 100, 5, 100, flop::world::BodyOrbitConfig{"Root", 10000, 0, 0, 0, 0}}}
+      {.bodies = {
+           {"Root", 1000, 100, 100, {}},
+           {"Moon", 100, 5, 100, flop::world::BodyOrbitConfig{"Root", 10000, 0, 0, 0, 0}}
+       }}
   );
   const auto first = add(universe, pod({10075, -600}, {0, 140}));
   auto orbiter = pod({75, 0}, {0, 25});

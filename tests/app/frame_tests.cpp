@@ -72,8 +72,10 @@ TEST_CASE("Orthographic projection round trips at multiple zooms") {
 TEST_CASE("Map focus smoothly recenters and fits a body on the shorter viewport axis") {
   using namespace flop;
   world::Universe universe(
-      {{"Root", 3e6, 9.8, 86400, {}},
-       {"Child", 1e5, 1, 86400, world::BodyOrbitConfig{"Root", 1e11, 0, 0, 0, 0}}}
+      {.bodies = {
+           {"Root", 3e6, 9.8, 86400, {}},
+           {"Child", 1e5, 1, 86400, world::BodyOrbitConfig{"Root", 1e11, 0, 0, 0, 0}}
+       }}
   );
   const view::Viewport viewport{800, 1000};
   const Vec2d center{400, 500};
@@ -115,7 +117,7 @@ TEST_CASE("Map focus smoothly recenters and fits a body on the shorter viewport 
 TEST_CASE("Map craft focus frames a closed orbit or the local area on an escape") {
   using namespace flop;
   const bool bound = GENERATE(true, false);
-  world::Universe universe({{"Root", 3000, 9.8, 86400, {}}});
+  world::Universe universe({.bodies = {{"Root", 3000, 9.8, 86400, {}}}});
   const auto root = universe.origin_id("Root");
   const double mu = universe.orbital_origins().origin(root).gravitational_parameter;
   const double radius = 5000;
@@ -283,8 +285,10 @@ TEST_CASE("Panning fades newly visible polar spoke subdivisions") {
 TEST_CASE("Grid and body centers stay aligned when following a body or craft") {
   using namespace flop;
   world::Universe world(
-      {{"Root", 1e5, 9.8, 86400, {}},
-       {"Planet", 1000, 100, 86400, world::BodyOrbitConfig{"Root", 2e8, 0, 0, 0, 0}}}
+      {.bodies = {
+           {"Root", 1e5, 9.8, 86400, {}},
+           {"Planet", 1000, 100, 86400, world::BodyOrbitConfig{"Root", 2e8, 0, 0, 0, 0}}
+       }}
   );
   const auto craft = world.add_craft(
       {"Test",
@@ -313,9 +317,11 @@ TEST_CASE("Grid and body centers stay aligned when following a body or craft") {
 TEST_CASE("Polar grids retain nested SOI boundaries independently of the fills") {
   using namespace flop;
   world::Universe world(
-      {{"Root", 3e6, 9.8, 86400, {}},
-       {"Planet", 1000, 100, 86400, world::BodyOrbitConfig{"Root", 2e8, 0, 0, 0, 0}},
-       {"Moon", 20, 10, 86400, world::BodyOrbitConfig{"Planet", 2e4, 0, 0, 0, 0}}}
+      {.bodies = {
+           {"Root", 3e6, 9.8, 86400, {}},
+           {"Planet", 1000, 100, 86400, world::BodyOrbitConfig{"Root", 2e8, 0, 0, 0, 0}},
+           {"Moon", 20, 10, 86400, world::BodyOrbitConfig{"Planet", 2e4, 0, 0, 0, 0}}
+       }}
   );
   const auto planet = world.origin_id("Planet");
   const auto moon = world.origin_id("Moon");
@@ -548,8 +554,10 @@ TEST_CASE("A visible atmosphere keeps the same grid when the surface is offscree
 TEST_CASE("The planet surface rotates at committed UT without rotating the camera grid") {
   using namespace flop;
   world::Universe world(
-      {{"Root", 3e6, 9.8, 86400, {}},
-       {"Planet", 1000, 100, 8, world::BodyOrbitConfig{"Root", 2e8, 0, 0, 0, 0}}}
+      {.bodies = {
+           {"Root", 3e6, 9.8, 86400, {}},
+           {"Planet", 1000, 100, 8, world::BodyOrbitConfig{"Root", 2e8, 0, 0, 0, 0}}
+       }}
   );
   view::CameraState camera{std::string{"Planet"}};
   camera.orientation_rad = 0.25;
@@ -668,8 +676,10 @@ TEST_CASE("Map body labels fade near the surface and near their parent") {
 TEST_CASE("Map samples the current world and projects nearby objects with an independent camera") {
   using namespace flop;
   world::Universe world(
-      {{"Root", 3e6, 9.8, 86400, {}},
-       {"Child", 1e5, 1, 86400, world::BodyOrbitConfig{"Root", 1e11, 0, 0, 0, 0}}}
+      {.bodies = {
+           {"Root", 3e6, 9.8, 86400, {}},
+           {"Child", 1e5, 1, 86400, world::BodyOrbitConfig{"Root", 1e11, 0, 0, 0, 0}}
+       }}
   );
   const auto id = world.add_craft(
       {"Test",
@@ -750,9 +760,11 @@ TEST_CASE("Map samples the current world and projects nearby objects with an ind
 TEST_CASE("Map trajectory patches meet at their timed crossing through camera changes") {
   using namespace flop;
   world::Universe world(
-      {{"Root", 1000, 100, 86400, {}},
-       {"Child", 1e4, 1, 86400, world::BodyOrbitConfig{"Root", 1e6, 0, 0, 0, 0}},
-       {"Sibling", 1e4, 1, 86400, world::BodyOrbitConfig{"Root", 2e6, 0, 0, 0, 0}}}
+      {.bodies = {
+           {"Root", 1000, 100, 86400, {}},
+           {"Child", 1e4, 1, 86400, world::BodyOrbitConfig{"Root", 1e6, 0, 0, 0, 0}},
+           {"Sibling", 1e4, 1, 86400, world::BodyOrbitConfig{"Root", 2e6, 0, 0, 0, 0}}
+       }}
   );
   const auto root = world.origin_id("Root");
   const auto child = world.origin_id("Child");
@@ -851,7 +863,7 @@ TEST_CASE("Map trajectory patches meet at their timed crossing through camera ch
 
 TEST_CASE("A clipped trajectory placement keeps all of its visible strips") {
   using namespace flop;
-  world::Universe world({{"Root", 1000, 10, 86400, {}}});
+  world::Universe world({.bodies = {{"Root", 1000, 10, 86400, {}}}});
   const auto root = world.origin_id("Root");
   const std::array paths{
       view::TrajectoryPath{root, {{0, {-200, 35}}, {1, {200, 35}}}, false},
@@ -882,9 +894,11 @@ TEST_CASE("A clipped trajectory placement keeps all of its visible strips") {
 TEST_CASE("Map trajectories preserve separate endpoints for a loop in a moving frame") {
   using namespace flop;
   world::Universe world(
-      {{"Root", 1000, 10, 86400, {}},
-       {"Planet", 1000, 10, 86400, world::BodyOrbitConfig{"Root", 1e6, 0, 0, 0, 0}},
-       {"Child", 100, 1, 86400, world::BodyOrbitConfig{"Planet", 1e5, 0, 0, 0, 0}}}
+      {.bodies = {
+           {"Root", 1000, 10, 86400, {}},
+           {"Planet", 1000, 10, 86400, world::BodyOrbitConfig{"Root", 1e6, 0, 0, 0, 0}},
+           {"Child", 100, 1, 86400, world::BodyOrbitConfig{"Planet", 1e5, 0, 0, 0, 0}}
+       }}
   );
   const auto root = world.origin_id("Root");
   const auto planet = world.origin_id("Planet");
@@ -958,8 +972,10 @@ TEST_CASE("Map trajectories preserve separate endpoints for a loop in a moving f
 TEST_CASE("The map hides subterranean periapsis and apoapsis outside the primary SOI") {
   using namespace flop;
   world::Universe world(
-      {{"Root", 3e6, 9.8, 86400, {}},
-       {"Child", 1e5, 1, 86400, world::BodyOrbitConfig{"Root", 1e11, 0, 0, 0, 0}}}
+      {.bodies = {
+           {"Root", 3e6, 9.8, 86400, {}},
+           {"Child", 1e5, 1, 86400, world::BodyOrbitConfig{"Root", 1e11, 0, 0, 0, 0}}
+       }}
   );
   const auto child = world.origin_id("Child");
   const double soi = world.orbital_origins().origin(child).sphere_of_influence_radius;
@@ -1028,9 +1044,11 @@ TEST_CASE("The complete body catalog supplies one closed parent-relative orbit p
 TEST_CASE("A moon's orbit follows its moving parent and its SOI follows the moon") {
   using namespace flop;
   world::Universe world(
-      {{"Root", 3e6, 9.8, 86400, {}},
-       {"Planet", 1000, 100, 86400, world::BodyOrbitConfig{"Root", 2e8, 0, 0, 0, 0}},
-       {"Moon", 20, 10, 86400, world::BodyOrbitConfig{"Planet", 2e4, 0, 0, 0, 0}}}
+      {.bodies = {
+           {"Root", 3e6, 9.8, 86400, {}},
+           {"Planet", 1000, 100, 86400, world::BodyOrbitConfig{"Root", 2e8, 0, 0, 0, 0}},
+           {"Moon", 20, 10, 86400, world::BodyOrbitConfig{"Planet", 2e4, 0, 0, 0, 0}}
+       }}
   );
   const auto paths = view::sample_body_orbits(world.orbital_origins());
   REQUIRE(paths.size() == 2);
@@ -1085,8 +1103,10 @@ TEST_CASE("A moon's orbit follows its moving parent and its SOI follows the moon
 TEST_CASE("The SOI fill fades against the map viewport corners") {
   using namespace flop;
   world::Universe world(
-      {{"Root", 3e6, 9.8, 86400, {}},
-       {"Planet", 1000, 100, 86400, world::BodyOrbitConfig{"Root", 2e8, 0, 0, 0, 0}}}
+      {.bodies = {
+           {"Root", 3e6, 9.8, 86400, {}},
+           {"Planet", 1000, 100, 86400, world::BodyOrbitConfig{"Root", 2e8, 0, 0, 0, 0}}
+       }}
   );
   const double radius =
       world.orbital_origins().origin(world.origin_id("Planet")).sphere_of_influence_radius;
@@ -1128,7 +1148,7 @@ TEST_CASE("The SOI fill fades against the map viewport corners") {
 
 TEST_CASE("Route lines in their own frame ignore zoom in both directions") {
   using namespace flop;
-  world::Universe world({{"Root", 1000, 10, 86400, {}}});
+  world::Universe world({.bodies = {{"Root", 1000, 10, 86400, {}}}});
   const auto root = world.origin_id("Root");
   const auto id = world.add_craft(
       {"Test",
@@ -1165,7 +1185,7 @@ TEST_CASE("Route lines in their own frame ignore zoom in both directions") {
 
 TEST_CASE("The map and inset show both orbits but only the subject owns the sweep and edits") {
   using namespace flop;
-  world::Universe world({{"Root", 1000, 100, 86400, {}}});
+  world::Universe world({.bodies = {{"Root", 1000, 100, 86400, {}}}});
   const double mu = world.body("Root").gravitational_parameter();
   const auto add = [&](double radius) {
     return world.add_craft(
@@ -1225,8 +1245,10 @@ TEST_CASE("The map and inset show both orbits but only the subject owns the swee
 TEST_CASE("The active orbit stays opaque when inspecting it away from the craft") {
   using namespace flop;
   world::Universe world(
-      {{"Sun", 3e6, 9.8, 86400, {}},
-       {"Planet", 1000, 100, 86400, world::BodyOrbitConfig{"Sun", 2e8, 0, 0, 0, 0}}}
+      {.bodies = {
+           {"Sun", 3e6, 9.8, 86400, {}},
+           {"Planet", 1000, 100, 86400, world::BodyOrbitConfig{"Sun", 2e8, 0, 0, 0, 0}}
+       }}
   );
   constexpr double radius = 5000;
   const double mu = world.body("Planet").gravitational_parameter();
@@ -1260,8 +1282,10 @@ TEST_CASE("The active orbit stays opaque when inspecting it away from the craft"
 TEST_CASE("Celestial orbit opacity fades with its unclipped projected diameter") {
   using namespace flop;
   world::Universe world(
-      {{"Root", 1000, 10, 86400, {}},
-       {"Moon", 100, 1, 86400, world::BodyOrbitConfig{"Root", 1e4, 0, 0, 0, 0}}}
+      {.bodies = {
+           {"Root", 1000, 10, 86400, {}},
+           {"Moon", 100, 1, 86400, world::BodyOrbitConfig{"Root", 1e4, 0, 0, 0, 0}}
+       }}
   );
   const auto paths = view::sample_body_orbits(world.orbital_origins());
   const view::Viewport size{800, 600};
@@ -1283,8 +1307,10 @@ TEST_CASE("Celestial orbit opacity fades with its unclipped projected diameter")
 TEST_CASE("The map reveals parent orbits at the active primary's SOI boundary") {
   using namespace flop;
   world::Universe world(
-      {{"Sun", 3e6, 9.8, 86400, {}},
-       {"Planet", 1000, 100, 86400, world::BodyOrbitConfig{"Sun", 2e8, 0, 0, 0, 0}}}
+      {.bodies = {
+           {"Sun", 3e6, 9.8, 86400, {}},
+           {"Planet", 1000, 100, 86400, world::BodyOrbitConfig{"Sun", 2e8, 0, 0, 0, 0}}
+       }}
   );
   const auto id = world.add_craft(
       {"Test",
@@ -1366,9 +1392,11 @@ TEST_CASE("The map reveals parent orbits at the active primary's SOI boundary") 
 TEST_CASE("A solar route stays fully visible past a planet it does not enter") {
   using namespace flop;
   world::Universe world(
-      {{"Sun", 3e6, 9.8, 86400, {}},
-       {"Planet", 1000, 100, 86400, world::BodyOrbitConfig{"Sun", 2e8, 0, 0, 0, 0}},
-       {"Other", 1000, 100, 86400, world::BodyOrbitConfig{"Sun", 2e8, 0, 0, 1.0, 0}}}
+      {.bodies = {
+           {"Sun", 3e6, 9.8, 86400, {}},
+           {"Planet", 1000, 100, 86400, world::BodyOrbitConfig{"Sun", 2e8, 0, 0, 0, 0}},
+           {"Other", 1000, 100, 86400, world::BodyOrbitConfig{"Sun", 2e8, 0, 0, 1.0, 0}}
+       }}
   );
   const auto id = world.add_craft(
       {"Transfer",
@@ -1414,9 +1442,11 @@ TEST_CASE("A solar route stays fully visible past a planet it does not enter") {
 TEST_CASE("A moon flyby stays readable while parent-frame lines fade inside the moon's SOI") {
   using namespace flop;
   world::Universe world(
-      {{"Sun", 3e6, 9.8, 86400, {}},
-       {"Planet", 1000, 100, 86400, world::BodyOrbitConfig{"Sun", 2e8, 0, 0, 0, 0}},
-       {"Moon", 50, 4, 86400, world::BodyOrbitConfig{"Planet", 2e5, 0, 0, 0, 0}}}
+      {.bodies = {
+           {"Sun", 3e6, 9.8, 86400, {}},
+           {"Planet", 1000, 100, 86400, world::BodyOrbitConfig{"Sun", 2e8, 0, 0, 0, 0}},
+           {"Moon", 50, 4, 86400, world::BodyOrbitConfig{"Planet", 2e5, 0, 0, 0, 0}}
+       }}
   );
   const auto &origins = world.orbital_origins();
   const auto planet = world.origin_id("Planet");
@@ -1619,9 +1649,10 @@ TEST_CASE("An active burn updates the open map trajectory through its draw bound
   const bool solar = GENERATE(false, true);
   CAPTURE(solar);
   world::Universe world(
-      {{"Sun", 3e6, 9.8, 86400, {}},
-       {"Planet", 1000, 5, 86400, world::BodyOrbitConfig{"Sun", 2e9, 0, 0, 0, 0}}},
-      {{"NTO", "N2O4", 1.0, craft::ResourceFlow::stage}}
+      {.bodies =
+           {{"Sun", 3e6, 9.8, 86400, {}},
+            {"Planet", 1000, 5, 86400, world::BodyOrbitConfig{"Sun", 2e9, 0, 0, 0, 0}}},
+       .resources = {{"NTO", "N2O4", 1.0, craft::ResourceFlow::stage}}}
   );
   const std::string primary = solar ? "Sun" : "Planet";
   const auto frame = world.origin_id(primary);
@@ -1686,8 +1717,10 @@ TEST_CASE("An active burn updates the open map trajectory through its draw bound
 TEST_CASE("The map draws the verified prefix while its forecast request is incomplete") {
   using namespace flop;
   world::Universe world(
-      {{"Planet", 10, 1e6, 86400, {}},
-       {"Moon", 1, 5e4, 86400, world::BodyOrbitConfig{"Planet", 10000, 0, 0, 0, 0}}}
+      {.bodies = {
+           {"Planet", 10, 1e6, 86400, {}},
+           {"Moon", 1, 5e4, 86400, world::BodyOrbitConfig{"Planet", 10000, 0, 0, 0, 0}}
+       }}
   );
   const auto id = world.add_craft(
       {"Test",
@@ -1762,8 +1795,10 @@ TEST_CASE("The map draws the verified prefix while its forecast request is incom
 TEST_CASE("The map requests an open forecast through verified escape on its first update") {
   using namespace flop;
   world::Universe world(
-      {{"Sun", 3e6, 9.8, 86400, {}},
-       {"Planet", 1000, 5, 86400, world::BodyOrbitConfig{"Sun", 2e9, 0, 0, 0, 0}}}
+      {.bodies = {
+           {"Sun", 3e6, 9.8, 86400, {}},
+           {"Planet", 1000, 5, 86400, world::BodyOrbitConfig{"Sun", 2e9, 0, 0, 0, 0}}
+       }}
   );
   const auto id = world.add_craft(
       {"Test",
@@ -1883,7 +1918,7 @@ TEST_CASE("The map requests an open forecast through verified escape on its firs
 
 TEST_CASE("The live open conic has a short fading lookback independent of forecast coverage") {
   using namespace flop;
-  world::Universe world({{"Sun", 1000, 10, 86400, {}}});
+  world::Universe world({.bodies = {{"Sun", 1000, 10, 86400, {}}}});
   const auto id = world.add_craft(
       {"Test",
        craft::CraftOrbitState{"Sun", {{10000, 0}, {20, 80}}, 0},
@@ -2056,7 +2091,7 @@ TEST_CASE("A clipped solar arrival spends its sweep time on the visible arcs") {
 
 TEST_CASE("A clipped return ellipse never interpolates the sweep backward at its seam") {
   using namespace flop;
-  world::Universe world({{"Root", 1000, 10, 86400, {}}});
+  world::Universe world({.bodies = {{"Root", 1000, 10, 86400, {}}}});
   const auto root = world.origin_id("Root");
   std::array paths{
       view::TrajectoryPath{root, {{0, {80, -25}}, {20, {100, 0}}}, false},
@@ -2186,7 +2221,7 @@ TEST_CASE("Flight projection and picking stay aligned when the anchor frame chan
       {"Root", 3e6, 9.8, 86400, {}},
       {"Child", 1e5, 1, 86400, world::BodyOrbitConfig{"Root", 1e11, 0, 0, 0, 0}}
   };
-  world::Universe before(bodies), after(bodies);
+  world::Universe before({.bodies = bodies}), after({.bodies = bodies});
   const auto offset = before.orbital_origins().offset(
       before.origin_id("Child"), before.origin_id("Root"), before.ut_sec()
   );
@@ -2271,9 +2306,11 @@ TEST_CASE("Solar exposure compensates partially and adapts only with committed t
 TEST_CASE("Map discs carry the inverse square sunlight intensity of their bodies") {
   using namespace flop;
   world::Universe universe(
-      {{"Sun", 1e8, 100, 86400, {}},
-       {"Near", 1e6, 9.8, 86400, world::BodyOrbitConfig{"Sun", 9.2e10, 0, 0, 0, 0}},
-       {"Far", 1e6, 9.8, 86400, world::BodyOrbitConfig{"Sun", 18.4e10, 0, 0, 0, 0}}}
+      {.bodies = {
+           {"Sun", 1e8, 100, 86400, {}},
+           {"Near", 1e6, 9.8, 86400, world::BodyOrbitConfig{"Sun", 9.2e10, 0, 0, 0, 0}},
+           {"Far", 1e6, 9.8, 86400, world::BodyOrbitConfig{"Sun", 18.4e10, 0, 0, 0, 0}}
+       }}
   );
   const view::CameraState camera{std::string{"Near"}};
   const auto frame =
@@ -2311,7 +2348,7 @@ TEST_CASE("Planet shine follows illuminated body geometry") {
 
 TEST_CASE("Flight HUD follows the view subject and omits apoapsis for an open orbit") {
   using namespace flop;
-  world::Universe world({{"Root", 1000, 100, 86400, {}}});
+  world::Universe world({.bodies = {{"Root", 1000, 100, 86400, {}}}});
   const auto add = [&](const char *name, double speed) {
     return world.add_craft(
         {name,
@@ -2447,7 +2484,7 @@ TEST_CASE("Flight resource table matches the Unity heading, resource order, and 
 
 TEST_CASE("Focus relative projection preserves metre offsets at 1e11 metres") {
   using namespace flop;
-  world::Universe world({{"Root", 3e6, 9.8, 86400, {}}});
+  world::Universe world({.bodies = {{"Root", 3e6, 9.8, 86400, {}}}});
   craft::plugin::SpriteConfig sprite;
   sprite.size_meters = {2, 4};
   sprite.pivot = {0, 0};
@@ -2496,7 +2533,7 @@ TEST_CASE("Focus relative projection preserves metre offsets at 1e11 metres") {
 
 TEST_CASE("Point lights use part and craft transforms and resolve linear color") {
   using namespace flop;
-  world::Universe world({{"Root", 3e6, 9.8, 86400, {}}});
+  world::Universe world({.bodies = {{"Root", 3e6, 9.8, 86400, {}}}});
   craft::plugin::LightConfig light{{2, 0}, {0.5f, 1.0f, 0.0f}, 2, 0.5, 2, 0.75, 0.5};
   light.z_offset_meters = 1.5;
   craft::CraftConfig config{
@@ -2599,7 +2636,7 @@ TEST_CASE("Point light falloff respects its authored boundaries") {
 
 TEST_CASE("Sprite sunlight is local to each part and independent of the camera") {
   using namespace flop;
-  world::Universe world({{"Sun", 3e6, 9.8, 86400, {}}});
+  world::Universe world({.bodies = {{"Sun", 3e6, 9.8, 86400, {}}}});
   craft::plugin::SpriteConfig sprite;
   sprite.size_meters = {2, 2};
   sprite.pivot = {0.5, 0.5};
@@ -2643,9 +2680,10 @@ TEST_CASE("Sprite sunlight is local to each part and independent of the camera")
 TEST_CASE("Map closest approaches project a verified minimum for the selected moon") {
   using namespace flop;
   world::Universe world(
-      {{"Root", 1000, 100, 86400, {}},
-       {"Moon", 50, 1, 86400, world::BodyOrbitConfig{"Root", 10000, 0, 0, 0, 0}}},
-      {{"NTO", "N2O4", 1.0, craft::ResourceFlow::stage}}
+      {.bodies =
+           {{"Root", 1000, 100, 86400, {}},
+            {"Moon", 50, 1, 86400, world::BodyOrbitConfig{"Root", 10000, 0, 0, 0, 0}}},
+       .resources = {{"NTO", "N2O4", 1.0, craft::ResourceFlow::stage}}}
   );
   constexpr double radius = 9000;
   constexpr double phase = -0.2;
@@ -2724,7 +2762,7 @@ TEST_CASE("Map closest approaches project a verified minimum for the selected mo
 
 TEST_CASE("The map shows only the next two approaches across live and planned paths") {
   using namespace flop;
-  world::Universe world({{"Root", 1000, 100, 86400, {}}});
+  world::Universe world({.bodies = {{"Root", 1000, 100, 86400, {}}}});
   const auto root = world.origin_id("Root");
   const view::CameraState camera{std::string{"Root"}};
   const view::Viewport viewport{800, 600};
@@ -2814,7 +2852,7 @@ TEST_CASE("The map shows only the next two approaches across live and planned pa
 
 TEST_CASE("Approach grouping checks each native orbit and the miss distance") {
   using namespace flop;
-  world::Universe world({{"Root", 1000, 100, 86400, {}}});
+  world::Universe world({.bodies = {{"Root", 1000, 100, 86400, {}}}});
   const auto root = world.origin_id("Root");
   const view::CameraState camera{std::string{"Root"}};
   constexpr view::Viewport size{800, 600};
@@ -2921,8 +2959,10 @@ TEST_CASE("The starting Mozza view shows only the approach on the current pass")
 TEST_CASE("The map finds approaches within the current pass") {
   using namespace flop;
   world::Universe world(
-      {{"Root", 1000, 100, 86400, {}},
-       {"Moon", 50, 1, 86400, world::BodyOrbitConfig{"Root", 10000, 0, 0, 0, 0}}}
+      {.bodies = {
+           {"Root", 1000, 100, 86400, {}},
+           {"Moon", 50, 1, 86400, world::BodyOrbitConfig{"Root", 10000, 0, 0, 0, 0}}
+       }}
   );
   const double mu = world.body("Root").gravitational_parameter();
   constexpr double ship_radius = 9000;
@@ -3010,8 +3050,10 @@ TEST_CASE("The map finds approaches within the current pass") {
 TEST_CASE("A later lunar capture appears when it reaches the current pass") {
   using namespace flop;
   world::Universe world(
-      {{"Root", 1000, 100, 86400, {}},
-       {"Moon", 50, 1, 86400, world::BodyOrbitConfig{"Root", 10000, 0, 0, 0, 0}}}
+      {.bodies = {
+           {"Root", 1000, 100, 86400, {}},
+           {"Moon", 50, 1, 86400, world::BodyOrbitConfig{"Root", 10000, 0, 0, 0, 0}}
+       }}
   );
   constexpr double radius = 9900;
   constexpr double phase = -0.255;
@@ -3059,7 +3101,7 @@ TEST_CASE("A later lunar capture appears when it reaches the current pass") {
 
 TEST_CASE("Flight autosteer directions use the committed native orbit and camera orientation") {
   using namespace flop;
-  world::Universe world({{"Root", 1000, 100, 86400, {}}});
+  world::Universe world({.bodies = {{"Root", 1000, 100, 86400, {}}}});
   const auto id = world.add_craft(
       {"Orbiter",
        craft::CraftOrbitState{"Root", {{9000, 0}, {0, -105.0}}, 0},
@@ -3178,10 +3220,12 @@ TEST_CASE("Hover marks the button without changing its size or hit bounds") {
 
 TEST_CASE("Map encounter forecasts continue beyond their first bounded search") {
   using namespace flop;
-  world::Universe world({
-      {"Root", 1, 1, 86400, {}},
-      {"Target", 0.01, 0.01, 86400, world::BodyOrbitConfig{"Root", 1, 0, 0, 0, 0}},
-  });
+  world::Universe world(
+      {.bodies = {
+           {"Root", 1, 1, 86400, {}},
+           {"Target", 0.01, 0.01, 86400, world::BodyOrbitConfig{"Root", 1, 0, 0, 0, 0}},
+       }}
+  );
   const auto root = world.origin_id("Root");
   const orbit::OrbitState subject{0, {{100, 0}, {0, 0.1}}, root};
   const view::TrajectoryPath path{root, {{0, {100, 0}}, {200, {100, 0}}}, false, {}, 0, 0, subject};
@@ -3214,10 +3258,11 @@ TEST_CASE("Map encounter forecasts continue beyond their first bounded search") 
 TEST_CASE("Map forecasts show encounters with a body outside the path frame") {
   using namespace flop;
   world::Universe world(
-      {{"Root", 1, 1, 86400, {}},
-       {"Primary", 1, 1, 86400, world::BodyOrbitConfig{"Root", 4, 0, 0, 0, 0}},
-       {"Target", 0.01, 0.01, 86400, world::BodyOrbitConfig{"Root", 5, 0, 0, 0, 0}}},
-      -0.125
+      {.bodies =
+           {{"Root", 1, 1, 86400, {}},
+            {"Primary", 1, 1, 86400, world::BodyOrbitConfig{"Root", 4, 0, 0, 0, 0}},
+            {"Target", 0.01, 0.01, 86400, world::BodyOrbitConfig{"Root", 5, 0, 0, 0, 0}}},
+       .initial_ut_sec = -0.125}
   );
   const auto primary = world.origin_id("Primary");
   const orbit::OrbitState subject{0, {{1, 0}, {0, 1}}, primary};
@@ -3239,9 +3284,10 @@ TEST_CASE("Map forecasts show encounters with a body outside the path frame") {
 TEST_CASE("A selected target craft gets an encounter forecast from its committed seed") {
   using namespace flop;
   world::Universe world(
-      {{"Root", 1, 1, 86400, {}},
-       {"Primary", 1, 0.0001, 86400, world::BodyOrbitConfig{"Root", 4, 0, 0, 0, 0}}},
-      -0.125
+      {.bodies =
+           {{"Root", 1, 1, 86400, {}},
+            {"Primary", 1, 0.0001, 86400, world::BodyOrbitConfig{"Root", 4, 0, 0, 0, 0}}},
+       .initial_ut_sec = -0.125}
   );
   const auto target = world.add_craft(
       {"Target",
@@ -3287,9 +3333,10 @@ TEST_CASE("A selected target craft gets an encounter forecast from its committed
 TEST_CASE("Map forecasts find closest approach to the root from another frame") {
   using namespace flop;
   world::Universe world(
-      {{"Root", 0.1, 100, 86400, {}},
-       {"Primary", 0.1, 100, 86400, world::BodyOrbitConfig{"Root", 4, 0, 0, 0, 0}}},
-      -0.125
+      {.bodies =
+           {{"Root", 0.1, 100, 86400, {}},
+            {"Primary", 0.1, 100, 86400, world::BodyOrbitConfig{"Root", 4, 0, 0, 0, 0}}},
+       .initial_ut_sec = -0.125}
   );
   const auto primary = world.origin_id("Primary");
   const orbit::OrbitState subject{0, {{-1, 0}, {0, -1}}, primary};

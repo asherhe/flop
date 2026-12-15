@@ -56,7 +56,7 @@ CraftConfig craft_config(const char *name) {
 } // namespace
 
 TEST_CASE("Universe starts empty and assigns increasing craft ids") {
-  Universe universe({root_body()}, resource_types());
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
   CHECK(universe.craft_count() == 0);
   CHECK(universe.craft_ids().empty());
 
@@ -73,7 +73,7 @@ TEST_CASE("Universe starts empty and assigns increasing craft ids") {
 }
 
 TEST_CASE("Craft keep their address and id as storage grows") {
-  Universe universe({root_body()}, resource_types());
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
   const CraftId first = universe.add_craft(craft_config("First"), {pod_type()});
   const flop::craft::Craft *first_address = &universe.craft(first);
 
@@ -89,7 +89,7 @@ TEST_CASE("Craft keep their address and id as storage grows") {
 }
 
 TEST_CASE("Universe craft views yield live references in insertion order") {
-  Universe universe({root_body()}, resource_types());
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
   CHECK(universe.crafts().empty());
 
   const auto first = universe.add_craft(craft_config("First"), {pod_type()});
@@ -117,7 +117,7 @@ TEST_CASE("Universe craft views yield live references in insertion order") {
 }
 
 TEST_CASE("Universe rejects stale and never-assigned craft ids") {
-  Universe universe({root_body()}, resource_types());
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
   const CraftId valid = universe.add_craft(craft_config("Only"), {pod_type()});
 
   CHECK(universe.find_craft(valid) != nullptr);

@@ -82,6 +82,14 @@ struct TickResult {
   std::optional<BlockedTick> blocked;
 };
 
+// Groups the parameters for constructing a Universe.
+struct UniverseConfig {
+  std::vector<BodyConfig> bodies;
+  std::vector<craft::ResourceTypeConfig> resources{};
+  double initial_ut_sec{};
+  double gravitational_constant{6.67430e-11};
+};
+
 // describes a fullly simulated game world.
 // owns universal time (UT), celestial bodies, all universal Manager instances, and every craft in
 // the world. a craft retains a pointer back into this Universe (through UniverseContext) and is
@@ -90,17 +98,7 @@ struct TickResult {
 // owns the control component; the caller orchestrates control and simulation steps.
 class Universe : public UniverseContext, public CraftAccess, public GravityField {
 public:
-  explicit Universe(
-      std::vector<BodyConfig> configs,
-      double initial_ut_sec = 0,
-      double gravitational_constant = 6.67430e-11
-  );
-  Universe(
-      std::vector<BodyConfig> configs,
-      std::vector<craft::ResourceTypeConfig> resource_configs,
-      double initial_ut_sec = 0,
-      double gravitational_constant = 6.67430e-11
-  );
+  explicit Universe(UniverseConfig config);
 
   Universe(const Universe &) = delete;
   Universe(Universe &&) = delete;

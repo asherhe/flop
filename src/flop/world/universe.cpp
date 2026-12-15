@@ -167,21 +167,12 @@ orbit::OriginId root_origin_id(const orbit::OriginHierarchy &origins) {
 
 Universe::~Universe() = default;
 
-Universe::Universe(
-    std::vector<BodyConfig> configs, double initial_ut_sec, double gravitational_constant
-) : Universe(std::move(configs), {}, initial_ut_sec, gravitational_constant) {}
-
-Universe::Universe(
-    std::vector<BodyConfig> configs,
-    std::vector<craft::ResourceTypeConfig> resource_configs,
-    double initial_ut_sec,
-    double gravitational_constant
-) :
-    ut_sec_(valid_ut(initial_ut_sec)),
-    gravitational_constant_(valid_gravitational_constant(gravitational_constant)),
-    bodies_(make_bodies(std::move(configs), gravitational_constant_, *this)),
+Universe::Universe(UniverseConfig config) :
+    ut_sec_(valid_ut(config.initial_ut_sec)),
+    gravitational_constant_(valid_gravitational_constant(config.gravitational_constant)),
+    bodies_(make_bodies(std::move(config.bodies), gravitational_constant_, *this)),
     origins_(make_origins(bodies_)), body_origin_ids_(make_body_origin_ids(bodies_, origins_)),
-    root_origin_id_(root_origin_id(origins_)), resources_(std::move(resource_configs)) {}
+    root_origin_id_(root_origin_id(origins_)), resources_(std::move(config.resources)) {}
 
 std::optional<BodyId> Universe::find_body_id(std::string_view name) const noexcept {
   const auto found = std::ranges::find_if(bodies_, [name](const CelestialBody &candidate) {

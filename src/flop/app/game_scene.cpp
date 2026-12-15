@@ -125,7 +125,9 @@ GameScene load_game_scene(const config::AssetResolver &resolver, bool local_phys
 
   // construct the Universe at its final heap address before any craft, since
   // craft retain it as their UniverseContext and it is non-movable
-  scene.universe = std::make_unique<world::Universe>(std::move(bodies), resources);
+  scene.universe = std::make_unique<world::Universe>(
+      world::UniverseConfig{.bodies = std::move(bodies), .resources = resources}
+  );
 
   auto saved = config::load_save(resolver, scene_save_path());
   scene.craft.reserve(saved.crafts.size());

@@ -117,7 +117,7 @@ TEST_CASE("Only committed impulses in the scheduled burn window change the remai
   // deterministic. Progress is the remaining velocity to the planned post-burn orbit,
   // measured at the maneuver's scheduled UT; a far-future node never picks it up.
   std::vector<world::BodyConfig> bodies{{"Hamswell", 3.0e6, 9.8, 86400, {}}};
-  world::Universe universe(bodies, aligned_resources());
+  world::Universe universe({.bodies = bodies, .resources = aligned_resources()});
   const auto craft = universe.add_craft(aligned_burn_craft(), aligned_part_types());
   REQUIRE_FALSE(universe.tick(0).blocked);
   const auto site = verified_maneuver_site(universe, craft, universe.ut_sec());
@@ -181,7 +181,7 @@ TEST_CASE("Burn progress measures remaining-to-target regardless of thrust direc
   // the scheduled UT, so progress is defined relative to the target. An off-axis burn
   // still reports delivered == planned - remaining exactly.
   std::vector<world::BodyConfig> bodies{{"Hamswell", 3.0e6, 9.8, 86400, {}}};
-  world::Universe universe(bodies, aligned_resources());
+  world::Universe universe({.bodies = bodies, .resources = aligned_resources()});
   // Rotate the craft a quarter turn so its straight burn is not along the planned vector.
   const auto craft =
       universe.add_craft(aligned_burn_craft(std::numbers::pi / 2), aligned_part_types());
@@ -353,7 +353,7 @@ TEST_CASE("A satisfied burn hands off only after applied delta-v goes quiet") {
   // A non-torquing craft already pointed prograde burns straight, so the planner can
   // observe the burn to completion from committed state without steering transients.
   std::vector<world::BodyConfig> bodies{{"Hamswell", 3.0e6, 9.8, 86400, {}}};
-  world::Universe universe(bodies, aligned_resources());
+  world::Universe universe({.bodies = bodies, .resources = aligned_resources()});
   const auto craft = universe.add_craft(aligned_burn_craft(), aligned_part_types());
   REQUIRE_FALSE(universe.tick(0).blocked);
   const auto site = verified_maneuver_site(universe, craft, universe.ut_sec());
@@ -1155,8 +1155,10 @@ TEST_CASE("A hyperbolic maneuver preview reaches the SOI beyond one hour") {
 TEST_CASE("The first maneuver preview includes the arc after escape") {
   using namespace flop::view;
   world::Universe universe(
-      {{"Sun", 3e6, 9.8, 86400, {}},
-       {"Planet", 1000, 5, 86400, world::BodyOrbitConfig{"Sun", 2e9, 0, 0, 0, 0}}}
+      {.bodies = {
+           {"Sun", 3e6, 9.8, 86400, {}},
+           {"Planet", 1000, 5, 86400, world::BodyOrbitConfig{"Sun", 2e9, 0, 0, 0, 0}}
+       }}
   );
   constexpr double radius = 5000;
   const double speed = std::sqrt(universe.body("Planet").gravitational_parameter() / radius);
@@ -1191,7 +1193,7 @@ TEST_CASE("The first maneuver preview includes the arc after escape") {
 
 TEST_CASE("A later maneuver keeps its verified site beyond the visible pass") {
   using namespace flop::view;
-  world::Universe universe({{"Root", 1000, 100, 86400, {}}});
+  world::Universe universe({.bodies = {{"Root", 1000, 100, 86400, {}}}});
   constexpr double radius = 9000;
   const double mu = universe.body("Root").gravitational_parameter();
   const double speed = std::sqrt(mu / radius);

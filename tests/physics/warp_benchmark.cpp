@@ -152,7 +152,9 @@ BenchmarkScene make_scene(const Scenario &scenario, const physics::WeldSettings 
   auto resources = config::load_config<std::vector<craft::ResourceTypeConfig>>(
       assets, config::AssetPath("assets/resources.yaml")
   );
-  auto universe = std::make_unique<world::Universe>(std::move(bodies), std::move(resources));
+  auto universe = std::make_unique<world::Universe>(
+      world::UniverseConfig{.bodies = std::move(bodies), .resources = std::move(resources)}
+  );
   auto save = config::load_save(assets, config::AssetPath(scenario.save));
   auto &selected = save.crafts.at(scenario.craft_index);
   if (scenario.initial_angular_momentum_kg_m2_per_s) {

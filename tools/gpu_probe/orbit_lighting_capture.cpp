@@ -529,7 +529,12 @@ void capture_orbits(
   }
   if (mode != Capture::flight) {
     capture_atmosphere(
-        renderer, world::Universe(bodies, resources), visuals, output, mode, map_body
+        renderer,
+        world::Universe(world::UniverseConfig{.bodies = bodies, .resources = resources}),
+        visuals,
+        output,
+        mode,
+        map_body
     );
     if (mode == Capture::mask) check_live_trajectory(renderer, resolver, output);
     return;
@@ -539,7 +544,7 @@ void capture_orbits(
   if (save.crafts.empty()) throw std::runtime_error("orbital save has no craft");
 
   for (const char *destination : destinations) {
-    world::Universe universe(bodies, resources);
+    world::Universe universe(world::UniverseConfig{.bodies = bodies, .resources = resources});
     const double ut = universe.ut_sec();
     const auto &primary = universe.body(destination);
     const auto to_sun = -universe.body_state(destination, ut).position;
