@@ -9,11 +9,15 @@
 #include "flop/app/game.hpp"
 #include "flop/app/game_scene.hpp"
 #include "flop/app/maneuver_planner.hpp"
+#include "flop/craft/config.hpp"
+#include "flop/craft/plugins/config.hpp"
 #include "flop/craft/plugins/plugins.hpp"
+#include "flop/craft/resource_type_config.hpp"
 #include "flop/view/input_router.hpp"
 #include "flop/view/maneuver_map.hpp"
 #include "flop/view/map_scene.hpp"
 #include "flop/view/screen.hpp"
+#include "flop/world/universe.hpp"
 
 using namespace flop;
 using namespace flop::app;
@@ -22,6 +26,44 @@ namespace {
 bool set_components(ManeuverPlanner &planner, ManeuverId id, Vec2d value) {
   auto draft = *planner.find(id);
   return draft.set_components(value) && planner.commit_edit(draft);
+}
+
+// A craft whose single engine thrusts along local +y through the centerline, so a
+// straight burn applies no torque and completes deterministically. The attitude angle
+// rotates the whole craft, so the thrust direction is predictable but need not be prograde.
+craft::CraftConfig aligned_burn_craft(double attitude_rad = 0.0) {
+  using craft::CraftOrbitState;
+  using craft::plugin::CommandConfig;
+  using craft::plugin::EngineConfig;
+  using craft::plugin::ResourceConfig;
+  craft::CraftConfig config{
+      "Aligned",
+      CraftOrbitState{"Hamswell", {{3.0e6, 0}, {0, 5000}}, 0},
+      {attitude_rad, 0.0},
+      {
+          {"Pod", "pod", "Pod", {0, 0}, 0, {}, {{"CommandPlugin", true, CommandConfig{}}}},
+          {"Engine",
+           "engine",
+           "Engine",
+           {0, -2},
+           0,
+           {},
+           {{"EnginePlugin", true, EngineConfig{100.0, 980.0, {0, 1}, {{"NTO", 1.0}}}},
+            {"ResourceContainerPlugin",
+             true,
+             ResourceConfig{{{"NTO", 100.0}}, {{"NTO", 100.0}}, {}}}}},
+      },
+  };
+  config.plugins_resolved = true;
+  return config;
+}
+
+std::vector<craft::ResourceTypeConfig> aligned_resources() {
+  return {{"NTO", "N2O4", 1.0, craft::ResourceFlow::stage}};
+}
+
+std::vector<craft::PartTypeConfig> aligned_part_types() {
+  return {{"Pod", "Pod", 400, true, {}}, {"Engine", "Engine", 200, true, {}}};
 }
 } // namespace
 
@@ -71,10 +113,12 @@ TEST_CASE("Burn windows use local orbital angle at both ends of the scheduled pa
 }
 
 TEST_CASE("Only committed impulses in the scheduled burn window change the remainder") {
-  auto scene = load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));
-  auto &universe = *scene.universe;
-  REQUIRE_FALSE(scene.craft.empty());
-  const auto craft = scene.craft.front();
+  // A non-torquing craft already pointed prograde burns straight, so burn progress is
+  // deterministic. Progress is the remaining velocity to the planned post-burn orbit,
+  // measured at the maneuver's scheduled UT; a far-future node never picks it up.
+  std::vector<world::BodyConfig> bodies{{"Hamswell", 3.0e6, 9.8, 86400, {}}};
+  world::Universe universe(bodies, aligned_resources());
+  const auto craft = universe.add_craft(aligned_burn_craft(), aligned_part_types());
   REQUIRE_FALSE(universe.tick(0).blocked);
   const auto site = verified_maneuver_site(universe, craft, universe.ut_sec());
   REQUIRE(site);
@@ -87,40 +131,91 @@ TEST_CASE("Only committed impulses in the scheduled burn window change the remai
   const auto second = planner.add(craft, later);
   REQUIRE(set_components(planner, first, {20, 0}));
   REQUIRE(set_components(planner, second, {25, 0}));
+  const auto target_velocity = site->state.velocity + planner.find(first)->planned_delta_v;
   const auto burn = planner.next_burn(*vehicle, universe);
   REQUIRE(burn);
   REQUIRE(burn->node == first);
 
   REQUIRE(vehicle->control().throttle() == 0);
+  universe.controls().submit(world::CommandRouter::SetThrottle{craft, 1.0});
   const auto burns = planner.prepare_burns(universe);
   REQUIRE(burns.size() == 1);
-  const auto impulse = 1.25 * planner.find(first)->planned_delta_v;
-  auto event = world::AppliedDeltaV{
-      craft,
-      site->ut_sec - 1.0e6,
-      impulse,
-      site->origin_id,
-      site->state,
-      {site->state.position, site->state.velocity + impulse}
-  };
-  planner.record_burns(burns, universe, {{{event}}});
-  CHECK(planner.find(first)->delivered_delta_v == Vec2d{});
-  event.ut_sec = site->ut_sec;
-  planner.record_burns(burns, universe, {{{event}}});
-  CHECK(planner.find(first)->delivered_delta_v == impulse);
+  REQUIRE(burns.front().node == first);
+  const auto tick = universe.tick(0.1);
+  REQUIRE_FALSE(tick.blocked);
+  planner.record_burns(burns, universe, tick);
+
+  // delivered = planned - remaining, where remaining is target velocity at the site minus
+  // the craft's current state coasted back to the site (the metric's t_ref).
+  const auto after = universe.sample_live_craft(craft);
+  REQUIRE(after);
+  const orbit::OrbitState current{after->ut_sec, after->state, after->output_origin_id};
+  const auto at_ref = orbit::sample_conic(universe.orbital_origins(), current, site->ut_sec);
+  const auto remaining = target_velocity - at_ref.state.velocity;
+  const auto delivered = planner.find(first)->delivered_delta_v;
+  CHECK(delivered != Vec2d{});
+  CHECK(planner.find(first)->remaining_delta_v().approx(remaining, 1e-6, 1e-9));
+  CHECK(delivered.approx(planner.find(first)->planned_delta_v - remaining, 1e-6, 1e-9));
+  // The straight prograde burn makes real progress toward the target.
+  CHECK(delivered.x > 0);
   CHECK(
-      planner.find(first)->remaining_delta_v().approx(-0.25 * planner.find(first)->planned_delta_v)
+      planner.find(first)->remaining_delta_v().length() <
+      planner.find(first)->planned_delta_v.length()
   );
+  // The far-future node is outside its own window and never accrues progress.
   CHECK(planner.find(second)->delivered_delta_v == Vec2d{});
   REQUIRE(planner.find(first)->execution);
-  CHECK(planner.find(first)->execution->entry.state == event.before);
+
+  // The executing node locks: it cannot be moved, re-timed or re-aimed.
   later.ut_sec = site->ut_sec + 10;
   auto locked = *planner.find(first);
   CHECK_FALSE(locked.move_to(later));
   CHECK_FALSE(planner.commit_edit(locked));
   CHECK_FALSE(set_components(planner, first, {10, 0}));
   CHECK_FALSE(planner.finish_burn(second, universe));
-  CHECK(planner.find(first)->delivered_delta_v == impulse);
+  CHECK(planner.find(first)->delivered_delta_v == delivered);
+}
+
+TEST_CASE("Burn progress measures remaining-to-target regardless of thrust direction") {
+  // delivered is derived as planned minus the remaining velocity to the target orbit at
+  // the scheduled UT, so progress is defined relative to the target. An off-axis burn
+  // still reports delivered == planned - remaining exactly.
+  std::vector<world::BodyConfig> bodies{{"Hamswell", 3.0e6, 9.8, 86400, {}}};
+  world::Universe universe(bodies, aligned_resources());
+  // Rotate the craft a quarter turn so its straight burn is not along the planned vector.
+  const auto craft =
+      universe.add_craft(aligned_burn_craft(std::numbers::pi / 2), aligned_part_types());
+  REQUIRE_FALSE(universe.tick(0).blocked);
+  const auto site = verified_maneuver_site(universe, craft, universe.ut_sec());
+  REQUIRE(site);
+  ManeuverPlanner planner;
+  const auto id = planner.add(craft, *site);
+  REQUIRE(set_components(planner, id, {20, 0}));
+  const auto planned = planner.find(id)->planned_delta_v;
+  const auto target_velocity = site->state.velocity + planned;
+
+  universe.controls().submit(world::CommandRouter::SetThrottle{craft, 1.0});
+  const auto burns = planner.prepare_burns(universe);
+  REQUIRE(burns.size() == 1);
+  const auto tick = universe.tick(0.2);
+  REQUIRE_FALSE(tick.blocked);
+  planner.record_burns(burns, universe, tick);
+
+  const auto after = universe.sample_live_craft(craft);
+  REQUIRE(after);
+  REQUIRE(planner.find(id)->execution);
+  // Remaining is target velocity minus the craft's current state coasted to the site.
+  const orbit::OrbitState current{after->ut_sec, after->state, after->output_origin_id};
+  const auto at_ref = orbit::sample_conic(universe.orbital_origins(), current, site->ut_sec);
+  const auto remaining = target_velocity - at_ref.state.velocity;
+  CHECK(planner.find(id)->remaining_delta_v().approx(remaining, 1e-6, 1e-9));
+  CHECK(planner.find(id)->delivered_delta_v.approx(planned - remaining, 1e-6, 1e-9));
+  // Thrust was off-axis, so delivered is not parallel to the planned vector: part of it
+  // went into a direction the plan never asked for.
+  const auto planned_dir = planned / planned.length();
+  const auto delivered = planner.find(id)->delivered_delta_v;
+  REQUIRE(delivered.length() > 1e-3);
+  CHECK(std::abs(delivered.cross(planned_dir)) > 1e-3);
 }
 
 TEST_CASE("An executing burn holds the chain steady and Done rebases from the actual orbit") {
@@ -163,7 +258,6 @@ TEST_CASE("An executing burn holds the chain steady and Done rebases from the ac
     const auto burns = planner.prepare_burns(universe);
     const auto tick = universe.tick(0.1);
     REQUIRE_FALSE(tick.blocked);
-    REQUIRE_FALSE(tick.facts.empty());
     planner.record_burns(burns, universe, tick);
     planner.update_plans(universe);
     const auto preview = map.update_preview(planner, universe);
@@ -256,45 +350,42 @@ TEST_CASE("Burn completion clamps the remaining delta-v tolerance across burn si
 }
 
 TEST_CASE("A satisfied burn hands off only after applied delta-v goes quiet") {
-  auto scene = load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));
-  auto &universe = *scene.universe;
-  REQUIRE_FALSE(scene.craft.empty());
-  const auto craft = scene.craft.front();
+  // A non-torquing craft already pointed prograde burns straight, so the planner can
+  // observe the burn to completion from committed state without steering transients.
+  std::vector<world::BodyConfig> bodies{{"Hamswell", 3.0e6, 9.8, 86400, {}}};
+  world::Universe universe(bodies, aligned_resources());
+  const auto craft = universe.add_craft(aligned_burn_craft(), aligned_part_types());
   REQUIRE_FALSE(universe.tick(0).blocked);
   const auto site = verified_maneuver_site(universe, craft, universe.ut_sec());
   REQUIRE(site);
   ManeuverPlanner planner;
   const auto id = planner.add(craft, *site);
   REQUIRE(set_components(planner, id, {10, 0}));
-  const auto impulse = 0.996 * planner.find(id)->planned_delta_v;
-  const auto event = world::AppliedDeltaV{
-      craft,
-      site->ut_sec,
-      impulse,
-      site->origin_id,
-      site->state,
-      {site->state.position, site->state.velocity + impulse}
-  };
-  const auto burns = planner.prepare_burns(universe);
-  REQUIRE(burns.size() == 1);
-  planner.record_burns(burns, universe, {{{event}}});
+
+  universe.controls().submit(world::CommandRouter::SetThrottle{craft, 1.0});
+  for (int step = 0; step < 400 && planner.find(id) && !planner.find(id)->burn_satisfied();
+       ++step) {
+    const auto burns = planner.prepare_burns(universe);
+    const auto tick = universe.tick(0.1);
+    REQUIRE_FALSE(tick.blocked);
+    planner.record_burns(burns, universe, tick);
+  }
+  REQUIRE(planner.find(id));
   REQUIRE(planner.find(id)->burn_satisfied());
   REQUIRE(planner.find(id)->execution);
-  auto *command = (*universe.crafts().begin()).find_auto_steer_command();
-  REQUIRE(command);
-  command->set_auto_steer_enabled(true, 0);
-  command->set_auto_steer_mode(craft::AutoSteerMode::maneuver);
-  planner.update_maneuver_holds(universe);
-  CHECK(command->auto_steer_mode() == craft::AutoSteerMode::maneuver);
+
+  // Cut thrust, then confirm handoff waits for the quiet settle window to elapse.
+  universe.controls().submit(world::CommandRouter::SetThrottle{craft, 0});
+  auto burns = planner.prepare_burns(universe);
   auto tick = universe.tick(0.1);
   REQUIRE_FALSE(tick.blocked);
   planner.record_burns(burns, universe, tick);
   REQUIRE(planner.find(id));
+  burns = planner.prepare_burns(universe);
   tick = universe.tick(0.2);
   REQUIRE_FALSE(tick.blocked);
   planner.record_burns(burns, universe, tick);
   CHECK_FALSE(planner.find(id));
-  CHECK(command->auto_steer_mode() == craft::AutoSteerMode::manual);
   REQUIRE(planner.last_burn(craft));
   CHECK(planner.last_burn(craft)->actual_exit.epoch == universe.ut_sec());
 }
@@ -341,24 +432,37 @@ TEST_CASE("Map maneuver hold follows the remaining burn vector while throttle st
 
   const auto burns = planner.prepare_burns(universe);
   REQUIRE(burns.size() == 1);
-  const auto deliver = [&](Vec2d delta) {
-    const world::AppliedDeltaV event{
-        id,
-        site->ut_sec,
-        delta,
-        site->origin_id,
-        site->state,
-        {site->state.position, site->state.velocity + delta}
-    };
-    planner.record_burns(burns, universe, {{{event}}});
-  };
-  deliver(planner.find(first)->planned_delta_v - Vec2d{-5, 8});
+
+  // Deliver part of the burn through real physics, then confirm the hold tracks the
+  // remaining vector observed from committed state.
+  craft.control().set_throttle(1.0);
+  bool partial = false;
+  for (int step = 0; step < 50; ++step) {
+    const auto stepped = planner.prepare_burns(universe);
+    const auto tick = universe.tick(0.02);
+    REQUIRE_FALSE(tick.blocked);
+    planner.record_burns(stepped, universe, tick);
+    if (!planner.find(first)) break;
+    if (planner.find(first)->delivered_delta_v != Vec2d{} &&
+        !planner.find(first)->burn_satisfied()) {
+      partial = true;
+      break;
+    }
+  }
+  REQUIRE(partial);
+  REQUIRE(planner.find(first));
+  const auto remaining = planner.find(first)->remaining_delta_v();
+  REQUIRE(remaining.length() > 0);
   planner.update_maneuver_holds(universe);
+  CHECK(command->auto_steer_mode() == AutoSteerMode::maneuver);
   CHECK(
-      Vec2d{0, 1}.rotate(command->auto_steer_target_rad()).approx(Vec2d{-5, 8} / std::hypot(5, 8))
+      Vec2d{0, 1}
+          .rotate(command->auto_steer_target_rad())
+          .approx(remaining / remaining.length(), 1e-6, 1e-9)
   );
-  deliver({-5, 8});
-  REQUIRE(planner.find(first)->burn_satisfied());
+
+  // Finishing hands off: autosteer returns to manual and guidance never touched throttle.
+  craft.control().set_throttle(0.25);
   REQUIRE(planner.finish_burn(first, universe));
   planner.update_maneuver_holds(universe);
   CHECK_FALSE(planner.steering_direction(craft, universe));
@@ -921,8 +1025,10 @@ TEST_CASE("The map maneuver editor captures numeric fields and wheel steps") {
     CHECK_FALSE(editor.typing());
     CHECK(planner.find(node)->components().approx({7, 0}));
     const auto &labels = map.maneuver.editor->labels;
-    CHECK(std::ranges::find(labels, "Maneuver changed. Edit again", &ManeuverEditorLabel::text) !=
-          labels.end());
+    CHECK(
+        std::ranges::find(labels, "Maneuver changed. Edit again", &ManeuverEditorLabel::text) !=
+        labels.end()
+    );
   }
   SECTION("The pilot can edit the selected maneuver") {
     const auto typing = route(

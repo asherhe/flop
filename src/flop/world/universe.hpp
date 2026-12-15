@@ -57,17 +57,8 @@ struct AppliedSOICrossing {
   orbit::OriginId to;
 };
 
-struct AppliedDeltaV {
-  CraftId craft_id;
-  double ut_sec;
-  Vec2d global_delta_v_m_per_s;
-  // Native state immediately before and after the kick, in the frame reached by the coast.
-  orbit::OriginId origin_id;
-  orbit::StateVectors before;
-  orbit::StateVectors after;
-};
-
-using TickFact = std::variant<AppliedSOICrossing, AppliedDeltaV>;
+// A fact produced during a tick, reported chronologically in TickResult.
+using TickFact = std::variant<AppliedSOICrossing>;
 
 // manual assemblies keep authority until handoff. event-driven assemblies start on rails
 enum class LocalPhysicsPolicy : std::uint8_t { manual, event_driven };
@@ -87,7 +78,7 @@ struct BlockedTick {
 };
 
 struct TickResult {
-  std::vector<TickFact> facts; // Chronological, with crossings before impulses at the same UT.
+  std::vector<TickFact> facts; // Chronological SOI crossings.
   std::optional<BlockedTick> blocked;
 };
 

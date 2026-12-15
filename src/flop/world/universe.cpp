@@ -529,19 +529,7 @@ TickResult Universe::tick(double dt_sec) {
       outcome->coast_if_needed(craft, dt_sec);
       continue;
     }
-    const auto delta_v = craft.step(step.endpoint);
-    if (delta_v != Vec2d{}) {
-      result.facts.emplace_back(
-          AppliedDeltaV{
-              step.id,
-              next_ut_sec,
-              delta_v,
-              step.endpoint.origin_id,
-              step.endpoint.state,
-              craft.orbit_state().state
-          }
-      );
-    }
+    (void)craft.step(step.endpoint);
   }
   if (local) local->finish(*this, physics_step, next_ut_sec);
   publish_tick(next_ut_sec);

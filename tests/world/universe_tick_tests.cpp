@@ -40,7 +40,6 @@ using flop::craft::plugin::EngineConfig;
 using flop::craft::plugin::ResourceConfig;
 using flop::craft::plugin::ResourcePlugin;
 using flop::orbit::UniversalPropagator;
-using flop::world::AppliedDeltaV;
 using flop::world::AppliedSOICrossing;
 using flop::world::BodyConfig;
 using flop::world::BodyOrbitConfig;
@@ -333,14 +332,8 @@ TEST_CASE("Live craft queries publish the completed tick's UT and seed revision"
   const auto delta_v =
       flop::Vec2d{490.0, 0}.rotate(coast_angle) * (DT_SEC / craft.mass_properties().total_mass_kg);
   CHECK((burned->state.velocity - coast_state.velocity).approx(delta_v, 1e-9, 1e-10));
-  REQUIRE(tick.facts.size() == 1);
-  const auto &kick = std::get<AppliedDeltaV>(tick.facts.front());
-  CHECK(kick.craft_id == id);
-  CHECK(kick.ut_sec == burned->ut_sec);
-  CHECK(kick.global_delta_v_m_per_s == burned->state.velocity - coast_state.velocity);
-  CHECK(kick.origin_id == burned->output_origin_id);
-  CHECK(kick.before == coast_state);
-  CHECK(kick.after == burned->state);
+  // Delivered delta-v is observed from committed state by the maneuver planner.
+  CHECK(tick.facts.empty());
   CHECK_FALSE(craft.forecast().source_seed_revision);
   CHECK(craft.forecast().segments.patches.empty());
   const flop::orbit::UniversalPropagator orbit_after_burn(mu, craft.orbit_state());
@@ -563,10 +556,9 @@ TEST_CASE("A powered endpoint resolves the entire same-UT crossing chain before 
   const auto tick = universe.tick(endpoint_ut);
 
   CHECK_FALSE(tick.blocked);
-  REQUIRE(tick.facts.size() == 3);
+  REQUIRE(tick.facts.size() == 2);
   const auto &entry_fact = std::get<AppliedSOICrossing>(tick.facts[0]);
   const auto &moonlet_fact = std::get<AppliedSOICrossing>(tick.facts[1]);
-  const auto &kick = std::get<AppliedDeltaV>(tick.facts[2]);
   CHECK(entry_fact.craft_id == id);
   CHECK(entry_fact.ut_sec == endpoint_ut);
   CHECK(entry_fact.from == root);
@@ -575,12 +567,9 @@ TEST_CASE("A powered endpoint resolves the entire same-UT crossing chain before 
   CHECK(moonlet_fact.ut_sec == endpoint_ut);
   CHECK(moonlet_fact.from == moon);
   CHECK(moonlet_fact.to == final_frame);
-  CHECK(kick.craft_id == id);
-  CHECK(kick.ut_sec == endpoint_ut);
 
   const auto expected_delta_v =
       Vec2d{490, 0}.rotate(coast_angle) * (endpoint_ut / craft.mass_properties().total_mass_kg);
-  CHECK(kick.global_delta_v_m_per_s.approx(expected_delta_v, 1e-9, 1e-10));
   CHECK(craft.newtonian().angle_rad() == Approx(coast_angle));
   CHECK(tank_fuel(craft) == Approx(100.0 - 0.5 * endpoint_ut));
   const auto arm =
