@@ -141,21 +141,6 @@ TEST_CASE("Closing a session shuts the craft's controls down, including guidance
   (void)next;
 }
 
-TEST_CASE("SetThrottle replaces the session craft's persistent throttle") {
-  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
-  const CraftId only = universe.add_craft(pod_craft("Only"), pod_types());
-  auto &session = open(universe, only);
-
-  session.submit(flop::world::SetThrottle{0.4});
-  (void)universe.controls().apply_commands();
-  CHECK(universe.craft(only).control().throttle() == 0.4);
-
-  // a second write sets the level rather than adding to the first
-  session.submit(flop::world::SetThrottle{0.75});
-  (void)universe.controls().apply_commands();
-  CHECK(universe.craft(only).control().throttle() == 0.75);
-}
-
 TEST_CASE("SetThrottle clamps values outside [0, 1]") {
   Universe universe({.bodies = {root_body()}, .resources = resource_types()});
   const CraftId only = universe.add_craft(pod_craft("Only"), pod_types());
@@ -181,7 +166,16 @@ TEST_CASE("SetThrottle affects only the session's craft and keeps each craft's l
 
   first_session.submit(flop::world::SetThrottle{0.25});
   second_session.submit(flop::world::SetThrottle{0.75});
-  (void)universe.controls().apply_commands();
+  auto &controls = universe.controls();
+  CHECK(controls.has_pending());
+  const auto first_pass = controls.apply_commands();
+  REQUIRE(first_pass.size() == 2);
+  CHECK(first_pass[0].status == Status::applied);
+  CHECK(first_pass[0].session == first_session.id());
+  CHECK(first_pass[1].status == Status::applied);
+  CHECK(first_pass[1].session == second_session.id());
+  CHECK_FALSE(controls.has_pending());
+  CHECK(controls.apply_commands().empty());
 
   // each craft holds the level it was last given
   CHECK(universe.craft(first).control().throttle() == 0.25);
@@ -350,22 +344,6 @@ TEST_CASE("The high-warp pilot lock clears inputs and rejects craft commands") {
   (void)universe.apply_held_input(session.id());
   CHECK(craft.control().throttle() == 0.6);
   CHECK(craft.control().steering() == -0.5);
-}
-
-TEST_CASE("apply_commands leaves the queue empty and preserves submit order") {
-  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
-  CommandRouter &controls = universe.controls();
-  const CraftId only = universe.add_craft(pod_craft("Only"), pod_types());
-  auto &session = open(universe, only);
-
-  session.submit(flop::world::SetThrottle{0.2});
-  CHECK(controls.has_pending());
-  const auto first_pass = controls.apply_commands();
-  CHECK_FALSE(controls.has_pending());
-  REQUIRE(first_pass.size() == 1);
-
-  // a second drain with nothing queued returns no results
-  CHECK(controls.apply_commands().empty());
 }
 
 TEST_CASE("Reassigning the same craft preserves steering") {

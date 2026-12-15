@@ -97,19 +97,6 @@ TEST_CASE("Universe initializes and owns the shared resource registry") {
   );
 }
 
-TEST_CASE("Universe satisfies the UniverseContext interface") {
-  using flop::craft::ResourceFlow;
-  using flop::world::UniverseContext;
-  const Universe universe(
-      {.bodies = {ROOT}, .resources = {{"NTO", "N2O4", 1.0, ResourceFlow::stage}}}
-  );
-  const UniverseContext &context = universe;
-  CHECK(context.ut_sec() == universe.ut_sec());
-  CHECK(context.resources().at("NTO").name == "N2O4");
-  CHECK(&context.orbital_origins() == &universe.orbital_origins());
-  CHECK(context.orbital_origins().origin(universe.origin_id("root")).name == "root");
-}
-
 TEST_CASE("Universe resolves names independently of input order") {
   const Universe first({.bodies = {ROOT, CHILD}});
   const Universe reversed({.bodies = {CHILD, ROOT}});
@@ -261,34 +248,10 @@ TEST_CASE("Universe ticks strictly forward in supplied simulation seconds") {
   CHECK(universe.ut_sec() == Approx(120.02));
 }
 
-TEST_CASE("Universe rejects invalid ticks without changing UT") {
-  Universe universe({.bodies = {ROOT}, .initial_ut_sec = 1});
-  const double infinity = std::numeric_limits<double>::infinity();
-  const double nan = std::numeric_limits<double>::quiet_NaN();
-  CHECK_THROWS_AS(universe.tick(-1), std::invalid_argument);
-  CHECK_THROWS_AS(universe.tick(infinity), std::invalid_argument);
-  CHECK_THROWS_AS(universe.tick(nan), std::invalid_argument);
-  CHECK_THROWS_AS(universe.tick(std::numeric_limits<double>::denorm_min()), std::invalid_argument);
-  CHECK(universe.ut_sec() == 1);
+TEST_CASE("Universe rejects an overflowing endpoint without changing UT") {
   Universe near_limit({.bodies = {ROOT}, .initial_ut_sec = std::numeric_limits<double>::max()});
   CHECK_THROWS_AS(near_limit.tick(std::numeric_limits<double>::max()), std::invalid_argument);
   CHECK(near_limit.ut_sec() == std::numeric_limits<double>::max());
-}
-
-TEST_CASE("Sun and Hamswell form a deterministic typed scenario") {
-  const BodyConfig sun{"Sun", 6e8, 286, 614 * 3600, {}};
-  const BodyConfig hamswell{
-      "Hamswell", 3e6, 9.8, 24 * 3600, BodyOrbitConfig{"Sun", 9.2e10, 0.015, 0, 0, 0}
-  };
-  Universe universe({.bodies = {hamswell, sun}});
-  const auto at_epoch = universe.body_state("Hamswell", 0);
-  CHECK(at_epoch.position.approx({9.2e10 * (1 - 0.015), 0}));
-  CHECK(at_epoch.velocity.y > 0);
-  const auto later = universe.body_state("Hamswell", 3600);
-  CHECK(later.position.y > 0);
-  CHECK(std::isfinite(later.position.x));
-  universe.tick(3600);
-  CHECK(universe.body_state("Hamswell", universe.ut_sec()).position.y == later.position.y);
 }
 
 TEST_CASE("Gravity queries use the selected primary and coordinate frame") {

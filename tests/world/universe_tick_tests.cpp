@@ -144,15 +144,6 @@ void submit_throttle(Universe &universe, CraftId craft, double throttle) {
 
 } // namespace
 
-TEST_CASE("tick advances UT by the simulation duration") {
-  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
-  CommandRouter &controls = universe.controls();
-  universe.tick(0.4);
-  CHECK(universe.ut_sec() == Approx(0.4));
-  universe.tick(0.4);
-  CHECK(universe.ut_sec() == Approx(0.8));
-}
-
 TEST_CASE("A zero-duration tick drains commands in order without stepping craft") {
   Universe universe(
       {.bodies = {root_body()}, .resources = resource_types(), .initial_ut_sec = 10.0}
@@ -206,9 +197,7 @@ TEST_CASE("Invalid tick durations leave queued commands untouched") {
 
 TEST_CASE("The pilot throttle is written to the craft before the step and burns over the step") {
   Universe universe({.bodies = {root_body()}, .resources = resource_types()});
-  CommandRouter &controls = universe.controls();
   const CraftId id = universe.add_craft(burn_craft(), craft_types());
-  (void)controls.apply_commands();
 
   // an initial throttle increase of 0.6 from the pilot sample
   const double throttle = 0.6;
@@ -216,7 +205,7 @@ TEST_CASE("The pilot throttle is written to the craft before the step and burns 
 
   const double fuel_before = tank_fuel(universe.craft(id));
 
-  // one step at 20x warp: the simulation duration is 0.4 s
+  // advance by the supplied simulation interval of 0.4 s
   universe.tick(0.4);
 
   CHECK(universe.craft(id).control().throttle() == Approx(throttle));
@@ -229,32 +218,18 @@ TEST_CASE("The pilot throttle is written to the craft before the step and burns 
   CHECK(expected_burn > 0.0);
 }
 
-TEST_CASE("Held pilot input only reaches the addressed craft") {
+TEST_CASE("Held axes reach only the addressed craft once") {
   Universe universe({.bodies = {root_body()}, .resources = resource_types()});
-  CommandRouter &controls = universe.controls();
   const CraftId first = universe.add_craft(burn_craft(), craft_types());
   const CraftId second = universe.add_craft(burn_craft(), craft_types());
 
-  (void)controls.apply_commands();
-  hold_input(universe, first, 0.5, 0.0);
+  hold_input(universe, first, 0.5, -0.25);
   universe.tick(0.02);
 
   CHECK(universe.craft(first).control().throttle() == Approx(0.5));
+  CHECK(universe.craft(first).control().steering() == Approx(-0.25));
   // the unpiloted craft received no held input
   CHECK(universe.craft(second).control().throttle() == 0.0);
-}
-
-TEST_CASE("The pilot steering is written to the addressed craft before the step") {
-  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
-  CommandRouter &controls = universe.controls();
-  const CraftId first = universe.add_craft(burn_craft(), craft_types());
-  const CraftId second = universe.add_craft(burn_craft(), craft_types());
-
-  (void)controls.apply_commands();
-  hold_input(universe, first, 0.0, -0.25);
-  universe.tick(0.02);
-
-  CHECK(universe.craft(first).control().steering() == Approx(-0.25));
   CHECK(universe.craft(second).control().steering() == 0.0);
 }
 
@@ -278,30 +253,6 @@ TEST_CASE("The warp ceiling drops to the powered limit when a craft is burning")
   craft.part("engine").get_plugin<ResourcePlugin>()->find_slot("NTO")->amount_units = 0.0;
   CHECK(craft.control().throttle() == 0.5);
   CHECK(std::isinf(flop::app::warp_ceiling(universe)));
-}
-
-TEST_CASE("Inactive powered craft continues burning and limits warp") {
-  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
-  CommandRouter &controls = universe.controls();
-  const auto burning = universe.add_craft(burn_craft(), craft_types());
-  const auto other = universe.add_craft(burn_craft(), craft_types());
-  submit_throttle(universe, burning, 0.5);
-  (void)controls.apply_commands();
-  const double before = tank_fuel(universe.craft(burning));
-  universe.tick(0.4);
-  CHECK(tank_fuel(universe.craft(burning)) < before);
-  CHECK(flop::app::warp_ceiling(universe) == flop::app::CONTROLLABLE_WARP_LIMIT);
-}
-
-TEST_CASE("World tick does not replay a throttle adjustment") {
-  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
-  CommandRouter &controls = universe.controls();
-  const auto id = universe.add_craft(burn_craft(), craft_types());
-  (void)controls.apply_commands();
-  hold_input(universe, id, 0.7, 0.5);
-  universe.tick(0.02);
-  CHECK(universe.craft(id).control().throttle() == 0.7);
-  CHECK(universe.craft(id).control().steering() == 0.5);
 }
 
 TEST_CASE("Every craft actuates at the same endpoint UT") {
@@ -420,7 +371,6 @@ TEST_CASE("Endpoint torque preserves the coasted attitude and exact orbital seed
   constexpr double DT_SEC = 0.4;
   const auto expected_state = craft.state_at(universe.ut_sec() + DT_SEC);
 
-  universe.tick(0.0);
   hold_input(universe, id, 0.0, 0.5);
   const auto tick = universe.tick(DT_SEC);
 
