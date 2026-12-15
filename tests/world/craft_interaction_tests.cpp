@@ -290,3 +290,58 @@ TEST_CASE("interaction queries reject invalid pairs and bounds") {
       pair.universe.predict_craft_interaction(pair.first, CraftId::invalid, 2, 1), std::out_of_range
   );
 }
+
+// Membership-rule boundaries. Linking happens when the interaction circles intersect within
+// the 2 m baseline, or predicted impact is within the 0.25 s admission lead. Release needs the
+// 1 m hysteresis margin and the 0.25 s quiet window.
+
+TEST_CASE("a craft outside the baseline links only when impact is within the admission lead") {
+  // Combined radius 3; baseline reaches 5 m. The pair sits beyond the baseline at 6 m and
+  // closes head-on, so linking is driven solely by the 0.25 s impact lead. time_to_impact for
+  // a head-on approach is (distance - radius) / speed = (6 - 3) / speed = 3 / speed.
+  constexpr double radius = 3;
+  SECTION("impact just inside the lead links") {
+    Pair pair({6, 0}, {-12.5, 0}); // 3 / 12.5 = 0.24 s < 0.25
+    const auto approach = pair.query(0, radius);
+    REQUIRE(approach.time_to_impact_sec);
+    CHECK(*approach.time_to_impact_sec < flop::world::ADMISSION_LEAD_SEC);
+    CHECK_FALSE(approach.within_baseline);
+  }
+  SECTION("impact just outside the lead does not link") {
+    Pair pair({6, 0}, {-11.5, 0}); // 3 / 11.5 = 0.26 s > 0.25
+    const auto approach = pair.query(0, radius);
+    REQUIRE(approach.time_to_impact_sec);
+    CHECK(*approach.time_to_impact_sec > flop::world::ADMISSION_LEAD_SEC);
+    CHECK_FALSE(approach.within_baseline);
+  }
+}
+
+TEST_CASE("the baseline boundary is the combined radius plus two meters") {
+  constexpr double radius = 3;
+  // Exactly on the boundary (radius + 2 = 5) is inside; a hair beyond is outside.
+  Pair on_boundary({5, 0}, {});
+  CHECK(on_boundary.query(0, radius).within_baseline);
+  Pair just_outside({5.001, 0}, {});
+  CHECK_FALSE(just_outside.query(0, radius).within_baseline);
+}
+
+// The following scenarios need multiple neighborhoods, which the current single-anchor local
+// physics cannot represent. They are written as specifications and will be enabled when
+// neighborhood regrouping lands. The [.] tag hides them from the default run.
+
+TEST_CASE("a third craft linked to two neighborhoods merges them", "[.multi_neighborhood]") {
+  SKIP("Neighborhood merging is not implemented: current code has one anchor only.");
+}
+
+TEST_CASE(
+    "two linked pairs drifting apart separate into two neighborhoods", "[.multi_neighborhood]"
+) {
+  SKIP("Cluster departure into a separate neighborhood is not implemented.");
+}
+
+TEST_CASE(
+    "an uncontrolled quiet cluster that leaves its neighborhood returns to rails",
+    "[.multi_neighborhood]"
+) {
+  SKIP("Uncontrolled neighborhoods forming and releasing on their own is not implemented.");
+}
