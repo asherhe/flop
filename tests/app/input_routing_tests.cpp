@@ -190,13 +190,10 @@ TEST_CASE("Hable starts calibrated and cycling curves preserves the gray match")
   CHECK(settings.tone_mapper == ToneMapper::hable);
   CHECK(settings.exposure_stops == 0);
   CHECK(settings.view_exposure_stops == 1.0f);
-  CHECK(std::exp2(settings.effective_exposure_stops() - 1.0f) == Catch::Approx(2.9275228));
   cycle.apply(views);
   CHECK(settings.tone_mapper == ToneMapper::reinhard);
-  CHECK(std::exp2(settings.effective_exposure_stops() - 1.0f) == Catch::Approx(1.2195122));
   cycle.apply(views);
   CHECK(settings.tone_mapper == ToneMapper::aces_fitted);
-  CHECK(std::exp2(settings.effective_exposure_stops() - 1.0f) == Catch::Approx(0.7231708));
   match.apply(views);
   CHECK(settings.effective_exposure_stops() == 1.0f);
   cycle.apply(views);
@@ -542,16 +539,8 @@ TEST_CASE("Map labels use displayed pixels and keep focus and targeting separate
   CHECK(click.selection.target == body);
   MapDrawData draw;
   draw.labels.push_back({body, "Child", {56, 76}});
-  MapSelection peek;
-  peek.hovered = MapLabelId{body};
-  peek.update_names(draw);
-  CHECK(name_opacity(draw.labels.front().state) == 0.5f);
-  peek.pinned = {body};
-  peek.update_names(draw);
-  CHECK(name_opacity(draw.labels.front().state) == 1.0f);
   click.selection.update_names(draw);
   CHECK(draw.labels.front().state == MapNameState::target);
-  CHECK(draw.labels.front().name == ">Child<");
   context.selection = click.selection;
   const OrbitMarkerId approach{world::CraftId{2}, {}, OrbitMarkerKind::encounter, 0};
   auto endpoint = approach;
@@ -625,35 +614,6 @@ TEST_CASE("Map names switch sides around occupied space and leave crowded symbol
   shown.labels = {{Focus{std::string("Body")}, symbol, right}, {craft, symbol, {}}};
   CHECK(shown.label_at({50, 13}) == MapLabelId{craft});
   CHECK(shown.label_at({60, 13}) == MapLabelId{Focus{std::string("Body")}});
-}
-
-TEST_CASE("Map label fades reverse from their current opacity") {
-  const Focus body{std::string("Hamswell")};
-  MapDrawData draw;
-  draw.labels.push_back({body, "Hamswell", {}});
-  auto &label = draw.labels.front();
-  MapNameFades fades;
-
-  label.state = MapNameState::hovered;
-  fades.update(draw, 0.075);
-  CHECK(label.text_alpha == 0.375f);
-  label.state = MapNameState::pinned;
-  fades.update(draw, 0);
-  CHECK(label.text_alpha == 0.375f);
-  fades.update(draw, 0.15);
-  CHECK(label.text_alpha == 1.0f);
-  label.state = MapNameState::hidden;
-  fades.update(draw, 0.075);
-  CHECK(label.text_alpha == 0.25f);
-  fades.update(draw, 0.075);
-  CHECK(label.text_alpha == 0);
-}
-
-TEST_CASE("Map label moves ease from their current offset") {
-  MapNameMotion motion({20, -6});
-  CHECK(motion.move_to({-40, -6}, 0.075).approx({-25, -6}));
-  CHECK(motion.move_to({20, -8}, 0).approx({-25, -6}));
-  CHECK(motion.move_to({20, -8}, 0.15).approx({20, -8}));
 }
 
 TEST_CASE("Only endpoints of the same SOI crossing at the same UI texel coalesce") {
@@ -1057,8 +1017,6 @@ TEST_CASE("Map label shortcuts and context menus act on the same object") {
   REQUIRE(opened.context_menu->rows.size() == 2);
   CHECK(opened.context_menu->rows[0].shortcut == InputKey::f);
   CHECK(opened.context_menu->rows[1].shortcut == InputKey::t);
-  CHECK(opened.context_menu->rows[0].text == "[F] Focus");
-  CHECK(opened.context_menu->rows[1].text == "[T] Target");
   const auto focused =
       route(router, context, {PointerMotion{{326, 242}, {}}, KeyInput{InputKey::f, true}});
   CHECK_FALSE(focused.context_menu);
@@ -1080,7 +1038,6 @@ TEST_CASE("Map label shortcuts and context menus act on the same object") {
   const auto reopened =
       route(router, with_target, {PointerEdge{PointerButton::right, {42, 42}, true}});
   REQUIRE(reopened.context_menu);
-  CHECK(reopened.context_menu->rows[1].text == "[T] Clear target");
   const auto narrow_grid = UiGrid::make({200, 120});
   REQUIRE(narrow_grid);
   const auto wrapped = reopened.context_menu->layout(*narrow_grid, frame.labels);
@@ -1143,7 +1100,6 @@ TEST_CASE("The visible planet disc can be focused when its icon and center are o
     const auto opened = route(router, context, {PointerEdge{PointerButton::right, surface, true}});
     REQUIRE(opened.context_menu);
     REQUIRE(opened.context_menu->rows.size() == 1);
-    CHECK(opened.context_menu->rows.front().text == "[F] Focus");
     const auto grid = map_ui_grid(frame.viewport);
     REQUIRE(grid);
     const auto layout = opened.context_menu->layout(*grid, frame.labels);

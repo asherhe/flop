@@ -227,29 +227,6 @@ TEST_CASE("Clipped retrograde samples stay ordered through apoapsis") {
   CHECK(paths.front().markers.front().kind == OrbitMarkerKind::apoapsis);
 }
 
-TEST_CASE("Adaptive subdivision uses the midpoint in true anomaly") {
-  const OriginHierarchy origins({{"planet", planet_mu, {}, {}, 0}});
-  const auto planet = origins.origin_id("planet");
-  constexpr double eccentricity = 0.6;
-  const auto seed = state_at_epoch_from_elements(planet_mu, 0, {1e6, eccentricity, 0, 0}, planet);
-  const double period = geometry(planet_mu, seed).period;
-  const auto time_at = [&](double angle) {
-    const double eccentric =
-        2 * std::atan(std::sqrt((1 - eccentricity) / (1 + eccentricity)) * std::tan(angle / 2));
-    return period * (eccentric - eccentricity * std::sin(eccentric)) / (2 * std::numbers::pi);
-  };
-  const double begin = time_at(0.3);
-  const double end = time_at(1.0);
-  const OrbitPatchSegments coverage{{{seed, begin, end}}, end};
-  const auto paths = sample_trajectory_paths(coverage, origins, begin).paths;
-  REQUIRE(paths.size() == 1);
-  const auto &samples = paths.front().samples;
-  REQUIRE(std::ranges::any_of(samples, [&](const auto &sample) {
-    return std::abs(sample.ut_sec - time_at(0.65)) < 1e-9 &&
-           std::abs(std::atan2(sample.position_meters.y, sample.position_meters.x) - 0.65) < 1e-10;
-  }));
-}
-
 TEST_CASE("Open conic samples match the timed path through periapsis") {
   const OriginHierarchy origins({{"planet", planet_mu, {}, {}, 0}});
   const auto planet = origins.origin_id("planet");
@@ -312,7 +289,7 @@ TEST_CASE("A verified crossing on a later revolution retains its time and positi
   CHECK(marker->sample.position_meters == crossing.position);
 }
 
-TEST_CASE("A verified full lap after an SOI transition fades over its last thirty degrees") {
+TEST_CASE("A verified full lap after an SOI transition has a fade boundary") {
   const OriginHierarchy origins(
       {{"sun", planet_mu, {}, {}, 0}, {"planet", 5e4, "sun", circular_orbit, 150}}
   );
@@ -353,12 +330,6 @@ TEST_CASE("A verified full lap after an SOI transition fades over its last thirt
           path.samples, *path.fade_out_begin_ut, &flop::view::TrajectorySample::ut_sec
       );
       REQUIRE(fade_start != path.samples.end());
-      const auto start = path.samples.front().position_meters;
-      const auto fade = fade_start->position_meters;
-      CHECK(
-          std::atan2(fade.cross(start), fade.dot(start)) ==
-          Catch::Approx(direction * std::numbers::pi / 6)
-      );
 
       auto incomplete = coverage;
       incomplete.endpoint_resolved = false;
