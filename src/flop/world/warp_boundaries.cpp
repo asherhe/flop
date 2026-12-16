@@ -116,27 +116,35 @@ std::vector<PhysicsManager::Boundary> PhysicsManager::boundaries(
   return due;
 }
 
-bool PhysicsManager::uses_current_world(Universe &universe, Pair pair, double at_ut_sec) const {
-  const auto &local = *primary();
-  if (local.world.contains(pair.first) || local.world.contains(pair.second)) return true;
-
-  const auto anchor_radius = interaction_radius(universe, local.anchor_id);
-  if (!anchor_radius) return false;
-  for (const auto id : {pair.first, pair.second}) {
-    if (id == local.anchor_id) return true;
-    const auto prediction = forecast_pair(
-        universe,
-        local.anchor_id,
-        id,
-        *anchor_radius + interaction_radius(universe, id).value(),
-        at_ut_sec + ADMISSION_LEAD_SEC
-    );
-    if (prediction && (needs_physics_now(*prediction) || prediction->encounter)) return true;
+PhysicsManager::Active *PhysicsManager::compatible_world(
+    Universe &universe, Pair pair, double at_ut_sec
+) const {
+  if (auto *local = find(pair.first)) return local;
+  if (auto *local = find(pair.second)) return local;
+  for (const auto &local : active_) {
+    const auto anchor_radius = interaction_radius(universe, local->anchor_id);
+    if (!anchor_radius) continue;
+    for (const auto id : {pair.first, pair.second}) {
+      const auto prediction = forecast_pair(
+          universe,
+          local->anchor_id,
+          id,
+          *anchor_radius + interaction_radius(universe, id).value(),
+          at_ut_sec + ADMISSION_LEAD_SEC
+      );
+      if (prediction && (needs_physics_now(*prediction) || prediction->encounter))
+        return local.get();
+    }
   }
-  return false;
+  return nullptr;
 }
 
 bool PhysicsManager::can_admit(Universe &universe, Pair pair, double at_ut_sec) const {
+  if (controlled(universe, pair.first) || controlled(universe, pair.second)) return true;
+  const auto *first = find(pair.first);
+  const auto *second = find(pair.second);
+  if (first && second && first != second) return false;
+  if (compatible_world(universe, pair, at_ut_sec)) return true;
   const auto *local = primary();
   if (!local) {
     if (!settings_.enabled || rails_only_) return true;
@@ -146,7 +154,7 @@ bool PhysicsManager::can_admit(Universe &universe, Pair pair, double at_ut_sec) 
              requires_physics(universe, id, true);
     });
   }
-  if (uses_current_world(universe, pair, at_ut_sec)) return true;
+  if (active_.size() > 1) return false;
   for (auto member = local->members.begin(); member != local->members.end(); ++member) {
     const auto id = member->first;
     if (controlled(universe, id) || requires_physics(universe, id, !rails_only_)) return false;
@@ -228,60 +236,75 @@ bool PhysicsManager::report_boundaries(
 }
 
 void PhysicsManager::admit(Universe &universe, Pair pair) {
-  auto *current = primary();
+  auto *first = find(pair.first);
+  auto *second = find(pair.second);
+  // A pair already in physics is transferred during common preflight.
+  if (first && second) return;
+  const bool managed =
+      settings_.enabled && (controlled(universe, pair.first) || controlled(universe, pair.second));
+  auto *current =
+      managed ? (first ? first : second) : compatible_world(universe, pair, universe.ut_sec());
+  auto *previous = !managed && !current ? primary() : nullptr;
   std::unique_ptr<Active> replacement;
-  if (!current || !uses_current_world(universe, pair, universe.ut_sec())) {
-    const auto attached = [&](CraftId id) {
-      const auto *session = universe.control(universe.session_for_craft(id));
-      return session && session->attached();
-    };
-    const auto anchor_id =
-        attached(pair.second) && !attached(pair.first) ? pair.second : pair.first;
+  if (!current) {
+    const auto anchor_id = controlled(universe, pair.second) && !controlled(universe, pair.first)
+                               ? pair.second
+                               : pair.first;
     const auto anchor = universe.sample_live_craft(anchor_id).value();
     replacement = std::make_unique<Active>(
         anchor_id,
-        current ? current->substeps : settings_.substeps,
+        previous ? previous->substeps : settings_.substeps,
         universe.origins_,
         orbit::OrbitState{anchor.ut_sec, anchor.state, anchor.output_origin_id},
-        current ? current->recenter : settings_.recenter
+        previous ? previous->recenter : settings_.recenter
     );
-    if (current) {
-      replacement->waiting = current->waiting;
-      for (const auto &[id, member] : current->members)
+    if (previous) {
+      replacement->waiting = previous->waiting;
+      for (const auto &[id, member] : previous->members)
         replacement->waiting.emplace(
             id, Member{member.weld, LocalPhysicsPolicy::event_driven, false, {}, true}
         );
     }
   }
   auto &local = replacement ? *replacement : *current;
+  std::map<CraftId, Member> consumed;
+  std::vector<CraftId> added;
+  added.reserve(2);
   const auto add = [&](CraftId id, CraftId neighbor) {
     if (local.members.contains(id)) return;
     auto pending = local.waiting.extract(id);
     const auto weld = pending.empty() ? settings_.weld : pending.mapped().weld;
+    if (!pending.empty()) consumed.insert(std::move(pending));
     auto &entry = universe.craft_.at(id);
     const auto sample = universe.sample_live_craft(id).value();
-    try {
-      const auto colliders =
-          entry.colliders.empty() ? entry.craft->part_colliders() : entry.colliders;
-      local.add(
-          entry,
-          {sample.ut_sec, sample.state, sample.output_origin_id},
-          colliders,
-          weld,
-          LocalPhysicsPolicy::event_driven
-      );
-    } catch (...) {
-      if (!pending.empty()) local.waiting.insert(std::move(pending));
-      throw;
-    }
+    const auto colliders =
+        entry.colliders.empty() ? entry.craft->part_colliders() : entry.colliders;
+    local.add(
+        entry,
+        {sample.ut_sec, sample.state, sample.output_origin_id},
+        colliders,
+        weld,
+        LocalPhysicsPolicy::event_driven
+    );
+    added.push_back(id);
     auto &member = local.members.at(id);
-    member.automatic = id != local.anchor_id;
+    member.managed = managed;
+    member.automatic = !managed && id != local.anchor_id;
     if (member.automatic) member.admission_neighbor = neighbor;
   };
-  add(pair.first, pair.second);
-  add(pair.second, pair.first);
+  try {
+    add(pair.first, pair.second);
+    add(pair.second, pair.first);
+  } catch (...) {
+    for (const auto id : added) {
+      local.world.remove_craft(id);
+      local.members.erase(id);
+    }
+    local.waiting.merge(consumed);
+    throw;
+  }
   if (replacement) {
-    if (current && !return_to_rails_for_warp(universe))
+    if (previous && !return_to_rails_for_warp(universe))
       throw std::logic_error("Local physics is not at committed UT");
     active_.push_back(std::move(replacement));
   }

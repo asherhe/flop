@@ -455,10 +455,10 @@ void PhysicsManager::publish_rails_motion(Universe &universe, CraftId craft_id) 
   }
 }
 
-void PhysicsManager::transfer_assembly(
+void PhysicsManager::copy_assembly(
     const Universe &universe,
     CraftId id,
-    physics::PhysicsNeighborhood &source,
+    const physics::PhysicsNeighborhood &source,
     physics::PhysicsNeighborhood &destination
 ) {
   assert(source.snapshot().origin.epoch == universe.ut_sec_);
@@ -467,6 +467,15 @@ void PhysicsManager::transfer_assembly(
   const auto transform =
       CoordTransform::between(universe.origins_, assembly.frame, destination.snapshot());
   destination.import_assembly(universe.craft(id), assembly, transform);
+}
+
+void PhysicsManager::transfer_assembly(
+    const Universe &universe,
+    CraftId id,
+    physics::PhysicsNeighborhood &source,
+    physics::PhysicsNeighborhood &destination
+) {
+  copy_assembly(universe, id, source, destination);
   if (&source != &destination) source.remove_craft(id);
 }
 
@@ -481,31 +490,32 @@ void PhysicsManager::release_craft(Universe &universe, CraftId craft_id) {
   local->members.erase(craft_id);
   if (craft_id == local->anchor_id) {
     local->waiting.clear();
-    if (!local->members.empty()) {
-      std::optional<std::tuple<bool, double, CraftId>> best;
-      for (const auto &[id, member] : local->members) {
-        const auto *session = universe.control(universe.session_for_craft(id));
-        const auto center = local->world.assembly_motion(id).center_of_mass;
-        double max_offset = 0;
-        for (const auto &[other, neighbor] : local->members) {
-          if (id == other) continue;
-          const auto state = local->world.assembly_motion(other).center_of_mass;
-          max_offset = std::max({
-              max_offset,
-              (state.position - center.position).length() / local->recenter.position_meters,
-              (state.velocity - center.velocity).length() / local->recenter.velocity_m_per_s,
-          });
-        }
-        const auto score = std::tuple{!session || !session->attached(), max_offset, id};
-        if (!best || score < *best) best = score;
-      }
-      local->anchor_id = std::get<2>(*best);
-    }
+    if (!local->members.empty()) choose_anchor(universe, *local);
     for (auto &[id, member] : local->members)
       member.automatic = false;
   }
   if (local->members.empty())
     std::erase_if(active_, [&](const auto &item) { return item.get() == local; });
+}
+
+void PhysicsManager::choose_anchor(const Universe &universe, Active &local) const {
+  std::optional<std::tuple<bool, double, CraftId>> best;
+  for (const auto &[id, member] : local.members) {
+    const auto center = local.world.assembly_motion(id).center_of_mass;
+    double max_offset = 0;
+    for (const auto &[other, neighbor] : local.members) {
+      if (id == other) continue;
+      const auto state = local.world.assembly_motion(other).center_of_mass;
+      max_offset = std::max({
+          max_offset,
+          (state.position - center.position).length() / local.recenter.position_meters,
+          (state.velocity - center.velocity).length() / local.recenter.velocity_m_per_s,
+      });
+    }
+    const auto score = std::tuple{!controlled(universe, id), max_offset, id};
+    if (!best || score < *best) best = score;
+  }
+  local.anchor_id = std::get<2>(*best);
 }
 
 PhysicsManager::Active *PhysicsManager::primary() const noexcept {
@@ -597,8 +607,11 @@ std::optional<BlockedTick> PhysicsManager::prepare(
 ) {
   const auto original_size = active_.size();
   std::vector<CraftId> releasing;
+  std::vector<Transfer> transfers;
   CraftId current = CraftId::invalid;
   const auto rollback = [&] {
+    for (const auto &[id, source, destination] : transfers)
+      if (destination && destination->world.contains(id)) destination->world.remove_craft(id);
     for (auto &[local, prepared] : step.neighborhoods)
       local->rollback_preparation(prepared);
     active_.resize(original_size);
@@ -634,6 +647,12 @@ std::optional<BlockedTick> PhysicsManager::prepare(
         return blocked;
       }
     }
+    if (settings_.enabled && !rails_only_) {
+      if (auto blocked = stage_regrouping(universe, step, next_ut_sec, transfers, current)) {
+        rollback();
+        return blocked;
+      }
+    }
   } catch (const std::domain_error &error) {
     rollback();
     return BlockedTick{
@@ -645,12 +664,157 @@ std::optional<BlockedTick> PhysicsManager::prepare(
   }
   for (const auto &[local, prepared] : step.neighborhoods)
     local->apply_membership(universe, prepared);
+  commit_transfers(universe, step, transfers);
   for (const auto id : releasing)
     release_craft(universe, id);
   for (const auto &local : active_) {
+    for (auto &[id, member] : local->members)
+      member.managed |= settings_.enabled && member.policy == LocalPhysicsPolicy::event_driven &&
+                        controlled(universe, id);
     std::erase_if(local->waiting, [&](const auto &item) { return find(item.first) != nullptr; });
   }
   return std::nullopt;
+}
+
+std::optional<BlockedTick> PhysicsManager::stage_regrouping(
+    Universe &universe,
+    Step &step,
+    double next_ut_sec,
+    std::vector<Transfer> &transfers,
+    CraftId &current
+) {
+  const auto link = [&](CraftId a, CraftId b, bool releasing) {
+    current = a;
+    return needs_assembly(
+        universe,
+        a,
+        interaction_radius(universe, a).value(),
+        b,
+        releasing,
+        releasing ? universe.ut_sec() + ADMISSION_LEAD_SEC
+                  : std::max(next_ut_sec, universe.ut_sec() + ADMISSION_LEAD_SEC)
+    );
+  };
+  const auto used = [&](const Active *local) {
+    return std::ranges::any_of(transfers, [&](const Transfer &move) {
+      return move.source == local || move.destination == local;
+    });
+  };
+  const auto unsettled_membership = [](const NeighborhoodStep &prepared) {
+    return !prepared.entering.empty() || !prepared.leaving.empty();
+  };
+  // Reuse an existing solver on approach. Consider each world at most once per interval.
+  const auto count = step.neighborhoods.size();
+  for (std::size_t a = 0; a < count; ++a) {
+    auto &[first, first_step] = step.neighborhoods[a];
+    if (used(first) || unsettled_membership(first_step)) continue;
+    for (std::size_t b = a + 1; b < count; ++b) {
+      auto &[second, second_step] = step.neighborhoods[b];
+      if (used(second) || unsettled_membership(second_step)) continue;
+      const bool linked = std::ranges::any_of(first->members, [&](const auto &left) {
+        return std::ranges::any_of(second->members, [&](const auto &right) {
+          return (controlled(universe, left.first) || controlled(universe, right.first)) &&
+                 link(left.first, right.first, false);
+        });
+      });
+      if (!linked) continue;
+      const auto bodies = [&](const Active &local) {
+        std::size_t count = 0;
+        for (const auto &[id, member] : local.members)
+          count += universe.craft(id).parts().size();
+        return count;
+      };
+      auto *source = second;
+      auto *destination = first;
+      if (bodies(*source) > bodies(*destination)) std::swap(source, destination);
+      for (const auto &[id, member] : source->members)
+        transfers.push_back({id, source, destination});
+      break;
+    }
+  }
+
+  // Keep the current anchor's world for a separated pair when that member still needs it.
+  for (std::size_t index = 0; index < count; ++index) {
+    auto *source = step.neighborhoods[index].first;
+    if (used(source) || unsettled_membership(step.neighborhoods[index].second) ||
+        source->members.size() != 2 || !source->members.contains(source->anchor_id))
+      continue;
+    const auto anchor = source->anchor_id;
+    const auto first = source->members.begin()->first;
+    const auto other = first == anchor ? source->members.rbegin()->first : first;
+    if ((!source->members.at(anchor).managed && !source->members.at(other).managed) ||
+        link(anchor, other, true))
+      continue;
+
+    const bool keep_anchor =
+        controlled(universe, anchor) || requires_physics(universe, anchor, true);
+    const bool other_busy = requires_physics(universe, other, true);
+    if (!keep_anchor) transfers.push_back({anchor, source, nullptr});
+    if (!other_busy && !controlled(universe, other)) {
+      transfers.push_back({other, source, nullptr});
+    } else if (keep_anchor && !other_busy) {
+      current = other;
+      const auto sample = universe.sample_live_craft(other);
+      if (!sample) throw std::domain_error("Departing craft has no committed orbital state");
+      auto split = std::make_unique<Active>(
+          other,
+          source->substeps,
+          universe.origins_,
+          orbit::OrbitState{sample->ut_sec, sample->state, sample->output_origin_id},
+          source->recenter
+      );
+      auto *destination = split.get();
+      active_.push_back(std::move(split));
+      auto &prepared = step.neighborhoods.emplace_back(destination, NeighborhoodStep{}).second;
+      if (auto blocked = destination->prepare(universe, prepared, next_ut_sec)) return blocked;
+      transfers.push_back({other, source, destination});
+    }
+  }
+
+  // The original bodies stay in their solvers until every destination clears preflight.
+  const auto prepared = [&](const Active *local) -> NeighborhoodStep & {
+    return std::ranges::find(
+               step.neighborhoods, local, &std::pair<Active *, NeighborhoodStep>::first
+    )
+        ->second;
+  };
+  for (const auto &[id, source, destination] : transfers) {
+    current = id;
+    if (destination) {
+      copy_assembly(universe, id, source->world, destination->world);
+      auto &target = prepared(destination);
+      target.inputs[id].accelerations_m_per_s2 =
+          destination->world.effective_accelerations(id, target.frame_step->motion(), universe);
+    }
+    prepared(source).inputs.erase(id);
+  }
+  return {};
+}
+
+void PhysicsManager::commit_transfers(
+    Universe &universe, Step &step, std::span<const Transfer> transfers
+) {
+  if (transfers.empty()) return;
+  for (const auto &[id, source, destination] : transfers) {
+    if (!destination) publish_rails_motion(universe, id);
+    source->world.remove_craft(id);
+    auto member = source->members.extract(id);
+    if (destination) {
+      member.mapped().managed = true;
+      member.mapped().automatic = false;
+      destination->members.insert(std::move(member));
+    }
+  }
+  for (const auto &local : active_) {
+    if (local->members.empty()) continue;
+    if (!local->members.contains(local->anchor_id) ||
+        std::ranges::any_of(transfers, [&](const Transfer &move) {
+          return move.destination == local.get();
+        }))
+      choose_anchor(universe, *local);
+  }
+  std::erase_if(step.neighborhoods, [](const auto &item) { return item.second.inputs.empty(); });
+  std::erase_if(active_, [](const auto &local) { return local->members.empty(); });
 }
 
 void PhysicsManager::collect_inputs(

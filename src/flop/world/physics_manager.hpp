@@ -139,12 +139,32 @@ public:
 
 private:
   friend struct test::UniversePhysicsAccess;
+  struct Transfer {
+    CraftId id;
+    Active *source;
+    Active *destination;
+  };
   void ensure_members(Universe &universe, CraftId &current);
+  [[nodiscard]] std::optional<BlockedTick> stage_regrouping(
+      Universe &universe,
+      Step &step,
+      double next_ut_sec,
+      std::vector<Transfer> &transfers,
+      CraftId &current
+  );
+  void commit_transfers(Universe &universe, Step &step, std::span<const Transfer> transfers);
+  void choose_anchor(const Universe &universe, Active &local) const;
+  static void copy_assembly(
+      const Universe &universe,
+      CraftId id,
+      const physics::PhysicsNeighborhood &source,
+      physics::PhysicsNeighborhood &destination
+  );
   [[nodiscard]] bool controlled(const Universe &universe, CraftId id) const noexcept;
   static bool has_geometry(const craft::Craft &craft);
   [[nodiscard]] bool requires_physics(Universe &universe, CraftId id, bool preview_held) const;
   [[nodiscard]] bool can_admit(Universe &universe, Pair pair, double at_ut_sec) const;
-  [[nodiscard]] bool uses_current_world(Universe &universe, Pair pair, double at_ut_sec) const;
+  [[nodiscard]] Active *compatible_world(Universe &universe, Pair pair, double at_ut_sec) const;
   void admit(Universe &universe, Pair pair);
   void start(
       Universe &universe,

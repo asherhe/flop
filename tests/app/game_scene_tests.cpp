@@ -1000,3 +1000,114 @@ TEST_CASE("Rails-only warp releases distant controlled shadows and restores them
     CHECK(universe.session_for_craft(id) == session);
   }
 }
+
+TEST_CASE("An approaching craft shares the solver before contact and separates after settling") {
+  using namespace flop;
+  using namespace flop::world;
+  WarpFixture fixture;
+  auto &universe = *fixture.game.scene.universe;
+  const auto a = fixture.game.scene.craft.front();
+  const auto b = fixture.approach(1.5, 12, 1.5);
+  const auto session_a = universe.open_control(a).value();
+  std::optional<ControlSessionId> session_b;
+  SECTION("two controlled craft merge and split into their own solvers") {
+    session_b = universe.open_control(b).value();
+    universe.control(*session_b)->set_attached(false);
+  }
+  SECTION("an uncontrolled neighbor joins and leaves") {}
+  const auto advance = [&] {
+    const auto result = universe.step();
+    REQUIRE_FALSE(result.blocked);
+  };
+  advance();
+  const auto *solver_a = UniversePhysicsAccess::neighborhood(universe, a);
+  const auto *solver_b = UniversePhysicsAccess::neighborhood(universe, b);
+  const auto *craft_a = &universe.craft(a);
+  const auto *craft_b = &universe.craft(b);
+  REQUIRE(solver_a);
+  REQUIRE(static_cast<bool>(solver_b) == session_b.has_value());
+  CHECK(solver_a != solver_b);
+  const auto weld_impulse_change = [](const std::vector<Vec2d> &before,
+                                      const std::vector<Vec2d> &after) {
+    REQUIRE(before.size() == after.size());
+    double peak{};
+    for (std::size_t index = 0; index < before.size(); ++index)
+      peak = std::max(peak, (after[index] - before[index]).length() * NOMINAL_STEP_SEC / 4);
+    return peak;
+  };
+
+  double merge_impulse_change = 0;
+  const physics::PhysicsNeighborhood *shared = nullptr;
+  for (int tick = 0; tick < 150; ++tick) {
+    const auto before = solver_b ? solver_b->weld_constraint_forces(b) : std::vector<Vec2d>{};
+    advance();
+    shared = UniversePhysicsAccess::neighborhood(universe, a);
+    if (shared == UniversePhysicsAccess::neighborhood(universe, b)) {
+      REQUIRE(shared);
+      if (session_b)
+        merge_impulse_change = weld_impulse_change(before, shared->weld_constraint_forces(b));
+      break;
+    }
+  }
+  REQUIRE(shared);
+  REQUIRE(shared->contains(a));
+  REQUIRE(shared->contains(b));
+  CHECK(shared == solver_a);
+  CHECK_FALSE(shared->had_contact_impulse(b));
+  const auto check_identity = [&] {
+    CHECK(universe.craft_count() == 2);
+    CHECK(&universe.craft(a) == craft_a);
+    CHECK(&universe.craft(b) == craft_b);
+    CHECK(universe.session_for_craft(a) == session_a);
+    CHECK(universe.session_for_craft(b) == session_b.value_or(ControlSessionId::invalid));
+    if (session_b) CHECK_FALSE(universe.control(*session_b)->attached());
+    CHECK(universe.craft(a).control().throttle() == 0);
+    CHECK(universe.craft(b).control().throttle() == 0);
+  };
+  check_identity();
+
+  for (int tick = 0; tick < 120 && !shared->had_contact_impulse(b); ++tick) {
+    advance();
+    REQUIRE(UniversePhysicsAccess::neighborhood(universe, b) == shared);
+  }
+  REQUIRE(shared->had_contact_impulse(a));
+  REQUIRE(shared->had_contact_impulse(b));
+  // Separate the assemblies by applying an outward impulse distributed by part mass.
+  const auto offset = shared->assembly_motion(b).center_of_mass.position -
+                      shared->assembly_motion(a).center_of_mass.position;
+  const auto direction = offset / offset.length();
+  for (const auto id : {a, b}) {
+    auto &craft = *static_cast<CraftAccess &>(universe).mutable_craft(id);
+    const auto acceleration = direction * ((id == a ? -8 : 8) / NOMINAL_STEP_SEC);
+    for (std::size_t part = 0; part < craft.parts().size(); ++part) {
+      const auto angle = shared->part_state(id, part).pose.angle_rad;
+      const auto mass = craft.resources().part_mass_kg(craft.parts()[part]);
+      craft.newtonian().apply_force_at_part(part, {}, acceleration.rotate(-angle) * mass);
+    }
+  }
+  double split_impulse_change = 0;
+  bool split = false;
+  for (int tick = 0; tick < 480; ++tick) {
+    const auto before = shared->weld_constraint_forces(b);
+    advance();
+    const auto *destination = UniversePhysicsAccess::neighborhood(universe, b);
+    if (destination == shared) continue;
+    if (session_b) {
+      REQUIRE(destination);
+      split_impulse_change = weld_impulse_change(before, destination->weld_constraint_forces(b));
+      CHECK(destination->contains(b));
+      CHECK_FALSE(destination->contains(a));
+    } else {
+      CHECK_FALSE(destination);
+    }
+    split = true;
+    break;
+  }
+  REQUIRE(split);
+  REQUIRE(UniversePhysicsAccess::neighborhood(universe, a) == shared);
+  CHECK_FALSE(shared->contains(b));
+  check_identity();
+  CAPTURE(merge_impulse_change, split_impulse_change);
+  CHECK(std::isfinite(merge_impulse_change));
+  CHECK(std::isfinite(split_impulse_change));
+}
