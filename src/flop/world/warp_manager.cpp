@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <tuple>
 
 namespace flop::world {
 namespace {
@@ -12,8 +13,7 @@ constexpr std::array WARP_LADDER{
     1e3, 3e3, 1e4, 3e4, 1e5, 3e5, 1e6, 3e6, 1e7, 3e7, 1e8,
 };
 // clang-format on
-constexpr std::size_t CONTROLLABLE_INDEX = 4;
-static_assert(WARP_LADDER[CONTROLLABLE_INDEX] == CONTROLLABLE_WARP_LIMIT);
+static_assert(WARP_LADDER[CONTROLLABLE_WARP_INDEX] == CONTROLLABLE_WARP_LIMIT);
 
 } // namespace
 
@@ -25,14 +25,26 @@ void WarpManager::select(std::size_t index, double ut_sec, StepResult &result) {
   if (status_.index == index) return;
   const auto selected = WARP_LADDER[index];
   result.facts.emplace_back(WarpChanged{ut_sec, status_.warp, selected});
-  status_ = {index, selected, selected > CONTROLLABLE_WARP_LIMIT};
+  status_.index = index;
+  status_.warp = selected;
+  status_.rails_only = selected > CONTROLLABLE_WARP_LIMIT;
 }
 
-std::size_t WarpManager::resolve(
-    std::span<CommandRouter::Result> commands, const std::function<bool()> &limited
-) const {
+void WarpManager::publish_limits(std::vector<WarpLimit> limits) {
+  const auto subject = [](const WarpLimit &limit) { return std::pair{limit.first, limit.second}; };
+  std::ranges::sort(limits, {}, [&](const WarpLimit &limit) {
+    return std::tuple{subject(limit), limit.ceiling_index, limit.reason};
+  });
+  const auto duplicate = std::ranges::unique(limits, {}, subject);
+  limits.erase(duplicate.begin(), duplicate.end());
+  status_.limits = std::move(limits);
+}
+
+std::size_t WarpManager::resolve(std::span<CommandRouter::Result> commands) const {
   auto index = status_.index;
-  std::optional<bool> physics_required;
+  auto ceiling = WARP_LADDER.size() - 1;
+  for (const auto &limit : status_.limits)
+    ceiling = std::min(ceiling, limit.ceiling_index);
   for (auto &entry : commands) {
     if (const auto *command = std::get_if<WorldCommand>(&entry.command)) {
       if (const auto *warp = std::get_if<StepWarp>(command)) {
@@ -41,12 +53,8 @@ std::size_t WarpManager::resolve(
             std::int64_t{0},
             static_cast<std::int64_t>(WARP_LADDER.size() - 1)
         ));
-        if (requested > CONTROLLABLE_INDEX && index <= CONTROLLABLE_INDEX && !physics_required)
-          physics_required = limited();
-        index = requested > CONTROLLABLE_INDEX && index <= CONTROLLABLE_INDEX &&
-                        physics_required.value_or(false)
-                    ? CONTROLLABLE_INDEX
-                    : requested;
+        // While already on rails, the encounter boundary owns the 1x reset.
+        index = index <= ceiling ? std::min(requested, ceiling) : requested;
         entry.warp =
             CommandRouter::Result::WarpSelection{WARP_LADDER[requested], WARP_LADDER[index]};
       } else {

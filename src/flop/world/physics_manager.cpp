@@ -13,6 +13,7 @@
 
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/math/utils.hpp"
+#include "flop/world/warp_manager.hpp"
 
 namespace flop::world {
 namespace {
@@ -23,25 +24,6 @@ constexpr double RAILS_POSITION_ERROR_METERS = 0.001;
 constexpr double RAILS_ANGLE_ERROR_RAD = 0.001;
 constexpr double RAILS_VELOCITY_ERROR_M_PER_S = 0.01;
 constexpr double RAILS_SPIN_ERROR_RAD_PER_S = 0.01;
-
-// Apply admission lead and release hysteresis to the same pair forecast.
-bool needs_assembly(
-    Universe &universe,
-    CraftId anchor,
-    double anchor_radius,
-    CraftId id,
-    bool resident,
-    double horizon
-) {
-  const double radius = anchor_radius + universe.craft_interaction_radius_meters(id).value();
-  const double margin = resident ? RELEASE_MARGIN_METERS : 0;
-  const double forecast_end = std::ceil(horizon / ADMISSION_LEAD_SEC) * ADMISSION_LEAD_SEC;
-  const auto pair = universe.predict_craft_interaction(anchor, id, radius + margin, forecast_end);
-  // keep an existing shadow when the search could not clear the release interval
-  if (resident && !pair.complete && pair.searched_through_ut_sec <= horizon) return true;
-  return pair.within_baseline || (pair.encounter && pair.encounter->ut_sec <= horizon) ||
-         (pair.time_to_impact_sec && *pair.time_to_impact_sec <= ADMISSION_LEAD_SEC);
-}
 
 bool fits_rails_motion(
     const craft::Craft &craft,
@@ -687,17 +669,33 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
       const double radius =
           radii[a] + radii[b] + BASELINE_MARGIN_METERS + (resident ? RELEASE_MARGIN_METERS : 0);
       const Pair pair{ids[a], ids[b]};
-      const bool linked =
-          touching || forced ||
-          (radii[a] > 0 && radii[b] > 0 &&
-           needs_assembly(
-               universe,
-               ids[a],
-               radii[a],
-               ids[b],
-               resident,
-               resident ? now + ADMISSION_LEAD_SEC : std::max(next_ut_sec, now + ADMISSION_LEAD_SEC)
-           ));
+      bool linked = touching || forced;
+      if (!pinned && !linked && radii[a] > 0 && radii[b] > 0 &&
+          !clearly_separated(universe, {ids[a], ids[b]}, radius, forecast_end)) {
+        const auto pair_state = universe.predict_craft_interaction(
+            ids[a],
+            ids[b],
+            radii[a] + radii[b] + (resident ? RELEASE_MARGIN_METERS : 0),
+            forecast_end
+        );
+        linked =
+            pair_state.within_baseline ||
+            (pair_state.encounter && pair_state.encounter->ut_sec <= horizon) ||
+            (pair_state.time_to_impact_sec && *pair_state.time_to_impact_sec <= ADMISSION_LEAD_SEC);
+        const bool unclear = !pair_state.complete && pair_state.searched_through_ut_sec <= horizon;
+        if (resident && unclear) linked = true;
+        if (!resident && !linked && unclear && advances &&
+            pair_state.searched_through_ut_sec <= next_ut_sec && !waking.contains(ids[a]) &&
+            !waking.contains(ids[b])) {
+          return BlockedTick{
+              ids[a],
+              next_ut_sec,
+              pair_state.searched_through_ut_sec,
+              TickBlockReason::incomplete_coverage,
+              "Craft interaction search could not clear the requested interval"
+          };
+        }
+      }
       if (linked) linked_until[pair] = now + ENCOUNTER_COOLDOWN_SEC;
       if (resident && !linked) {
         const auto last = linked_until_.find(pair);
@@ -883,15 +881,24 @@ PhysicsManager::Subdivision PhysicsManager::subdivision(const WarpStatus &warp) 
   return {intervals, warp.warp * NOMINAL_STEP_SEC / intervals};
 }
 
-bool PhysicsManager::requires_controllable_warp(Universe &universe, bool preview_held) {
-  if (std::ranges::any_of(universe.craft_ids(), [&](CraftId id) {
-        return requires_physics(universe, id, preview_held);
-      }))
-    return true;
-  return std::ranges::any_of(
-      boundaries(universe, universe.ut_sec()),
-      [&](const Boundary &boundary) { return boundary.kind != BoundaryKind::warning; }
-  );
+std::vector<WarpLimit> PhysicsManager::warp_limits(Universe &universe, bool preview_held) {
+  std::vector<WarpLimit> limits;
+  for (const auto id : universe.craft_ids()) {
+    if (const auto reason = mandatory_reason(universe, id, preview_held))
+      limits.push_back({id, {}, CONTROLLABLE_WARP_LIMIT, CONTROLLABLE_WARP_INDEX, *reason});
+  }
+  for (const auto &boundary : boundaries(universe, universe.ut_sec())) {
+    if (boundary.kind == BoundaryKind::warning) continue;
+    limits.push_back(
+        {boundary.pair.first,
+         boundary.pair.second,
+         CONTROLLABLE_WARP_LIMIT,
+         CONTROLLABLE_WARP_INDEX,
+         boundary.kind == BoundaryKind::incomplete ? WarpLimitReason::incomplete_forecast
+                                                   : WarpLimitReason::interaction}
+    );
+  }
+  return limits;
 }
 
 bool PhysicsManager::controlled(const Universe &universe, CraftId id) const noexcept {
@@ -991,8 +998,10 @@ void PhysicsManager::relieve_world_pressure(Universe &universe) {
   }
 }
 
-bool PhysicsManager::requires_physics(Universe &universe, CraftId id, bool preview_held) const {
-  if (universe.craft_is_frozen(id)) return false;
+std::optional<WarpLimitReason> PhysicsManager::mandatory_reason(
+    Universe &universe, CraftId id, bool preview_held
+) const {
+  if (universe.craft_is_frozen(id)) return {};
   const auto &craft = universe.craft(id);
   auto control = craft.control();
   control.reset_steering();
@@ -1040,17 +1049,19 @@ bool PhysicsManager::requires_physics(Universe &universe, CraftId id, bool previ
   }
   // Actuator eligibility reads manual steering. Supply the realized control response.
   control.set_steering(control.steering());
-  if (craft.requires_controllable_warp(control) || !craft.newtonian().pending_part_loads().empty())
-    return true;
+  if (craft.requires_controllable_warp(control)) return WarpLimitReason::actuation;
+  if (!craft.newtonian().pending_part_loads().empty()) return WarpLimitReason::pending_part_load;
 
   const auto *local = find(id);
-  if (!local) return false;
+  if (!local) return {};
+  if (local->world.has_touching_contacts(id) || local->world.had_contact_impulse(id))
+    return WarpLimitReason::contact;
   const auto &member = local->members.at(id);
-  return local->world.has_touching_contacts(id) || local->world.had_contact_impulse(id) ||
-         (member.authoritative &&
-          (!member.quiet_since_ut || universe.ut_sec() - *member.quiet_since_ut < RAILS_QUIET_SEC));
+  if (member.authoritative &&
+      (!member.quiet_since_ut || universe.ut_sec() - *member.quiet_since_ut < RAILS_QUIET_SEC))
+    return WarpLimitReason::settling;
+  return {};
 }
-
 
 void PhysicsManager::select_regime(Universe &universe, bool rails_only) {
   if (rails_only && !rails_only_) {

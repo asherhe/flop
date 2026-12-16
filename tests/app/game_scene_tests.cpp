@@ -1334,6 +1334,45 @@ TEST_CASE("At Box2D capacity an idle shadow releases its slot and wakes on deman
   }
 }
 
+TEST_CASE("Warp publishes every limiting craft and pair in subject order") {
+  using namespace flop::world;
+  WarpFixture fixture;
+  auto &universe = *fixture.game.scene.universe;
+  const auto a = fixture.game.scene.craft.front();
+  auto remote = flop::test::powered_stack("remote-");
+  remote.orbit->state.position.y += 40000;
+  const auto b = universe.add_craft(std::move(remote), flop::test::stack_types());
+  const auto [first, second] = fixture.distant_pair(0);
+  submit_craft(universe, a, SetThrottle{0.5});
+  submit_craft(universe, b, SetThrottle{0.5});
+  universe.submit(StepWarp{5});
+  const auto result = universe.step(StepRequest::service);
+  REQUIRE_FALSE(result.blocked);
+  CHECK(universe.warp().warp == 20);
+  const auto &limits = universe.warp().limits;
+  REQUIRE(limits.size() == 3);
+  CHECK(limits[0].first == a);
+  CHECK_FALSE(limits[0].second);
+  CHECK(limits[0].reason == WarpLimitReason::actuation);
+  CHECK(limits[1].first == b);
+  CHECK_FALSE(limits[1].second);
+  CHECK(limits[1].reason == WarpLimitReason::actuation);
+  CHECK(limits[2].first == first);
+  CHECK(limits[2].second == second);
+  CHECK(limits[2].reason == WarpLimitReason::interaction);
+  for (const auto &limit : limits) {
+    CHECK(limit.ceiling == 20);
+    CHECK(Universe::warp_ladder()[limit.ceiling_index] == limit.ceiling);
+  }
+
+  submit_craft(universe, a, SetThrottle{0});
+  static_cast<CraftAccess &>(universe).mutable_craft(a)->newtonian().apply_torque_at_part(0, 1);
+  REQUIRE_FALSE(universe.step(StepRequest::service).blocked);
+  REQUIRE(universe.warp().limits.size() == 3);
+  CHECK(universe.warp().limits[0].first == a);
+  CHECK(universe.warp().limits[0].reason == WarpLimitReason::pending_part_load);
+}
+
 TEST_CASE("An unpiloted encounter is enforced while an unrelated craft keeps burning") {
   using namespace flop::world;
   WarpFixture fixture;

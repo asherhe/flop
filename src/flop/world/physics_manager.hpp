@@ -119,7 +119,7 @@ public:
   void finish(Universe &universe, Step &step, double next_ut_sec, std::vector<TickFact> &facts);
   void select_regime(Universe &universe, bool rails_only);
   void relieve_world_pressure(Universe &universe);
-  [[nodiscard]] bool requires_controllable_warp(Universe &universe, bool preview_held);
+  [[nodiscard]] std::vector<WarpLimit> warp_limits(Universe &universe, bool preview_held);
   struct Subdivision {
     int intervals;
     double dt_sec;
@@ -178,7 +178,12 @@ private:
   );
   [[nodiscard]] bool controlled(const Universe &universe, CraftId id) const noexcept;
   static bool has_geometry(const craft::Craft &craft);
-  [[nodiscard]] bool requires_physics(Universe &universe, CraftId id, bool preview_held) const;
+  [[nodiscard]] std::optional<WarpLimitReason> mandatory_reason(
+      Universe &universe, CraftId id, bool preview_held
+  ) const;
+  [[nodiscard]] bool requires_physics(Universe &universe, CraftId id, bool preview_held) const {
+    return mandatory_reason(universe, id, preview_held).has_value();
+  }
   void start(
       Universe &universe,
       CraftId id,

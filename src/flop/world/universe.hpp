@@ -44,10 +44,28 @@ struct RecenterThresholds;
 class WarpManager;
 class PhysicsManager;
 
+enum class WarpLimitReason : std::uint8_t {
+  actuation,
+  pending_part_load,
+  contact,
+  settling,
+  interaction,
+  incomplete_forecast,
+};
+
+struct WarpLimit {
+  CraftId first;
+  std::optional<CraftId> second;
+  double ceiling;
+  std::size_t ceiling_index;
+  WarpLimitReason reason;
+};
+
 struct WarpStatus {
   std::size_t index{};
   double warp{1.0};
   bool rails_only{};
+  std::vector<WarpLimit> limits;
 };
 
 struct WarpChanged {

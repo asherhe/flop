@@ -560,16 +560,33 @@ StepResult Universe::step(StepRequest request, AdvanceInterval advance_interval)
       std::make_move_iterator(pending.end())
   );
   const bool locked_at_entry = warp().rails_only;
-  const auto index = warp_manager_->resolve(result.commands, [&] {
-    return physics_manager_->requires_controllable_warp(*this, !locked_at_entry);
-  });
+  warp_manager_->publish_limits(physics_manager_->warp_limits(*this, !locked_at_entry));
+  const auto index = warp_manager_->resolve(result.commands);
   select_warp(index, result);
+
+  const auto publish_limits = [&] {
+    auto limits = physics_manager_->warp_limits(*this, !warp().rails_only);
+    for (const auto &fact : result.facts) {
+      const auto *stop = std::get_if<PhysicsStop>(&fact);
+      if (!stop || !stop->enforced || stop->ut_sec != ut_sec()) continue;
+      limits.push_back({
+          stop->first,
+          stop->second,
+          CONTROLLABLE_WARP_LIMIT,
+          CONTROLLABLE_WARP_INDEX,
+          stop->reason == PhysicsStopReason::incomplete_forecast
+              ? WarpLimitReason::incomplete_forecast
+              : WarpLimitReason::interaction,
+      });
+    }
+    warp_manager_->publish_limits(std::move(limits));
+  };
   bool discard_locked_held = locked_at_entry || warp().rails_only;
 
   if (request == StepRequest::service) {
     if (discard_locked_held) discard_held_input();
     const auto due = physics_manager_->boundaries(*this, ut_sec());
-    (void)physics_manager_->report_boundaries(*this, due, result);
+    if (physics_manager_->report_boundaries(*this, due, result)) publish_limits();
     return result;
   }
 
@@ -590,6 +607,7 @@ StepResult Universe::step(StepRequest request, AdvanceInterval advance_interval)
       if (tick.blocked) {
         result.advanced = ut_sec() > start_ut_sec;
         result.blocked = std::move(tick.blocked);
+        if (result.advanced) publish_limits();
         return result;
       }
       if (discard_locked_held) {
@@ -615,6 +633,7 @@ StepResult Universe::step(StepRequest request, AdvanceInterval advance_interval)
   }
   if (discard_locked_held) discard_held_input();
   result.advanced = ut_sec() > start_ut_sec;
+  publish_limits();
   return result;
 }
 

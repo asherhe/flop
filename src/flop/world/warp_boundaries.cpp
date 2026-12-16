@@ -75,7 +75,7 @@ const std::optional<PhysicsManager::EncounterEnvelope> &PhysicsManager::envelope
   if (!inserted) return entry->second;
   const auto compute = [&]() -> std::optional<EncounterEnvelope> {
     const auto sample = universe.sample_live_craft(id);
-    if (!sample || universe.craft_is_frozen(id)) return {};
+    if (!sample) return {};
     const auto &origins = universe.origins_;
     const auto &native = origins.origin(sample->output_origin_id);
     const auto dt = end_ut - now;
@@ -175,7 +175,7 @@ std::vector<PhysicsManager::Boundary> PhysicsManager::boundaries(
         if (physics_ut_sec > now) reported_physics_.erase(pair);
         if (physics_ut_sec <= end_ut_sec)
           due.push_back({pair, physics_ut_sec, BoundaryKind::physics});
-        if (!both_live && !immediate && (!forecast->complete || !margin || !margin->complete))
+        if (!immediate && (!forecast->complete || !margin || !margin->complete))
           due.push_back({pair, now, BoundaryKind::incomplete});
       }
 
