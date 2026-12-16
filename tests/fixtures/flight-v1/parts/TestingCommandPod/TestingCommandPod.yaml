@@ -1,0 +1,37 @@
+# TestingCommandPod.yaml
+
+name: Testing Command Pod
+mass: 0.8 # t
+crossfeed: true
+
+colliders:
+  - [[-0.95, -1], [0.95, -1], [0.55, 1], [-0.55, 1]]
+
+attachment_nodes:
+  - name: top
+    pos: { x: 0.0, y: 1.0 }
+  - name: bottom
+    pos: { x: 0.0, y: -1.0 }
+
+plugins:
+  - id: sprite
+    type: SpritePlugin
+    size_meters: { x: 2.0, y: 2.0 }
+    pivot: { x: 0.5, y: 0.5 }
+    material:
+      id: material:craft/lit_sprite
+  - id: light
+    type: LightPlugin
+    light_position: { x: 0, y: -0.125 }
+    color: "#FFECB1"
+    intensity: 0.13
+    z_offset: 1.5 # m above the sprite plane
+    inner_radius: 0.25
+    outer_radius: 1.68
+    falloff: 0.89
+  - id: command
+    type: CommandPlugin
+    auto_steerable: true
+  - id: reaction_wheel
+    type: ReactionWheelPlugin
+    torque: 5 # kN m

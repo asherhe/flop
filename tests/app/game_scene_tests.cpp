@@ -1,3 +1,4 @@
+#include "support/orbital_scene.hpp"
 // scene loading: the body catalog, resources, and part types plus the craft from
 // the save assemble into one populated Universe with matching body visuals.
 // This is the SDL-free assembly the App drives; it is exercised headless here.
@@ -16,7 +17,6 @@
 #include "flop/app/tick_scheduler.hpp"
 #include "flop/app/warp_policy.hpp"
 #include "flop/config/asset_path.hpp"
-#include "flop/config/decode/save.hpp"
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/physics/local_physics_world.hpp"
 #include "flop/world/control_session.hpp"
@@ -39,24 +39,22 @@ void submit_craft(flop::world::Universe &universe, flop::world::CraftId craft, C
 
 struct WarpFixture {
   static constexpr double step = flop::app::TickScheduler::REAL_TIME_STEP_SEC;
-  AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
   flop::app::Game game;
-  WarpFixture() { game.scene = load_game_scene(resolver, true); }
+  WarpFixture() { game.scene = flop::test::orbital_scene(true); }
 
   // construct an orbit passing the anchor at the chosen UT in its native frame
   flop::world::CraftId approach(double ut, double speed, double miss = 0) {
     auto &universe = *game.scene.universe;
     const auto &anchor = universe.craft(game.scene.craft.front());
-    auto save = flop::config::load_save(resolver, flop::app::scene_save_path());
-    auto &config = save.crafts.front();
-    config.instantiate_ids = true;
+    auto config =
+        flop::test::powered_stack("neighbor-" + std::to_string(universe.craft_count()) + "-");
     const auto mu = universe.orbital_origins().origin(anchor.origin_id()).gravitational_parameter;
     auto target = anchor.state_at(ut);
     target.position.y += miss;
     target.velocity.x -= speed;
     config.orbit->state =
         flop::orbit::UniversalPropagator(mu, {ut, target, anchor.origin_id()}).state_at(0);
-    const auto id = universe.add_craft(std::move(config), std::move(save.part_types));
+    const auto id = universe.add_craft(std::move(config), flop::test::stack_types());
     game.scene.craft.push_back(id);
     universe.track_local_physics_craft(
         id, universe.craft(id).part_colliders(), flop::app::ORBITAL_TEST_PREVIEW_WELD
@@ -427,7 +425,7 @@ TEST_CASE("A close pair selected during rails warp forces 1x even on a warp incr
 }
 
 TEST_CASE("The first scene assembles bodies, visuals, and the saved craft") {
-  const std::filesystem::path asset_root(FLOP_TEST_ASSET_ROOT);
+  const std::filesystem::path asset_root(FLOP_FIXTURES "/flight-v1");
   const AssetResolver resolver(asset_root);
   const auto scene = load_game_scene(resolver);
 
@@ -456,7 +454,7 @@ TEST_CASE("The first scene assembles bodies, visuals, and the saved craft") {
 }
 
 TEST_CASE("The flight scene starts on rails with a full local physics shadow") {
-  const AssetResolver resolver{std::filesystem::path(FLOP_TEST_ASSET_ROOT)};
+  const AssetResolver resolver{std::filesystem::path(FLOP_FIXTURES "/flight-v1")};
   auto scene = load_game_scene(resolver, true);
   auto &universe = *scene.universe;
   REQUIRE(scene.craft.size() == 1);
@@ -489,9 +487,8 @@ TEST_CASE("The flight scene starts on rails with a full local physics shadow") {
 
 TEST_CASE("Controllable warp repeats fixed Universe ticks through 20x") {
   using namespace flop::app;
-  const AssetResolver resolver{std::filesystem::path(FLOP_TEST_ASSET_ROOT)};
-  auto scene = load_game_scene(resolver, true);
-  auto reference_scene = load_game_scene(resolver, true);
+  auto scene = flop::test::orbital_scene(true);
+  auto reference_scene = flop::test::orbital_scene(true);
   auto &universe = *scene.universe;
   auto &reference = *reference_scene.universe;
   constexpr double step = TickScheduler::REAL_TIME_STEP_SEC;
@@ -519,8 +516,7 @@ TEST_CASE("Controllable warp repeats fixed Universe ticks through 20x") {
 
 TEST_CASE("The 20x warp gate uses the current physical commands") {
   using namespace flop::app;
-  const AssetResolver resolver{std::filesystem::path(FLOP_TEST_ASSET_ROOT)};
-  auto scene = load_game_scene(resolver, true);
+  auto scene = flop::test::orbital_scene(true);
   auto &universe = *scene.universe;
   auto &controls = universe.controls();
   const auto id = scene.craft.front();
@@ -588,9 +584,8 @@ TEST_CASE("The 20x warp gate uses the current physical commands") {
 TEST_CASE("Fixed-tick autosteer follows the same trajectory at 1x and 20x") {
   using namespace flop;
   using namespace flop::app;
-  const AssetResolver resolver{std::filesystem::path(FLOP_TEST_ASSET_ROOT)};
-  auto normal = load_game_scene(resolver, true);
-  auto fast = load_game_scene(resolver, true);
+  auto normal = flop::test::orbital_scene(true);
+  auto fast = flop::test::orbital_scene(true);
   const auto id = normal.craft.front();
   constexpr auto dt = TickScheduler::REAL_TIME_STEP_SEC;
   const double start_heading = normal.universe->craft(id).newtonian().angle_rad();

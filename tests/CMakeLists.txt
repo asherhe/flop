@@ -60,7 +60,7 @@ add_executable(flop_app_tests
 )
 target_link_libraries(flop_app_tests PRIVATE flop_core Catch2::Catch2WithMain)
 target_include_directories(flop_app_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-set_source_files_properties(config/save_decode_tests.cpp PROPERTIES
+set_source_files_properties(config/save_decode_tests.cpp app/game_scene_tests.cpp PROPERTIES
     COMPILE_DEFINITIONS "FLOP_FIXTURES=\"${CMAKE_CURRENT_SOURCE_DIR}/fixtures\"")
 target_compile_definitions(flop_app_tests PRIVATE
     FLOP_TEST_ASSET_ROOT="${FLOP_ASSETS_DIR}")

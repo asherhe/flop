@@ -24,6 +24,8 @@
 #include "flop/view/ui_grid.hpp"
 #include "flop/world/control_session.hpp"
 
+#include "support/orbital_scene.hpp"
+
 TEST_CASE("Announcements hold, fade, and restart when replaced") {
   flop::view::Announcement announcement;
   CHECK(announcement.draw().text.empty());
@@ -866,9 +868,9 @@ TEST_CASE("The map hides subterranean periapsis and apoapsis outside the primary
   CHECK(frame.draw.orbit_markers.empty());
 }
 
-TEST_CASE("The complete body catalog supplies one closed parent-relative orbit per non-root body") {
+TEST_CASE("A body hierarchy supplies one closed parent-relative orbit per non-root body") {
   using namespace flop;
-  const auto scene = app::load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));
+  const auto scene = flop::test::orbital_scene();
   const auto &world = *scene.universe;
   const auto &origins = world.orbital_origins();
   const auto paths = view::sample_body_orbits(origins);
@@ -1323,7 +1325,7 @@ TEST_CASE("A moon flyby stays readable while parent-frame lines fade inside the 
 
 TEST_CASE("The map requests forecast coverage and replaces its trajectory after a burn") {
   using namespace flop;
-  const auto scene = app::load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));
+  const auto scene = flop::test::orbital_scene();
   auto &world = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto id = scene.craft.front();
@@ -2140,23 +2142,17 @@ TEST_CASE("Flight HUD follows the view subject and omits apoapsis for an open or
 }
 
 TEST_CASE("Frame extraction tracks camera and enabled visual plugins without advancing the world") {
-  auto scene = flop::app::load_game_scene(
-      flop::config::AssetResolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT))
-  );
+  auto scene = flop::test::orbital_scene();
   auto &world = *scene.universe;
   flop::view::CameraState camera{scene.craft.front()};
   const auto first =
       flop::view::build_flight(camera, {world, flop::world::CraftId::invalid, scene.body_visuals});
-  REQUIRE(first.sprites.size() == 3);
+  REQUIRE(first.sprites.size() > 1);
   for (const auto &sprite : first.sprites) {
     CHECK(std::isfinite(sprite.planet_shine.color[0]));
     CHECK(sprite.planet_shine.color[0] >= 0);
     CHECK(sprite.planet_shine.direction_and_spread[3] >= 0);
   }
-  CHECK(first.sprites[0].visual->size_meters.y == 2.0);
-  CHECK(first.sprites[1].visual->size_meters.y == 2.0);
-  CHECK(first.sprites[2].visual->size_meters.y == 1.5);
-  CHECK(first.sprites[2].visual->pivot.x == 0.5);
   const auto &craft = world.craft(scene.craft.front());
   const auto &part = craft.parts().front();
   const auto expected = (part.position_meters - craft.mass_properties().center_of_mass_meters)
@@ -2179,14 +2175,13 @@ TEST_CASE("Frame extraction tracks camera and enabled visual plugins without adv
       ->set_enabled(false);
   CHECK(
       flop::view::build_flight(camera, {world, flop::world::CraftId::invalid, scene.body_visuals})
-          .sprites.size() == 2
+          .sprites.size() == first.sprites.size() - 1
   );
 }
 
 TEST_CASE("Flight resource table updates after a drain") {
   using namespace flop;
-  auto scene =
-      app::load_game_scene(config::AssetResolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT)));
+  auto scene = flop::test::orbital_scene();
   auto &world = *scene.universe;
   const auto id = scene.craft.front();
   const view::CameraState camera{id};
@@ -3058,9 +3053,7 @@ TEST_CASE("Map forecasts find closest approach to the root from another frame") 
 }
 
 TEST_CASE("Flight engine shake shifts scene projection and picking without moving the camera") {
-  auto scene = flop::app::load_game_scene(
-      flop::config::AssetResolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT))
-  );
+  auto scene = flop::test::orbital_scene();
   auto &world = *scene.universe;
   const auto id = scene.craft.front();
   const flop::view::Viewport viewport{1280, 720};

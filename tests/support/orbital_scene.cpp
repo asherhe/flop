@@ -121,7 +121,7 @@ app::GameScene orbital_scene(bool preview) {
   app::GameScene scene;
   auto config = orbital_system();
   for (const auto &body : config.bodies)
-    scene.body_visuals.push_back({body.name, "white", {}, {}, {}});
+    scene.body_visuals.push_back({body.name, body.orbit ? "#438ace" : "#f9b627", {}, {}, {}});
   scene.universe = std::make_unique<world::Universe>(std::move(config));
   auto &world = *scene.universe;
   const auto id = world.add_craft(powered_stack(), stack_types());

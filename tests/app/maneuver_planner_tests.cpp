@@ -19,6 +19,9 @@
 #include "flop/view/screen.hpp"
 #include "flop/world/universe.hpp"
 
+#include "fixtures/flyby-v1.hpp"
+#include "support/orbital_scene.hpp"
+
 using namespace flop;
 using namespace flop::app;
 
@@ -242,7 +245,7 @@ TEST_CASE("Burn progress measures remaining-to-target regardless of thrust direc
 TEST_CASE("An executing burn holds the chain steady and Done rebases from the actual orbit") {
   using namespace flop::platform;
   using namespace flop::view;
-  auto scene = load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));
+  auto scene = flop::test::orbital_scene();
   auto &universe = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto craft = scene.craft.front();
@@ -411,7 +414,7 @@ TEST_CASE("A satisfied burn hands off only after applied delta-v goes quiet") {
 
 TEST_CASE("Map maneuver hold follows the remaining burn vector while throttle stays manual") {
   using craft::AutoSteerMode;
-  auto scene = load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));
+  auto scene = flop::test::orbital_scene();
   auto &universe = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto id = scene.craft.front();
@@ -506,7 +509,7 @@ TEST_CASE("Maneuver N prioritizes the edit, node, label, and timed arc") {
   using namespace flop::platform;
   using namespace flop::view;
 
-  auto scene = load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));
+  auto scene = flop::test::orbital_scene();
   auto &universe = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto craft = scene.craft.front();
@@ -556,7 +559,7 @@ TEST_CASE("Maneuver picking uses the source forecast and respects its branch cut
   using namespace flop::platform;
   using namespace flop::view;
 
-  auto scene = load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));
+  auto scene = flop::test::orbital_scene();
   auto &universe = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto craft = scene.craft.front();
@@ -638,7 +641,7 @@ TEST_CASE("Predicted maneuver times can move along their incoming forecast") {
   using namespace flop::view;
   using enum ManeuverField;
 
-  auto scene = load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));
+  auto scene = flop::test::orbital_scene();
   auto &universe = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto craft = scene.craft.front();
@@ -768,7 +771,7 @@ TEST_CASE("A stationary displacement keeps changing maneuver delta-v in real tim
   using namespace flop::platform;
   using namespace flop::view;
 
-  auto scene = load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));
+  auto scene = flop::test::orbital_scene();
   auto &universe = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto craft = scene.craft.front();
@@ -837,7 +840,7 @@ TEST_CASE("A stationary displacement keeps changing maneuver delta-v in real tim
 }
 
 TEST_CASE("An overdue maneuver preview keeps its original burn position and time") {
-  auto scene = load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));
+  auto scene = flop::test::orbital_scene();
   auto &universe = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto craft = scene.craft.front();
@@ -862,7 +865,7 @@ TEST_CASE("A focused maneuver retains grips when its orbit is too small to pick"
   using namespace flop::platform;
   using namespace flop::view;
 
-  auto scene = load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));
+  auto scene = flop::test::orbital_scene();
   auto &universe = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto craft = scene.craft.front();
@@ -896,7 +899,7 @@ TEST_CASE("Periodic hover and labels pick a verified UT on the next pass") {
   using namespace flop::platform;
   using namespace flop::view;
 
-  auto scene = load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));
+  auto scene = flop::test::orbital_scene();
   auto &universe = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto craft = scene.craft.front();
@@ -952,7 +955,7 @@ TEST_CASE("The map maneuver editor captures numeric fields and wheel steps") {
   using namespace flop::view;
   using enum ManeuverField;
 
-  auto scene = load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));
+  auto scene = flop::test::orbital_scene();
   auto &universe = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto craft = scene.craft.front();
@@ -1107,10 +1110,8 @@ TEST_CASE("The map maneuver editor captures numeric fields and wheel steps") {
 
 TEST_CASE("A hyperbolic maneuver preview reaches the SOI beyond one hour") {
   using namespace flop::view;
-  auto scene = load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));
-  auto &universe = *scene.universe;
-  REQUIRE_FALSE(scene.craft.empty());
-  const auto craft = scene.craft.front();
+  flop::world::Universe universe(flop::test::flyby_system());
+  const auto craft = flop::test::flyby_probe(universe);
   const auto site = verified_maneuver_site(universe, craft, universe.ut_sec());
   REQUIRE(site);
 
@@ -1239,7 +1240,7 @@ TEST_CASE("A later maneuver keeps its verified site beyond the visible pass") {
 
 TEST_CASE("Three maneuver forecasts seed each burn from its predecessor") {
   using namespace flop::view;
-  auto scene = load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));
+  auto scene = flop::test::orbital_scene();
   auto &world = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto craft = scene.craft.front();
@@ -1318,7 +1319,7 @@ TEST_CASE("Maneuver context menus use the captured trajectory point or node") {
   using namespace flop::platform;
   using namespace flop::view;
 
-  auto scene = load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));
+  auto scene = flop::test::orbital_scene();
   auto &universe = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto craft = scene.craft.front();
@@ -1464,7 +1465,7 @@ TEST_CASE(
   using namespace flop::view;
   const auto run = [](int builds) {
     Game game;
-    game.scene = load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));
+    game.scene = flop::test::orbital_scene();
     auto &universe = *game.scene.universe;
     const auto a = game.scene.craft.front();
     const auto b = universe.add_craft(
@@ -1546,7 +1547,7 @@ TEST_CASE(
 TEST_CASE("a subject change cancels a maneuver drag and rejects stale presented picks") {
   using namespace flop::view;
   using namespace flop::platform;
-  auto scene = load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));
+  auto scene = flop::test::orbital_scene();
   auto &universe = *scene.universe;
   const auto a = scene.craft.front();
   const auto b = universe.add_craft(
@@ -1584,7 +1585,7 @@ TEST_CASE("a subject change cancels a maneuver drag and rejects stale presented 
 
 TEST_CASE("Paused game updates drain maneuver input once and reject stale requests") {
   Game game;
-  game.scene = load_game_scene(config::AssetResolver(FLOP_TEST_ASSET_ROOT));
+  game.scene = flop::test::orbital_scene();
   auto &world = *game.scene.universe;
   const auto craft = game.scene.craft.front();
   const auto now = world.ut_sec();

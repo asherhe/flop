@@ -1,0 +1,28 @@
+# Crispos.yaml
+
+name: Crispos
+color: "#bda475"
+
+# planetary info
+radius: 730.0 # km
+surface_gravity: 2.2 # m/s^2
+day_length: tidal_locked
+
+surface_material:
+  path: assets/shared/materials/surfaceblank.mat
+  properties:
+    _Color:
+      type: Color
+      value: "#181717"
+
+# orbital info, set to false if there is no orbit (i.e. the Sun)
+orbit:
+  parent: Gus
+  semimajor_axis: 7.56e5 # km
+  eccentricity: 0.006
+  longitude_periapsis: 33.0 # deg
+  epoch_mean_anom: 350.0 # deg
+  epoch_time: 0.0 # s
+
+# atmospheric data, set to false if no atmosphere
+atmosphere: false

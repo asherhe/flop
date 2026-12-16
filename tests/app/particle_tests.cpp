@@ -14,6 +14,8 @@
 #include "flop/world/control_session.hpp"
 #include "flop/world/particles.hpp"
 
+#include "support/orbital_scene.hpp"
+
 namespace {
 void disable_trail(const flop::craft::plugin::ParticlePlugin &core) {
   auto *engine = core.part().get_plugin<flop::craft::plugin::EnginePlugin>();
@@ -80,8 +82,7 @@ TEST_CASE("Exhaust core behavior advances nozzle-local particles and lifetime") 
 }
 
 TEST_CASE("Exhaust trail advances linearly and transforms the endpoint rebase") {
-  const flop::config::AssetResolver resolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT));
-  auto scene = flop::app::load_game_scene(resolver);
+  auto scene = flop::test::orbital_scene();
   auto &world = *scene.universe;
   const auto id = scene.craft.front();
   const auto initial = world.sample_live_craft(id).value();
@@ -197,9 +198,8 @@ TEST_CASE("particle births that expire during a large tick are discarded") {
     CHECK(particle.age_sec < particle.lifetime_sec);
 }
 
-TEST_CASE("Shipped engine emits both the core and the trail") {
-  const flop::config::AssetResolver resolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT));
-  auto scene = flop::app::load_game_scene(resolver);
+TEST_CASE("Engine emits both the core and the trail") {
+  auto scene = flop::test::orbital_scene();
   auto &world = *scene.universe;
   const auto id = scene.craft.front();
   static_cast<flop::world::CraftAccess &>(world).mutable_craft(id)->control().set_throttle(1.0);
@@ -238,15 +238,13 @@ TEST_CASE("Shipped engine emits both the core and the trail") {
   }
 }
 
-TEST_CASE("Shipped engine plumes remain attached through motion and camera changes") {
-  const flop::config::AssetResolver resolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT));
-  auto scene = flop::app::load_game_scene(resolver);
+TEST_CASE("Engine plumes remain attached through motion and camera changes") {
+  auto scene = flop::test::orbital_scene();
   auto &world = *scene.universe;
   const auto id = scene.craft.front();
   const flop::view::Focus focus = id;
-  const auto *plugin = world.craft(id)
-                           .part("TestingEngine-604eacf0-ee32-4af6-acb9-a75cbb67eaca")
-                           .get_plugin<flop::craft::plugin::ParticlePlugin>();
+  const auto *plugin =
+      world.craft(id).part("engine").get_plugin<flop::craft::plugin::ParticlePlugin>();
   REQUIRE(plugin);
   disable_trail(*plugin);
   static_cast<flop::world::CraftAccess &>(world).mutable_craft(id)->control().set_throttle(1.0);
@@ -392,21 +390,18 @@ TEST_CASE("Shipped engine plumes remain attached through motion and camera chang
   );
 }
 
-TEST_CASE("shipped engine light uses world time and remains stable between ticks") {
-  const flop::config::AssetResolver resolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT));
-  auto scene = flop::app::load_game_scene(resolver);
+TEST_CASE("Engine light uses world time and remains stable between ticks") {
+  auto scene = flop::test::orbital_scene();
   auto &world = *scene.universe;
   const auto id = scene.craft.front();
-  const auto *light = world.craft(id)
-                          .part("TestingEngine-604eacf0-ee32-4af6-acb9-a75cbb67eaca")
-                          .get_plugin<flop::craft::plugin::LightPlugin>();
+  const auto *light = world.craft(id).part("engine").get_plugin<flop::craft::plugin::LightPlugin>();
   REQUIRE(light);
   CHECK(light->strength() == 0.0);
   flop::view::CameraState camera{id};
   const auto before =
       flop::view::build_flight(camera, {world, flop::world::CraftId::invalid, scene.body_visuals});
   const auto dormant = std::ranges::find_if(before.lights, [](const auto &item) {
-    return item.part.value() == "TestingEngine-604eacf0-ee32-4af6-acb9-a75cbb67eaca";
+    return item.part.value() == "engine";
   });
   REQUIRE(dormant != before.lights.end());
   CHECK(dormant->color[0] == 0.0f);
@@ -416,7 +411,7 @@ TEST_CASE("shipped engine light uses world time and remains stable between ticks
   CHECK(first > 0.0);
   const auto frame = flop::view::build_flight(camera, {world, id, scene.body_visuals});
   const auto drawn = std::ranges::find_if(frame.lights, [](const auto &item) {
-    return item.part.value() == "TestingEngine-604eacf0-ee32-4af6-acb9-a75cbb67eaca";
+    return item.part.value() == "engine";
   });
   REQUIRE(drawn != frame.lights.end());
   CHECK(drawn->color[0] > 0.0f);
@@ -427,8 +422,7 @@ TEST_CASE("shipped engine light uses world time and remains stable between ticks
 }
 
 TEST_CASE("An engine nozzle frame remains identified until its owner is destroyed") {
-  const flop::config::AssetResolver resolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT));
-  auto scene = flop::app::load_game_scene(resolver);
+  auto scene = flop::test::orbital_scene();
   const auto sample = scene.universe->sample_live_craft(scene.craft.front()).value();
   flop::world::CoordFrameHandle handle;
   {

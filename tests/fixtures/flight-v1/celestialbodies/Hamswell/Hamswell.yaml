@@ -1,0 +1,77 @@
+# Hamswell.yaml
+
+name: Hamswell
+color: "#729DE0"
+
+# planetary info
+radius: 3000.0 # km
+surface_gravity: 9.8 # m/s^2
+day_length: 24.0 # hours
+
+surface_material:
+  path: assets/shared/materials/surface.mat
+  albedo_gain: 1.0
+  properties:
+    _MainTex:
+      type: Texture2D
+      value: assets/celestialbodies/Hamswell/Hamswell.png
+    _SpecularTex:
+      type: Texture2D
+      value: assets/celestialbodies/Hamswell/Hamswell-Specular.png
+    _NormalMap:
+      type: Texture2D
+      value: assets/celestialbodies/Hamswell/Hamswell-Normal.png
+    _LightTex:
+      type: Texture2D
+      value: assets/celestialbodies/Hamswell/Hamswell-Lights.png
+    _LightColor:
+      type: Color
+      value: "#FFF8B133"
+    _HasAtmosphere:
+      type: Integer
+      value: 1
+
+# orbital info, set to false if there is no orbit (i.e. the Sun)
+orbit:
+  parent: Sun
+  semimajor_axis: 9.2e7 # km
+  eccentricity: 0.015
+  longitude_periapsis: 0.0 # deg
+  epoch_mean_anom: 0.0 # deg
+  epoch_time: 0.0 # s
+
+# atmospheric data, set to false if no atmosphere
+atmosphere:
+  # height to which we simulate atmospheric effects
+  height: 80.0 # km
+
+  # pressure characteristics
+  sea_level_pressure: 1.0 # atm
+  scale_height: 5.0 # km
+
+  # atmospheric rendering - scattering
+  material:
+    path: assets/shared/materials/atmosphere.mat
+    properties:
+      _RayleighScaleHeight:
+        type: Float
+        value: 8000
+      _MieScaleHeight:
+        type: Float
+        value: 1200
+      _RayleighScatteringCoeff:
+        type: Vector
+        value: [4.908462e-6, 1.162181e-5, 2.900713e-5, 0.0]
+      _MieScatteringCoeff:
+        type: Vector
+        value: [3.630460e-5, 4.302081e-5, 5.142882e-5, 0.0]
+      _MieAbsorptionCoeff:
+        type: Vector
+        value: [9.076149e-6, 1.075520e-5, 1.285721e-5, 0.0]
+      _MiePhaseG:
+        type: Float
+        value: 0.7
+
+planet_shine:
+  color: "#d3e7ff"
+  intensity: 0.55

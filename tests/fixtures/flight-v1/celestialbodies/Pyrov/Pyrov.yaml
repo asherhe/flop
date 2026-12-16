@@ -1,0 +1,58 @@
+# Pyrov.yaml
+
+name: Pyrov
+color: "#e9955e"
+
+# planetary info
+radius: 1200.0 # km
+surface_gravity: 3.6 # m/s^2
+day_length: 1051.1 # hours
+
+surface_material:
+  path: assets/shared/materials/surfaceblank.mat
+  properties:
+    _Color:
+      type: Color
+      value: "#181717"
+
+# orbital info, set to false if there is no orbit (i.e. the Sun)
+orbit:
+  parent: Sun
+  semimajor_axis: 4.38e7 # km
+  eccentricity: 0.16
+  longitude_periapsis: 126.0 # deg
+  epoch_mean_anom: 294.0 # deg
+  epoch_time: 0.0 # s
+
+# atmospheric data, set to false if no atmosphere
+atmosphere:
+  # height to which we simulate atmospheric effects
+  height: 30.0 # km
+
+  # pressure characteristics
+  sea_level_pressure: 0.3 # atm
+  scale_height: 2.0 # km
+
+  # atmospheric rendering - scattering
+  material:
+    path: assets/shared/materials/atmosphere.mat
+    properties:
+      _RayleighScaleHeight:
+        type: Float
+        value: 5000
+      _MieScaleHeight:
+        type: Float
+        value: 800
+      _RayleighScatteringCoeff:
+        type: Vector
+        value: [5.804542996261093e-6, 1.3562911419845635e-5, 3.026590629238531e-5, 1.2619774364741572e-5]
+      _MieScatteringCoeff:
+        type: Vector
+        value: [7.1e-6, 7.1e-6, 7.1e-6, 7.1e-6]
+      _MiePhaseG:
+        type: Float
+        value: 0.6
+
+planet_shine:
+  color: "#ffbd85"
+  intensity: 0.12
