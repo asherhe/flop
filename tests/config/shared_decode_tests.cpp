@@ -2,6 +2,7 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "flop/config/decode/key_curve.hpp"
 #include "flop/config/decode/range.hpp"
@@ -23,11 +24,12 @@ TEST_CASE("shared curve decoder permits nonnormalized times") {
       [](double, const ConfigView &) {}
   );
   CHECK(curve.evaluate(0) == Catch::Approx(2));
-  CHECK_THROWS(
+  CHECK_THROWS_WITH(
       decode_key_curve<double>(
           ConfigView(YAML::Load("{0: 1, 0.0: 2}"), "fixture.yaml"),
           &ConfigView::as<double>,
           [](double, const ConfigView &) {}
-      )
+      ),
+      Catch::Matchers::ContainsSubstring("Duplicate curve key")
   );
 }

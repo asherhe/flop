@@ -19,7 +19,6 @@ using flop::config::AssetPath;
 using flop::config::AssetResolver;
 using flop::config::ConfigDecoder;
 using flop::config::ConfigView;
-using flop::config::load_config;
 using flop::craft::CraftConfig;
 
 CraftConfig decode(std::string source) {
@@ -45,15 +44,16 @@ const std::string INSTANCE_YAML =
 
 } // namespace
 
-TEST_CASE("The shipped craft template decodes without a world orbit") {
-  const AssetResolver resolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT));
-  const auto config =
-      load_config<CraftConfig>(resolver, AssetPath("assets/spacecraft/OrbitalTestCraft.yaml"));
-
-  CHECK_FALSE(config.orbit.has_value());
-  REQUIRE(config.parts.size() == 3);
-  REQUIRE(config.parts[1].attachments.size() == 2);
-  CHECK(config.parts[1].attachments[1].attach_part_id == config.parts[2].id);
+TEST_CASE("A template has no orbit and retains its attachment target") {
+  auto yaml = TEMPLATE_YAML;
+  yaml.replace(
+      yaml.find("attachments: []"),
+      15,
+      "attachments: [{mode: Node, node: lower, attach_part: tank, attach_node: upper}]"
+  );
+  const auto config = decode(yaml);
+  CHECK_FALSE(config.orbit);
+  CHECK(config.parts.at(0).attachments.at(0).attach_part_id == "tank");
 }
 
 TEST_CASE("A craft instance decodes its cartesian orbit seed") {

@@ -1,0 +1,4 @@
+craft:
+  - name: Template
+    rotation: {angle: 0, momentum: 0}
+    parts: []

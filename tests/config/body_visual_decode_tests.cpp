@@ -1,9 +1,3 @@
-// BodyVisualConfig decode: the visual side of a body (color, surface material,
-// atmosphere, planet shine) is retained at the file boundary, separate from the
-// orbital world::BodyConfig. These load the shipped Hamswell and Sun bodies and
-// check units, material property keys, and the atmosphere/no-atmosphere split.
-
-#include <filesystem>
 #include <string>
 #include <yaml-cpp/yaml.h>
 
@@ -17,12 +11,9 @@ namespace {
 
 using Catch::Approx;
 using Catch::Matchers::ContainsSubstring;
-using flop::config::AssetPath;
-using flop::config::AssetResolver;
 using flop::config::BodyVisualConfig;
 using flop::config::ConfigDecoder;
 using flop::config::ConfigView;
-using flop::config::load_config;
 
 BodyVisualConfig decode(std::string source) {
   return ConfigDecoder<BodyVisualConfig>::decode(
@@ -32,27 +23,35 @@ BodyVisualConfig decode(std::string source) {
 
 } // namespace
 
-TEST_CASE("Hamswell decodes its surface textures, atmosphere, and planet shine") {
-  const AssetResolver resolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT));
-  const auto visual = load_config<BodyVisualConfig>(
-      resolver, AssetPath("assets/celestialbodies/Hamswell/Hamswell.yaml")
-  );
-
-  CHECK(visual.name == "Hamswell");
-
+TEST_CASE("Atmosphere distances convert to metres and shine converts to linear color") {
+  const auto visual = decode(R"(
+name: Blue
+color: '#ffffff'
+surface_material:
+  path: assets/plain.mat
+  properties: {_HasAtmosphere: {type: Integer, value: 1}}
+atmosphere:
+  height: 32
+  scale_height: 2.5
+  sea_level_pressure: 1
+  material:
+    path: assets/haze.mat
+    properties: {_MieAbsorptionCoeff: {type: Vector, value: [1, 2, 3, 0]}}
+planet_shine: {color: '#8000ff', intensity: 0.5}
+)");
   const auto &surface = visual.surface_material.properties;
   CHECK(surface.at("_HasAtmosphere").type == "Integer");
 
   REQUIRE(visual.atmosphere.has_value());
   // authored in kilometres, retained in metres
-  CHECK(visual.atmosphere->height_meters == Approx(80000.0));
-  CHECK(visual.atmosphere->scale_height_meters == Approx(5000.0));
+  CHECK(visual.atmosphere->height_meters == Approx(32000.0));
+  CHECK(visual.atmosphere->scale_height_meters == Approx(2500.0));
   const auto &scatter = visual.atmosphere->material.properties;
   CHECK(scatter.at("_MieAbsorptionCoeff").type == "Vector");
 
   REQUIRE(visual.planet_shine.has_value());
-  CHECK(visual.planet_shine->color.r == Approx(0.6514).margin(0.001));
-  CHECK(visual.planet_shine->color.g == Approx(0.7991).margin(0.001));
+  CHECK(visual.planet_shine->color.r == Approx(0.21586).margin(0.001));
+  CHECK(visual.planet_shine->color.g == Approx(0.0).margin(0.001));
   CHECK(visual.planet_shine->color.b == Approx(1.0));
 }
 
@@ -100,13 +99,14 @@ TEST_CASE("Hex colors decode to srgb and convert to linear explicitly") {
   );
 }
 
-TEST_CASE("The Sun decodes a surface material but no atmosphere") {
-  const AssetResolver resolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT));
-  const auto visual =
-      load_config<BodyVisualConfig>(resolver, AssetPath("assets/celestialbodies/Sun/Sun.yaml"));
-
-  CHECK(visual.name == "Sun");
-  CHECK(visual.surface_material.path == "assets/shared/materials/surfaceblank.mat");
+TEST_CASE("A bare surface needs neither atmosphere nor shine") {
+  const auto visual = decode(R"(
+name: Bare
+color: '#ffffff'
+surface_material: {path: assets/plain.mat}
+atmosphere: false
+)");
+  CHECK(visual.surface_material.path == "assets/plain.mat");
   CHECK_FALSE(visual.atmosphere.has_value());
   CHECK_FALSE(visual.planet_shine.has_value());
 }

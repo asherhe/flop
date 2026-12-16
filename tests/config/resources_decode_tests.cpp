@@ -1,4 +1,3 @@
-#include <filesystem>
 #include <string>
 #include <vector>
 #include <yaml-cpp/yaml.h>
@@ -12,11 +11,8 @@
 
 namespace {
 using Catch::Matchers::ContainsSubstring;
-using flop::config::AssetPath;
-using flop::config::AssetResolver;
 using flop::config::ConfigDecoder;
 using flop::config::ConfigView;
-using flop::config::load_config;
 using flop::craft::ResourceFlow;
 using flop::craft::ResourceTypeConfig;
 
@@ -27,6 +23,15 @@ std::vector<ResourceTypeConfig> decode(std::string source) {
 }
 
 } // namespace
+
+TEST_CASE("Resource decoding distinguishes display name, density and flow") {
+  const auto values = decode("- {type: Fuel, name: Liquid, density: 2.5, flow: Stage}");
+  REQUIRE(values.size() == 1);
+  CHECK(values.front().id == "Fuel");
+  CHECK(values.front().name == "Liquid");
+  CHECK(values.front().kg_per_unit == 2.5);
+  CHECK(values.front().flow == ResourceFlow::stage);
+}
 
 TEST_CASE("Resource decoder identifies invalid fields at their YAML locations") {
   CHECK_THROWS_WITH(

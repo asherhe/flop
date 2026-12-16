@@ -1,4 +1,3 @@
-#include <filesystem>
 #include <numbers>
 #include <stdexcept>
 #include <string>
@@ -14,11 +13,8 @@ namespace {
 
 using Catch::Approx;
 using Catch::Matchers::ContainsSubstring;
-using flop::config::AssetPath;
-using flop::config::AssetResolver;
 using flop::config::ConfigDecoder;
 using flop::config::ConfigView;
-using flop::config::load_config;
 using flop::world::BodyConfig;
 
 BodyConfig decode(std::string source) {

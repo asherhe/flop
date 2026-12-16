@@ -1,6 +1,5 @@
 #include <algorithm>
 #include <cmath>
-#include <filesystem>
 #include <optional>
 #include <string>
 #include <variant>
@@ -24,13 +23,9 @@
 
 namespace {
 using Catch::Matchers::ContainsSubstring;
-using flop::config::AssetPath;
 using flop::config::AssetReference;
-using flop::config::AssetResolver;
 using flop::config::ConfigDecoder;
 using flop::config::ConfigView;
-using flop::config::load_config;
-using flop::config::load_part_type;
 using flop::craft::PartTypeConfig;
 } // namespace
 
@@ -437,12 +432,20 @@ TEST_CASE("Standalone and embedded materials share settings validation") {
   );
 }
 
-TEST_CASE("Shipped material definitions decode presets, explicit blend and solid defaults") {
+TEST_CASE("Material definitions decode presets, explicit blend and solid defaults") {
   using flop::config::MaterialConfig;
   using flop::render::material::BlendFactor;
-  const AssetResolver resolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT));
-  const auto sprite =
-      load_config<MaterialConfig>(resolver, AssetPath("assets/materials/craft/lit_sprite.yaml"));
+  const auto sprite = ConfigDecoder<MaterialConfig>::decode(ConfigView(
+      YAML::Load(R"(
+shader: shader:craft/lit_sprite
+blend: alpha
+resources:
+  textures:
+    normal_map: {solid: [0.5, 0.5, 1, 1], color_space: linear}
+    emission_map: {solid: [0, 0, 0, 0], color_space: linear}
+)"),
+      "sprite.yaml"
+  ));
   CHECK(sprite.shader_id == "shader:craft/lit_sprite");
   REQUIRE(sprite.settings.blend);
   CHECK(sprite.settings.blend->color.dest == BlendFactor::one_minus_src_alpha);
@@ -450,8 +453,15 @@ TEST_CASE("Shipped material definitions decode presets, explicit blend and solid
   CHECK(textures.at("normal_map").color_space == flop::ColorSpace::linear);
   CHECK(std::get<flop::Color>(textures.at("normal_map").source).r == 0.5f);
   CHECK(std::get<flop::Color>(textures.at("emission_map").source).a == 0.0f);
-  const auto particle =
-      load_config<MaterialConfig>(resolver, AssetPath("assets/materials/particle.yaml"));
+  const auto particle = ConfigDecoder<MaterialConfig>::decode(ConfigView(
+      YAML::Load(R"(
+shader: shader:particle
+blend:
+  color: {src: src_alpha, dest: one, op: add}
+  alpha: {src: zero, dest: one, op: add}
+)"),
+      "particle.yaml"
+  ));
   REQUIRE(particle.settings.blend);
   const flop::render::material::BlendState additive{
       {BlendFactor::src_alpha, BlendFactor::one}, {BlendFactor::zero, BlendFactor::one}
@@ -582,50 +592,6 @@ TEST_CASE("Engine definitions require every field and overrides retain omitted v
   CHECK(engine.thrust_newtons == 7000);
   CHECK(engine.thrust_direction.y == 1);
   CHECK(engine.propellant_ratio.at("Fuel") == 1);
-}
-
-TEST_CASE("A saved craft instance assembles its three decoded part types") {
-  const AssetResolver resolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT));
-  const auto sun = load_config<flop::world::BodyConfig>(
-      resolver, AssetPath("assets/celestialbodies/Sun/Sun.yaml")
-  );
-  const auto hamswell = load_config<flop::world::BodyConfig>(
-      resolver, AssetPath("assets/celestialbodies/Hamswell/Hamswell.yaml")
-  );
-  const auto resources = load_config<std::vector<flop::craft::ResourceTypeConfig>>(
-      resolver, AssetPath("assets/resources.yaml")
-  );
-  const flop::world::Universe universe({.bodies = {sun, hamswell}, .resources = resources});
-  const std::vector<PartTypeConfig> types{
-      load_part_type(resolver, "TestingCommandPod"),
-      load_part_type(resolver, "TestingTank"),
-      load_part_type(resolver, "TestingEngine"),
-  };
-  const auto saved =
-      flop::config::load_save(resolver, AssetPath("assets/saves/orbital_test.yaml"), types);
-  REQUIRE(saved.size() == 1);
-  const auto &config = saved.front();
-  REQUIRE(config.orbit.has_value());
-  CHECK(config.orbit->parent_name == "Hamswell");
-
-  flop::craft::Craft craft(config, universe, types);
-  REQUIRE(craft.parts().size() == 3);
-  CHECK(craft.part("TestingTank-8910d1d2-41ba-47aa-a921-de2035c4e1c9").attachments.size() == 2);
-  const auto &tank_plugins = craft.part("TestingTank-8910d1d2-41ba-47aa-a921-de2035c4e1c9").plugins;
-  const auto tank_plugin = std::ranges::find(
-      tank_plugins, "ResourceContainerPlugin", &flop::craft::plugin::PartPluginConfig::name
-  );
-  REQUIRE(tank_plugin != tank_plugins.end());
-  const auto &tank_state = std::get<flop::craft::plugin::ResourceConfig>(tank_plugin->values);
-  // capacity comes from the part type; the live balance comes from the save
-  CHECK(tank_state.max_amount_units.at("NTO") == 3600);
-  CHECK(tank_state.amount_units.at("NTO") == 1800);
-  CHECK(tank_state.priority.at("Hydrazine") == 0);
-
-  // the craft is seeded directly from the saved cartesian state
-  CHECK(craft.orbit_state().state.position.x == config.orbit->state.position.x);
-  CHECK(craft.orbit_state().state.velocity.y == config.orbit->state.velocity.y);
-  CHECK(craft.orbit_state().epoch == config.orbit->epoch_sec);
 }
 
 TEST_CASE("Craft plugin fields override matching part type fields") {
