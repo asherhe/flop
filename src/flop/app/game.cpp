@@ -2,34 +2,42 @@
 
 #include <algorithm>
 #include <iterator>
+#include <utility>
 
 namespace flop::app {
-namespace {
-
-// Forward computed maneuver guidance through every session the app holds for a guided craft,
-// attached or detached, so a detached guided burn keeps following the remaining vector.
-void forward_guidance(
-    world::Universe &universe,
-    const ManeuverPlanner &maneuvers,
-    std::span<const world::ControlSessionId> pilots
-) {
-  const auto guidance = maneuvers.maneuver_guidance(universe);
-  if (guidance.empty()) return;
-  for (const auto id : pilots) {
-    auto *session = universe.control(id);
-    if (!session) continue;
-    for (const auto &entry : guidance)
-      if (entry.craft == session->craft())
-        session->submit(world::SetManeuverGuidance{entry.direction});
-  }
+void Game::replace_scene(GameScene replacement) {
+  scene = std::move(replacement);
+  owned_controls_.clear();
 }
 
-} // namespace
+void Game::own_control(world::ControlSessionId id) {
+  if (scene.universe->control(id) &&
+      std::ranges::find(owned_controls_, id, &OwnedControl::id) == owned_controls_.end())
+    owned_controls_.push_back({id});
+}
+
+void Game::forward_guidance() {
+  auto &universe = *scene.universe;
+  std::erase_if(owned_controls_, [&](const auto &control) {
+    return !universe.control(control.id);
+  });
+  const auto guidance = maneuvers.maneuver_guidance(universe);
+  for (auto &control : owned_controls_) {
+    auto *session = universe.control(control.id);
+    const auto entry = std::ranges::find(guidance, session->craft(), &ManeuverGuidance::craft);
+    if (entry != guidance.end()) {
+      session->submit(world::SetManeuverGuidance{entry->direction});
+      control.guiding = true;
+    } else if (control.guiding) {
+      session->submit(world::EndManeuverGuidance{});
+      control.guiding = false;
+    }
+  }
+}
 
 GameUpdate Game::advance(
     double real_elapsed,
     bool toggle_pause,
-    std::span<const world::ControlSessionId> pilots,
     std::optional<std::chrono::steady_clock::duration> accelerated_budget
 ) {
   auto &universe = *scene.universe;
@@ -71,7 +79,7 @@ GameUpdate Game::advance(
   };
 
   if (result.due_steps == 0) {
-    forward_guidance(universe, maneuvers, pilots);
+    forward_guidance();
     auto step = universe.step(world::StepRequest::service);
     (void)collect(step);
     return result;
@@ -83,7 +91,7 @@ GameUpdate Game::advance(
       result.budget_limited = true;
       break;
     }
-    forward_guidance(universe, maneuvers, pilots);
+    forward_guidance();
     const auto burns = maneuvers.prepare_burns(universe);
     auto step = universe.step();
     if (step.advanced) {

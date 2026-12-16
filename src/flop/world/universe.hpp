@@ -355,6 +355,7 @@ private:
   // next craft id to assign; increments on every add and is never reset
   std::uint64_t next_craft_id_{1};
   CommandRouter controls_{*this};
+  std::vector<CommandRouter::Result> close_results_;
   // control sessions, behind owning pointers so handed-out ControlSession* stay stable. one
   // session per craft; ids increase and are never reused.
   std::unordered_map<ControlSessionId, std::unique_ptr<ControlSession>> sessions_;

@@ -1,7 +1,6 @@
 #pragma once
 
 #include <chrono>
-#include <span>
 #include <vector>
 
 #include "flop/app/game_scene.hpp"
@@ -34,8 +33,17 @@ struct Game {
   [[nodiscard]] GameUpdate advance(
       double real_elapsed,
       bool toggle_pause,
-      std::span<const world::ControlSessionId> pilots,
       std::optional<std::chrono::steady_clock::duration> accelerated_budget = {}
   );
+  void replace_scene(GameScene replacement);
+  void own_control(world::ControlSessionId id);
+
+private:
+  struct OwnedControl {
+    world::ControlSessionId id;
+    bool guiding{};
+  };
+  std::vector<OwnedControl> owned_controls_;
+  void forward_guidance();
 };
 } // namespace flop::app

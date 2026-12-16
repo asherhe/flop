@@ -1,7 +1,6 @@
 #include "flop/app/app.hpp"
 
 #include <algorithm>
-#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -119,7 +118,7 @@ std::optional<AppState> App::setup(int argc, char **argv, int &exit_code) {
   AppState state;
   state.tonemap_preview = options->tonemap_preview;
   try {
-    state.game.scene = load_game_scene(options->assets, true);
+    state.game.replace_scene(load_game_scene(options->assets, true));
   } catch (const std::exception &error) {
     std::fprintf(stderr, "flop: failed to load scene: %s\n", error.what());
     exit_code = 1;
@@ -128,8 +127,10 @@ std::optional<AppState> App::setup(int argc, char **argv, int &exit_code) {
   world::Universe &universe = *state.game.scene.universe;
   const auto first =
       state.game.scene.craft.empty() ? world::CraftId::invalid : state.game.scene.craft.front();
-  if (first != world::CraftId::invalid)
+  if (first != world::CraftId::invalid) {
     (void)switch_active_craft(state.game.scene, state.pilot, state.views, first);
+    state.game.own_control(state.pilot.session());
+  }
 
   // shader registry is scaffolding: built here, moved into the renderer, then
   // gone. it never reaches the loop.
@@ -372,9 +373,8 @@ bool App::loop_once(AppState &state) {
     }
     if (session) session->hold(state.pilot.sample());
   }
-  const std::array<world::ControlSessionId, 1> pilots{state.pilot.session()};
   const auto result =
-      state.game.advance(real_elapsed, input.toggle_pause, pilots, std::chrono::milliseconds(8));
+      state.game.advance(real_elapsed, input.toggle_pause, std::chrono::milliseconds(8));
   if (result.blocked) {
     const auto &failure = *result.blocked;
     std::fprintf(
@@ -388,8 +388,10 @@ bool App::loop_once(AppState &state) {
   }
   // Finish the previous pilot's addressed input before testing the handoff.
   const auto previous_pilot = state.pilot.craft();
-  if (!state.game.paused)
+  if (!state.game.paused) {
     handle_craft_switch(state.game.scene, state.pilot, state.views, input, state.announcement);
+    state.game.own_control(state.pilot.session());
+  }
   const auto stop_fact = std::ranges::find_if(result.facts, [](const world::TickFact &fact) {
     if (const auto *warning = std::get_if<world::CollisionWarning>(&fact)) return warning->enforced;
     const auto *stop = std::get_if<world::PhysicsStop>(&fact);

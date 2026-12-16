@@ -65,7 +65,7 @@ struct WarpFixture {
 
   flop::app::GameUpdate advance(double seconds, int warp_steps = 0) {
     if (warp_steps) game.scene.universe->submit(StepWarp{warp_steps});
-    return game.advance(seconds, false, {});
+    return game.advance(seconds, false);
   }
 
   // construct an orbit passing the anchor at the chosen UT in its native frame
@@ -166,13 +166,13 @@ TEST_CASE("Active craft reassignment updates the pilot, displays and physics as 
     pilot.apply(input::SetSteering{-1});
     universe.control(pilot.session())->hold(pilot.sample());
     const std::array<world::ControlSessionId, 1> pilots{pilot.session()};
-    const auto admission = game.advance(fixture.step, false, pilots);
+    const auto admission = game.advance(fixture.step, false);
     REQUIRE_FALSE(admission.blocked);
     REQUIRE(admission.completed_steps == 0);
     const auto *stop = find_fact<PhysicsStop>(admission);
     REQUIRE(stop);
     CHECK(stop->enforced);
-    REQUIRE_FALSE(game.advance(fixture.step, false, pilots).blocked);
+    REQUIRE_FALSE(game.advance(fixture.step, false).blocked);
     CHECK(universe.craft(b).control().throttle() > 0);
     CHECK(craft.control().throttle() == 0.5);
   }
@@ -265,7 +265,7 @@ TEST_CASE("Cycling craft drains the old pilot's commands before attempting the s
       session->hold(pilot.sample());
     }
     const std::array<world::ControlSessionId, 1> pilots{pilot.session()};
-    REQUIRE_FALSE(game.advance(fixture.step, false, pilots).blocked);
+    REQUIRE_FALSE(game.advance(fixture.step, false).blocked);
     app::handle_craft_switch(scene, pilot, views, input, announcement);
   };
   // A full-throttle burn reaches the pilot's craft, and the switch is refused while it burns.

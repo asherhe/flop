@@ -469,3 +469,37 @@ TEST_CASE("Autosteer configuration remains available with the pilot locked") {
   CHECK_FALSE(command->auto_steer_enabled());
   CHECK(universe.craft(id).control().throttle() == 0.0);
 }
+
+TEST_CASE("Closing a session publishes its ordered prefix on the next step") {
+  using namespace flop::world;
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
+  const auto a = universe.add_craft(pod_craft("A"), pod_types());
+  const auto b = universe.add_craft(pod_craft("B"), pod_types());
+  auto &first = open(universe, a);
+  auto &second = open(universe, b);
+  const auto closed = first.id();
+  first.submit(SetPluginEnabled{{PartId("pod"), PluginId("ReactionWheelPlugin")}, false});
+  universe.submit(StepWarp{2});
+  second.submit(SetThrottle{0.4});
+  universe.close_control(closed);
+  universe.close_control(closed);
+  CHECK(universe.control(closed) == nullptr);
+  CHECK(universe.warp().warp == 1);
+  CHECK(universe.craft(b).control().throttle() == 0.4);
+  CHECK(universe.open_control(a).value() != closed);
+  universe.submit(CancelWarp{});
+
+  const auto result = universe.step(StepRequest::service);
+  REQUIRE(result.commands.size() == 4);
+  CHECK(result.commands[0].session == closed);
+  CHECK(result.commands[0].status == Status::applied);
+  REQUIRE(result.commands[1].warp);
+  CHECK(result.commands[1].warp->effective == 5);
+  CHECK(result.commands[2].session == second.id());
+  CHECK(result.commands[2].status == Status::applied);
+  REQUIRE(result.commands[3].warp);
+  CHECK(result.commands[3].warp->effective == 1);
+  CHECK(universe.warp().warp == 1);
+  CHECK(universe.ut_sec() == 0);
+  CHECK(universe.step(StepRequest::service).commands.empty());
+}

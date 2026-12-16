@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <iterator>
 #include <numbers>
 #include <stdexcept>
 #include <string>
@@ -388,8 +389,12 @@ void Universe::close_control(ControlSessionId id) {
   if (found == sessions_.end()) return;
   const auto craft = found->second->craft();
   // Commands already queued from the session are delivered first.
-  const auto results = controls_.apply_commands();
-  (void)results;
+  auto prefix = controls_.drain(true);
+  close_results_.insert(
+      close_results_.end(),
+      std::make_move_iterator(prefix.begin()),
+      std::make_move_iterator(prefix.end())
+  );
   // Shut down the craft's controls: throttle and steering to zero, autosteer off, and clear
   // any maneuver guidance. Guidance belongs to the session; a new session starts with none.
   if (auto *vehicle = mutable_craft(craft)) {
@@ -505,7 +510,13 @@ const WarpStatus &Universe::warp() const noexcept {
 StepResult Universe::step(StepRequest request) {
   controls_.set_pilot_locked(warp().rails_only);
   StepResult result;
-  result.commands = controls_.drain(true);
+  result.commands.swap(close_results_);
+  auto pending = controls_.drain(true);
+  result.commands.insert(
+      result.commands.end(),
+      std::make_move_iterator(pending.begin()),
+      std::make_move_iterator(pending.end())
+  );
   warp_manager_->step(*this, request, result);
   return result;
 }

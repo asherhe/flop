@@ -401,10 +401,7 @@ std::vector<ManeuverGuidance> ManeuverPlanner::maneuver_guidance(
         command->auto_steer_mode() != craft::AutoSteerMode::maneuver)
       continue;
     const auto id = static_cast<world::CraftId>(craft.runtime_id());
-    const auto direction = steering_direction(craft, universe);
-    // While a burn is executing, hold the current target between refreshes rather than
-    // emitting an empty vector that would do nothing. Only skip once nothing is tracked.
-    if (direction || !executing(id)) guidance.push_back({id, direction});
+    if (next_burn(craft, universe)) guidance.push_back({id, steering_direction(craft, universe)});
   }
   return guidance;
 }

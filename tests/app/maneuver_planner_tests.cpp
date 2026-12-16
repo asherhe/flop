@@ -246,7 +246,7 @@ TEST_CASE("A nominal step ending outside the burn window logs no delta-v") {
   submit_command(universe, craft, world::SetThrottle{0.5});
   universe.submit(world::StepWarp{4});
 
-  const auto step = game.advance(world::NOMINAL_STEP_SEC, false, {});
+  const auto step = game.advance(world::NOMINAL_STEP_SEC, false);
   REQUIRE_FALSE(step.blocked);
   CHECK(step.completed_steps == 1);
   CHECK(universe.warp().warp == 20);
@@ -1530,6 +1530,7 @@ TEST_CASE(
     input.active = ViewMode::map;
     const auto pilot = universe.open_control(a);
     REQUIRE(pilot);
+    game.own_control(*pilot);
     submit_command(universe, a, world::SetThrottle{0.2});
     auto &planner = game.maneuvers;
     REQUIRE(request_maneuver_coverage(universe, b, 120));
@@ -1552,8 +1553,7 @@ TEST_CASE(
     CHECK(planner.find(first)->site.ut_sec == 60);
     for (int tick = 0; tick < 3; ++tick) {
       universe.control(*pilot)->hold({std::nullopt, 0.005, 0.5});
-      const std::array<world::ControlSessionId, 1> pilots{*pilot};
-      const auto update = game.advance(TickScheduler::REAL_TIME_STEP_SEC, false, pilots);
+      const auto update = game.advance(TickScheduler::REAL_TIME_STEP_SEC, false);
       REQUIRE(update.completed_steps == 1);
       for (int i = 0; i < builds; ++i)
         draw();
@@ -1631,7 +1631,7 @@ TEST_CASE("Paused game updates drain maneuver input once and reject stale reques
   const auto first =
       input.requests.create(craft, verified_maneuver_site(world, craft, now + 60).value(), nullptr);
   CHECK_FALSE(input.plan.find(first));
-  CHECK(game.advance(0, true, {}).completed_steps == 0);
+  CHECK(game.advance(0, true).completed_steps == 0);
   REQUIRE(game.paused);
   REQUIRE(input.plan.find(first));
   auto left = *input.plan.find(first);
@@ -1644,17 +1644,73 @@ TEST_CASE("Paused game updates drain maneuver input once and reject stale reques
   const auto stale_child =
       input.requests.create(craft, verified_maneuver_site(world, craft, now + 120).value(), &right);
   CHECK(input.plan.find(first)->planned_delta_v == Vec2d{});
-  CHECK(game.advance(0, false, {}).completed_steps == 0);
+  CHECK(game.advance(0, false).completed_steps == 0);
   CHECK_FALSE(input.requests.pending_edit(ticket));
   REQUIRE(input.plan.find(first));
   CHECK(input.plan.find(first)->planned_delta_v == left.planned_delta_v);
   CHECK_FALSE(input.plan.find(stale_child));
   const auto revision = input.plan.find(first)->edit_revision;
-  CHECK(game.advance(0, false, {}).completed_steps == 0);
+  CHECK(game.advance(0, false).completed_steps == 0);
   CHECK(input.plan.find(first)->edit_revision == revision);
   input.requests.erase(*input.plan.find(first));
   CHECK_FALSE(input.plan.nodes().empty());
-  CHECK(game.advance(0, false, {}).completed_steps == 0);
+  CHECK(game.advance(0, false).completed_steps == 0);
   CHECK(input.plan.nodes().empty());
   CHECK(world.ut_sec() == now);
+}
+
+TEST_CASE("Game keeps detached guidance until the owned session loses its plan") {
+  using namespace flop::world;
+  Game game;
+  game.replace_scene(flop::test::orbital_scene());
+  auto &universe = *game.scene.universe;
+  const auto id = game.scene.craft.front();
+  const auto add_burn = [&] {
+    const auto site = verified_maneuver_site(universe, id, universe.ut_sec()).value();
+    const auto node = game.maneuvers.add(id, site);
+    REQUIRE(set_components(game.maneuvers, node, {10, 2}));
+    return node;
+  };
+  const auto configure = [&](ControlSessionId id) {
+    auto *session = universe.control(id);
+    session->submit(ToggleAutoSteer{});
+    session->submit(SelectAutoSteerHold{craft::AutoSteerMode::maneuver, 0.3});
+    session->submit(SetThrottle{0.2});
+    REQUIRE_FALSE(universe.step(StepRequest::service).blocked);
+    session->set_attached(false);
+  };
+  const auto node = add_burn();
+  const auto first = universe.open_control(id).value();
+  game.own_control(first);
+  game.own_control(first);
+  configure(first);
+  const auto guided = game.advance(0, false);
+  REQUIRE(guided.commands.size() == 1);
+  CHECK(guided.commands.front().session == first);
+  REQUIRE(
+      std::get<SetManeuverGuidance>(std::get<CraftCommand>(guided.commands.front().command))
+          .direction
+  );
+
+  game.maneuvers.erase(node);
+  const auto ended = game.advance(0, false);
+  REQUIRE(ended.commands.size() == 1);
+  CHECK(ended.commands.front().session == first);
+  CHECK(
+      std::holds_alternative<EndManeuverGuidance>(
+          std::get<CraftCommand>(ended.commands.front().command)
+      )
+  );
+  CHECK(universe.craft(id).control().throttle() == 0.2);
+  CHECK(game.advance(0, false).commands.empty());
+
+  universe.close_control(first);
+  const auto reopened = universe.open_control(id).value();
+  (void)add_burn();
+  configure(reopened);
+  CHECK(game.advance(0, false).commands.empty());
+  game.own_control(reopened);
+  const auto reowned = game.advance(0, false);
+  REQUIRE(reowned.commands.size() == 1);
+  CHECK(reowned.commands.front().session == reopened);
 }
