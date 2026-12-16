@@ -1,7 +1,6 @@
 #include <array>
 #include <filesystem>
 #include <fstream>
-#include <random>
 #include <string>
 #include <yaml-cpp/yaml.h>
 
@@ -10,6 +9,8 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "flop/config/decode/craft.hpp"
+
+#include "support/temp_directory.hpp"
 
 namespace {
 
@@ -89,23 +90,13 @@ TEST_CASE("Craft decoder locates malformed craft fields") {
 
 TEST_CASE("Missing craft texture identifies the override file and key") {
   namespace fs = std::filesystem;
-  struct TempDirectory {
-    fs::path path;
-    TempDirectory() {
-      do {
-        path = fs::temp_directory_path() /
-               ("flop-texture-test-" + std::to_string(std::random_device{}()));
-      } while (!fs::create_directory(path));
-    }
-    ~TempDirectory() {
-      std::error_code error;
-      fs::remove_all(path, error);
-    }
-  } temp;
-  fs::create_directory(temp.path / "assets");
+  const flop::test::TempDirectory temp;
+  fs::create_directory(temp.path() / "assets");
   {
-    std::ofstream file(temp.path / "assets" / "present.png");
+    std::ofstream file(temp.path() / "assets" / "present.png");
     file << "fixture";
+    file.close();
+    REQUIRE(file.good());
   }
   std::string texture = "albedo";
   std::string missing = "missing.png";
@@ -120,7 +111,7 @@ TEST_CASE("Missing craft texture identifies the override file and key") {
   }
   const auto expected_key = "parts[0].plugins[0].material.resources.textures." + texture + ".path";
   {
-    std::ofstream file(temp.path / "assets" / "craft.yaml");
+    std::ofstream file(temp.path() / "assets" / "craft.yaml");
     file << "name: Test\nrotation: {angle: 0, momentum: 0}\nparts:\n"
             "  - type: Pod\n    id: pod\n    name: Pod\n"
             "    transform: {pos: {x: 0, y: 0}, rot: 0}\n"
@@ -129,6 +120,8 @@ TEST_CASE("Missing craft texture identifies the override file and key") {
             "resources:\n            textures:\n"
          << "              " << texture << ": {path: assets/" << missing
          << ", color_space: linear}\n";
+    file.close();
+    REQUIRE(file.good());
   }
   const auto part_yaml = YAML::Load(
       "name: Pod\nmass: 1\ncrossfeed: true\nattachment_nodes: []\nplugins:\n"
@@ -144,7 +137,7 @@ TEST_CASE("Missing craft texture identifies the override file and key") {
   const std::array types{part};
   try {
     static_cast<void>(flop::config::load_craft_config(
-        AssetResolver(temp.path / "assets"), AssetPath("assets/craft.yaml"), types
+        AssetResolver(temp.path() / "assets"), AssetPath("assets/craft.yaml"), types
     ));
     FAIL("Expected a missing texture error");
   } catch (const flop::config::ConfigError &error) {

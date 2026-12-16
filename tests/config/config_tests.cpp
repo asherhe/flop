@@ -5,12 +5,13 @@
 #include <limits>
 #include <map>
 #include <memory>
-#include <random>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <vector>
+
+#include "support/temp_directory.hpp"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -132,47 +133,7 @@ struct OptionalConfig {
   bool has_enabled;
 };
 
-class TempDirectory {
-public:
-  TempDirectory() {
-    const auto temp = fs::canonical(fs::temp_directory_path());
-    std::random_device random;
-    do {
-      path_ = temp / ("flop-config-test-" + std::to_string(random()));
-    } while (!fs::create_directory(path_));
-  }
-
-  TempDirectory(const TempDirectory &) = delete;
-  TempDirectory &operator=(const TempDirectory &) = delete;
-
-  ~TempDirectory() {
-    std::error_code error;
-    fs::remove_all(path_, error);
-  }
-
-  [[nodiscard]] const fs::path &path() const { return path_; }
-
-private:
-  fs::path path_;
-};
-
-class WorkingDirectory {
-public:
-  explicit WorkingDirectory(const fs::path &path) : original_(fs::current_path()) {
-    fs::current_path(path);
-  }
-
-  WorkingDirectory(const WorkingDirectory &) = delete;
-  WorkingDirectory &operator=(const WorkingDirectory &) = delete;
-
-  ~WorkingDirectory() {
-    std::error_code error;
-    fs::current_path(original_, error);
-  }
-
-private:
-  fs::path original_;
-};
+using flop::test::TempDirectory;
 
 void write_file(const fs::path &path, std::string_view contents) {
   fs::create_directories(path.parent_path());
@@ -255,11 +216,10 @@ TEST_CASE("Typed YAML loading returns owning mapping and sequence values") {
 }
 
 TEST_CASE("Config views add sequence indices to conversion errors") {
-  const TempDirectory temp;
-  const AssetResolver resolver(temp.path());
-  write_file(temp.path() / "bad_sequence.yaml", "- Sun\n- [not, scalar]\n");
   CHECK_THROWS_WITH(
-      load_config<std::vector<std::string>>(resolver, AssetPath("assets/bad_sequence.yaml")),
+      ConfigDecoder<std::vector<std::string>>::decode(
+          ConfigView(YAML::Load("[-1, [not, scalar]]"), "sequence.yaml")
+      ),
       ContainsSubstring("[1]")
   );
 }
@@ -286,21 +246,18 @@ TEST_CASE("Config views validate reusable scalar constraints at the source field
 }
 
 TEST_CASE("Config views distinguish absent optional fields and report their paths") {
-  const TempDirectory temp;
-  const AssetResolver resolver(temp.path());
-  write_file(temp.path() / "absent.yaml", "enabled: true\n");
-  write_file(temp.path() / "present.yaml", "value: 2.5\n");
-  write_file(temp.path() / "null_optional.yaml", "value: null\n");
-  const auto absent = load_config<OptionalConfig>(resolver, AssetPath("assets/absent.yaml"));
+  const auto decode = [](const char *source) {
+    return ConfigDecoder<OptionalConfig>::decode(ConfigView(YAML::Load(source), "optional.yaml"));
+  };
+  const auto absent = decode("enabled: true");
   CHECK_FALSE(absent.value.has_value());
   CHECK(absent.has_enabled);
-  const auto present = load_config<OptionalConfig>(resolver, AssetPath("assets/present.yaml"));
+  const auto present = decode("value: 2.5");
   REQUIRE(present.value.has_value());
   CHECK(*present.value == 2.5);
   CHECK_FALSE(present.has_enabled);
   CHECK_THROWS_WITH(
-      load_config<OptionalConfig>(resolver, AssetPath("assets/null_optional.yaml")),
-      ContainsSubstring("[value]") && ContainsSubstring("cannot be null")
+      decode("value: null"), ContainsSubstring("[value]") && ContainsSubstring("cannot be null")
   );
 }
 
@@ -395,8 +352,9 @@ template <> struct ConfigDecoder<ReferenceConfig> {
 TEST_CASE("Deferred asset references retain their source field") {
   const TempDirectory temp;
   const AssetResolver resolver(temp.path());
-  write_file(temp.path() / "reference.yaml", "display:\n  image: assets/Absent.png\n");
-  const auto config = load_config<ReferenceConfig>(resolver, AssetPath("assets/reference.yaml"));
+  const auto config = ConfigDecoder<ReferenceConfig>::decode(
+      ConfigView(YAML::Load("display: {image: assets/Absent.png}"), "assets/reference.yaml")
+  );
   try {
     (void)config.image.resolve(resolver);
     FAIL("expected missing asset error");
@@ -444,9 +402,8 @@ TEST_CASE("Asset resolution rejects links outside the asset root") {
   fs::create_directory(root);
   write_file(outside / "config.yaml", "- outside\n");
   const std::error_code error = create_directory_link(outside, root / "External");
-  if (error) {
-    SKIP("Cannot create a directory link: " << error.message());
-  }
+  INFO(error.message());
+  REQUIRE_FALSE(error);
 
   const AssetResolver resolver(root);
   CHECK_THROWS_WITH(
@@ -570,9 +527,9 @@ TEST_CASE("Asset startup selects an explicit or bundled root independently of wo
   write_file(bundled, "- bundled\n");
   write_file(overridden, "- explicit\n");
   write_file(application_base / "assets" / "bundled_only.yaml", "- bundled\n");
-  const auto unrelated = temp.path() / "unrelated";
-  fs::create_directory(unrelated);
-  const WorkingDirectory working_directory(unrelated);
+  // CTest starts this case in its own process outside both absolute roots.
+  REQUIRE_FALSE(fs::equivalent(fs::current_path(), application_base));
+  REQUIRE_FALSE(fs::equivalent(fs::current_path(), override_root));
 
   const AssetPath address("assets/choice.yaml");
   CHECK(fs::equivalent(AssetResolver::from_startup(application_base).resolve(address), bundled));

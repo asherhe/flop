@@ -46,11 +46,16 @@ Alternatively, configure, build, and run the tests in one step with the workflow
 cmake --workflow --preset tests
 ```
 
-The test preset builds and runs both core and application tests without opening a
-window. The current tests do not require SDL, a GPU, or shader tools; some
-application tests load source assets. A headless test may still use SDL without
-opening a window.
-To build and run just one group after configuring, use its matching presets:
+The tests preset builds the core, application and content suites headlessly.
+Only flop_content_tests reads shipped assets. Set FLOP_CONTENT_ROOT to an
+absolute replacement assets directory for validation. The other suites use
+test-owned inputs under tests/fixtures.
+
+Configure with `cmake --preset tests -DFLOP_TEST_SHADERS=ON` to add the linked
+shader package and reflection jobs with pinned tools. Build the tests preset
+before running `ctest --preset tests -L shader`.
+
+For a narrower run, use the matching build and test presets.
 
 ```sh
 cmake --build --preset test-core
@@ -60,8 +65,8 @@ ctest --preset test-app
 ```
 
 Build presets select targets; CTest presets select registered tests by label. Build
-the matching target before running a filtered test preset. The labels are `core`
-and `app`; the `tests` test preset runs both groups.
+the matching target before running a filtered test preset. The labels are `core`,
+`app` and `content`. The `tests` preset runs all enabled groups.
 
 ## Part colliders
 
