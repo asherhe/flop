@@ -61,3 +61,34 @@ report mean and p95, and verify both craft and solver counts. The lifecycle fixt
 pairs per operation. To estimate break-even idle time, add neighborhood and assembly lifecycle
 means, divide by the difference between the one-craft and zero-craft step means, and multiply
 by 1/60 second of real time or warp/60 second of simulation time.
+
+## Dynamic collision and sustained contact archive
+
+Archive only. This branch is not intended for merging into main.
+The exact FLOP base is `3aef19869f3dcf10969fea9686c7697b88191168`.
+The probes use the pinned single-precision Box2D 3.2.0 dependency.
+
+The [dynamic collision report](dynamic_collision_investigation.md) compares bullet designation,
+frame changes, subdivisions and cast-assisted stepping. The [sustained contact report](sustained_contact_investigation.md)
+measures penetration, weld stretch and settling under continued fine stepping, including live neighborhoods.
+Fixtures are defined in the probe source and its included fixture code.
+
+From the repository root on Windows with MinGW and Ninja:
+
+```powershell
+cmake --preset tests
+cmake --build --preset tests --target flop_dynamic_collision_probe
+$probe = './build/tests/tests/flop_dynamic_collision_probe.exe'
+& $probe spot
+& $probe > build/dynamic-collision.csv
+& $probe rebase > build/dynamic-collision-rebase.csv
+& $probe timing > build/dynamic-collision-timing.csv
+& $probe timing-indexed > build/dynamic-collision-timing-indexed.csv
+& $probe verify-index
+& $probe sustained > build/standalone.csv
+& $probe sustained-live > build/neighborhood.csv
+```
+
+The recorded CSVs and analysis scripts are in [dynamic-collision.zip](results/dynamic-collision.zip)
+and [sustained-contact.zip](results/sustained-contact.zip). Extract each archive separately and run
+`python summary.py` from its extracted directory to summarize the recorded runs.

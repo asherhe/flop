@@ -72,6 +72,14 @@ target_compile_definitions(flop_physics_benchmark PRIVATE
     FLOP_ENABLE_EXACT_TICK_ACCESS FLOP_ENABLE_PHYSICS_ACCESS
     FLOP_BENCHMARK_SCENARIO="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/warp-v1.yaml")
 
+FetchContent_GetProperties(box2d SOURCE_DIR flop_box2d_source)
+add_executable(flop_dynamic_collision_probe EXCLUDE_FROM_ALL
+    physics/dynamic_collision_probe.cpp
+    physics/dynamic_collision_flags.c
+)
+target_link_libraries(flop_dynamic_collision_probe PRIVATE box2d::box2d)
+target_include_directories(flop_dynamic_collision_probe PRIVATE "${flop_box2d_source}/src")
+
 target_compile_definitions(flop_core_tests PRIVATE FLOP_ENABLE_EXACT_TICK_ACCESS FLOP_ENABLE_PHYSICS_ACCESS)
 target_compile_definitions(flop_app_tests PRIVATE FLOP_ENABLE_EXACT_TICK_ACCESS FLOP_ENABLE_PHYSICS_ACCESS)
 
@@ -79,7 +87,7 @@ add_executable(flop_content_tests content_tests.cpp)
 target_link_libraries(flop_content_tests PRIVATE flop_core Catch2::Catch2WithMain)
 target_compile_definitions(flop_content_tests PRIVATE FLOP_CONTENT_ROOT="${FLOP_ASSETS_DIR}")
 
-set(test_executables flop_content_tests flop_core_tests flop_app_tests flop_physics_benchmark)
+set(test_executables flop_content_tests flop_core_tests flop_app_tests flop_physics_benchmark flop_dynamic_collision_probe)
 if(WIN32)
     add_executable(flop_orbit_performance EXCLUDE_FROM_ALL ../tools/orbit_performance.cpp)
     target_link_libraries(flop_orbit_performance PRIVATE flop_core)
