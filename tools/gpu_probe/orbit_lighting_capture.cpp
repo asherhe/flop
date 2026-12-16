@@ -94,14 +94,14 @@ void check_live_trajectory(
 ) {
   auto scene = app::load_game_scene(resolver);
   auto &universe = *scene.universe;
-  universe.tick(0.0);
+  (void)universe.step(flop::world::StepRequest::service);
 
   view::MapViewState map;
   map.camera = view::make_map_camera(universe, scene.craft.at(0), capture_extent);
   map.post_process.solar_exposure_stops =
       map.solar_exposure.update(map.camera.offset_to_sun(universe), universe.ut_sec());
   map.body_orbits = view::sample_body_orbits(universe.orbital_origins());
-  const auto paths = map.trajectory.update(universe, scene.craft.at(0));
+  const auto paths = map.trajectories[scene.craft.at(0)].update(universe, scene.craft.at(0));
   for (bool fullscreen : {true, false}) {
     map.presentation.advance(1, fullscreen);
     auto viewport = map.presentation.viewport(capture_extent).value();
@@ -560,7 +560,7 @@ void capture_orbits(
         craft::CraftOrbitState{destination, {position, radial.perpendicular() * speed}, ut};
     configuration.initial_attitude = {attitude, 0.0};
     const auto id = universe.add_craft(std::move(configuration), save.part_types);
-    universe.tick(0.0);
+    (void)universe.step(flop::world::StepRequest::service);
 
     view::FlightViewState flight;
     auto &camera = flight.camera;

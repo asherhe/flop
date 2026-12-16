@@ -132,7 +132,6 @@ ControlSessionId hold_input(
     id = *opened;
   }
   universe.control(id)->hold(HeldInput{std::nullopt, throttle_delta, steering});
-  (void)universe.apply_held_input(id);
   return id;
 }
 
@@ -153,7 +152,6 @@ TEST_CASE("A zero-duration tick drains commands in order without stepping craft"
   Universe universe(
       {.bodies = {root_body()}, .resources = resource_types(), .initial_ut_sec = 10.0}
   );
-  CommandRouter &controls = universe.controls();
   const CraftId id = universe.add_craft(burn_craft(), craft_types());
   const auto &craft = universe.craft(id);
   const auto seed_before = craft.orbit_state();
@@ -167,7 +165,7 @@ TEST_CASE("A zero-duration tick drains commands in order without stepping craft"
   CHECK_FALSE(tick.blocked);
   CHECK(tick.facts.empty());
   CHECK(craft.control().throttle() == 0.75);
-  CHECK_FALSE(controls.has_pending());
+  CHECK(universe.step(flop::world::StepRequest::service).commands.empty());
   CHECK(universe.ut_sec() == 10.0);
   CHECK(craft.orbit_state().epoch == seed_before.epoch);
   CHECK(craft.orbit_state().state == seed_before.state);
@@ -180,7 +178,6 @@ TEST_CASE("Invalid tick durations leave queued commands untouched") {
   Universe universe(
       {.bodies = {root_body()}, .resources = resource_types(), .initial_ut_sec = 1.0}
   );
-  CommandRouter &controls = universe.controls();
   const CraftId id = universe.add_craft(burn_craft(), craft_types());
   submit_throttle(universe, id, 0.5);
 
@@ -191,13 +188,13 @@ TEST_CASE("Invalid tick durations leave queued commands untouched") {
         std::numeric_limits<double>::denorm_min()}) {
     CAPTURE(dt_sec);
     CHECK_THROWS_AS(UniverseTickAccess::tick(universe, dt_sec), std::invalid_argument);
-    CHECK(controls.has_pending());
+    CHECK(universe.craft(id).control().throttle() == 0);
     CHECK(universe.ut_sec() == 1.0);
   }
 
   UniverseTickAccess::tick(universe, 0.0);
   CHECK(universe.craft(id).control().throttle() == 0.5);
-  CHECK_FALSE(controls.has_pending());
+  CHECK(universe.step(flop::world::StepRequest::service).commands.empty());
 }
 
 TEST_CASE("The pilot throttle is written to the craft before the step and burns over the step") {
@@ -210,15 +207,15 @@ TEST_CASE("The pilot throttle is written to the craft before the step and burns 
 
   const double fuel_before = tank_fuel(universe.craft(id));
 
-  // advance by the supplied simulation interval of 0.4 s
-  UniverseTickAccess::tick(universe, 0.4);
+  REQUIRE(universe.step().advanced);
+  constexpr double duration = flop::world::NOMINAL_STEP_SEC;
 
   CHECK(universe.craft(id).control().throttle() == Approx(throttle));
   // UT advanced by the simulation duration
-  CHECK(universe.ut_sec() == Approx(0.4));
+  CHECK(universe.ut_sec() == Approx(duration));
   // the engine burned fuel over the step at the throttle written before it:
   // units = dt * thrust * throttle / (isp * g0)
-  const double expected_burn = 0.4 * 980.0 * throttle / (100.0 * 9.8);
+  const double expected_burn = duration * 980.0 * throttle / (100.0 * 9.8);
   CHECK(tank_fuel(universe.craft(id)) == Approx(fuel_before - expected_burn));
   CHECK(expected_burn > 0.0);
 }
@@ -229,7 +226,7 @@ TEST_CASE("Held axes reach only the addressed craft once") {
   const CraftId second = universe.add_craft(burn_craft(), craft_types());
 
   hold_input(universe, first, 0.5, -0.25);
-  UniverseTickAccess::tick(universe, 0.02);
+  REQUIRE(universe.step().advanced);
 
   CHECK(universe.craft(first).control().throttle() == Approx(0.5));
   CHECK(universe.craft(first).control().steering() == Approx(-0.25));
@@ -271,13 +268,12 @@ TEST_CASE("Every craft actuates at the same endpoint UT") {
   Universe universe(
       {.bodies = {root_body()}, .resources = resource_types(), .initial_ut_sec = 10.0}
   );
-  CommandRouter &controls = universe.controls();
   const auto first = universe.add_craft(burn_craft(), craft_types());
   const auto second = universe.add_craft(burn_craft(), craft_types());
   submit_throttle(universe, first, 0.5);
   submit_throttle(universe, second, 0.5);
   UniverseTickAccess::tick(universe, 0.4);
-  CHECK_FALSE(controls.has_pending());
+  CHECK(universe.step(flop::world::StepRequest::service).commands.empty());
   CHECK(universe.craft(first).orbit_state().epoch == Approx(10.4));
   CHECK(universe.craft(second).orbit_state().epoch == Approx(10.4));
   CHECK(universe.ut_sec() == Approx(10.4));
@@ -383,7 +379,7 @@ TEST_CASE("Endpoint torque preserves the coasted attitude and exact orbital seed
   constexpr double DT_SEC = 0.4;
   const auto expected_state = craft.state_at(universe.ut_sec() + DT_SEC);
 
-  hold_input(universe, id, 0.0, 0.5);
+  static_cast<flop::world::CraftAccess &>(universe).mutable_craft(id)->control().set_steering(0.5);
   const auto tick = UniverseTickAccess::tick(universe, DT_SEC);
 
   CHECK_FALSE(tick.blocked);
@@ -680,7 +676,7 @@ TEST_CASE("Incomplete coverage for one craft blocks all coast and actuation") {
   CHECK(tank_fuel(distant_craft) == 100);
   CHECK(ready_craft.forecast().forecast_revision == 0);
   CHECK(distant_craft.forecast().forecast_revision == 0);
-  CHECK_FALSE(universe.controls().has_pending());
+  CHECK(universe.step(flop::world::StepRequest::service).commands.empty());
   CHECK(ready_craft.control().throttle() == 0.5);
   CHECK(distant_craft.control().throttle() == 0.75);
 }
@@ -1203,7 +1199,7 @@ TEST_CASE("Universe services ordered commands without advancing or consuming hel
   universe.control(session)->hold({std::nullopt, 0.005, 0});
   const auto fuel = tank_fuel(universe.craft(id));
   universe.control(session)->submit(SetThrottle{0.25});
-  universe.controls().submit(StepWarp{4});
+  universe.submit(StepWarp{4});
   const auto service = universe.step(StepRequest::service);
   REQUIRE(service.commands.size() == 2);
   CHECK(service.commands[0].session == session);
@@ -1251,7 +1247,7 @@ TEST_CASE("Universe clamps warp against post-command throttle and held input") {
   Universe universe({.bodies = {root_body()}, .resources = resource_types()});
   const auto id = universe.add_craft(burn_craft(), craft_types());
   const auto session = universe.open_control(id).value();
-  universe.controls().submit(StepWarp{5});
+  universe.submit(StepWarp{5});
   SECTION("discrete throttle after the warp intent") {
     universe.control(session)->submit(SetThrottle{0.6});
   }
@@ -1274,18 +1270,18 @@ TEST_CASE("Universe uses the entry lock on descent and discards locked held puls
   Universe universe({.bodies = {root_body()}, .resources = resource_types()});
   const auto id = universe.add_craft(burn_craft(), craft_types());
   const auto session = universe.open_control(id).value();
-  universe.controls().submit(StepWarp{5});
+  universe.submit(StepWarp{5});
   CHECK_FALSE(universe.step(StepRequest::service).advanced);
   REQUIRE(universe.warp().rails_only);
 
   universe.control(session)->hold({1.0, 0.005, 0.3});
   SECTION("warp intent comes before throttle") {
-    universe.controls().submit(StepWarp{-1});
+    universe.submit(StepWarp{-1});
     universe.control(session)->submit(SetThrottle{1.0});
   }
   SECTION("throttle comes before warp intent") {
     universe.control(session)->submit(SetThrottle{1.0});
-    universe.controls().submit(StepWarp{-1});
+    universe.submit(StepWarp{-1});
   }
   const auto descent = universe.step();
   REQUIRE(descent.commands.size() == 2);
@@ -1342,7 +1338,7 @@ TEST_CASE("Universe limits warp for realizable steering and restores the single 
     should_clamp = true;
   }
 
-  universe.controls().submit(StepWarp{5});
+  universe.submit(StepWarp{5});
   const auto service = universe.step(StepRequest::service);
   CHECK_FALSE(service.advanced);
   CHECK(universe.ut_sec() == 0);
@@ -1351,7 +1347,7 @@ TEST_CASE("Universe limits warp for realizable steering and restores the single 
   CHECK(universe.warp().warp == (should_clamp ? 20 : 50));
   CHECK((universe.local_physics_world() != nullptr) == should_clamp);
   if (!should_clamp) {
-    universe.controls().submit(StepWarp{-1});
+    universe.submit(StepWarp{-1});
     CHECK_FALSE(universe.step(StepRequest::service).advanced);
     CHECK(universe.warp().warp == 20);
     CHECK(universe.local_physics_anchor() == id);

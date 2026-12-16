@@ -429,12 +429,12 @@ void ControlSession::set_attached(bool attached) noexcept {
   if (!attached_) {
     // The craft keeps its persistent controls, but held input is cleared and steering released.
     held_ = {};
-    universe_->controls().release_steering(craft_);
+    universe_->controls_.release_steering(craft_);
   }
 }
 
 void ControlSession::submit(CraftCommand command) {
-  universe_->controls().submit(id_, std::move(command));
+  universe_->controls_.submit(id_, std::move(command));
 }
 
 void ControlSession::hold(HeldInput input) noexcept {
@@ -497,10 +497,6 @@ void Universe::update_nozzle_frames() {
           engine->update_nozzle_frame(part_frame);
     }
   }
-}
-
-TickResult Universe::tick(double dt_sec) {
-  return tick_exact(dt_sec);
 }
 
 const WarpStatus &Universe::warp() const noexcept {

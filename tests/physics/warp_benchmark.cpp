@@ -229,7 +229,7 @@ Measurement measure(const Scenario &scenario, const WeldProfile &profile, StepMo
     }
     universe.control(*session)->submit(world::ToggleAutoSteer{});
     universe.control(*session)->submit(world::AimAutoSteer{*heading_target});
-    const auto commands = universe.controls().apply_commands();
+    const auto commands = universe.step(flop::world::StepRequest::service).commands;
     if (std::ranges::any_of(commands, [](const auto &entry) {
           return entry.status != Controls::Status::applied;
         })) {

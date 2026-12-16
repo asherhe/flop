@@ -245,9 +245,6 @@ public:
   [[nodiscard]] ControlSessionId session_for_craft(CraftId craft) const noexcept;
   [[nodiscard]] ControlSession *control(ControlSessionId id) noexcept;
   [[nodiscard]] const ControlSession *control(ControlSessionId id) const noexcept;
-  // apply an attached session's latched held input to its craft, once per advancing step, and
-  // consume its one-shot absolute throttle set.
-  CommandRouter::Status apply_held_input(ControlSessionId id);
 
   [[nodiscard]] const WarpStatus &warp() const noexcept;
   [[nodiscard]] static std::span<const double> warp_ladder() noexcept;
@@ -255,9 +252,6 @@ public:
   // service resolves queued commands and boundaries at committed UT without offering motion.
   StepResult step(StepRequest request = StepRequest::due);
 
-  // submit warp commands. craft commands enter only through sessions.
-  [[nodiscard]] CommandRouter &controls() noexcept { return controls_; }
-  [[nodiscard]] const CommandRouter &controls() const noexcept { return controls_; }
 
   // start a shared local world. the anchor may be a separate craft on rails
   void enable_local_physics(
@@ -299,12 +293,12 @@ public:
   // Return the craft-owned effect frame, creating it at committed UT if needed.
   [[nodiscard]] CoordFrameHandle effect_frame(CraftId craft);
 
-  // legacy entry point for the app scheduler and diagnostic tools
-  TickResult tick(double dt_sec);
-
 private:
   friend struct test::UniverseTickAccess;
   friend class WarpManager;
+  friend class ControlSession;
+
+  CommandRouter::Status apply_held_input(ControlSessionId id);
 
   TickResult advance_motion(double dt_sec, bool pilot_locked, bool drain_craft_commands = false);
 

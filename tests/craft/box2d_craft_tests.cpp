@@ -302,7 +302,7 @@ TEST_CASE(
   const auto anchor_session = universe.open_control(anchor_id);
   REQUIRE(anchor_session);
   universe.control(*anchor_session)->submit(flop::world::SetThrottle{0.25});
-  (void)universe.controls().apply_commands();
+  (void)universe.step(flop::world::StepRequest::service).commands;
   REQUIRE(anchor.control().throttle() == 0.25);
 
   const auto &origins = universe.orbital_origins();

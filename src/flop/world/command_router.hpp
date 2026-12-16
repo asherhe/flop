@@ -56,10 +56,13 @@ public:
     pending_.push_back({ControlSessionId::invalid, std::move(command)});
   }
 
+private:
+  friend class ControlSession;
+  friend class Universe;
+  friend class WarpManager;
+
   void set_pilot_locked(bool locked) noexcept;
   [[nodiscard]] bool pilot_locked() const noexcept { return pilot_locked_; }
-
-  [[nodiscard]] bool has_pending() const noexcept { return !pending_.empty(); }
 
   // drain legacy craft commands in submission order
   std::vector<Result> apply_commands();
@@ -67,10 +70,6 @@ public:
   // and steering write. no-op result when the session's craft is gone or input is locked.
   Status apply_held_input(ControlSessionId session, const HeldInput &input);
   void release_steering(CraftId craft);
-
-private:
-  friend class ControlSession;
-  friend class Universe;
 
   std::vector<Result> drain(bool include_world_commands);
   struct PendingCommand {

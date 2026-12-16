@@ -104,7 +104,7 @@ TEST_CASE("A queued command keeps its craft after the pilot reassigns") {
   // Queue a throttle for the current pilot, then switch the pilot to another craft.
   universe.control(pilot.session())->submit(flop::world::SetThrottle{0.6});
   pilot.assign(universe, second);
-  const auto results = universe.controls().apply_commands();
+  const auto results = universe.step(flop::world::StepRequest::service).commands;
 
   REQUIRE(results.size() == 1);
   CHECK(results[0].status == Status::applied);
@@ -128,8 +128,8 @@ TEST_CASE("Closing a session shuts the craft's controls down, including guidance
   session.submit(flop::world::SelectAutoSteerHold{AutoSteerMode::maneuver, 0.3});
   session.submit(flop::world::SetManeuverGuidance{flop::Vec2d{1, 0}});
   session.hold({std::nullopt, 0, 0.8});
-  (void)universe.controls().apply_commands();
-  (void)universe.apply_held_input(id);
+  (void)universe.step(flop::world::StepRequest::service).commands;
+  REQUIRE(universe.step().advanced);
   auto *command = universe.craft(only).find_auto_steer_command();
   REQUIRE(command);
   REQUIRE(command->auto_steer_enabled());
@@ -153,7 +153,13 @@ TEST_CASE("Closing a session shuts the craft's controls down, including guidance
   CHECK_FALSE(command->auto_steer_enabled());
   auto &next = open(universe, only);
   CHECK(next.id() != id);
-  CHECK(universe.controls().apply_commands().empty());
+  const auto retained = universe.step(flop::world::StepRequest::service).commands;
+  REQUIRE(retained.size() == 3);
+  for (const auto &result : retained) {
+    CHECK(result.session == id);
+    CHECK(result.status == Status::applied);
+  }
+  CHECK(universe.step(flop::world::StepRequest::service).commands.empty());
   CHECK(universe.craft(only).control().throttle() == 0.0);
   const auto *reopened = universe.craft(only).find_auto_steer_command();
   REQUIRE(reopened);
@@ -166,11 +172,11 @@ TEST_CASE("SetThrottle clamps values outside [0, 1]") {
   auto &session = open(universe, only);
 
   session.submit(flop::world::SetThrottle{1.5});
-  (void)universe.controls().apply_commands();
+  (void)universe.step(flop::world::StepRequest::service).commands;
   CHECK(universe.craft(only).control().throttle() == 1.0);
 
   session.submit(flop::world::SetThrottle{-0.5});
-  const auto results = universe.controls().apply_commands();
+  const auto results = universe.step(flop::world::StepRequest::service).commands;
   REQUIRE(results.size() == 1);
   CHECK(results[0].status == Status::applied);
   CHECK(universe.craft(only).control().throttle() == 0.0);
@@ -185,23 +191,22 @@ TEST_CASE("SetThrottle affects only the session's craft and keeps each craft's l
 
   first_session.submit(flop::world::SetThrottle{0.25});
   second_session.submit(flop::world::SetThrottle{0.75});
-  auto &controls = universe.controls();
-  CHECK(controls.has_pending());
-  const auto first_pass = controls.apply_commands();
+  CHECK(universe.craft(first).control().throttle() == 0);
+  CHECK(universe.craft(second).control().throttle() == 0);
+  const auto first_pass = universe.step(flop::world::StepRequest::service).commands;
   REQUIRE(first_pass.size() == 2);
   CHECK(first_pass[0].status == Status::applied);
   CHECK(first_pass[0].session == first_session.id());
   CHECK(first_pass[1].status == Status::applied);
   CHECK(first_pass[1].session == second_session.id());
-  CHECK_FALSE(controls.has_pending());
-  CHECK(controls.apply_commands().empty());
+  CHECK(universe.step(flop::world::StepRequest::service).commands.empty());
 
   // each craft holds the level it was last given
   CHECK(universe.craft(first).control().throttle() == 0.25);
   CHECK(universe.craft(second).control().throttle() == 0.75);
 
   first_session.submit(flop::world::SetThrottle{0.5});
-  const auto results = universe.controls().apply_commands();
+  const auto results = universe.step(flop::world::StepRequest::service).commands;
   REQUIRE(results.size() == 1);
   CHECK(results[0].status == Status::applied);
   CHECK(universe.craft(first).control().throttle() == 0.5);
@@ -216,7 +221,7 @@ TEST_CASE("SetPluginEnabled toggles exactly the targeted instance") {
 
   const PluginRef wheel{PartId("pod"), PluginId("ReactionWheelPlugin")};
   session.submit(flop::world::SetPluginEnabled{wheel, false});
-  const auto results = universe.controls().apply_commands();
+  const auto results = universe.step(flop::world::StepRequest::service).commands;
   REQUIRE(results.size() == 1);
   CHECK(results[0].status == Status::applied);
 
@@ -253,7 +258,7 @@ TEST_CASE("engine enable commands clear effects without a world tick") {
   const PluginRef target{PartId("pod"), PluginId("EnginePlugin")};
   session.submit(flop::world::SetPluginEnabled{target, false});
   session.submit(flop::world::SetPluginEnabled{target, true});
-  const auto results = universe.controls().apply_commands();
+  const auto results = universe.step(flop::world::StepRequest::service).commands;
   REQUIRE(results.size() == 2);
   CHECK(results[0].status == Status::applied);
   CHECK(results[1].status == Status::applied);
@@ -270,7 +275,7 @@ TEST_CASE("Stale plugin targets fail cleanly without mutating other craft") {
       flop::world::SetPluginEnabled{{PartId("absent"), PluginId("ReactionWheelPlugin")}, false}
   );
   session.submit(flop::world::SetPluginEnabled{{PartId("pod"), PluginId("AbsentPlugin")}, false});
-  const auto results = universe.controls().apply_commands();
+  const auto results = universe.step(flop::world::StepRequest::service).commands;
 
   REQUIRE(results.size() == 2);
   CHECK(results[0].status == Status::missing_target);
@@ -323,7 +328,7 @@ TEST_CASE("Reassigning a pilot neutralizes the previous craft held input") {
   pilot.apply(flop::input::SetThrottle{1.0});
   pilot.apply(flop::input::SetSteering{0.5});
   universe.control(pilot.session())->hold(pilot.sample());
-  (void)universe.apply_held_input(pilot.session());
+  REQUIRE(universe.step().advanced);
   CHECK(universe.craft(first).control().steering() == 0.5);
 
   pilot.assign(universe, second);
@@ -331,42 +336,46 @@ TEST_CASE("Reassigning a pilot neutralizes the previous craft held input") {
   CHECK(universe.craft(first).control().steering() == 0);
   CHECK(universe.craft(first).control().throttle() == 1.0);
   universe.control(pilot.session())->hold(pilot.sample());
-  (void)universe.apply_held_input(pilot.session());
+  REQUIRE(universe.step().advanced);
   CHECK(universe.craft(second).control().steering() == 0);
 }
 
 TEST_CASE("The high-warp pilot lock clears inputs and rejects craft commands") {
   Universe universe({.bodies = {root_body()}, .resources = resource_types()});
-  CommandRouter &controls = universe.controls();
   const auto id = universe.add_craft(pod_craft("Pilot"), pod_types());
   const auto &craft = universe.craft(id);
   auto &session = open(universe, id);
   const PluginRef wheel{PartId("pod"), PluginId("ReactionWheelPlugin")};
 
   session.hold({std::nullopt, 0.0, 0.5});
-  (void)universe.apply_held_input(session.id());
+  REQUIRE(universe.step().advanced);
   REQUIRE(craft.control().steering() == 0.5);
 
-  controls.set_pilot_locked(true);
+  // remove the steering demand before requesting rails.
+  session.hold({});
+  universe.submit(flop::world::StepWarp{5});
+  REQUIRE_FALSE(universe.step(flop::world::StepRequest::service).blocked);
+  REQUIRE(universe.warp().rails_only);
   CHECK(craft.control().steering() == 0.0);
   session.submit(flop::world::SetThrottle{1.0});
   session.submit(flop::world::SetPluginEnabled{wheel, false});
-  const auto rejected = controls.apply_commands();
+  const auto rejected = universe.step(flop::world::StepRequest::service).commands;
   REQUIRE(rejected.size() == 2);
   CHECK(rejected[0].status == Status::unsupported);
   CHECK(rejected[1].status == Status::unsupported);
   CHECK(craft.part("pod").find_plugin(wheel.plugin)->enabled());
 
   session.hold({0.6, 0.0, -0.5});
-  (void)universe.apply_held_input(session.id());
+  REQUIRE(universe.step().advanced);
   CHECK(craft.control().throttle() == 0.0);
   CHECK(craft.control().steering() == 0.0);
 
-  controls.set_pilot_locked(false);
+  universe.submit(flop::world::CancelWarp{});
+  REQUIRE_FALSE(universe.step(flop::world::StepRequest::service).blocked);
   CHECK(craft.control().throttle() == 0.0);
   CHECK(craft.control().steering() == 0.0);
   session.hold({0.6, 0.0, -0.5});
-  (void)universe.apply_held_input(session.id());
+  REQUIRE(universe.step().advanced);
   CHECK(craft.control().throttle() == 0.6);
   CHECK(craft.control().steering() == -0.5);
 }
@@ -379,11 +388,11 @@ TEST_CASE("Reassigning the same craft preserves steering") {
   pilot.apply(flop::input::SetThrottle{0.4});
   pilot.apply(flop::input::SetSteering{0.5});
   universe.control(pilot.session())->hold(pilot.sample());
-  (void)universe.apply_held_input(pilot.session());
+  REQUIRE(universe.step().advanced);
   // Reassigning to the same craft is a no-op and keeps the session and its input.
   pilot.assign(universe, id);
   universe.control(pilot.session())->hold(pilot.sample());
-  (void)universe.apply_held_input(pilot.session());
+  REQUIRE(universe.step().advanced);
   CHECK(universe.craft(id).control().steering() == 0.5);
   CHECK(universe.craft(id).control().throttle() == 0.4);
 }
@@ -403,20 +412,22 @@ TEST_CASE("A locked pilot cannot apply autosteer torque through the world tick")
   auto &craft = *static_cast<flop::world::CraftAccess &>(universe).mutable_craft(id);
   auto *command = craft.part("pod").get_plugin<CommandPlugin>();
   REQUIRE(command);
-  command->set_auto_steer_enabled(true, craft.newtonian().angle_rad());
-  command->set_auto_steer_target(0.5);
-
-  auto &controls = universe.controls();
   auto &session = open(universe, id);
   session.submit(flop::world::SetThrottle{0.5});
-  (void)controls.apply_commands();
-  controls.set_pilot_locked(true);
+  (void)universe.step(flop::world::StepRequest::service).commands;
+  universe.submit(flop::world::StepWarp{5});
+  REQUIRE_FALSE(universe.step(flop::world::StepRequest::service).blocked);
+  REQUIRE(universe.warp().rails_only);
+  session.submit(flop::world::ToggleAutoSteer{});
+  session.submit(flop::world::AimAutoSteer{0.5});
+  REQUIRE_FALSE(universe.step(flop::world::StepRequest::service).blocked);
   REQUIRE_FALSE(UniverseTickAccess::tick(universe, 1.0).blocked);
   CHECK(craft.control().steering() == 0.0);
   CHECK(craft.control().throttle() == 0.5);
   CHECK(craft.newtonian().angular_momentum_kg_m2_per_s() == 0.0);
 
-  controls.set_pilot_locked(false);
+  universe.submit(flop::world::CancelWarp{});
+  REQUIRE_FALSE(universe.step(flop::world::StepRequest::service).blocked);
   REQUIRE_FALSE(UniverseTickAccess::tick(universe, 1.0).blocked);
   CHECK(craft.control().steering() > 0.0);
   const double momentum_after_steering = craft.newtonian().angular_momentum_kg_m2_per_s();
@@ -434,13 +445,14 @@ TEST_CASE("Autosteer configuration remains available with the pilot locked") {
   auto config = pod_craft("Only");
   config.parts.front().plugins.front().values = CommandConfig{true};
   const auto id = universe.add_craft(std::move(config), pod_types());
-  auto &controls = universe.controls();
   auto &session = open(universe, id);
-  controls.set_pilot_locked(true);
+  universe.submit(flop::world::StepWarp{5});
+  REQUIRE_FALSE(universe.step(flop::world::StepRequest::service).blocked);
+  REQUIRE(universe.warp().rails_only);
   session.submit(flop::world::ToggleAutoSteer{});
   session.submit(flop::world::SelectAutoSteerHold{AutoSteerMode::prograde, -0.4});
   session.submit(flop::world::SetThrottle{1.0});
-  const auto results = controls.apply_commands();
+  const auto results = universe.step(flop::world::StepRequest::service).commands;
   REQUIRE(results.size() == 3);
   CHECK(results[0].status == Status::applied);
   CHECK(results[1].status == Status::applied);
@@ -455,17 +467,17 @@ TEST_CASE("Autosteer configuration remains available with the pilot locked") {
 
   // Re-selecting the active hold returns to manual; aiming sets an explicit target.
   session.submit(flop::world::SelectAutoSteerHold{AutoSteerMode::prograde, -0.4});
-  (void)controls.apply_commands();
+  (void)universe.step(flop::world::StepRequest::service).commands;
   CHECK(command->auto_steer_mode() == AutoSteerMode::manual);
 
   session.submit(flop::world::SelectAutoSteerHold{AutoSteerMode::radial_in, 1.5});
   session.submit(flop::world::AimAutoSteer{0.75});
-  (void)controls.apply_commands();
+  (void)universe.step(flop::world::StepRequest::service).commands;
   CHECK(command->auto_steer_target_rad() == 0.75);
   CHECK(command->auto_steer_mode() == AutoSteerMode::manual);
 
   session.submit(flop::world::ToggleAutoSteer{});
-  (void)controls.apply_commands();
+  (void)universe.step(flop::world::StepRequest::service).commands;
   CHECK_FALSE(command->auto_steer_enabled());
   CHECK(universe.craft(id).control().throttle() == 0.0);
 }

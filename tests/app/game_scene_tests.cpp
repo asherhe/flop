@@ -141,7 +141,9 @@ TEST_CASE("Active craft reassignment updates the pilot, displays and physics as 
     map.selection.target = view::Focus{b};
     // Hold throttle and steering on A through its session before switching away.
     universe.control(pilot.session())->hold({0.5, 0, 1});
-    (void)universe.apply_held_input(pilot.session());
+    auto &controls = static_cast<world::CraftAccess &>(universe).mutable_craft(a)->control();
+    controls.set_throttle(0.5);
+    controls.set_steering(1);
     REQUIRE(select(b).status == changed);
     CHECK(universe.local_physics_anchor() == b);
     CHECK(universe.local_physics_world()->contains(a));
@@ -180,7 +182,9 @@ TEST_CASE("Active craft reassignment updates the pilot, displays and physics as 
   SECTION("refused and stale requests do not disturb the current assignment") {
     const auto b = fixture.approach(90, 20);
     universe.control(pilot.session())->hold({0.5, 0, 1});
-    (void)universe.apply_held_input(pilot.session());
+    auto &controls = static_cast<world::CraftAccess &>(universe).mutable_craft(a)->control();
+    controls.set_throttle(0.5);
+    controls.set_steering(1);
     const auto session_before = pilot.session();
     const auto result = select(b);
     CHECK(result.status == blocked);
@@ -706,7 +710,7 @@ TEST_CASE("Universe warns once and stops before an unpiloted encounter on rails"
   WarpFixture fixture;
   auto &universe = *fixture.game.scene.universe;
   const auto [first, second] = fixture.distant_pair(90);
-  universe.controls().submit(StepWarp{10});
+  universe.submit(StepWarp{10});
   const auto first_step = universe.step();
   REQUIRE_FALSE(first_step.blocked);
   REQUIRE(first_step.advanced);
@@ -721,7 +725,7 @@ TEST_CASE("Universe warns once and stops before an unpiloted encounter on rails"
   CHECK(universe.ut_sec() == Catch::Approx(pair.entry_ut_sec - 60));
   CHECK(universe.warp().warp == 1);
 
-  universe.controls().submit(StepWarp{10});
+  universe.submit(StepWarp{10});
   const auto second_step = universe.step();
   REQUIRE_FALSE(second_step.blocked);
   CHECK(std::ranges::none_of(second_step.facts, [](const TickFact &fact) {
@@ -756,7 +760,7 @@ TEST_CASE("Universe reports distant physics boundaries and admits only compatibl
     can_admit = false;
   }
 
-  universe.controls().submit(StepWarp{4});
+  universe.submit(StepWarp{4});
   const auto result = universe.step();
   REQUIRE_FALSE(result.blocked);
   REQUIRE(result.advanced);

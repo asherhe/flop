@@ -53,15 +53,15 @@ int main(int argc, char **argv) {
         return renderer.readback_pixel(frame);
       };
       const auto idle = sample();
-      world.controls().submit(flop::world::CommandRouter::SetThrottle{id, 1.0});
-      (void)world.controls().apply_commands();
-      world.tick(0.02);
+      const auto session = world.open_control(id);
+      if (!session) throw std::runtime_error("The engine craft could not be controlled");
+      world.control(*session)->submit(flop::world::SetThrottle{1.0});
+      if (world.step().blocked) throw std::runtime_error("The engine craft step blocked");
       const auto burning = sample();
       if (burning[0] <= idle[0] + 3 && burning[1] <= idle[1] + 3)
         throw std::runtime_error("engine thrust did not illuminate the shipped engine sprite");
-      world.controls().submit(flop::world::CommandRouter::SetThrottle{id, 0.0});
-      (void)world.controls().apply_commands();
-      world.tick(0.02);
+      world.control(*session)->submit(flop::world::SetThrottle{0.0});
+      if (world.step().blocked) throw std::runtime_error("The engine craft step blocked");
       const auto stopped = sample();
       if (stopped[0] > idle[0] + 3 || stopped[1] > idle[1] + 3 || stopped[2] > idle[2] + 3)
         throw std::runtime_error("engine light persisted after throttle closed");

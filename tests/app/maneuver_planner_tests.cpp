@@ -106,7 +106,7 @@ void apply_guidance(world::Universe &universe, const ManeuverPlanner &planner) {
     if (id != world::ControlSessionId::invalid)
       universe.control(id)->submit(world::SetManeuverGuidance{entry.direction});
   }
-  (void)universe.controls().apply_commands();
+  (void)universe.step(flop::world::StepRequest::service).commands;
 }
 } // namespace
 
