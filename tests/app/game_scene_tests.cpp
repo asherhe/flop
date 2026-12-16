@@ -1018,7 +1018,23 @@ TEST_CASE("An approaching craft shares the solver before contact and separates a
   std::optional<ControlSessionId> session_b;
   SECTION("two controlled craft merge and split into their own solvers") {
     session_b = universe.open_control(b).value();
-    universe.control(*session_b)->set_attached(false);
+    auto &session = *universe.control(*session_b);
+    session.set_attached(false);
+    // Keep nonzero control state without letting thrust or torque change the encounter.
+    session.submit(
+        SetPluginEnabled{
+            {craft::PartId("neighbor-1-engine"), craft::PluginId("neighbor-1-motor")}, false
+        }
+    );
+    session.submit(
+        SetPluginEnabled{
+            {craft::PartId("neighbor-1-pod"), craft::PluginId("neighbor-1-wheel")}, false
+        }
+    );
+    session.submit(SetThrottle{0.4});
+    session.submit(ToggleAutoSteer{});
+    session.submit(SelectAutoSteerHold{craft::AutoSteerMode::maneuver, 0});
+    session.submit(SetManeuverGuidance{Vec2d{1, 0}});
   }
   SECTION("an uncontrolled neighbor joins and leaves") {}
   const auto advance = [&] {
@@ -1030,6 +1046,9 @@ TEST_CASE("An approaching craft shares the solver before contact and separates a
   const auto *solver_b = UniversePhysicsAccess::neighborhood(universe, b);
   const auto *craft_a = &universe.craft(a);
   const auto *craft_b = &universe.craft(b);
+  const auto *const control_b = session_b ? universe.control(*session_b) : nullptr;
+  const auto *const pod_b = craft_b->find_auto_steer_command();
+  REQUIRE(pod_b);
   REQUIRE(solver_a);
   REQUIRE(static_cast<bool>(solver_b) == session_b.has_value());
   CHECK(solver_a != solver_b);
@@ -1066,9 +1085,19 @@ TEST_CASE("An approaching craft shares the solver before contact and separates a
     CHECK(&universe.craft(b) == craft_b);
     CHECK(universe.session_for_craft(a) == session_a);
     CHECK(universe.session_for_craft(b) == session_b.value_or(ControlSessionId::invalid));
-    if (session_b) CHECK_FALSE(universe.control(*session_b)->attached());
+    if (session_b) {
+      REQUIRE(universe.control(*session_b) == control_b);
+      CHECK_FALSE(control_b->attached());
+      REQUIRE(craft_b->find_auto_steer_command() == pod_b);
+      CHECK(pod_b->auto_steer_enabled());
+      CHECK(pod_b->auto_steer_mode() == craft::AutoSteerMode::maneuver);
+      CHECK(
+          shortest_angle_delta(pod_b->auto_steer_target_rad(), -std::numbers::pi / 2) ==
+          Catch::Approx(0).margin(1e-12)
+      );
+    }
     CHECK(universe.craft(a).control().throttle() == 0);
-    CHECK(universe.craft(b).control().throttle() == 0);
+    CHECK(universe.craft(b).control().throttle() == (session_b ? 0.4 : 0.0));
   };
   check_identity();
 
@@ -1166,6 +1195,52 @@ TEST_CASE("Blocked rails preflight preserves two live neighborhoods and held inp
   CHECK(universe.craft(b).control().throttle() == 0);
   CHECK(universe.control(session_a)->held().throttle_set == 0.5);
   CHECK(universe.control(session_b)->held().throttle_set == 0.5);
+}
+
+TEST_CASE("A blocked neighborhood frame rolls back another solver's staged admission") {
+  using namespace flop::world;
+  WarpFixture fixture;
+  auto &universe = *fixture.game.scene.universe;
+  const auto a = fixture.game.scene.craft.front();
+  auto remote = flop::test::powered_stack("remote-");
+  remote.orbit->state.position.x += 40000;
+  const auto b = universe.add_craft(std::move(remote), flop::test::stack_types());
+  REQUIRE(universe.open_control(a));
+  REQUIRE(universe.open_control(b));
+  REQUIRE(universe.step().advanced);
+
+  const auto *local_a = UniversePhysicsAccess::neighborhood(universe, a);
+  const auto *local_b = UniversePhysicsAccess::neighborhood(universe, b);
+  REQUIRE(local_a);
+  REQUIRE(local_b);
+  REQUIRE(local_a != local_b);
+
+  const auto neighbor = fixture.approach(0, 0, 3);
+  const PhysicsSettings settings;
+  UniversePhysicsAccess::track(
+      universe, neighbor, universe.craft(neighbor).part_colliders(), settings.weld
+  );
+  const auto ut = universe.ut_sec();
+  auto invalid_seed = local_b->snapshot().origin;
+  const auto largest = std::numeric_limits<double>::max();
+  invalid_seed.state.position = {largest, largest};
+  auto original = UniversePhysicsAccess::replace_frame(
+      universe, b, ComovingFrame(invalid_seed, settings.recenter)
+  );
+
+  const auto blocked = UniverseTickAccess::tick(universe, NOMINAL_STEP_SEC);
+  REQUIRE(blocked.blocked);
+  CHECK(blocked.blocked->craft_id == b);
+  CHECK(blocked.blocked->reason == TickBlockReason::incomplete_coverage);
+  CHECK(universe.ut_sec() == ut);
+  CHECK(local_a->snapshot().origin.epoch == ut);
+  CHECK(local_b->snapshot().origin.epoch == ut);
+  CHECK_FALSE(local_a->contains(neighbor));
+  CHECK_FALSE(UniversePhysicsAccess::neighborhood(universe, neighbor));
+
+  (void)UniversePhysicsAccess::replace_frame(universe, b, std::move(original));
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, NOMINAL_STEP_SEC).blocked);
+  CHECK(UniversePhysicsAccess::neighborhood(universe, neighbor) == local_a);
 }
 
 TEST_CASE("A controlled encounter is enforced while an unrelated craft keeps burning") {

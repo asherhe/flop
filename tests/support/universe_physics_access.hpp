@@ -4,6 +4,8 @@
 #error "Universe physics access is restricted to tests and the physics benchmark"
 #endif
 
+#include <utility>
+
 #include "flop/world/physics_manager.hpp"
 
 namespace flop::world::test {
@@ -53,6 +55,10 @@ struct UniversePhysicsAccess {
 
   static bool return_to_rails_for_warp(Universe &universe) {
     return universe.physics_manager_->return_to_rails_for_warp(universe);
+  }
+
+  static ComovingFrame replace_frame(Universe &universe, CraftId id, ComovingFrame frame) {
+    return std::exchange(universe.physics_manager_->find(id)->frame, std::move(frame));
   }
 
   static void reimport_assembly(Universe &universe, CraftId id) {
