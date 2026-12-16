@@ -18,8 +18,7 @@ struct PartLoad;
 
 namespace flop::physics {
 
-// validate the assembly and derive its rails inertias without creating solver bodies
-[[nodiscard]] std::vector<double> collider_inertias_per_mass_m2(
+void validate_assembly_setup(
     const craft::Craft &craft, std::span<const PartColliders> colliders, const WeldSettings &weld
 );
 
@@ -77,7 +76,6 @@ public:
   [[nodiscard]] bool had_contact_impulse(world::CraftId id) const;
   [[nodiscard]] double part_mass_kg(world::CraftId id, std::size_t part_index) const;
   [[nodiscard]] double part_inertia_kg_m2(world::CraftId id, std::size_t part_index) const;
-  [[nodiscard]] std::span<const double> part_inertia_per_mass_m2(world::CraftId id) const;
   [[nodiscard]] std::vector<WeldSeparation> weld_separations(world::CraftId id) const;
 
   // a one-shot disturbance in solver axes

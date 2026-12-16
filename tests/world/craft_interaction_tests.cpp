@@ -45,7 +45,7 @@ CraftConfig pod(Vec2d position, Vec2d velocity) {
 }
 
 CraftId add(Universe &universe, CraftConfig config) {
-  return universe.add_craft(std::move(config), {{"Pod", "Pod", 10, true, {}}});
+  return universe.add_craft(std::move(config), {{"Pod", "Pod", 10, true, {}, {}, BOX.front()}});
 }
 
 struct Pair {
@@ -231,10 +231,13 @@ TEST_CASE("tracked neighbors retain spin while crossing the release margin and r
   auto &universe = pair.universe;
   auto crafts = universe.crafts();
   auto &neighbor = *std::next(crafts.begin());
-  neighbor.newtonian().set_solved_attitude(0, 0, 2);
-  const auto &world = pair.track();
+  const double inertia = neighbor.mass_properties().moment_of_inertia_kg_m2;
+  REQUIRE(inertia > 0);
+  neighbor.newtonian().set_solved_attitude(0, 2 / inertia, 2);
   const double spin = neighbor.newtonian().angular_velocity_rad_per_s();
   REQUIRE(spin > 0);
+  const auto &world = pair.track();
+  CHECK(neighbor.newtonian().angular_velocity_rad_per_s() == spin);
   const auto seed = neighbor.orbit_state();
   for (int tick = 0; tick < 6; ++tick) {
     REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);

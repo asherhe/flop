@@ -487,10 +487,13 @@ TEST_CASE("A burn completes after thrust goes quiet at controllable warp") {
       std::make_move_iterator(engine_plugins.end())
   );
   config.parts.pop_back();
-  const auto craft = universe.add_craft(std::move(config), aligned_part_types());
   const std::vector<physics::PartColliders> colliders{
       {.polygons = {{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}}}
   };
+  auto types = aligned_part_types();
+  for (auto &type : types)
+    if (type.type_id == config.parts.front().type_id) type.colliders = colliders.front();
+  const auto craft = universe.add_craft(std::move(config), std::move(types));
   UniversePhysicsAccess::enable(universe, craft, craft, colliders, {8, 6, 1, 1}, {100, 10}, 4);
   const auto site = verified_maneuver_site(universe, craft, universe.ut_sec());
   REQUIRE(site);

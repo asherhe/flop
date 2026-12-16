@@ -92,11 +92,6 @@ void PhysicsManager::Active::add(
   if (!inserted) throw std::invalid_argument("Craft is already in local physics");
   try {
     world.add_craft(craft, center, colliders, weld);
-    const auto inertia = world.part_inertia_per_mass_m2(id);
-    craft.part_inertia_per_mass_m2_.assign(inertia.begin(), inertia.end());
-    if (!it->second.authoritative) {
-      craft.newtonian().coast(craft.mass_properties().moment_of_inertia_kg_m2, 0);
-    }
     entry.colliders = std::move(geometry);
   } catch (...) {
     if (world.contains(id)) world.remove_craft(id);
@@ -388,13 +383,10 @@ void PhysicsManager::track_craft(
   if (local.members.contains(craft_id) || local.waiting.contains(craft_id))
     throw std::invalid_argument("Craft is already tracked or in local physics");
 
-  // give a coasting craft the same rigid inertia before, during and after admission
+  physics::validate_assembly_setup(registered, colliders, weld);
   radius_cache_.erase(craft_id);
-  auto inertias = physics::collider_inertias_per_mass_m2(registered, colliders, weld);
   local.waiting.emplace(craft_id, Member{weld, LocalPhysicsPolicy::event_driven, false, {}, true});
   entry.colliders = std::move(colliders);
-  registered.part_inertia_per_mass_m2_ = std::move(inertias);
-  registered.newtonian().coast(registered.mass_properties().moment_of_inertia_kg_m2, 0);
 }
 
 bool PhysicsManager::can_return_to_rails(const Universe &universe, CraftId craft_id) const {

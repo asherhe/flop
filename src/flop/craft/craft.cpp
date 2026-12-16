@@ -49,6 +49,7 @@ Craft::Craft(
     }
   }
 
+  part_inertia_per_mass_m2_.reserve(config.parts.size());
   for (const auto &placement : config.parts) {
     const auto type = std::ranges::find(part_types, placement.type_id, &PartTypeConfig::type_id);
     if (type == part_types.end())
@@ -70,6 +71,7 @@ Craft::Craft(
     part.crossfeed = type->crossfeed;
     part.attachment_nodes = type->attachment_nodes;
     part.colliders = type->colliders;
+    part_inertia_per_mass_m2_.push_back(physics::collider_specific_inertia_m2(part.colliders));
     part.attachments = placement.attachments;
     part.plugins = std::move(plugins);
     parts_.push_back(std::move(part));
@@ -109,6 +111,7 @@ Craft::Craft(
   // resource registry
   resources_ = CraftResources(parts_, context);
   newtonian_ = CraftNewtonian(config.initial_attitude);
+  newtonian_.coast(mass_properties().moment_of_inertia_kg_m2, 0);
 }
 
 std::vector<physics::PartColliders> Craft::part_colliders() const {

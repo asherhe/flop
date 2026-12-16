@@ -54,6 +54,8 @@ b2Polygon make_polygon(std::span<const Vec2d> vertices) {
   if (hull.count == 0) {
     throw std::invalid_argument("Degenerate part collider");
   }
+  if (static_cast<std::size_t>(hull.count) != vertices.size())
+    throw std::invalid_argument("Collider vertices must form a strictly convex polygon");
   return b2MakePolygon(&hull, 0.0f);
 }
 
@@ -143,37 +145,19 @@ struct CraftAssembly {
   [[nodiscard]] std::vector<WeldSeparation> weld_separations() const;
 };
 
-std::vector<double> prepare_colliders(
-    const craft::Craft &craft,
-    std::span<const PartColliders> colliders,
-    const WeldSettings &weld,
-    std::vector<std::vector<b2Polygon>> &part_polygons
+std::vector<std::vector<b2Polygon>> prepare_colliders(
+    const craft::Craft &craft, std::span<const PartColliders> colliders, const WeldSettings &weld
 ) {
-  const auto parts = craft.parts();
-  if (parts.empty() || parts.size() != colliders.size()) {
-    throw std::invalid_argument("Collider definitions must match the installed parts");
-  }
-  const std::array tuning{
-      weld.linear_frequency_hz,
-      weld.angular_frequency_hz,
-      weld.linear_damping_ratio,
-      weld.angular_damping_ratio,
-  };
-  if (std::ranges::any_of(tuning, [](float value) { return !std::isfinite(value) || value < 0; })) {
-    throw std::invalid_argument("Weld frequency and damping must be nonnegative and finite");
-  }
-
-  std::vector<double> inertias;
-  part_polygons.reserve(parts.size());
-  inertias.reserve(parts.size());
+  validate_assembly_setup(craft, colliders, weld);
+  std::vector<std::vector<b2Polygon>> part_polygons;
+  part_polygons.reserve(colliders.size());
   for (const auto &collider : colliders) {
     auto &polygons = part_polygons.emplace_back();
     polygons.reserve(collider.polygons.size());
     for (const auto &vertices : collider.polygons)
       polygons.push_back(make_polygon(vertices));
-    inertias.push_back(inertia_per_mass_m2(polygons));
   }
-  return inertias;
+  return part_polygons;
 }
 
 std::unique_ptr<CraftAssembly> make_assembly(
@@ -189,10 +173,10 @@ std::unique_ptr<CraftAssembly> make_assembly(
   }
   auto assembly = std::make_unique<CraftAssembly>();
   const auto parts = craft.parts();
-  std::vector<std::vector<b2Polygon>> part_polygons;
-  assembly->part_inertia_per_mass_m2 = prepare_colliders(craft, colliders, weld, part_polygons);
-  const auto mass = craft.resources().mass_properties(craft, assembly->part_inertia_per_mass_m2);
-  const auto states = craft.sample_parts(center_of_mass, frame, mass);
+  const auto part_polygons = prepare_colliders(craft, colliders, weld);
+  const auto inertias = craft.part_specific_inertias_m2();
+  assembly->part_inertia_per_mass_m2.assign(inertias.begin(), inertias.end());
+  const auto states = craft.sample_parts(center_of_mass, frame);
   assembly->bodies.reserve(parts.size());
   for (std::size_t index = 0; index < parts.size(); ++index) {
     const auto body_mass = part_mass_data(
@@ -385,17 +369,39 @@ struct SolverInputs {
 
 } // namespace
 
-void validate_collider_polygon(std::span<const Vec2d> vertices) {
-  const auto polygon = make_polygon(vertices);
-  if (polygon.count != static_cast<int>(vertices.size()))
-    throw std::invalid_argument("Collider vertices must form a strictly convex polygon");
-}
-
-std::vector<double> collider_inertias_per_mass_m2(
+void validate_assembly_setup(
     const craft::Craft &craft, std::span<const PartColliders> colliders, const WeldSettings &weld
 ) {
-  std::vector<std::vector<b2Polygon>> polygons;
-  return prepare_colliders(craft, colliders, weld, polygons);
+  const auto parts = craft.parts();
+  if (parts.empty() || parts.size() != colliders.size()) {
+    throw std::invalid_argument("Collider definitions must match the installed parts");
+  }
+  const std::array tuning{
+      weld.linear_frequency_hz,
+      weld.angular_frequency_hz,
+      weld.linear_damping_ratio,
+      weld.angular_damping_ratio,
+  };
+  if (std::ranges::any_of(tuning, [](float value) { return !std::isfinite(value) || value < 0; })) {
+    throw std::invalid_argument("Weld frequency and damping must be nonnegative and finite");
+  }
+  if (!std::ranges::equal(colliders, parts, [](const auto &geometry, const auto &part) {
+        return !geometry.polygons.empty() && geometry.polygons == part.colliders.polygons;
+      }))
+    throw std::invalid_argument("Physics requires the installed part colliders");
+}
+
+void validate_collider_polygon(std::span<const Vec2d> vertices) {
+  (void)make_polygon(vertices);
+}
+
+double collider_specific_inertia_m2(const PartColliders &colliders) {
+  if (colliders.polygons.empty()) return 0;
+  std::vector<b2Polygon> polygons;
+  polygons.reserve(colliders.polygons.size());
+  for (const auto &vertices : colliders.polygons)
+    polygons.push_back(make_polygon(vertices));
+  return inertia_per_mass_m2(polygons);
 }
 
 world::CoordFrameSnapshot coasting_frame(
@@ -499,10 +505,6 @@ double PhysicsNeighborhood::part_mass_kg(world::CraftId id, std::size_t part_ind
 
 double PhysicsNeighborhood::part_inertia_kg_m2(world::CraftId id, std::size_t part_index) const {
   return b2Body_GetRotationalInertia(solver_->assembly(id).bodies.at(part_index));
-}
-
-std::span<const double> PhysicsNeighborhood::part_inertia_per_mass_m2(world::CraftId id) const {
-  return solver_->assembly(id).part_inertia_per_mass_m2;
 }
 
 std::vector<WeldSeparation> PhysicsNeighborhood::weld_separations(world::CraftId id) const {

@@ -81,6 +81,10 @@ public:
   [[nodiscard]] const CraftNewtonian &newtonian() const noexcept override { return newtonian_; }
   [[nodiscard]] CraftNewtonian &newtonian() noexcept override { return newtonian_; }
 
+  [[nodiscard]] std::span<const double> part_specific_inertias_m2() const noexcept {
+    return part_inertia_per_mass_m2_;
+  }
+
   [[nodiscard]] MassProperties mass_properties() const override {
     return resources_.mass_properties(*this, part_inertia_per_mass_m2_);
   }

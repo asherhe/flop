@@ -47,6 +47,7 @@ using flop::world::Universe;
 constexpr float DT_SEC = 1.0f / 60.0f;
 constexpr int SUBSTEPS = flop::test::weld_v1::substeps;
 constexpr int STEPS = 180;
+const PartColliders BOX_COLLIDER{.polygons = {{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}}};
 constexpr auto WELD = flop::test::weld_v1::settings;
 
 void enable_self_anchored_physics(
@@ -567,14 +568,14 @@ TEST_CASE("A shared contact promotes both participants and leaves a third craft 
             .initial_attitude = {},
             .parts = {{.type_id = "box", .id = "box", .name = "Box", .position_meters = {}}},
         },
-        {{"box", "Box", 100, false, {}}}
+        {{"box", "Box", 100, false, {}, {}, BOX_COLLIDER}}
     );
   };
   const auto a = add_box(0, 0);
   const auto b = add_box(2.08, -2);
   const auto c = add_box(12, 0);
   const auto coast = universe.craft(c).orbit_state();
-  const std::vector<PartColliders> boxes{{.polygons = {{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}}}};
+  const std::vector boxes{BOX_COLLIDER};
   const auto policy = LocalPhysicsPolicy::event_driven;
   enable_self_anchored_physics(universe, a, boxes, {100, 10}, policy);
   UniversePhysicsAccess::add(universe, b, boxes, WELD, policy);
@@ -864,9 +865,9 @@ TEST_CASE("A drifting physics shadow is reseeded from the authoritative rails st
           .initial_attitude = {0, 10000},
           .parts = {{.type_id = "box", .id = "box", .name = "Box", .position_meters = {}}},
       },
-      {{"box", "Box", 100, false, {}}}
+      {{"box", "Box", 100, false, {}, {}, BOX_COLLIDER}}
   );
-  const std::vector<PartColliders> colliders{{.polygons = {{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}}}};
+  const std::vector colliders{BOX_COLLIDER};
   enable_self_anchored_physics(
       universe, id, colliders, {100, 10}, LocalPhysicsPolicy::event_driven
   );
@@ -1165,10 +1166,9 @@ TEST_CASE("A touching assembly cannot hand off to rails even when motion is sett
                   {.type_id = "box", .id = "b", .name = "B", .position_meters = {spacing, 0}},
               },
       },
-      {{"box", "Box", 100, false, {}}}
+      {{"box", "Box", 100, false, {}, {}, BOX_COLLIDER}}
   );
-  const PartColliders box{.polygons = {{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}}};
-  const std::vector colliders{box, box};
+  const std::vector colliders{BOX_COLLIDER, BOX_COLLIDER};
   enable_self_anchored_physics(universe, id, colliders, {100, 10}, policy);
   if (policy == LocalPhysicsPolicy::event_driven) {
     CHECK_FALSE(UniversePhysicsAccess::authoritative(universe, id));
@@ -1232,4 +1232,83 @@ TEST_CASE("Craft effect frame survives independent physics and rails handoffs") 
   REQUIRE(batches.size() == 2);
   REQUIRE_FALSE(batches[1].particles->particles().empty());
   CHECK(batches[1].particles->particles().front().age_sec == Approx(trail_particle.age_sec + 0.2));
+}
+
+TEST_CASE("Installed geometry determines rails inertia before and after solver membership") {
+  using namespace flop;
+  auto config = flop::test::orbital_system();
+  const auto stack = flop::test::powered_stack();
+  auto part = stack.parts.front();
+  part.attachments.clear();
+  part.plugins.clear();
+  const craft::plugin::ResourceConfig fuel{
+      {{"Hydrazine", 20}}, {{"Hydrazine", 20}}, {{"Hydrazine", 0}}, {"Hydrazine"}
+  };
+  part.plugins.push_back({"ResourceContainerPlugin", true, fuel});
+  auto geometry = BOX_COLLIDER;
+  SECTION("a single part with installed geometry") {}
+  SECTION("a part with no collider") {
+    geometry.polygons.clear();
+    config.physics.enabled = true;
+  }
+  SECTION("invalid geometry fails at installation") {
+    geometry.polygons = {{{-1, 0}, {0, 0}, {1, 0}}};
+  }
+  const auto add = [&](world::Universe &universe) {
+    return universe.add_craft(
+        {.name = "Spinner",
+         .orbit = stack.orbit,
+         .initial_attitude = {},
+         .parts = {part},
+         .plugins_resolved = true},
+        {{part.type_id, part.name, 100, true, {}, {}, geometry}}
+    );
+  };
+  world::Universe universe(std::move(config));
+  if (!geometry.polygons.empty() && geometry.polygons.front().size() == 3) {
+    CHECK_THROWS_AS(add(universe), std::invalid_argument);
+    return;
+  }
+  const auto id = add(universe);
+  auto &craft = *static_cast<world::CraftAccess &>(universe).mutable_craft(id);
+  constexpr double impulse = 1.0;
+  craft.newtonian().apply_torque_at_part(0, impulse / DT_SEC);
+  REQUIRE(universe.step().advanced);
+  REQUIRE_FALSE(UniversePhysicsAccess::neighborhood(universe));
+  if (geometry.polygons.empty()) {
+    CHECK(craft.mass_properties().moment_of_inertia_kg_m2 == 0);
+    CHECK(craft.newtonian().angular_velocity_rad_per_s() == 0);
+    return;
+  }
+
+  const double wet_inertia = craft.mass_properties().moment_of_inertia_kg_m2;
+  CHECK(wet_inertia == Approx(120 * (2.0 / 3.0)));
+  CHECK(craft.newtonian().angular_velocity_rad_per_s() == Approx(impulse / wet_inertia));
+  CHECK(craft.resources().drain(craft, 0, "Hydrazine", 10) == 10);
+  const double inertia = craft.mass_properties().moment_of_inertia_kg_m2;
+  CHECK(inertia == Approx(110 * (2.0 / 3.0)));
+  REQUIRE(universe.step().advanced);
+  const double spin = craft.newtonian().angular_velocity_rad_per_s();
+  CHECK(spin == Approx(impulse / inertia));
+
+  const auto center = universe.sample_live_craft(id).value();
+  const auto frame = physics::coasting_frame(
+      universe.orbital_origins(), {center.ut_sec, center.state, center.output_origin_id}
+  );
+  const auto before = universe.sample_craft_parts(id, frame).front();
+  enable_self_anchored_physics(
+      universe, id, craft.part_colliders(), {100, 10}, LocalPhysicsPolicy::event_driven
+  );
+  const auto *neighborhood = UniversePhysicsAccess::neighborhood(universe);
+  REQUIRE(neighborhood);
+  CHECK(neighborhood->part_inertia_kg_m2(id, 0) == Approx(inertia));
+  CHECK(neighborhood->part_state(id, 0).angular_velocity_rad_per_s == Approx(spin));
+  CHECK(craft.mass_properties().moment_of_inertia_kg_m2 == inertia);
+  CHECK(craft.newtonian().angular_velocity_rad_per_s() == spin);
+  REQUIRE(UniversePhysicsAccess::return_to_rails(universe, id));
+  CHECK(craft.mass_properties().moment_of_inertia_kg_m2 == inertia);
+  CHECK(craft.newtonian().angular_velocity_rad_per_s() == spin);
+  const auto after = universe.sample_craft_parts(id, frame).front();
+  CHECK(after.pose.angle_rad == before.pose.angle_rad);
+  CHECK(after.angular_velocity_rad_per_s == before.angular_velocity_rad_per_s);
 }

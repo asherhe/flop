@@ -1314,8 +1314,11 @@ TEST_CASE("Universe limits warp for realizable steering and restores the single 
   config.parts.front().plugins.push_back(
       {"ReactionWheelPlugin", true, flop::craft::plugin::ReactionWheelConfig{40}}
   );
-  const auto id = universe.add_craft(config, craft_types());
   const flop::physics::PartColliders square{{{{-.5, -.5}, {.5, -.5}, {.5, .5}, {-.5, .5}}}};
+  auto types = craft_types();
+  for (auto &type : types)
+    type.colliders = square;
+  const auto id = universe.add_craft(config, std::move(types));
   const std::array colliders{square, square};
   UniversePhysicsAccess::enable(
       universe, id, id, colliders, {}, {100, 10}, 4, LocalPhysicsPolicy::event_driven
