@@ -681,7 +681,12 @@ TickResult Universe::advance_motion(double dt_sec, bool pilot_locked, bool drain
   PhysicsManager::Step physics_step;
   if (auto blocked = physics_manager_->prepare(*this, physics_step, next_ut_sec))
     return {{}, std::move(blocked)};
-  physics_manager_->solve(*this, physics_step, dt_sec, pilot_locked);
+  physics_manager_->collect_inputs(*this, physics_step, dt_sec, pilot_locked);
+  for (const auto &step : steps) {
+    if (!physics_step.contains(step.id))
+      craft_.at(step.id).craft->prepare_rails_motion(step.endpoint);
+  }
+  physics_manager_->solve(*this, physics_step);
 
   // Preserve each same-UT chain and insertion order across craft for ties.
   std::ranges::stable_sort(crossings, {}, [](const PreparedCrossing &crossing) {
@@ -705,7 +710,7 @@ TickResult Universe::advance_motion(double dt_sec, bool pilot_locked, bool drain
       outcome->coast_if_needed(craft, dt_sec);
       continue;
     }
-    (void)craft.step(step.endpoint);
+    (void)craft.commit_rails_motion(step.endpoint);
   }
   physics_manager_->finish(*this, physics_step, next_ut_sec);
   publish_tick(next_ut_sec);

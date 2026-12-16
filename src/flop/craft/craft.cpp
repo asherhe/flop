@@ -270,9 +270,16 @@ void Craft::tick_part_plugins(const plugin::StepState &step) {
 }
 
 Vec2d Craft::step(const plugin::StepState &step) {
+  prepare_rails_motion(step);
+  return commit_rails_motion(step);
+}
+
+void Craft::prepare_rails_motion(const plugin::StepState &step) {
   newtonian_.coast(mass_properties().moment_of_inertia_kg_m2, step.dt_sec);
   tick_part_plugins(step);
+}
 
+Vec2d Craft::commit_rails_motion(const plugin::StepState &step) {
   auto state = step.state;
   const Vec2d delta_v =
       newtonian_.apply_impulse(parts_, mass_properties(), state.velocity, step.dt_sec);

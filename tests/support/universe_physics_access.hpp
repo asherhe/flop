@@ -56,7 +56,7 @@ struct UniversePhysicsAccess {
   }
 
   static void reimport_assembly(Universe &universe, CraftId id) {
-    auto &world = universe.physics_manager_->active_->world;
+    auto &world = universe.physics_manager_->find(id)->world;
     PhysicsManager::transfer_assembly(universe, id, world, world);
   }
 
@@ -65,7 +65,8 @@ struct UniversePhysicsAccess {
   }
 
   [[nodiscard]] static const physics::PhysicsNeighborhood *neighborhood(const Universe &universe) {
-    return universe.physics_manager_->neighborhood();
+    const auto *local = universe.physics_manager_->primary();
+    return local ? &local->world : nullptr;
   }
 };
 

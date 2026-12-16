@@ -123,6 +123,8 @@ private:
   friend class world::PhysicsManager;
 
   Vec2d step(const plugin::StepState &step);
+  void prepare_rails_motion(const plugin::StepState &step);
+  Vec2d commit_rails_motion(const plugin::StepState &step);
   void tick_part_plugins(const plugin::StepState &step);
 
   void publish_forecast(orbit::OrbitPatchSegments segments);

@@ -61,7 +61,6 @@ std::vector<PhysicsManager::Boundary> PhysicsManager::boundaries(
   }
 
   const double now = universe.ut_sec();
-  const auto *local = active_.get();
   const double lookahead_sec = rails_only_ ? WARNING_LEAD_SEC : ADMISSION_LEAD_SEC;
   std::vector<Boundary> due;
   for (auto first = radii.begin(); first != radii.end(); ++first) {
@@ -95,8 +94,8 @@ std::vector<PhysicsManager::Boundary> PhysicsManager::boundaries(
         due.push_back({pair, now, BoundaryKind::incomplete});
 
       const auto warned = warned_entries_.find(pair);
-      const bool both_live =
-          local && local->world.contains(pair.first) && local->world.contains(pair.second);
+      const auto *local = find(pair.first);
+      const bool both_live = local && local == find(pair.second);
       if (both_live || (!entry && forecast->complete && warned != warned_entries_.end() &&
                         forecast->searched_through_ut_sec >= warned->second)) {
         warned_entries_.erase(pair);
@@ -118,7 +117,7 @@ std::vector<PhysicsManager::Boundary> PhysicsManager::boundaries(
 }
 
 bool PhysicsManager::uses_current_world(Universe &universe, Pair pair, double at_ut_sec) const {
-  const auto &local = *active_;
+  const auto &local = *primary();
   if (local.world.contains(pair.first) || local.world.contains(pair.second)) return true;
 
   const auto anchor_radius = interaction_radius(universe, local.anchor_id);
@@ -138,7 +137,7 @@ bool PhysicsManager::uses_current_world(Universe &universe, Pair pair, double at
 }
 
 bool PhysicsManager::can_admit(Universe &universe, Pair pair, double at_ut_sec) const {
-  const auto *local = active_.get();
+  const auto *local = primary();
   if (!local || uses_current_world(universe, pair, at_ut_sec)) return true;
   for (auto member = local->members.begin(); member != local->members.end(); ++member) {
     const auto id = member->first;
@@ -221,7 +220,7 @@ bool PhysicsManager::report_boundaries(
 }
 
 void PhysicsManager::admit(Universe &universe, Pair pair) {
-  auto *current = active_.get();
+  auto *current = primary();
   std::unique_ptr<Active> replacement;
   if (!current || !uses_current_world(universe, pair, universe.ut_sec())) {
     const auto attached = [&](CraftId id) {
@@ -276,7 +275,7 @@ void PhysicsManager::admit(Universe &universe, Pair pair) {
   if (replacement) {
     if (current && !return_to_rails_for_warp(universe))
       throw std::logic_error("Local physics is not at committed UT");
-    active_ = std::move(replacement);
+    active_.push_back(std::move(replacement));
   }
 }
 

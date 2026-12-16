@@ -34,11 +34,21 @@ public:
     void coast_if_needed(craft::Craft &craft, double dt_sec) const;
   };
 
-  struct Step {
+  struct Active;
+
+  struct NeighborhoodStep {
     std::optional<ComovingFrame::PreparedStep> frame_step;
     physics::AssemblySteps inputs;
     std::map<CraftId, Outcome> outcomes;
 
+    std::vector<CraftId> entering;
+    std::vector<CraftId> leaving;
+  };
+
+  struct Step {
+    std::vector<std::pair<Active *, NeighborhoodStep>> neighborhoods;
+
+    [[nodiscard]] bool contains(CraftId id) const;
     [[nodiscard]] const Outcome *outcome(CraftId id) const;
   };
 
@@ -77,10 +87,15 @@ public:
     );
 
     [[nodiscard]] std::optional<BlockedTick> prepare(
-        Universe &universe, Step &step, double next_ut_sec
+        Universe &universe, NeighborhoodStep &step, double next_ut_sec
     );
-    void solve(Universe &universe, Step &step, double dt_sec, bool pilot_locked);
-    void finish(Universe &universe, Step &step, double next_ut_sec);
+    void rollback_preparation(const NeighborhoodStep &step);
+    void apply_membership(Universe &universe, const NeighborhoodStep &step);
+    void collect_inputs(
+        Universe &universe, NeighborhoodStep &step, double dt_sec, bool pilot_locked
+    );
+    void solve(Universe &universe, NeighborhoodStep &step);
+    void finish(Universe &universe, NeighborhoodStep &step, double next_ut_sec);
 
   private:
     void commit(
@@ -89,14 +104,15 @@ public:
   };
 
   [[nodiscard]] bool authoritative(CraftId id) const noexcept;
-  [[nodiscard]] const physics::PhysicsNeighborhood *neighborhood() const noexcept;
+  [[nodiscard]] const physics::PhysicsNeighborhood *neighborhood(CraftId id) const noexcept;
+  void collect_inputs(Universe &universe, Step &step, double dt_sec, bool pilot_locked);
   [[nodiscard]] std::optional<double> interaction_radius(
       const Universe &universe, CraftId id
   ) const;
   [[nodiscard]] std::optional<BlockedTick> prepare(
       Universe &universe, Step &step, double next_ut_sec
   );
-  void solve(Universe &universe, Step &step, double dt_sec, bool pilot_locked);
+  void solve(Universe &universe, Step &step);
   void finish(Universe &universe, Step &step, double next_ut_sec);
   void ensure_mandatory_member(Universe &universe);
   void select_regime(Universe &universe, bool rails_only);
@@ -171,8 +187,10 @@ private:
     std::map<CraftId, Member> waiting;
   };
   PhysicsSettings settings_;
-  std::unique_ptr<Active> active_;
-  std::optional<PhysicsSetup> suspended_;
+  [[nodiscard]] Active *primary() const noexcept;
+  [[nodiscard]] Active *find(CraftId id) const noexcept;
+  std::vector<std::unique_ptr<Active>> active_;
+  std::vector<PhysicsSetup> suspended_;
   std::map<Pair, double> warned_entries_;
   std::map<Pair, bool> reported_physics_;
   mutable std::map<CraftId, std::pair<Vec2d, double>> radius_cache_;
