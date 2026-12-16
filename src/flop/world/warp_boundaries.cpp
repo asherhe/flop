@@ -57,6 +57,7 @@ std::vector<PhysicsManager::Boundary> PhysicsManager::boundaries(
 ) {
   std::vector<std::pair<CraftId, double>> radii;
   for (const auto id : universe.craft_ids()) {
+    if (universe.craft_is_frozen(id)) continue;
     if (const auto radius = interaction_radius(universe, id)) radii.emplace_back(id, *radius);
   }
 

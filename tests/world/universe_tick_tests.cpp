@@ -975,7 +975,7 @@ TEST_CASE("A grazing flyby commits the same crossing with split ticks and a warm
   CHECK(run(true, true) == full);
 }
 
-TEST_CASE("Game accounts for a burn only after every craft passes preflight") {
+TEST_CASE("Game accounts for burns on committed intervals") {
   using namespace flop;
   app::Game game;
   game.scene.universe = std::make_unique<Universe>(
@@ -1004,29 +1004,23 @@ TEST_CASE("Game accounts for a burn only after every craft passes preflight") {
     CHECK(game.maneuvers.find(node)->delivered_delta_v.length() > 0);
   }
 
-  SECTION("a failed step keeps the command but stops the whole batch") {
+  SECTION("a frozen peer does not stop committed burn accounting") {
     auto invalid = burn_craft();
     const double largest = std::numeric_limits<double>::max();
     invalid.orbit->state.position = {largest, largest};
     const auto other = world.add_craft(invalid, craft_types());
     const auto result = game.advance(3 * step, false);
-    REQUIRE(result.blocked);
-    CHECK(result.blocked->craft_id == other);
+    CHECK_FALSE(result.blocked);
     REQUIRE(result.commands.size() == 1);
     CHECK(result.commands.front().status == CommandRouter::Status::applied);
     CHECK(world.craft(id).control().throttle() == 0.5);
-    CHECK(result.completed_steps == 0);
-    const auto next = game.advance(step, false);
-    REQUIRE(next.blocked);
-    CHECK(next.blocked->craft_id == other);
-    CHECK(next.due_steps == 1);
-    CHECK(next.commands.empty());
-    CHECK(next.completed_steps == 0);
-    CHECK(world.ut_sec() == 0);
-    CHECK(tank_fuel(world.craft(id)) == fuel);
+    CHECK(result.completed_steps == 3);
+    CHECK(world.craft_is_frozen(other));
+    CHECK(world.ut_sec() == Approx(3 * step));
+    CHECK(tank_fuel(world.craft(id)) < fuel);
     REQUIRE(game.maneuvers.find(node));
-    CHECK_FALSE(game.maneuvers.find(node)->execution);
-    CHECK(game.maneuvers.find(node)->delivered_delta_v == Vec2d{});
+    CHECK(game.maneuvers.find(node)->execution);
+    CHECK(game.maneuvers.find(node)->delivered_delta_v.length() > 0);
   }
 }
 
@@ -1065,6 +1059,40 @@ TEST_CASE("A blocked subdivision reports the committed prefix and its facts") {
   const auto &crossing = std::get<AppliedSOICrossing>(result.facts.back());
   CHECK(crossing.craft_id == id);
   CHECK(crossing.ut_sec == universe.ut_sec());
+}
+
+TEST_CASE("A blocked rails-only interval leaves locked held input pending") {
+  using namespace flop::world;
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
+  const auto id = universe.add_craft(burn_craft(), craft_types());
+  auto &session = *universe.control(universe.open_control(id).value());
+  universe.submit(StepWarp{5});
+  (void)universe.step(StepRequest::service);
+  REQUIRE(universe.warp().rails_only);
+  session.hold({0.5, 0, 0});
+  const auto blocked = UniverseTickAccess::step(
+      universe, +[](Universe &world, double dt, bool locked, bool held) -> TickResult {
+        CHECK(locked);
+        CHECK_FALSE(held);
+        return {
+            {},
+            BlockedTick{
+                world.craft_ids().front(),
+                world.ut_sec() + dt,
+                {},
+                TickBlockReason::incomplete_coverage,
+                "test interval blocked"
+            }
+        };
+      }
+  );
+  REQUIRE(blocked.blocked);
+  CHECK_FALSE(blocked.advanced);
+  CHECK(universe.ut_sec() == 0);
+  CHECK(session.held().throttle_set == 0.5);
+  REQUIRE(universe.step().advanced);
+  CHECK_FALSE(session.held().throttle_set);
+  CHECK(universe.craft(id).control().throttle() == 0);
 }
 
 TEST_CASE("Detaching a pilot releases only its steering before scheduling") {
@@ -1423,7 +1451,7 @@ TEST_CASE("A finite trajectory outside the analytic domain advances by numerical
   CHECK(after.state.velocity.approx(before.state.velocity, 0, 1e-12));
 }
 
-TEST_CASE("Universe reports a blocked preflight without advancing simulation time") {
+TEST_CASE("An unrecoverable initial trajectory freezes without inventing a position") {
   using namespace flop::world;
   Universe universe({.bodies = {root_body()}, .resources = resource_types()});
   const auto healthy = universe.add_craft(burn_craft(), craft_types());
@@ -1435,12 +1463,16 @@ TEST_CASE("Universe reports a blocked preflight without advancing simulation tim
   submit_throttle(universe, healthy, 0.5);
 
   const auto result = universe.step();
-  REQUIRE(result.blocked);
-  CHECK(result.blocked->craft_id == invalid);
-  CHECK(result.blocked->reason == TickBlockReason::invalid_trajectory);
-  CHECK_FALSE(result.advanced);
-  CHECK(universe.ut_sec() == 0);
-  CHECK(universe.craft(healthy).orbit_state() == before);
+  REQUIRE_FALSE(result.blocked);
+  CHECK(result.advanced);
+  const auto &frozen = std::get<FrozenCraft>(result.facts.front());
+  CHECK(frozen.failure.craft_id == invalid);
+  CHECK(frozen.failure.reason == TickBlockReason::invalid_trajectory);
+  CHECK_FALSE(frozen.last_valid_ut_sec);
+  CHECK_FALSE(universe.sample_live_craft(invalid));
+  CHECK(universe.craft_is_frozen(invalid));
+  CHECK(universe.craft(healthy).orbit_state() != before);
+  CHECK(universe.ut_sec() == Approx(NOMINAL_STEP_SEC));
   REQUIRE(result.commands.size() == 1);
   CHECK(result.commands.front().status == CommandRouter::Status::applied);
 }

@@ -1176,7 +1176,7 @@ TEST_CASE("Blocked rails preflight preserves two live neighborhoods and held inp
   universe.control(session_b)->hold({0.5, 0, 0});
   const auto ut = universe.ut_sec();
 
-  const auto result = universe.step();
+  const auto result = UniverseTickAccess::step(universe, UniverseTickAccess::interval);
   REQUIRE(result.blocked);
   CHECK(result.blocked->craft_id == bad);
   CHECK_FALSE(result.advanced);
@@ -1241,6 +1241,111 @@ TEST_CASE("A blocked neighborhood frame rolls back another solver's staged admis
   (void)UniversePhysicsAccess::replace_frame(universe, b, std::move(original));
   REQUIRE_FALSE(UniverseTickAccess::tick(universe, NOMINAL_STEP_SEC).blocked);
   CHECK(UniversePhysicsAccess::neighborhood(universe, neighbor) == local_a);
+}
+
+TEST_CASE("One frozen craft preserves its committed state while a separate solver burns") {
+  using namespace flop::world;
+  auto scene = flop::test::orbital_scene(true);
+  auto &universe = *scene.universe;
+  const auto a = scene.craft.front();
+  auto remote = flop::test::powered_stack("remote-");
+  remote.orbit->state.position.x += 40000;
+  const auto b = universe.add_craft(std::move(remote), flop::test::stack_types());
+  const auto session_a = universe.open_control(a).value();
+  const auto session_b = universe.open_control(b).value();
+  REQUIRE(universe.step().advanced);
+  const auto *local_a = UniversePhysicsAccess::neighborhood(universe, a);
+  const auto *local_b = UniversePhysicsAccess::neighborhood(universe, b);
+  REQUIRE(local_a);
+  REQUIRE(local_b);
+  REQUIRE(local_a != local_b);
+  const auto before = universe.sample_live_craft(b).value();
+  const auto mass_a = universe.craft(a).mass_properties().total_mass_kg;
+  const auto mass_b = universe.craft(b).mass_properties().total_mass_kg;
+  const auto *identity = &universe.craft(b);
+
+  // A working trajectory can fail after the previous epoch was committed.
+  auto bad_seed = universe.craft(b).orbit_state();
+  const auto largest = std::numeric_limits<double>::max();
+  bad_seed.state.position = {largest, largest};
+  UniverseTickAccess::install_seed(universe, b, bad_seed);
+  universe.control(session_a)->hold({0.5, 0, 0});
+  universe.control(session_b)->hold({0.5, 0, 0});
+
+  const auto step = universe.step();
+  REQUIRE_FALSE(step.blocked);
+  REQUIRE(step.advanced);
+  const auto freeze = std::ranges::find_if(step.facts, [](const auto &fact) {
+    return std::holds_alternative<FrozenCraft>(fact);
+  });
+  REQUIRE(freeze != step.facts.end());
+  const auto &frozen = std::get<FrozenCraft>(*freeze);
+  CHECK(frozen.failure.craft_id == b);
+  CHECK(frozen.failure.reason == TickBlockReason::invalid_trajectory);
+  CHECK(frozen.last_valid_ut_sec == before.ut_sec);
+  CHECK(universe.ut_sec() == Catch::Approx(before.ut_sec + NOMINAL_STEP_SEC));
+  CHECK(universe.craft_is_frozen(b));
+  CHECK(universe.sample_live_craft(b)->state == before.state);
+  CHECK(universe.craft(b).orbit_state() == bad_seed);
+  CHECK(&universe.craft(b) == identity);
+  CHECK(universe.session_for_craft(b) == session_b);
+  CHECK(universe.control(session_b)->held().throttle_set == 0.5);
+  CHECK(universe.craft(b).mass_properties().total_mass_kg == mass_b);
+  CHECK(universe.craft(a).mass_properties().total_mass_kg < mass_a);
+  CHECK(UniversePhysicsAccess::neighborhood(universe, a) == local_a);
+  CHECK_FALSE(UniversePhysicsAccess::neighborhood(universe, b));
+
+  const auto retry = universe.step();
+  REQUIRE_FALSE(retry.blocked);
+  REQUIRE(retry.advanced);
+  CHECK(std::ranges::any_of(retry.facts, [&](const auto &fact) {
+    const auto *recovered = std::get_if<RecoveredCraft>(&fact);
+    return recovered && recovered->craft_id == b;
+  }));
+  CHECK_FALSE(universe.craft_is_frozen(b));
+  CHECK(&universe.craft(b) == identity);
+  CHECK(universe.session_for_craft(b) == session_b);
+  CHECK_FALSE(universe.control(session_b)->held().throttle_set);
+  CHECK(universe.craft(b).mass_properties().total_mass_kg < mass_b);
+  REQUIRE(UniversePhysicsAccess::neighborhood(universe, b));
+  CHECK(UniversePhysicsAccess::neighborhood(universe, b) != local_a);
+}
+
+TEST_CASE("Game retries after a blocked frame without carrying the previous batch debt") {
+  using namespace flop::world;
+  WarpFixture fixture;
+  auto &universe = *fixture.game.scene.universe;
+  const auto id = fixture.game.scene.craft.front();
+  REQUIRE(universe.open_control(id));
+  REQUIRE(fixture.advance(NOMINAL_STEP_SEC).completed_steps == 1);
+  const auto *local = UniversePhysicsAccess::neighborhood(universe, id);
+  REQUIRE(local);
+  const auto ut = universe.ut_sec();
+  auto invalid_seed = local->snapshot().origin;
+  const auto largest = std::numeric_limits<double>::max();
+  invalid_seed.state.position = {largest, largest};
+  const PhysicsSettings settings;
+  auto original = UniversePhysicsAccess::replace_frame(
+      universe, id, ComovingFrame(invalid_seed, settings.recenter)
+  );
+
+  const auto blocked = fixture.advance(3.5 * NOMINAL_STEP_SEC);
+  REQUIRE(blocked.blocked);
+  CHECK(blocked.blocked->craft_id == id);
+  CHECK(blocked.due_steps == 3);
+  CHECK(blocked.completed_steps == 0);
+  CHECK(universe.ut_sec() == ut);
+
+  (void)UniversePhysicsAccess::replace_frame(universe, id, std::move(original));
+  const auto partial = fixture.advance(0.51 * NOMINAL_STEP_SEC);
+  CHECK_FALSE(partial.blocked);
+  CHECK(partial.due_steps == 0);
+  CHECK(universe.ut_sec() == ut);
+  const auto next = fixture.advance(0.5 * NOMINAL_STEP_SEC);
+  CHECK_FALSE(next.blocked);
+  CHECK(next.due_steps == 1);
+  CHECK(next.completed_steps == 1);
+  CHECK(universe.ut_sec() == Catch::Approx(ut + NOMINAL_STEP_SEC));
 }
 
 TEST_CASE("A controlled encounter is enforced while an unrelated craft keeps burning") {

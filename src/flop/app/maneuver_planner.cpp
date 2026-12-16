@@ -435,7 +435,7 @@ void ManeuverPlanner::record_burns(
   const double now = universe.ut_sec();
   const auto &origins = universe.orbital_origins();
   for (const auto &burn : burns) {
-    if (!burn.before || burn.before->epoch >= now) continue;
+    if (!burn.before || burn.before->epoch >= now || universe.craft_is_frozen(burn.craft)) continue;
     auto *node = mutable_node(burn.node);
     if (!node) continue;
 

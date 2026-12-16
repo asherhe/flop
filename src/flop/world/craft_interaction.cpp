@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 
 #include "flop/orbit/prediction/encounter.hpp"
@@ -70,6 +71,9 @@ CraftInteraction Universe::predict_craft_interaction(
   if (second < first) std::swap(first, second);
   auto &a = craft_.at(first);
   auto &b = craft_.at(second);
+  if ((a.frozen && !a.frozen->last_valid) || (b.frozen && !b.frozen->last_valid)) {
+    return {std::numeric_limits<double>::infinity(), false, {}, {}, ut_sec_, false};
+  }
   const auto origin = a.published_seed.origin_id;
   const auto start = sample_craft_orbit(a, origin).state;
   const auto other = sample_craft_orbit(b, origin).state;
@@ -83,7 +87,7 @@ CraftInteraction Universe::predict_craft_interaction(
       ut_sec_,
       end_ut_sec == ut_sec_
   };
-  if (result.complete) return result;
+  if (result.complete || a.frozen || b.frozen) return result;
   // a failed step may have left an unpublished working orbit
   if (a.craft->seed_revision() != a.published_seed_revision ||
       b.craft->seed_revision() != b.published_seed_revision)

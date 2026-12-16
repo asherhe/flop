@@ -25,6 +25,9 @@ namespace flop::world {
 class ComovingFrame;
 class Universe;
 class PhysicsManager;
+namespace test {
+struct UniverseTickAccess;
+}
 } // namespace flop::world
 
 namespace flop::craft {
@@ -121,6 +124,7 @@ public:
 private:
   friend class world::Universe;
   friend class world::PhysicsManager;
+  friend struct world::test::UniverseTickAccess;
 
   Vec2d step(const plugin::StepState &step);
   void prepare_rails_motion(const plugin::StepState &step);

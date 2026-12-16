@@ -122,7 +122,11 @@ void PhysicsManager::Outcome::coast_if_needed(craft::Craft &craft, double dt_sec
 }
 
 std::optional<BlockedTick> PhysicsManager::Active::prepare(
-    Universe &universe, NeighborhoodStep &step, double next_ut_sec, bool retry
+    Universe &universe,
+    NeighborhoodStep &step,
+    double next_ut_sec,
+    bool retry,
+    std::span<const CraftId> excluded
 ) {
   step.frame_step = frame.prepare_step(universe.origins_, next_ut_sec, retry);
   if (!step.frame_step) {
@@ -135,6 +139,10 @@ std::optional<BlockedTick> PhysicsManager::Active::prepare(
     };
   }
   const double horizon = std::max(next_ut_sec, universe.ut_sec_ + ADMISSION_LEAD_SEC);
+  const auto unavailable = [&](CraftId id) {
+    return std::ranges::find(excluded, id) != excluded.end();
+  };
+  const bool anchor_excluded = unavailable(anchor_id);
   std::optional<double> anchor_radius;
   const auto needed = [&](CraftId id) {
     if (!anchor_radius) anchor_radius = universe.craft_interaction_radius_meters(anchor_id).value();
@@ -143,7 +151,7 @@ std::optional<BlockedTick> PhysicsManager::Active::prepare(
     // keep a boundary admission while its existing neighbor still needs the same solver
     return resident && std::ranges::any_of(members, [&](const auto &item) {
              const auto &[other_id, member] = item;
-             if (other_id == id) return false;
+             if (other_id == id || unavailable(other_id)) return false;
              if (member.admission_neighbor != id && members.at(id).admission_neighbor != other_id)
                return false;
              const double radius = universe.craft_interaction_radius_meters(other_id).value();
@@ -159,7 +167,11 @@ std::optional<BlockedTick> PhysicsManager::Active::prepare(
   try {
     for (const auto &[id, member] : members) {
       current = id;
-      if (member.automatic && !member.authoritative &&
+      if (unavailable(id)) {
+        step.excludes_member = true;
+        continue;
+      }
+      if (!anchor_excluded && member.automatic && !member.authoritative &&
           !universe.physics_manager_->controlled(universe, id) &&
           universe.physics_manager_->can_return_to_rails(universe, id) && !needed(id)) {
         step.leaving.push_back(id);
@@ -169,7 +181,8 @@ std::optional<BlockedTick> PhysicsManager::Active::prepare(
     }
     for (const auto &[id, member] : waiting) {
       current = id;
-      if (universe.physics_manager_->find(id) || !needed(id)) continue;
+      if (anchor_excluded || unavailable(id) || universe.physics_manager_->find(id) || !needed(id))
+        continue;
       const auto center = universe.sample_live_craft(id).value();
       step.entering.push_back(id);
       world.add_craft(
@@ -604,7 +617,12 @@ std::optional<double> PhysicsManager::interaction_radius(
 }
 
 std::optional<BlockedTick> PhysicsManager::prepare(
-    Universe &universe, Step &step, double next_ut_sec, bool retry
+    Universe &universe,
+    Step &step,
+    double next_ut_sec,
+    bool retry,
+    std::span<const CraftId> excluded,
+    const std::map<CraftId, orbit::OrbitState> &waking
 ) {
   const auto original_size = active_.size();
   std::vector<CraftId> releasing;
@@ -618,17 +636,22 @@ std::optional<BlockedTick> PhysicsManager::prepare(
     active_.resize(original_size);
   };
   try {
-    ensure_members(universe, current);
+    ensure_members(universe, current, excluded, waking);
     step.neighborhoods.reserve(active_.size());
     for (const auto &local : active_) {
       current = local->anchor_id;
+      if (!excluded.empty() && std::ranges::all_of(local->members, [&](const auto &item) {
+            return std::ranges::find(excluded, item.first) != excluded.end();
+          }))
+        continue;
       const auto anchor = local->members.find(current);
       if (local->members.size() == 1 && anchor != local->members.end() && anchor->second.managed &&
           !controlled(universe, current) && !requires_physics(universe, current, true)) {
         const auto radius = interaction_radius(universe, current).value();
         const auto ids = universe.craft_ids();
         if (std::ranges::none_of(ids, [&](CraftId other) {
-              return other != current && interaction_radius(universe, other) &&
+              return other != current && std::ranges::find(excluded, other) == excluded.end() &&
+                     !universe.craft_is_frozen(other) && interaction_radius(universe, other) &&
                      needs_assembly(
                          universe,
                          current,
@@ -643,7 +666,7 @@ std::optional<BlockedTick> PhysicsManager::prepare(
         }
       }
       auto &entry = step.neighborhoods.emplace_back(local.get(), NeighborhoodStep{});
-      if (auto blocked = local->prepare(universe, entry.second, next_ut_sec, retry)) {
+      if (auto blocked = local->prepare(universe, entry.second, next_ut_sec, retry, excluded)) {
         rollback();
         return blocked;
       }
@@ -666,6 +689,17 @@ std::optional<BlockedTick> PhysicsManager::prepare(
   for (const auto &[local, prepared] : step.neighborhoods)
     local->apply_membership(universe, prepared);
   commit_transfers(universe, step, transfers);
+  for (const auto id : excluded) {
+    auto *local = find(id);
+    if (!local) continue;
+    // The frozen checkpoint was staged before preflight. Removing a solver body
+    // must not publish a different orbit or consume pending craft inputs.
+    local->world.remove_craft(id);
+    local->members.erase(id);
+    if (!local->members.empty() && local->anchor_id == id) choose_anchor(universe, *local);
+  }
+  if (!excluded.empty())
+    std::erase_if(active_, [](const auto &local) { return local->members.empty(); });
   for (const auto id : releasing)
     release_craft(universe, id);
   for (const auto &local : active_) {
@@ -703,7 +737,7 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
     });
   };
   const auto unsettled_membership = [](const NeighborhoodStep &prepared) {
-    return !prepared.entering.empty() || !prepared.leaving.empty();
+    return prepared.excludes_member || !prepared.entering.empty() || !prepared.leaving.empty();
   };
   // Reuse an existing solver on approach. Consider each world at most once per interval.
   const auto count = step.neighborhoods.size();
@@ -768,7 +802,7 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
       auto *destination = split.get();
       active_.push_back(std::move(split));
       auto &prepared = step.neighborhoods.emplace_back(destination, NeighborhoodStep{}).second;
-      if (auto blocked = destination->prepare(universe, prepared, next_ut_sec, retry))
+      if (auto blocked = destination->prepare(universe, prepared, next_ut_sec, retry, {}))
         return blocked;
       transfers.push_back({other, source, destination});
     }
@@ -865,11 +899,16 @@ bool PhysicsManager::controlled(const Universe &universe, CraftId id) const noex
   return universe.session_for_craft(id) != ControlSessionId::invalid;
 }
 
-void PhysicsManager::ensure_members(Universe &universe, CraftId &current) {
+void PhysicsManager::ensure_members(
+    Universe &universe,
+    CraftId &current,
+    std::span<const CraftId> excluded,
+    const std::map<CraftId, orbit::OrbitState> &waking
+) {
   if (!settings_.enabled || rails_only_) return;
   for (const auto id : universe.craft_ids()) {
     auto &entry = universe.craft_.at(id);
-    if (find(id)) continue;
+    if (find(id) || std::ranges::find(excluded, id) != excluded.end()) continue;
     const bool has_session = controlled(universe, id);
     if (!has_session && !requires_physics(universe, id, true)) continue;
     current = id;
@@ -879,21 +918,32 @@ void PhysicsManager::ensure_members(Universe &universe, CraftId &current) {
     }
     const auto colliders =
         entry.colliders.empty() ? entry.craft->part_colliders() : entry.colliders;
-    start(
-        universe,
-        id,
-        id,
-        colliders,
-        settings_.weld,
-        settings_.recenter,
-        settings_.substeps,
-        LocalPhysicsPolicy::event_driven
-    );
+    if (const auto resume = waking.find(id); resume != waking.end()) {
+      auto local = std::make_unique<Active>(
+          id, settings_.substeps, universe.origins_, resume->second, settings_.recenter
+      );
+      local->add(
+          entry, resume->second, colliders, settings_.weld, LocalPhysicsPolicy::event_driven
+      );
+      active_.push_back(std::move(local));
+    } else {
+      start(
+          universe,
+          id,
+          id,
+          colliders,
+          settings_.weld,
+          settings_.recenter,
+          settings_.substeps,
+          LocalPhysicsPolicy::event_driven
+      );
+    }
     active_.back()->members.at(id).managed = true;
   }
 }
 
 bool PhysicsManager::requires_physics(Universe &universe, CraftId id, bool preview_held) const {
+  if (universe.craft_is_frozen(id)) return false;
   const auto &craft = universe.craft(id);
   auto control = craft.control();
   control.reset_steering();
@@ -914,7 +964,18 @@ bool PhysicsManager::requires_physics(Universe &universe, CraftId id, bool previ
     for (const auto &plugin : part.installed_plugins()) {
       const auto *pod = dynamic_cast<const craft::plugin::CommandPlugin *>(plugin.get());
       if (!pod || !pod->enabled() || !pod->auto_steer_enabled()) continue;
-      if (const auto sample = universe.sample_live_craft(id)) {
+      // Invalid live trajectories are handled by preflight, before the pilot can actuate.
+      std::optional<LiveOrbitSample> sample;
+      try {
+        sample = universe.sample_live_craft(id);
+      } catch (const std::domain_error &) {
+        continue;
+      } catch (const std::runtime_error &) {
+        continue;
+      } catch (const std::invalid_argument &) {
+        continue;
+      }
+      if (sample) {
         pod->preview_steering(
             craft,
             control,

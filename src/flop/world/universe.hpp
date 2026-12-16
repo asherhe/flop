@@ -101,9 +101,6 @@ struct NumericalFallback {
   bool neighborhood_frame{};
 };
 
-using TickFact =
-    std::variant<AppliedSOICrossing, WarpChanged, CollisionWarning, PhysicsStop, NumericalFallback>;
-
 enum class TickBlockReason : std::uint8_t {
   incomplete_coverage,
   unresolved_endpoint,
@@ -117,6 +114,26 @@ struct BlockedTick {
   TickBlockReason reason;
   std::string detail;
 };
+
+struct FrozenCraft {
+  BlockedTick failure;
+  double ut_sec;
+  std::optional<double> last_valid_ut_sec;
+};
+
+struct RecoveredCraft {
+  CraftId craft_id;
+  double ut_sec;
+};
+
+using TickFact = std::variant<
+    AppliedSOICrossing,
+    WarpChanged,
+    CollisionWarning,
+    PhysicsStop,
+    NumericalFallback,
+    FrozenCraft,
+    RecoveredCraft>;
 
 struct TickResult {
   std::vector<TickFact> facts; // Chronological SOI crossings.
@@ -229,6 +246,7 @@ public:
   // the craft with the given id. throws std::out_of_range for an unknown or stale id, so a retired
   // or never-assigned id fails rather than aliasing.
   [[nodiscard]] const craft::Craft &craft(CraftId id) const;
+  [[nodiscard]] bool craft_is_frozen(CraftId id) const noexcept;
   // the craft with the given id, or nullptr if there is none
   [[nodiscard]] const craft::Craft *find_craft(CraftId id) const noexcept override;
 
@@ -297,11 +315,17 @@ private:
     double searched_through_ut_sec;
     std::vector<CraftApproach> approaches;
   };
+  struct FrozenState {
+    std::optional<orbit::OrbitState> last_valid;
+    std::uint64_t seed_revision;
+  };
   struct CraftEntry {
     std::unique_ptr<craft::Craft> craft;
     orbit::OrbitState published_seed;
     std::uint64_t published_seed_revision;
     std::vector<physics::PartColliders> colliders{};
+    std::optional<orbit::OrbitState> last_valid;
+    std::optional<FrozenState> frozen;
   };
 
   [[nodiscard]] LiveOrbitSample sample_craft_orbit(

@@ -262,6 +262,7 @@ std::optional<LiveOrbitSample> Universe::sample_live_craft(
   if (found == craft_.end() || !origins_.has_origin(output_origin_id)) {
     return std::nullopt;
   }
+  if (found->second.frozen && !found->second.frozen->last_valid) return {};
   return sample_craft_orbit(found->second, output_origin_id);
 }
 
@@ -270,16 +271,24 @@ std::optional<LiveOrbitSample> Universe::sample_live_craft(CraftId id) const {
   if (found == craft_.end()) {
     return std::nullopt;
   }
+  if (const auto &frozen = found->second.frozen) {
+    if (!frozen->last_valid) return {};
+    return sample_craft_orbit(found->second, frozen->last_valid->origin_id);
+  }
   return sample_craft_orbit(found->second, found->second.published_seed.origin_id);
 }
 
 LiveOrbitSample Universe::sample_craft_orbit(
     const CraftEntry &entry, orbit::OriginId output_origin_id
 ) const {
-  const auto &seed = entry.published_seed;
+  if (entry.frozen && !entry.frozen->last_valid)
+    throw std::domain_error("Frozen craft has no valid committed state");
+  const auto &seed = entry.frozen ? *entry.frozen->last_valid : entry.published_seed;
   const auto primary_origin_id = seed.origin_id;
   orbit::StateVectors state;
-  if (entry.craft->seed_revision() == entry.published_seed_revision) {
+  if (entry.frozen) {
+    state = seed.state;
+  } else if (entry.craft->seed_revision() == entry.published_seed_revision) {
     state = entry.craft->state_at(ut_sec_);
   } else {
     // a failed step can leave a working seed newer than the published one
@@ -344,9 +353,14 @@ CraftId Universe::add_craft(
 const orbit::OrbitForecast *Universe::predict_craft(
     CraftId id, double end_ut, std::size_t search_steps
 ) {
-  if (!std::isfinite(end_ut) || end_ut < ut_sec_) return nullptr;
+  if (!std::isfinite(end_ut) || end_ut < ut_sec_ || craft_is_frozen(id)) return nullptr;
   auto *craft = mutable_craft(id);
   return craft ? &craft->predict_patches(ut_sec_, end_ut, search_steps) : nullptr;
+}
+
+bool Universe::craft_is_frozen(CraftId id) const noexcept {
+  const auto entry = craft_.find(id);
+  return entry != craft_.end() && entry->second.frozen.has_value();
 }
 
 std::vector<CraftId> Universe::craft_ids() const {
@@ -457,7 +471,13 @@ CommandRouter::Status Universe::apply_held_input(ControlSessionId id) {
 
 void Universe::publish_tick(double ut_sec) noexcept {
   for (auto &[id, entry] : craft_) {
+    if (entry.frozen) continue;
     entry.published_seed = entry.craft->orbit_state();
+    const auto &seed = entry.published_seed;
+    const double radius = seed.state.position.length();
+    if (seed.epoch == ut_sec && radius > 0 && std::isfinite(radius) &&
+        is_finite(seed.state.velocity))
+      entry.last_valid = seed;
     entry.published_seed_revision = entry.craft->seed_revision();
   }
   ut_sec_ = ut_sec;
@@ -478,6 +498,7 @@ CoordFrameHandle Universe::effect_frame(CraftId id) {
 void Universe::update_nozzle_frames() {
   for (auto &craft : crafts()) {
     const auto id = static_cast<CraftId>(craft.runtime_id());
+    if (craft_is_frozen(id)) continue;
     const auto sample = sample_live_craft(id);
     if (!sample) continue;
     const orbit::OrbitState center{sample->ut_sec, sample->state, sample->output_origin_id};
@@ -518,7 +539,6 @@ void Universe::discard_held_input() {
 void Universe::select_warp(std::size_t index, StepResult &result) {
   const bool rails_only = warp_ladder()[index] > CONTROLLABLE_WARP_LIMIT;
   physics_manager_->select_regime(*this, rails_only);
-  if (rails_only && !warp().rails_only) discard_held_input();
   warp_manager_->select(index, ut_sec_, result);
   controls_.set_pilot_locked(rails_only);
 }
@@ -540,13 +560,14 @@ StepResult Universe::step(StepRequest request, AdvanceInterval advance_interval)
       std::make_move_iterator(pending.end())
   );
   const bool locked_at_entry = warp().rails_only;
-  if (locked_at_entry) discard_held_input();
   const auto index = warp_manager_->resolve(result.commands, [&] {
     return physics_manager_->requires_controllable_warp(*this, !locked_at_entry);
   });
   select_warp(index, result);
+  bool discard_locked_held = locked_at_entry || warp().rails_only;
 
   if (request == StepRequest::service) {
+    if (discard_locked_held) discard_held_input();
     const auto due = physics_manager_->boundaries(*this, ut_sec());
     (void)physics_manager_->report_boundaries(*this, due, result);
     return result;
@@ -571,6 +592,10 @@ StepResult Universe::step(StepRequest request, AdvanceInterval advance_interval)
         result.blocked = std::move(tick.blocked);
         return result;
       }
+      if (discard_locked_held) {
+        discard_held_input();
+        discard_locked_held = false;
+      }
       result.facts.insert(
           result.facts.end(),
           std::make_move_iterator(tick.facts.begin()),
@@ -588,6 +613,7 @@ StepResult Universe::step(StepRequest request, AdvanceInterval advance_interval)
     );
     if (stopped) break;
   }
+  if (discard_locked_held) discard_held_input();
   result.advanced = ut_sec() > start_ut_sec;
   return result;
 }
@@ -616,102 +642,165 @@ TickResult Universe::advance_motion(
   std::vector<PreparedCraftStep> steps;
   std::vector<PreparedCrossing> crossings;
   steps.reserve(craft_order_.size());
+  struct PendingFreeze {
+    BlockedTick failure;
+    std::optional<orbit::OrbitState> last_valid;
+  };
+  std::vector<PendingFreeze> freezing;
+  std::vector<CraftId> excluded;
+  std::map<CraftId, orbit::OrbitState> waking;
+
   for (const auto id : craft_order_) {
-    if (physics_manager_->authoritative(id)) continue;
-    const auto &craft = *craft_.at(id).craft;
-    const auto recover_trajectory = [&] {
-      if (!recover) return false;
-      try {
-        const auto start = craft.state_at(ut_sec_);
-        const auto seed =
-            orbit::numerical_coast(origins_, {ut_sec_, start, craft.origin_id()}, next_ut_sec);
-        if (!seed) return false;
-        steps.push_back({
-            id,
-            {next_ut_sec,
-             dt_sec,
-             seed->origin_id,
-             seed->state,
-             pilot_locked,
-             orbit::orbital_orientation(start)},
-            seed,
-        });
-        return true;
-      } catch (const std::domain_error &) {
-        return false;
-      } catch (const std::runtime_error &) {
-        return false;
-      } catch (const std::invalid_argument &) {
-        return false;
-      }
-    };
-    const auto invalid_trajectory = [&](const std::exception &error) -> TickResult {
-      return {
-          {},
-          BlockedTick{
-              id, next_ut_sec, std::nullopt, TickBlockReason::invalid_trajectory, error.what()
-          }
-      };
-    };
+    const auto &entry = craft_.at(id);
+    const auto &craft = *entry.craft;
+    const bool live = physics_manager_->authoritative(id);
+    if (live && !recover) continue;
 
-    try {
-      // Resolve crossings only over this tick, starting from the committed orbit.
-      const auto coverage =
-          recover ? orbit::build_step_patches(origins_, craft.orbit_state(), ut_sec_, next_ut_sec)
-                  : orbit::build_patches(origins_, craft.orbit_state(), ut_sec_, next_ut_sec);
-      const auto *destination = coverage.patch_at(next_ut_sec);
-      if (!destination) {
-        const bool resolved = coverage.endpoint_resolved;
-        return {
-            {},
-            BlockedTick{
-                id,
-                next_ut_sec,
-                coverage.searched_through,
-                resolved ? TickBlockReason::incomplete_coverage
-                         : TickBlockReason::unresolved_endpoint,
-                resolved ? "SOI search did not reach the requested UT"
-                         : "SOI search ended at an unresolved crossing"
-            }
-        };
-      }
-
-      const auto &seed = destination->orbit;
-      const auto mu = origins_.origin(seed.origin_id).gravitational_parameter;
-      const auto state = seed == craft.orbit_state()
-                             ? craft.state_at(next_ut_sec)
-                             : orbit::UniversalPropagator(mu, seed).state_at(next_ut_sec);
-      // Each destination patch already carries both vectors translated at its crossing UT.
-      const auto *first = coverage.patches.data();
-      for (const auto *patch = first + 1; patch <= destination; ++patch) {
-        crossings.push_back({id, (patch - 1)->orbit.origin_id, patch->orbit});
-      }
-      steps.push_back(
-          {id,
-           {next_ut_sec,
-            dt_sec,
-            seed.origin_id,
-            state,
-            pilot_locked,
-            orbit::orbital_orientation(seed.state)}}
-      );
-    } catch (const std::domain_error &error) {
-      if (!recover_trajectory()) return invalid_trajectory(error);
-    } catch (const std::runtime_error &error) {
-      if (!recover_trajectory()) return invalid_trajectory(error);
-    } catch (const std::invalid_argument &error) {
-      if (!recover_trajectory()) return invalid_trajectory(error);
+    auto working_seed = craft.orbit_state();
+    if (entry.frozen && entry.frozen->last_valid &&
+        entry.frozen->seed_revision == craft.seed_revision()) {
+      working_seed = *entry.frozen->last_valid;
+      working_seed.epoch = ut_sec_;
     }
+    const auto current_state = [&] {
+      if (working_seed == craft.orbit_state()) return craft.state_at(ut_sec_);
+      return working_seed.state;
+    };
+    const auto prepare = [&]() -> std::optional<BlockedTick> {
+      const auto invalid = [&](const std::exception &error) -> BlockedTick {
+        return {id, next_ut_sec, {}, TickBlockReason::invalid_trajectory, error.what()};
+      };
+      const auto numerical = [&] {
+        if (!recover || live) return false;
+        try {
+          const bool has_checkpoint = !entry.frozen && entry.last_valid &&
+                                      entry.last_valid->epoch == ut_sec_ &&
+                                      entry.published_seed_revision == craft.seed_revision();
+          const auto start =
+              has_checkpoint ? *entry.last_valid
+                             : orbit::OrbitState{ut_sec_, current_state(), working_seed.origin_id};
+          const auto seed = orbit::numerical_coast(origins_, start, next_ut_sec);
+          if (!seed) return false;
+          if (entry.frozen) waking.emplace(id, start);
+          steps.push_back({
+              id,
+              {next_ut_sec,
+               dt_sec,
+               seed->origin_id,
+               seed->state,
+               pilot_locked,
+               orbit::orbital_orientation(start.state)},
+              seed,
+          });
+          return true;
+        } catch (const std::domain_error &) {
+          return false;
+        } catch (const std::runtime_error &) {
+          return false;
+        } catch (const std::invalid_argument &) {
+          return false;
+        }
+      };
+      try {
+        if (live) {
+          (void)current_state();
+          return {};
+        }
+        const auto coverage =
+            recover ? orbit::build_step_patches(origins_, working_seed, ut_sec_, next_ut_sec)
+                    : orbit::build_patches(origins_, working_seed, ut_sec_, next_ut_sec);
+        const auto *destination = coverage.patch_at(next_ut_sec);
+        if (!destination) {
+          if (numerical()) return {};
+          const bool resolved = coverage.endpoint_resolved;
+          return BlockedTick{
+              id,
+              next_ut_sec,
+              coverage.searched_through,
+              resolved ? TickBlockReason::incomplete_coverage
+                       : TickBlockReason::unresolved_endpoint,
+              resolved ? "SOI search did not reach the requested UT"
+                       : "SOI search ended at an unresolved crossing"
+          };
+        }
+
+        const auto &seed = destination->orbit;
+        const auto mu = origins_.origin(seed.origin_id).gravitational_parameter;
+        const auto state = seed == craft.orbit_state()
+                               ? craft.state_at(next_ut_sec)
+                               : orbit::UniversalPropagator(mu, seed).state_at(next_ut_sec);
+        if (entry.frozen)
+          waking.emplace(id, orbit::OrbitState{ut_sec_, current_state(), working_seed.origin_id});
+        // Each destination patch already carries both vectors translated at its crossing UT.
+        const auto *first = coverage.patches.data();
+        for (const auto *patch = first + 1; patch <= destination; ++patch)
+          crossings.push_back({id, (patch - 1)->orbit.origin_id, patch->orbit});
+        steps.push_back(
+            {id,
+             {next_ut_sec,
+              dt_sec,
+              seed.origin_id,
+              state,
+              pilot_locked,
+              orbit::orbital_orientation(seed.state)}}
+        );
+        return {};
+      } catch (const std::domain_error &error) {
+        if (!numerical()) return invalid(error);
+      } catch (const std::runtime_error &error) {
+        if (!numerical()) return invalid(error);
+      } catch (const std::invalid_argument &error) {
+        if (!numerical()) return invalid(error);
+      }
+      return {};
+    };
+    auto failure = prepare();
+    if (!failure) continue;
+    if (!recover) return {{}, std::move(failure)};
+
+    auto last_valid = entry.frozen ? entry.frozen->last_valid : entry.last_valid;
+    if (!entry.frozen && (!last_valid || last_valid->epoch < ut_sec_)) {
+      try {
+        if (const auto sample = sample_live_craft(id))
+          last_valid = orbit::OrbitState{sample->ut_sec, sample->state, sample->output_origin_id};
+      } catch (const std::domain_error &) {
+        // Retain the last validated endpoint if the current conic cannot be sampled.
+      } catch (const std::runtime_error &) {
+      } catch (const std::invalid_argument &) {}
+    }
+    excluded.push_back(id);
+    freezing.push_back({std::move(*failure), last_valid});
   }
 
-  // validate all rails endpoints before changing shared solver membership
+  // Validate all rails endpoints before changing shared solver membership.
   PhysicsManager::Step physics_step;
-  if (auto blocked = physics_manager_->prepare(*this, physics_step, next_ut_sec, recover))
+  if (auto blocked =
+          physics_manager_->prepare(*this, physics_step, next_ut_sec, recover, excluded, waking))
     return {{}, std::move(blocked)};
+
+  TickResult result;
+  for (auto &[failure, last_valid] : freezing) {
+    auto &entry = craft_.at(failure.craft_id);
+    if (!entry.frozen) entry.frozen = FrozenState{last_valid, entry.craft->seed_revision()};
+    result.facts.emplace_back(
+        FrozenCraft{
+            std::move(failure),
+            next_ut_sec,
+            last_valid ? std::optional{last_valid->epoch} : std::nullopt
+        }
+    );
+  }
+  for (const auto &[id, seed] : waking) {
+    auto &entry = craft_.at(id);
+    entry.craft->install_orbit_seed(seed);
+    entry.frozen.reset();
+    result.facts.emplace_back(RecoveredCraft{id, next_ut_sec});
+  }
   if (apply_held) {
     for (const auto id : craft_order_) {
       const auto *session = control(session_for_craft(id));
-      if (session && session->attached()) (void)apply_held_input(session->id());
+      if (session && session->attached() && !craft_is_frozen(id))
+        (void)apply_held_input(session->id());
     }
   }
   physics_manager_->collect_inputs(*this, physics_step, dt_sec, pilot_locked);
@@ -726,7 +815,6 @@ TickResult Universe::advance_motion(
     return crossing.destination.epoch;
   });
 
-  TickResult result;
   for (const auto &crossing : crossings) {
     const auto *outcome = physics_step.outcome(crossing.id);
     if (outcome && outcome->motion) continue;
@@ -746,15 +834,21 @@ TickResult Universe::advance_motion(
     }
     if (outcome) {
       outcome->coast_if_needed(craft, dt_sec);
-      continue;
+    } else {
+      (void)craft.commit_rails_motion(step.endpoint);
     }
-    (void)craft.commit_rails_motion(step.endpoint);
+    craft_.at(step.id).last_valid =
+        orbit::OrbitState{next_ut_sec, step.endpoint.state, step.endpoint.origin_id};
   }
   physics_manager_->finish(*this, physics_step, next_ut_sec, result.facts);
   publish_tick(next_ut_sec);
   for (const auto id : craft_order_) {
     auto &frame = craft_.at(id).craft->effect_frame_;
     if (!frame) continue;
+    if (craft_is_frozen(id)) {
+      frame.reset();
+      continue;
+    }
     const auto sample = sample_live_craft(id);
     if (!sample) {
       frame.reset();
@@ -765,6 +859,9 @@ TickResult Universe::advance_motion(
   }
   update_nozzle_frames();
   particles_.step(*this, dt_sec);
+  std::ranges::stable_sort(result.facts, {}, [](const TickFact &fact) {
+    return std::visit([](const auto &item) { return item.ut_sec; }, fact);
+  });
   return result;
 }
 

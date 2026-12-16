@@ -43,6 +43,7 @@ public:
 
     std::vector<CraftId> entering;
     std::vector<CraftId> leaving;
+    bool excludes_member{};
   };
 
   struct Step {
@@ -88,7 +89,11 @@ public:
     );
 
     [[nodiscard]] std::optional<BlockedTick> prepare(
-        Universe &universe, NeighborhoodStep &step, double next_ut_sec, bool retry
+        Universe &universe,
+        NeighborhoodStep &step,
+        double next_ut_sec,
+        bool retry,
+        std::span<const CraftId> excluded
     );
     void rollback_preparation(const NeighborhoodStep &step);
     void apply_membership(Universe &universe, const NeighborhoodStep &step);
@@ -111,7 +116,12 @@ public:
       const Universe &universe, CraftId id
   ) const;
   [[nodiscard]] std::optional<BlockedTick> prepare(
-      Universe &universe, Step &step, double next_ut_sec, bool retry
+      Universe &universe,
+      Step &step,
+      double next_ut_sec,
+      bool retry,
+      std::span<const CraftId> excluded,
+      const std::map<CraftId, orbit::OrbitState> &waking
   );
   void solve(Universe &universe, Step &step);
   void finish(Universe &universe, Step &step, double next_ut_sec, std::vector<TickFact> &facts);
@@ -144,7 +154,12 @@ private:
     Active *source;
     Active *destination;
   };
-  void ensure_members(Universe &universe, CraftId &current);
+  void ensure_members(
+      Universe &universe,
+      CraftId &current,
+      std::span<const CraftId> excluded,
+      const std::map<CraftId, orbit::OrbitState> &waking
+  );
   [[nodiscard]] std::optional<BlockedTick> stage_regrouping(
       Universe &universe,
       Step &step,

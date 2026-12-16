@@ -9,6 +9,10 @@
 namespace flop::world::test {
 
 struct UniverseTickAccess {
+  static void install_seed(Universe &universe, CraftId id, const orbit::OrbitState &seed) {
+    universe.mutable_craft(id)->install_orbit_seed(seed);
+  }
+
   static TickResult tick(Universe &universe, double dt_sec) { return universe.tick_exact(dt_sec); }
 
   static StepResult step(

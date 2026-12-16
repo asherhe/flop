@@ -116,7 +116,7 @@ std::optional<ComovingFrame::PreparedStep> ComovingFrame::prepare_step(
     auto trajectory = retry ? orbit::build_step_patches(origins, seed_, begin_ut_sec, end_ut_sec)
                             : orbit::build_patches(origins, seed_, begin_ut_sec, end_ut_sec);
     const auto *destination = trajectory.patch_at(end_ut_sec);
-    if (!destination) return std::nullopt;
+    if (!destination) return fallback();
 
     const auto &primary = origins.origin(destination->orbit.origin_id);
     const auto state =
