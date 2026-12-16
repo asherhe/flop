@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cmath>
 #include <memory>
 #include <stdexcept>
@@ -437,6 +438,21 @@ void PhysicsManager::publish_rails_motion(Universe &universe, CraftId craft_id) 
     entry.published_seed = craft.orbit_state();
     entry.published_seed_revision = craft.seed_revision();
   }
+}
+
+void PhysicsManager::transfer_assembly(
+    const Universe &universe,
+    CraftId id,
+    physics::PhysicsNeighborhood &source,
+    physics::PhysicsNeighborhood &destination
+) {
+  assert(source.snapshot().origin.epoch == universe.ut_sec_);
+  assert(&source == &destination || !destination.contains(id));
+  const auto assembly = source.export_assembly(id);
+  const auto transform =
+      CoordTransform::between(universe.origins_, assembly.frame, destination.snapshot());
+  destination.import_assembly(universe.craft(id), assembly, transform);
+  if (&source != &destination) source.remove_craft(id);
 }
 
 void PhysicsManager::release_craft(Universe &universe, CraftId craft_id) {

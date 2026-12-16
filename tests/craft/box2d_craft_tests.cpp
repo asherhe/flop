@@ -906,6 +906,123 @@ TEST_CASE("A drifting physics shadow is reseeded from the authoritative rails st
   );
 }
 
+TEST_CASE("Reimport preserves a burning flexed assembly at committed UT") {
+  Universe universe{flop::test::orbital_system()};
+  Universe reference{flop::test::orbital_system()};
+  auto &craft = add_stack(universe);
+  auto &reference_craft = add_stack(reference);
+  const auto id = static_cast<CraftId>(craft.runtime_id());
+
+  double velocity_threshold = 1e6;
+  SECTION("coasting frame") {}
+  SECTION("same-tick rebase") {
+    velocity_threshold = 0.001;
+  }
+  for (auto *scene : {&universe, &reference}) {
+    auto &stack = scene == &universe ? craft : reference_craft;
+    enable_self_anchored_physics(
+        *scene, id, stack.part_colliders(), {1e6, velocity_threshold}, LocalPhysicsPolicy::manual
+    );
+    stack.control().set_throttle(1);
+    stack.newtonian().apply_torque_at_part(0, 4000);
+    REQUIRE_FALSE(UniverseTickAccess::tick(*scene, DT_SEC).blocked);
+  }
+
+  const auto &physics = *UniversePhysicsAccess::neighborhood(universe);
+  const auto &baseline = *UniversePhysicsAccess::neighborhood(reference);
+  const auto epoch = universe.ut_sec();
+  const auto original = physics.part_states(id);
+  const auto before = sample_assembly(physics, id);
+  const auto welds_before = peak_separation(physics, id);
+  REQUIRE(welds_before.angular_rad > 1e-4);
+  REQUIRE(std::abs(original.front().angular_velocity_rad_per_s) > 0.01);
+  if (velocity_threshold < 1) {
+    CHECK(physics.assembly_motion(id).center_of_mass.velocity.length() < 2e-6);
+  }
+
+  UniversePhysicsAccess::reimport_assembly(universe, id);
+
+  REQUIRE(universe.ut_sec() == epoch);
+  REQUIRE(universe.craft_count() == 1);
+  REQUIRE(UniversePhysicsAccess::authoritative(universe, id));
+  const auto rebuilt = physics.part_states(id);
+  REQUIRE(rebuilt.size() == original.size());
+  double position_delta{};
+  double angle_delta{};
+  double velocity_delta{};
+  double spin_delta{};
+  for (std::size_t index = 0; index < original.size(); ++index) {
+    const auto &old = original[index];
+    const auto &now = rebuilt[index];
+    position_delta =
+        std::max(position_delta, (now.pose.position_meters - old.pose.position_meters).length());
+    angle_delta = std::max(
+        angle_delta, std::abs(flop::shortest_angle_delta(old.pose.angle_rad, now.pose.angle_rad))
+    );
+    velocity_delta =
+        std::max(velocity_delta, (now.velocity_m_per_s - old.velocity_m_per_s).length());
+    spin_delta = std::max(
+        spin_delta, std::abs(now.angular_velocity_rad_per_s - old.angular_velocity_rad_per_s)
+    );
+  }
+  const auto after = sample_assembly(physics, id);
+  const auto angular_momentum = [](const AssemblySample &sample) {
+    return sample.angular_momentum_kg_m2_per_s -
+           sample.center_of_mass_meters.cross(sample.momentum_kg_m_per_s);
+  };
+  const double momentum_delta = (after.momentum_kg_m_per_s - before.momentum_kg_m_per_s).length();
+  const double angular_momentum_delta =
+      std::abs(angular_momentum(after) - angular_momentum(before));
+  CAPTURE(
+      position_delta,
+      angle_delta,
+      velocity_delta,
+      spin_delta,
+      momentum_delta,
+      angular_momentum_delta
+  );
+  // Same-frame floats round-trip exactly except for converting the solver rotation via radians.
+  CHECK(position_delta == 0);
+  CHECK(angle_delta < 5e-7);
+  CHECK(velocity_delta == 0);
+  CHECK(spin_delta == 0);
+  CHECK(momentum_delta == 0);
+  CHECK(angular_momentum_delta == 0);
+  CHECK(after.mass_kg == before.mass_kg);
+  const auto welds_after = peak_separation(physics, id);
+  CHECK(welds_after.linear_meters == Approx(welds_before.linear_meters).margin(2e-6));
+  CHECK(welds_after.angular_rad == Approx(welds_before.angular_rad).margin(2e-6));
+
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(reference, DT_SEC).blocked);
+  const auto imported_forces = physics.weld_constraint_forces(id);
+  const auto baseline_forces = baseline.weld_constraint_forces(id);
+  REQUIRE(imported_forces.size() == 2);
+  REQUIRE(baseline_forces.size() == imported_forces.size());
+  const auto transform = flop::world::CoordTransform::between(
+      universe.orbital_origins(), physics.snapshot(), baseline.snapshot()
+  );
+  double first_step_pose_delta{};
+  double substep_impulse_delta{};
+  for (std::size_t index = 0; index < rebuilt.size(); ++index) {
+    const auto part = transform.transform_state(physics.part_state(id, index));
+    first_step_pose_delta = std::max(
+        first_step_pose_delta,
+        (part.pose.position_meters - baseline.part_state(id, index).pose.position_meters).length()
+    );
+  }
+  for (std::size_t index = 0; index < imported_forces.size(); ++index) {
+    substep_impulse_delta = std::max(
+        substep_impulse_delta,
+        (imported_forces[index] - baseline_forces[index]).length() * DT_SEC / SUBSTEPS
+    );
+  }
+  // Observe the solver transient without making it an admission or acceptance condition.
+  CAPTURE(first_step_pose_delta, substep_impulse_delta);
+  CHECK(std::isfinite(first_step_pose_delta));
+  CHECK(std::isfinite(substep_impulse_delta));
+}
+
 TEST_CASE("A settled Box2D craft returns to rails at the committed tick on request") {
   Universe universe{flop::test::orbital_system()};
   auto &craft = add_stack(universe);

@@ -4,6 +4,7 @@
 #include <array>
 #include <box2d/box2d.h>
 #include <box2d/math_functions.h>
+#include <cassert>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -136,6 +137,7 @@ struct CraftAssembly {
   std::vector<b2BodyId> bodies;
   std::vector<double> part_inertia_per_mass_m2;
   std::vector<b2JointId> welds;
+  WeldSettings weld;
 
   [[nodiscard]] world::CoordState part_state(std::size_t part_index) const;
   [[nodiscard]] std::vector<world::CoordState> part_states() const;
@@ -145,10 +147,7 @@ struct CraftAssembly {
   [[nodiscard]] std::vector<WeldSeparation> weld_separations() const;
 };
 
-std::vector<std::vector<b2Polygon>> prepare_colliders(
-    const craft::Craft &craft, std::span<const PartColliders> colliders, const WeldSettings &weld
-) {
-  validate_assembly_setup(craft, colliders, weld);
+std::vector<std::vector<b2Polygon>> prepare_colliders(std::span<const PartColliders> colliders) {
   std::vector<std::vector<b2Polygon>> part_polygons;
   part_polygons.reserve(colliders.size());
   for (const auto &collider : colliders) {
@@ -163,20 +162,17 @@ std::vector<std::vector<b2Polygon>> prepare_colliders(
 std::unique_ptr<CraftAssembly> make_assembly(
     b2WorldId world_id,
     const craft::Craft &craft,
-    const orbit::OrbitState &center_of_mass,
-    const world::CoordFrameSnapshot &frame,
+    std::span<const world::CoordState> states,
     std::span<const PartColliders> colliders,
     const WeldSettings &weld
 ) {
-  if (center_of_mass.epoch != frame.origin.epoch) {
-    throw std::invalid_argument("Assembly and physics frame must have the same epoch");
-  }
   auto assembly = std::make_unique<CraftAssembly>();
+  assembly->weld = weld;
   const auto parts = craft.parts();
-  const auto part_polygons = prepare_colliders(craft, colliders, weld);
+  assert(states.size() == parts.size());
+  const auto part_polygons = prepare_colliders(colliders);
   const auto inertias = craft.part_specific_inertias_m2();
   assembly->part_inertia_per_mass_m2.assign(inertias.begin(), inertias.end());
-  const auto states = craft.sample_parts(center_of_mass, frame);
   assembly->bodies.reserve(parts.size());
   for (std::size_t index = 0; index < parts.size(); ++index) {
     const auto body_mass = part_mass_data(
@@ -222,6 +218,21 @@ std::unique_ptr<CraftAssembly> make_assembly(
     }
   }
   return assembly;
+}
+
+std::unique_ptr<CraftAssembly> make_rails_assembly(
+    b2WorldId world,
+    const craft::Craft &craft,
+    const orbit::OrbitState &center,
+    const world::CoordFrameSnapshot &frame,
+    std::span<const PartColliders> colliders,
+    const WeldSettings &weld
+) {
+  if (center.epoch != frame.origin.epoch) {
+    throw std::invalid_argument("Assembly and physics frame must have the same epoch");
+  }
+  validate_assembly_setup(craft, colliders, weld);
+  return make_assembly(world, craft, craft.sample_parts(center, frame), colliders, weld);
 }
 
 world::CoordState CraftAssembly::part_state(std::size_t part_index) const {
@@ -466,7 +477,33 @@ void PhysicsNeighborhood::add_craft(
     throw std::invalid_argument("Local physics requires a distinct assigned craft ID");
   }
   solver_->assemblies.emplace(
-      id, make_assembly(solver_->world, craft, center_of_mass, frame_, colliders, weld)
+      id, make_rails_assembly(solver_->world, craft, center_of_mass, frame_, colliders, weld)
+  );
+}
+
+AssemblySnapshot PhysicsNeighborhood::export_assembly(world::CraftId id) const {
+  assert(!awaiting_frame_finish_);
+  const auto &assembly = solver_->assembly(id);
+  return {id, frame_, assembly.part_states(), assembly.weld};
+}
+
+void PhysicsNeighborhood::import_assembly(
+    const craft::Craft &craft,
+    const AssemblySnapshot &assembly,
+    const world::CoordTransform &into_this_frame
+) {
+  assert(!awaiting_frame_finish_);
+  assert(assembly.craft == static_cast<world::CraftId>(craft.runtime_id()));
+  assert(assembly.frame.origin.epoch == frame_.origin.epoch);
+  auto states = assembly.parts;
+  for (auto &part : states)
+    part = into_this_frame.transform_state(part);
+
+  // Installed parts supply the same colliders, attachment frames and specific inertias.
+  // The replacement uses current resource masses and the original weld rest frames.
+  const auto colliders = craft.part_colliders();
+  solver_->assemblies.insert_or_assign(
+      assembly.craft, make_assembly(solver_->world, craft, states, colliders, assembly.weld)
   );
 }
 
@@ -509,6 +546,15 @@ double PhysicsNeighborhood::part_inertia_kg_m2(world::CraftId id, std::size_t pa
 
 std::vector<WeldSeparation> PhysicsNeighborhood::weld_separations(world::CraftId id) const {
   return solver_->assembly(id).weld_separations();
+}
+
+std::vector<Vec2d> PhysicsNeighborhood::weld_constraint_forces(world::CraftId id) const {
+  const auto &welds = solver_->assembly(id).welds;
+  std::vector<Vec2d> forces;
+  forces.reserve(welds.size());
+  for (const auto joint : welds)
+    forces.push_back(from_solver(b2Joint_GetConstraintForce(joint)));
+  return forces;
 }
 
 void PhysicsNeighborhood::apply_impulse_at_part_center(
@@ -615,7 +661,7 @@ void PhysicsNeighborhood::reseed(
 ) {
   if (awaiting_frame_finish_) throw std::logic_error("Finish the preceding physics frame step");
   auto &slot = solver_->assemblies.at(static_cast<world::CraftId>(craft.runtime_id()));
-  slot = make_assembly(solver_->world, craft, center_of_mass, frame_, colliders, weld);
+  slot = make_rails_assembly(solver_->world, craft, center_of_mass, frame_, colliders, weld);
 }
 
 void PhysicsNeighborhood::solve(const AssemblySteps &inputs, double dt_sec, int substeps) {

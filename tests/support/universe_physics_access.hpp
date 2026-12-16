@@ -55,6 +55,11 @@ struct UniversePhysicsAccess {
     return universe.physics_manager_->return_to_rails_for_warp(universe);
   }
 
+  static void reimport_assembly(Universe &universe, CraftId id) {
+    auto &world = universe.physics_manager_->active_->world;
+    PhysicsManager::transfer_assembly(universe, id, world, world);
+  }
+
   [[nodiscard]] static bool authoritative(const Universe &universe, CraftId id) {
     return universe.physics_manager_->authoritative(id);
   }

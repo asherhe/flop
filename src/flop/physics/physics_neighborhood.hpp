@@ -27,6 +27,13 @@ struct WeldSeparation {
   double angular_rad;
 };
 
+struct AssemblySnapshot {
+  world::CraftId craft;
+  world::CoordFrameSnapshot frame;
+  std::vector<world::CoordState> parts;
+  WeldSettings weld;
+};
+
 struct AssemblyMotion {
   orbit::StateVectors center_of_mass;
   double angular_momentum_kg_m2_per_s{};
@@ -65,6 +72,12 @@ public:
       std::span<const PartColliders> colliders,
       const WeldSettings &weld
   );
+  [[nodiscard]] AssemblySnapshot export_assembly(world::CraftId id) const;
+  void import_assembly(
+      const craft::Craft &craft,
+      const AssemblySnapshot &assembly,
+      const world::CoordTransform &into_this_frame
+  );
   void remove_craft(world::CraftId id);
   [[nodiscard]] bool contains(world::CraftId id) const noexcept;
 
@@ -77,6 +90,8 @@ public:
   [[nodiscard]] double part_mass_kg(world::CraftId id, std::size_t part_index) const;
   [[nodiscard]] double part_inertia_kg_m2(world::CraftId id, std::size_t part_index) const;
   [[nodiscard]] std::vector<WeldSeparation> weld_separations(world::CraftId id) const;
+  // Box2D reports the most recent substep's constraint force in solver axes.
+  [[nodiscard]] std::vector<Vec2d> weld_constraint_forces(world::CraftId id) const;
 
   // a one-shot disturbance in solver axes
   void apply_impulse_at_part_center(

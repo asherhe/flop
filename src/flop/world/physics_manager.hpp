@@ -154,6 +154,12 @@ private:
   [[nodiscard]] bool can_return_to_rails(const Universe &universe, CraftId id) const;
   bool return_to_rails(Universe &universe, CraftId id);
   bool return_to_rails_for_warp(Universe &universe);
+  static void transfer_assembly(
+      const Universe &universe,
+      CraftId id,
+      physics::PhysicsNeighborhood &source,
+      physics::PhysicsNeighborhood &destination
+  );
   void release_craft(Universe &universe, CraftId id);
   void publish_rails_motion(Universe &universe, CraftId id);
   struct PhysicsSetup {
