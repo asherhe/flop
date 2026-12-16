@@ -26,6 +26,16 @@ using namespace flop;
 using namespace flop::app;
 
 namespace {
+world::CraftId add_bound_probe(world::Universe &universe) {
+  return universe.add_craft(
+      {"Probe",
+       craft::CraftOrbitState{"Hamswell", {{3300000, 0}, {0, 5300}}, 0},
+       {},
+       {{"Pod", "probe", "Pod", {}, 0, {}, {}}}},
+      {{"Pod", "Pod", 800, true, {}, {}}}
+  );
+}
+
 bool set_components(ManeuverPlanner &planner, ManeuverId id, Vec2d value) {
   auto draft = *planner.find(id);
   return draft.set_components(value) && planner.commit_edit(draft);
@@ -509,10 +519,8 @@ TEST_CASE("Maneuver N prioritizes the edit, node, label, and timed arc") {
   using namespace flop::platform;
   using namespace flop::view;
 
-  auto scene = flop::test::orbital_scene();
-  auto &universe = *scene.universe;
-  REQUIRE_FALSE(scene.craft.empty());
-  const auto craft = scene.craft.front();
+  world::Universe universe(test::orbital_system());
+  const auto craft = add_bound_probe(universe);
   const auto now = universe.ut_sec();
   REQUIRE(universe.sample_live_craft(craft));
   const auto frame = universe.sample_live_craft(craft)->output_origin_id;
@@ -559,10 +567,8 @@ TEST_CASE("Maneuver picking uses the source forecast and respects its branch cut
   using namespace flop::platform;
   using namespace flop::view;
 
-  auto scene = flop::test::orbital_scene();
-  auto &universe = *scene.universe;
-  REQUIRE_FALSE(scene.craft.empty());
-  const auto craft = scene.craft.front();
+  world::Universe universe(test::orbital_system());
+  const auto craft = add_bound_probe(universe);
   const auto now = universe.ut_sec();
   const auto site = verified_maneuver_site(universe, craft, now);
   REQUIRE(site);
@@ -641,10 +647,8 @@ TEST_CASE("Predicted maneuver times can move along their incoming forecast") {
   using namespace flop::view;
   using enum ManeuverField;
 
-  auto scene = flop::test::orbital_scene();
-  auto &universe = *scene.universe;
-  REQUIRE_FALSE(scene.craft.empty());
-  const auto craft = scene.craft.front();
+  world::Universe universe(test::orbital_system());
+  const auto craft = add_bound_probe(universe);
   const double now = universe.ut_sec();
   REQUIRE(request_maneuver_coverage(universe, craft, now + 100));
   const auto initial = verified_maneuver_site(universe, craft, now);
@@ -771,10 +775,8 @@ TEST_CASE("A stationary displacement keeps changing maneuver delta-v in real tim
   using namespace flop::platform;
   using namespace flop::view;
 
-  auto scene = flop::test::orbital_scene();
-  auto &universe = *scene.universe;
-  REQUIRE_FALSE(scene.craft.empty());
-  const auto craft = scene.craft.front();
+  world::Universe universe(test::orbital_system());
+  const auto craft = add_bound_probe(universe);
   const auto site = verified_maneuver_site(universe, craft, universe.ut_sec());
   REQUIRE(site);
 
@@ -840,10 +842,8 @@ TEST_CASE("A stationary displacement keeps changing maneuver delta-v in real tim
 }
 
 TEST_CASE("An overdue maneuver preview keeps its original burn position and time") {
-  auto scene = flop::test::orbital_scene();
-  auto &universe = *scene.universe;
-  REQUIRE_FALSE(scene.craft.empty());
-  const auto craft = scene.craft.front();
+  world::Universe universe(test::orbital_system());
+  const auto craft = add_bound_probe(universe);
   const auto site = verified_maneuver_site(universe, craft, universe.ut_sec());
   REQUIRE(site);
   ManeuverNode node{1, craft, *site, {}, {}};
@@ -865,10 +865,8 @@ TEST_CASE("A focused maneuver retains grips when its orbit is too small to pick"
   using namespace flop::platform;
   using namespace flop::view;
 
-  auto scene = flop::test::orbital_scene();
-  auto &universe = *scene.universe;
-  REQUIRE_FALSE(scene.craft.empty());
-  const auto craft = scene.craft.front();
+  world::Universe universe(test::orbital_system());
+  const auto craft = add_bound_probe(universe);
   MapTrajectory trajectory;
   (void)trajectory.update(universe, craft);
   REQUIRE(request_maneuver_coverage(universe, craft, universe.ut_sec() + 120));
@@ -899,10 +897,8 @@ TEST_CASE("Periodic hover and labels pick a verified UT on the next pass") {
   using namespace flop::platform;
   using namespace flop::view;
 
-  auto scene = flop::test::orbital_scene();
-  auto &universe = *scene.universe;
-  REQUIRE_FALSE(scene.craft.empty());
-  const auto craft = scene.craft.front();
+  world::Universe universe(test::orbital_system());
+  const auto craft = add_bound_probe(universe);
   const auto start = universe.ut_sec();
   const auto seed = universe.craft(craft).orbit_state();
   const auto mu = universe.orbital_origins().origin(seed.origin_id).gravitational_parameter;
@@ -955,10 +951,8 @@ TEST_CASE("The map maneuver editor captures numeric fields and wheel steps") {
   using namespace flop::view;
   using enum ManeuverField;
 
-  auto scene = flop::test::orbital_scene();
-  auto &universe = *scene.universe;
-  REQUIRE_FALSE(scene.craft.empty());
-  const auto craft = scene.craft.front();
+  world::Universe universe(test::orbital_system());
+  const auto craft = add_bound_probe(universe);
   MapTrajectory trajectory;
   (void)trajectory.update(universe, craft);
   REQUIRE(request_maneuver_coverage(universe, craft, universe.ut_sec() + 120));
@@ -1240,10 +1234,8 @@ TEST_CASE("A later maneuver keeps its verified site beyond the visible pass") {
 
 TEST_CASE("Three maneuver forecasts seed each burn from its predecessor") {
   using namespace flop::view;
-  auto scene = flop::test::orbital_scene();
-  auto &world = *scene.universe;
-  REQUIRE_FALSE(scene.craft.empty());
-  const auto craft = scene.craft.front();
+  world::Universe world(test::orbital_system());
+  const auto craft = add_bound_probe(world);
   MapTrajectory live;
   const auto live_paths = live.update(world, craft);
   REQUIRE(request_maneuver_coverage(world, craft, world.ut_sec() + 180));
@@ -1319,10 +1311,8 @@ TEST_CASE("Maneuver context menus use the captured trajectory point or node") {
   using namespace flop::platform;
   using namespace flop::view;
 
-  auto scene = flop::test::orbital_scene();
-  auto &universe = *scene.universe;
-  REQUIRE_FALSE(scene.craft.empty());
-  const auto craft = scene.craft.front();
+  world::Universe universe(test::orbital_system());
+  const auto craft = add_bound_probe(universe);
   const auto now = universe.ut_sec();
   REQUIRE(request_maneuver_coverage(universe, craft, now + 100));
   const auto early = verified_maneuver_site(universe, craft, now + 20);

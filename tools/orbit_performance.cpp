@@ -217,8 +217,8 @@ void core_cases(bool full) {
   }
 }
 
-void shipped_scene() {
-  auto scene = app::load_game_scene(config::AssetResolver("assets"));
+void flight_scene() {
+  auto scene = app::load_game_scene(config::AssetResolver(FLOP_FIXTURES "/flight-v1"));
   auto &world = *scene.universe;
   const auto id = scene.craft.front();
   const auto &origins = world.orbital_origins();
@@ -231,23 +231,23 @@ void shipped_scene() {
     return Outcome{result.searched_through, result.patches.size() - 1};
   };
   constexpr double tick_sec = app::TickScheduler::REAL_TIME_STEP_SEC;
-  run("shipped-patch-one-tick", 10000, [&] {
+  run("flight-v1-patch-one-tick", 10000, [&] {
     return forecast(tick_sec, DEFAULT_ENCOUNTER_STEP_LIMIT);
   });
-  run("shipped-patch-max-warp", 10000, [&] {
+  run("flight-v1-patch-max-warp", 10000, [&] {
     return forecast(
         tick_sec * app::TickScheduler::warp_ladder().back(), DEFAULT_ENCOUNTER_STEP_LIMIT
     );
   });
-  run("shipped-patch-one-orbit", 10000, [&] { return forecast(period, 1024); });
+  run("flight-v1-patch-one-orbit", 10000, [&] { return forecast(period, 1024); });
   const auto target = origins.origin_id("Mozza");
   const auto &body = origins.origin(target).orbit_about_parent.value();
-  run("shipped-one-orbit-vs-mozza", 150, [&] {
+  run("flight-v1-one-orbit-vs-mozza", 150, [&] {
     const auto result = closest_approaches(origins, seed, body, begin, begin + period, 1024);
     return Outcome{result.searched_through, result.encounters.size()};
   });
 
-  run("shipped-map-cold", 75, [&] {
+  run("flight-v1-map-cold", 75, [&] {
     view::MapTrajectory map;
     auto paths = map.update(world, id);
     const auto events = map.encounters(world, view::Focus{std::string("Mozza")});
@@ -258,7 +258,7 @@ void shipped_scene() {
   (void)map.update(world, id);
   const view::Focus focus{std::string("Mozza")};
   (void)map.encounters(world, focus);
-  run("shipped-map-cached", 10000, [&] {
+  run("flight-v1-map-cached", 10000, [&] {
     const auto paths = map.update(world, id);
     const auto events = map.encounters(world, focus);
     sink = static_cast<double>(paths.size());
@@ -267,10 +267,10 @@ void shipped_scene() {
 }
 
 void map_cases() {
-  world::Universe world({
+  world::Universe world({.bodies = {
       {"Root", 1, 1, 86400, {}},
       {"Target", 0.01, 0.01, 86400, world::BodyOrbitConfig{"Root", 1, 0, 0, 0, 0}},
-  });
+  }});
   const auto root = world.origin_id("Root");
   const OrbitState subject{0, {{100, 0}, {0, 0.1}}, root};
   const view::Focus target{std::string("Target")};
@@ -340,7 +340,7 @@ int main(int argc, char **argv) {
   std::cout << std::fixed << std::setprecision(3)
             << "case,median_us,max_batch_us,allocations,peak_heap_B,live_heap_B,through,events\n";
   std::cout << std::unitbuf;
-  shipped_scene();
+  flight_scene();
   core_cases(full);
   map_cases();
 }

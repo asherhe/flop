@@ -62,7 +62,7 @@ Craft &add_stack(Universe &universe, Vec2d offset_meters = {}) {
 }
 
 struct OrbitalCraftFixture {
-  Universe universe = Universe(flop::test::orbital_system());
+  Universe universe{flop::test::orbital_system()};
   Craft &craft = add_stack(universe);
   const std::vector<PartColliders> colliders = craft.part_colliders();
   const CraftId id = static_cast<CraftId>(craft.runtime_id());
@@ -291,7 +291,7 @@ void step_with_actuators(Craft &craft, LocalPhysicsWorld &physics) {
 TEST_CASE(
     "Box2D consumes engine loads from a craft away from the frame anchor and command target"
 ) {
-  auto universe = Universe(flop::test::orbital_system());
+  Universe universe{flop::test::orbital_system()};
   auto &anchor = add_stack(universe);
   const Vec2d displacement_meters{24, -12};
   auto &craft = add_stack(universe, displacement_meters);
@@ -444,7 +444,7 @@ TEST_CASE("Reseeding and removing a neighbor preserves the other assembly and it
 }
 
 TEST_CASE("A neighbor can join and leave at committed UT without interrupting a powered anchor") {
-  auto universe = Universe(flop::test::orbital_system());
+  Universe universe{flop::test::orbital_system()};
   auto &anchor = add_stack(universe);
   const auto &neighbor = add_stack(universe, {16, 0});
   const auto a = static_cast<CraftId>(anchor.runtime_id());
@@ -501,7 +501,7 @@ TEST_CASE("returning from high warp restores tracking for every craft in the pre
 }
 
 TEST_CASE("Switching the physics anchor keeps overlapping assemblies and checks every eviction") {
-  auto universe = Universe(flop::test::orbital_system());
+  Universe universe{flop::test::orbital_system()};
   auto &anchor = add_stack(universe);
   const auto a = static_cast<CraftId>(anchor.runtime_id());
   const auto colliders = anchor.part_colliders();
@@ -570,7 +570,7 @@ TEST_CASE("Switching the physics anchor keeps overlapping assemblies and checks 
 }
 
 TEST_CASE("A shared contact promotes both participants and leaves a third craft on rails") {
-  auto universe = Universe(flop::test::orbital_system());
+  Universe universe{flop::test::orbital_system()};
   const auto add_box = [&](double x, double vx) {
     return universe.add_craft(
         {
@@ -622,8 +622,8 @@ TEST_CASE("A shared contact promotes both participants and leaves a third craft 
 }
 
 TEST_CASE("Shared physics advances each engine once and rebases all assemblies together") {
-  auto shared = Universe(flop::test::orbital_system());
-  auto reference = Universe(flop::test::orbital_system());
+  Universe shared{flop::test::orbital_system()};
+  Universe reference{flop::test::orbital_system()};
   auto &anchor = add_stack(shared);
   auto &neighbor = add_stack(shared, {10, 0});
   auto &solo = add_stack(reference, {10, 0});
@@ -675,7 +675,7 @@ TEST_CASE("Shared physics advances each engine once and rebases all assemblies t
 }
 
 TEST_CASE("Universe advances a local physics craft and its separate rails anchor") {
-  auto universe = Universe(flop::test::orbital_system());
+  Universe universe{flop::test::orbital_system()};
   auto &anchor = add_stack(universe);
   auto &craft = add_stack(universe, {100, -80});
   const auto id = static_cast<CraftId>(craft.runtime_id());
@@ -737,8 +737,8 @@ TEST_CASE("Universe advances a local physics craft and its separate rails anchor
 }
 
 TEST_CASE("Universe recenters a self-anchored Box2D craft after solving its loads") {
-  auto tight = Universe(flop::test::orbital_system());
-  auto loose = Universe(flop::test::orbital_system());
+  Universe tight{flop::test::orbital_system()};
+  Universe loose{flop::test::orbital_system()};
   auto &tight_craft = add_stack(tight);
   auto &loose_craft = add_stack(loose);
   const auto id = static_cast<CraftId>(tight_craft.runtime_id());
@@ -813,8 +813,8 @@ TEST_CASE("Universe recenters a self-anchored Box2D craft after solving its load
 }
 
 TEST_CASE("A physics event promotes the shadow without burning fuel twice") {
-  auto universe = Universe(flop::test::orbital_system());
-  auto reference = Universe(flop::test::orbital_system());
+  Universe universe{flop::test::orbital_system()};
+  Universe reference{flop::test::orbital_system()};
   auto &craft = add_stack(universe);
   auto &control = add_stack(reference);
   const auto id = static_cast<CraftId>(craft.runtime_id());
@@ -862,7 +862,7 @@ TEST_CASE("A physics event promotes the shadow without burning fuel twice") {
 }
 
 TEST_CASE("A drifting physics shadow is reseeded from the authoritative rails state") {
-  auto universe = Universe(flop::test::orbital_system());
+  Universe universe{flop::test::orbital_system()};
   const auto id = universe.add_craft(
       {
           .name = "Fast spinner",
@@ -917,7 +917,7 @@ TEST_CASE("A drifting physics shadow is reseeded from the authoritative rails st
 }
 
 TEST_CASE("A settled Box2D craft returns to rails at the committed tick on request") {
-  auto universe = Universe(flop::test::orbital_system());
+  Universe universe{flop::test::orbital_system()};
   auto &craft = add_stack(universe);
   const auto id = static_cast<CraftId>(craft.runtime_id());
   const auto colliders = craft.part_colliders();
@@ -1018,7 +1018,7 @@ TEST_CASE("A settled Box2D craft returns to rails at the committed tick on reque
 
 TEST_CASE("Flight visibility follows the camera across local physics and rails") {
   using namespace flop;
-  auto universe = Universe(flop::test::orbital_system());
+  Universe universe{flop::test::orbital_system()};
   const auto &anchor = add_stack(universe);
   const auto a = static_cast<CraftId>(anchor.runtime_id());
   const auto b = static_cast<CraftId>(add_stack(universe, {12, 0}).runtime_id());
@@ -1066,7 +1066,7 @@ TEST_CASE("Flight visibility follows the camera across local physics and rails")
 
 TEST_CASE("Flight sprites and mounted lights follow committed Box2D part poses") {
   using namespace flop;
-  auto universe = Universe(flop::test::orbital_system());
+  Universe universe{flop::test::orbital_system()};
   auto &craft = add_stack(universe);
   const auto id = static_cast<CraftId>(craft.runtime_id());
   enable_self_anchored_physics(
@@ -1142,7 +1142,7 @@ TEST_CASE("Flight sprites and mounted lights follow committed Box2D part poses")
 
 TEST_CASE("A touching assembly cannot hand off to rails even when motion is settled") {
   using namespace flop;
-  auto universe = Universe(flop::test::orbital_system());
+  Universe universe{flop::test::orbital_system()};
   bool touching = false;
   auto policy = LocalPhysicsPolicy::manual;
   SECTION("with a contact impulse while running in shadow") {
@@ -1199,7 +1199,7 @@ TEST_CASE("A touching assembly cannot hand off to rails even when motion is sett
 
 TEST_CASE("Craft effect frame survives independent physics and rails handoffs") {
   using namespace flop;
-  auto universe = Universe(flop::test::orbital_system());
+  Universe universe{flop::test::orbital_system()};
   auto &craft = add_stack(universe);
   const auto id = static_cast<CraftId>(craft.runtime_id());
   const auto frame = universe.effect_frame(id);

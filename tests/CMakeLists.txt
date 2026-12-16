@@ -75,6 +75,8 @@ set(test_executables flop_content_tests flop_core_tests flop_app_tests flop_phys
 if(WIN32)
     add_executable(flop_orbit_performance EXCLUDE_FROM_ALL ../tools/orbit_performance.cpp)
     target_link_libraries(flop_orbit_performance PRIVATE flop_core)
+    target_compile_definitions(flop_orbit_performance PRIVATE
+        FLOP_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
     list(APPEND test_executables flop_orbit_performance)
 endif()
 

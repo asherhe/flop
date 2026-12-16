@@ -3,6 +3,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "flop/app/game_scene.hpp"
 #include "flop/config/body_catalog.hpp"
 #include "flop/config/decode/material.hpp"
 #include "flop/config/decode/resources.hpp"
@@ -16,13 +17,15 @@ TEST_CASE("Shipped catalogs, parts, saves, templates and materials load together
   const auto *override_root = std::getenv("FLOP_CONTENT_ROOT");
   const fs::path root(override_root ? override_root : FLOP_CONTENT_ROOT);
   const AssetResolver resolver(root);
-  REQUIRE_FALSE(load_body_catalog(resolver).empty());
-  REQUIRE_FALSE(
-      load_config<std::vector<flop::craft::ResourceTypeConfig>>(
-          resolver, AssetPath("assets/resources.yaml")
-      )
-          .empty()
+  flop::world::UniverseConfig catalog;
+  for (auto &definition : load_body_catalog(resolver))
+    catalog.bodies.push_back(std::move(definition.physical));
+  REQUIRE_FALSE(catalog.bodies.empty());
+  catalog.resources = load_config<std::vector<flop::craft::ResourceTypeConfig>>(
+      resolver, AssetPath("assets/resources.yaml")
   );
+  REQUIRE_FALSE(catalog.resources.empty());
+  REQUIRE_NOTHROW(resolver.resolve(flop::app::scene_save_path()));
   std::vector<flop::craft::PartTypeConfig> types;
   for (const auto &entry : fs::directory_iterator(root / "parts")) {
     if (entry.is_directory())
@@ -41,7 +44,14 @@ TEST_CASE("Shipped catalogs, parts, saves, templates and materials load together
       } else if (folder == "spacecraft") {
         CHECK_FALSE(load_craft_config(resolver, path, types).orbit);
       } else {
-        REQUIRE_FALSE(load_save(resolver, path, types).empty());
+        auto crafts = load_save(resolver, path, types);
+        REQUIRE_FALSE(crafts.empty());
+        // Assembly resolves the parent bodies, resources and attachment graph.
+        flop::world::Universe universe(catalog);
+        for (auto &craft : crafts) {
+          CAPTURE(craft.name);
+          universe.add_craft(std::move(craft), types);
+        }
       }
       ++count;
     }

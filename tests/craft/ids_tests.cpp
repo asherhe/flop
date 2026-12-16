@@ -142,7 +142,7 @@ TEST_CASE("Craft assembly rejects duplicate part ids") {
   CHECK_THROWS_WITH(Craft(config, context, types), ContainsSubstring("Duplicate craft part ID"));
 }
 
-TEST_CASE("Craft instantiation remaps persistent part and plugin identities") {
+TEST_CASE("Craft instantiation remaps persistent part and plugin identities", "[identity-remap]") {
   using namespace flop::craft;
   plugin::PartPluginConfig engine{"EnginePlugin", true, plugin::EngineConfig{}};
   engine.id = "engine-11111111-1111-4111-8111-111111111111";

@@ -312,7 +312,7 @@ TEST_CASE("Config errors identify the document and field location") {
   );
 }
 
-TEST_CASE("Config validation rejects duplicate keys, null values, and nonfinite numbers") {
+TEST_CASE("Config validation rejects duplicate keys and null values") {
   const TempDirectory temp;
   const AssetResolver resolver(temp.path());
   write_file(

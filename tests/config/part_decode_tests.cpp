@@ -10,13 +10,10 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
-#include "flop/config/decode/body.hpp"
 #include "flop/config/decode/craft.hpp"
 #include "flop/config/decode/material.hpp"
 #include "flop/config/decode/part.hpp"
 #include "flop/config/decode/part_plugin.hpp"
-#include "flop/config/decode/resources.hpp"
-#include "flop/config/decode/save.hpp"
 #include "flop/craft/craft.hpp"
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/world/universe.hpp"

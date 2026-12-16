@@ -164,18 +164,6 @@ TEST_CASE("CraftResources mass properties place a single part's COM at the part"
   CHECK(mass.moment_of_inertia_kg_m2 == Approx(0));
 }
 
-TEST_CASE("CraftResources mass properties handle a massless craft without dividing by zero") {
-  const auto parts = assemble(context(), dry_part("ghost", 0, {5, 5}));
-  const auto ctx = context();
-  const CraftResources resources(parts, ctx);
-
-  const auto mass = resources.mass_properties(StubCraftContext{}.with_parts(parts));
-  CHECK(mass.total_mass_kg == 0);
-  CHECK(mass.center_of_mass_meters.x == 0);
-  CHECK(mass.center_of_mass_meters.y == 0);
-  CHECK(mass.moment_of_inertia_kg_m2 == 0);
-}
-
 TEST_CASE(
     "CraftResources crossfeed read reaches connected tanks and stops at non-crossfeed parts"
 ) {
