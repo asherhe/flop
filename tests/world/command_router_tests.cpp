@@ -100,10 +100,10 @@ TEST_CASE("A queued command keeps its craft after the pilot reassigns") {
   const CraftId second = universe.add_craft(pod_craft("Second"), pod_types());
 
   flop::input::PilotController pilot;
-  pilot.assign(universe, first);
+  REQUIRE(pilot.assign(universe, first));
   // Queue a throttle for the current pilot, then switch the pilot to another craft.
   universe.control(pilot.session())->submit(flop::world::SetThrottle{0.6});
-  pilot.assign(universe, second);
+  REQUIRE(pilot.assign(universe, second));
   const auto results = universe.step(flop::world::StepRequest::service).commands;
 
   REQUIRE(results.size() == 1);
@@ -324,14 +324,14 @@ TEST_CASE("Reassigning a pilot neutralizes the previous craft held input") {
   const CraftId second = universe.add_craft(pod_craft("Second"), pod_types());
 
   flop::input::PilotController pilot;
-  pilot.assign(universe, first);
+  REQUIRE(pilot.assign(universe, first));
   pilot.apply(flop::input::SetThrottle{1.0});
   pilot.apply(flop::input::SetSteering{0.5});
   universe.control(pilot.session())->hold(pilot.sample());
   REQUIRE(universe.step().advanced);
   CHECK(universe.craft(first).control().steering() == 0.5);
 
-  pilot.assign(universe, second);
+  REQUIRE(pilot.assign(universe, second));
   // The detached craft keeps its throttle but releases steering; the new craft is untouched.
   CHECK(universe.craft(first).control().steering() == 0);
   CHECK(universe.craft(first).control().throttle() == 1.0);
@@ -384,13 +384,13 @@ TEST_CASE("Reassigning the same craft preserves steering") {
   Universe universe({.bodies = {root_body()}, .resources = resource_types()});
   const auto id = universe.add_craft(pod_craft("Pilot"), pod_types());
   flop::input::PilotController pilot;
-  pilot.assign(universe, id);
+  REQUIRE(pilot.assign(universe, id));
   pilot.apply(flop::input::SetThrottle{0.4});
   pilot.apply(flop::input::SetSteering{0.5});
   universe.control(pilot.session())->hold(pilot.sample());
   REQUIRE(universe.step().advanced);
   // Reassigning to the same craft is a no-op and keeps the session and its input.
-  pilot.assign(universe, id);
+  REQUIRE(pilot.assign(universe, id));
   universe.control(pilot.session())->hold(pilot.sample());
   REQUIRE(universe.step().advanced);
   CHECK(universe.craft(id).control().steering() == 0.5);

@@ -12,19 +12,22 @@ namespace {
 constexpr double THROTTLE_PER_SEC = 0.3;
 } // namespace
 
-void PilotController::assign(world::Universe &universe, world::CraftId craft) {
-  if (craft_ == craft) return;
-  release(universe);
-  if (craft == world::CraftId::invalid) return;
-  if (auto *existing = universe.control(universe.session_for_craft(craft))) {
-    existing->set_attached(true);
-    session_ = existing->id();
-  } else if (const auto opened = universe.open_control(craft)) {
-    session_ = *opened;
-  } else {
-    return; // uncontrollable craft: no session
+bool PilotController::assign(world::Universe &universe, world::CraftId craft) {
+  if (craft == world::CraftId::invalid) return false;
+  if (craft_ == craft) return true;
+
+  auto next = universe.session_for_craft(craft);
+  if (next == world::ControlSessionId::invalid) {
+    const auto opened = universe.open_control(craft);
+    if (!opened) return false;
+    next = *opened;
   }
+
+  release(universe);
+  universe.control(next)->set_attached(true);
+  session_ = next;
   craft_ = craft;
+  return true;
 }
 
 void PilotController::release(world::Universe &universe) {

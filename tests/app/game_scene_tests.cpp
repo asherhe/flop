@@ -7,6 +7,7 @@
 #include <cmath>
 #include <filesystem>
 #include <limits>
+#include <numbers>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -18,6 +19,7 @@
 #include "flop/app/tick_scheduler.hpp"
 #include "flop/config/asset_path.hpp"
 #include "flop/craft/plugins/plugins.hpp"
+#include "flop/math/utils.hpp"
 #include "flop/physics/physics_neighborhood.hpp"
 #include "flop/world/control_session.hpp"
 
@@ -176,17 +178,41 @@ TEST_CASE("Active craft reassignment updates the pilot and displays before physi
     CHECK(craft.control().throttle() == 0.5);
   }
 
-  SECTION("stale requests do not disturb the current assignment") {
+  SECTION("uncontrollable and stale requests do not disturb the current assignment") {
+    auto inert = flop::test::powered_stack("inert-");
+    inert.orbit->state.position.x += 1000;
+    for (auto &part : inert.parts) {
+      std::erase_if(part.plugins, [](const auto &plugin) {
+        return plugin.name == "CommandPlugin";
+      });
+    }
+    const auto b = universe.add_craft(std::move(inert), flop::test::stack_types());
+    scene.craft.push_back(b);
     universe.control(pilot.session())->hold({0.5, 0, 1});
     auto &controls = static_cast<world::CraftAccess &>(universe).mutable_craft(a)->control();
     controls.set_throttle(0.5);
     controls.set_steering(1);
     const auto session_before = pilot.session();
+    const auto flight_anchor = views.flight.camera.anchor();
+    const auto map_anchor = map.camera.anchor();
+    CHECK(select(b).status == unavailable);
+    CHECK(universe.session_for_craft(b) == world::ControlSessionId::invalid);
     CHECK(select(world::CraftId::invalid).status == unavailable);
     CHECK(select(a).status == unchanged);
-    // The stale request left the pilot on A with its steering intact.
+    // The unavailable requests left the pilot on A with its steering intact.
     CHECK(pilot.session() == session_before);
     CHECK(pilot.craft() == a);
+    REQUIRE(universe.control(session_before)->attached());
+    const auto &held = universe.control(session_before)->held();
+    CHECK(held.throttle_set == 0.5);
+    CHECK(held.steering == 1);
+    const auto input = pilot.sample();
+    CHECK(input.throttle_delta > 0);
+    CHECK(input.steering == 1);
+    CHECK(views.flight.camera.anchor() == flight_anchor);
+    CHECK(map.camera.anchor() == map_anchor);
+    REQUIRE(map.presented);
+    CHECK(map.presented->subject == a);
     CHECK(universe.craft(a).control().manual_steering() == 1);
     CHECK(views.flight.subject == a);
     CHECK(map.subject == a);
@@ -264,6 +290,12 @@ TEST_CASE("Cycling craft drains the old pilot's commands before attempting the s
     app::handle_craft_switch(scene, pilot, views, input, announcement);
   };
   // The queued burn reaches A before the switch, and A keeps burning after it detaches.
+  const auto session_a = pilot.session();
+  auto *control_a = universe.control(session_a);
+  control_a->submit(world::ToggleAutoSteer{});
+  control_a->submit(world::SelectAutoSteerHold{craft::AutoSteerMode::maneuver, 0});
+  control_a->submit(world::SetManeuverGuidance{Vec2d{1, 0}});
+
   advance(route({KeyInput{InputKey::z, true}, next}));
   CHECK(universe.craft(a).control().throttle() == 1);
   CHECK(universe.craft(b).control().throttle() == 0);
@@ -271,9 +303,25 @@ TEST_CASE("Cycling craft drains the old pilot's commands before attempting the s
   CHECK(announcement.draw().text.starts_with("Piloting"));
   CHECK(announcement.draw().text.find(universe.craft(b).name()) != std::string_view::npos);
 
+  REQUIRE(universe.craft(a).find_auto_steer_command());
+  const auto *steering = universe.craft(a).find_auto_steer_command();
+  CHECK(steering->auto_steer_enabled());
+  CHECK(steering->auto_steer_mode() == craft::AutoSteerMode::maneuver);
+  const double guidance_heading = steering->auto_steer_target_rad();
+  CHECK(
+      shortest_angle_delta(guidance_heading, -std::numbers::pi / 2) ==
+      Catch::Approx(0).margin(1e-12)
+  );
+  CHECK_FALSE(control_a->attached());
   // Return to A and cut throttle through its existing session.
   advance(route({previous}));
   CHECK(pilot.craft() == a);
+  CHECK(pilot.session() == session_a);
+  CHECK(control_a->attached());
+  CHECK(universe.craft(a).control().throttle() == 1);
+  CHECK(steering->auto_steer_enabled());
+  CHECK(steering->auto_steer_mode() == craft::AutoSteerMode::maneuver);
+  CHECK(steering->auto_steer_target_rad() == guidance_heading);
   advance(route({KeyInput{InputKey::x, true}}));
   CHECK(universe.craft(a).control().throttle() == 0);
   CHECK(pilot.craft() == a);

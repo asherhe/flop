@@ -1090,8 +1090,8 @@ TEST_CASE("two pilots share one clock and keep throttle on each craft through ta
   const auto &second = world.craft(b);
   constexpr double step = app::TickScheduler::REAL_TIME_STEP_SEC;
   std::array<input::PilotController, 2> pilots;
-  pilots[0].assign(world, a);
-  pilots[1].assign(world, b);
+  REQUIRE(pilots[0].assign(world, a));
+  REQUIRE(pilots[1].assign(world, b));
   const auto hold_all = [&] {
     for (auto &pilot : pilots)
       if (auto *session = world.control(pilot.session())) session->hold(pilot.sample());
@@ -1116,7 +1116,7 @@ TEST_CASE("two pilots share one clock and keep throttle on each craft through ta
   pilots[1].release(world);
   CHECK(first.control().manual_steering() == 0.5);
   CHECK(second.control().manual_steering() == 0);
-  pilots[0].assign(world, b);
+  REQUIRE(pilots[0].assign(world, b));
   CHECK(first.control().manual_steering() == 0);
   pilots[0].apply(input::SetThrottleRate{1});
   pilots[0].apply(input::SetSteering{-1});

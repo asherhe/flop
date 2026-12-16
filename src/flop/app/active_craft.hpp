@@ -12,9 +12,8 @@
 namespace flop::app {
 
 struct CraftSwitch {
-  enum class Status { changed, unchanged, unavailable, blocked };
+  enum class Status { changed, unchanged, unavailable };
   Status status;
-  world::CraftId blocker{world::CraftId::invalid};
 };
 
 // Run at a committed frame boundary, after draining commands addressed to the old pilot.
@@ -32,7 +31,7 @@ struct CraftSwitch {
     return {unavailable};
   if (previous == destination) return {unchanged};
 
-  pilot.assign(universe, destination);
+  if (!pilot.assign(universe, destination)) return {unavailable};
   auto &flight = views.flight;
   auto &map = views.map;
   if (previous == world::CraftId::invalid || flight.camera.anchor() == view::Focus{previous})
@@ -66,14 +65,6 @@ inline void handle_craft_switch(
   switch (result.status) {
   case unchanged: return;
   case unavailable: announcement.show("Cannot switch. Craft unavailable."); return;
-  case blocked:
-    announcement.show(
-        std::format(
-            "Cannot switch. {} still needs local physics.",
-            scene.universe->craft(result.blocker).name()
-        )
-    );
-    return;
   case changed:
     input.context_menu.reset();
     input.auto_steer_hovered.reset();

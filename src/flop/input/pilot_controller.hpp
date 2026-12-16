@@ -25,7 +25,7 @@ public:
   [[nodiscard]] world::CraftId craft() const noexcept { return craft_; }
 
   // Attach to the destination craft, opening or reusing its session. Detaches the current one.
-  void assign(world::Universe &universe, world::CraftId craft);
+  [[nodiscard]] bool assign(world::Universe &universe, world::CraftId craft);
   // Detach the current session and clear latched input.
   void release(world::Universe &universe);
 
