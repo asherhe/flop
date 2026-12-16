@@ -12,7 +12,6 @@
 namespace flop::world {
 namespace {
 
-constexpr double RAILS_QUIET_SEC = 0.25;
 constexpr double RELEASE_MARGIN_METERS = 1.0;
 constexpr double RAILS_POSITION_ERROR_METERS = 0.001;
 constexpr double RAILS_ANGLE_ERROR_RAD = 0.001;
@@ -190,7 +189,9 @@ std::optional<BlockedTick> Universe::LocalPhysics::prepare(
 }
 
 // all craft actuate from the same committed time before the shared solve
-void Universe::LocalPhysics::solve(Universe &universe, Step &step, double dt_sec) {
+void Universe::LocalPhysics::solve(
+    Universe &universe, Step &step, double dt_sec, bool pilot_locked
+) {
   const auto &candidate = step.frame_step->motion().end();
   for (const auto &[id, member] : members) {
     auto &registered = *universe.craft_.at(id).craft;
@@ -205,7 +206,7 @@ void Universe::LocalPhysics::solve(Universe &universe, Step &step, double dt_sec
         dt_sec,
         start.origin_id,
         start_state,
-        universe.controls_.pilot_locked(),
+        pilot_locked,
         orbit::orbital_orientation(start_state),
     });
 

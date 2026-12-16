@@ -63,6 +63,11 @@ public:
   // max_warp caps increases. the current selection only drops on user input
   TickSchedule advance(double real_dt, SchedulerActions actions, double max_warp);
 
+  // wall-clock pacing for callers that resolve pause and warp at the simulation boundary.
+  [[nodiscard]] int due_steps(double real_dt);
+  void clear_debt() noexcept { real_time_accumulator_sec_ = 0.0; }
+  [[nodiscard]] double discarded_real_time_sec() const noexcept { return discarded_real_time_sec_; }
+
   [[nodiscard]] double requested_warp(SchedulerActions actions) const noexcept;
 
   // end an accelerated interval without consuming more real time
@@ -78,6 +83,7 @@ private:
   std::size_t warp_index_{0};
   // real time seconds not yet consumed by a fixed step
   double real_time_accumulator_sec_{0.0};
+  double discarded_real_time_sec_{};
 };
 
 } // namespace flop::app

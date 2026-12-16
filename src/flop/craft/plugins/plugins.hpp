@@ -24,6 +24,9 @@ public:
   void tick(CraftContext &ctx, const StepState &step) override;
 
   [[nodiscard]] TickPhase tick_phase() const noexcept override { return TickPhase::control; }
+  void preview_steering(
+      const CraftContext &ctx, CraftControl &control, const StepState &step
+  ) const;
 
   [[nodiscard]] const CommandConfig &config() const noexcept { return config_; }
   [[nodiscard]] bool auto_steer_enabled() const noexcept { return auto_steer_enabled_; }
@@ -39,6 +42,10 @@ public:
   void set_auto_steer_target(double angle_rad) noexcept;
 
 private:
+  explicit CommandPlugin(const CommandPlugin &source);
+  [[nodiscard]] bool prepare_steering(const StepState &step);
+  void steer(const CraftContext &ctx, CraftControl &control, const StepState &step);
+
   struct BrakingPlan {
     double direction;
     double remaining;

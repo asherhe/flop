@@ -39,6 +39,20 @@ struct UniverseTickAccess;
 } // namespace test
 
 struct RecenterThresholds;
+class WarpManager;
+
+struct WarpStatus {
+  std::size_t index{};
+  double warp{1.0};
+  bool paused{};
+  bool rails_only{};
+};
+
+struct WarpChanged {
+  double ut_sec;
+  double previous;
+  double effective;
+};
 
 struct CraftOrbitStamp {
   orbit::OriginId primary_origin_id;
@@ -62,7 +76,12 @@ struct AppliedSOICrossing {
 };
 
 // A fact produced during a tick, reported chronologically in TickResult.
-using TickFact = std::variant<AppliedSOICrossing>;
+struct PauseChanged {
+  double ut_sec;
+  bool paused;
+};
+
+using TickFact = std::variant<AppliedSOICrossing, WarpChanged, PauseChanged>;
 
 // manual assemblies keep authority until handoff. event-driven assemblies start on rails
 enum class LocalPhysicsPolicy : std::uint8_t { manual, event_driven };
@@ -86,6 +105,15 @@ struct TickResult {
   std::optional<BlockedTick> blocked;
 };
 
+enum class StepRequest { due, service };
+
+struct StepResult {
+  std::vector<CommandRouter::Result> commands;
+  std::vector<TickFact> facts;
+  std::optional<BlockedTick> blocked;
+  bool advanced{};
+};
+
 // Groups the parameters for constructing a Universe.
 struct UniverseConfig {
   std::vector<BodyConfig> bodies;
@@ -98,8 +126,7 @@ struct UniverseConfig {
 // owns universal time (UT), celestial bodies, all universal Manager instances, and every craft in
 // the world. a craft retains a pointer back into this Universe (through UniverseContext) and is
 // stored behind a stable owning pointer, so Universe must be constructed at its final address and
-// is neither copyable nor movable: relocating it would dangle those back-pointers. Universe is only
-// owns the control component; the caller orchestrates control and simulation steps.
+// is neither copyable nor movable: relocating it would dangle those back-pointers.
 class Universe : public UniverseContext, public CraftAccess, public GravityField {
 public:
   explicit Universe(UniverseConfig config);
@@ -211,7 +238,10 @@ public:
   // consume its one-shot absolute throttle set.
   CommandRouter::Status apply_held_input(ControlSessionId id);
 
-  // the world command router (warp and pause later). craft commands enter only through sessions.
+  [[nodiscard]] const WarpStatus &warp() const noexcept;
+  StepResult step(StepRequest request = StepRequest::due);
+
+  // submit warp and pause commands. craft commands enter only through sessions.
   [[nodiscard]] CommandRouter &controls() noexcept { return controls_; }
   [[nodiscard]] const CommandRouter &controls() const noexcept { return controls_; }
 
@@ -260,6 +290,9 @@ public:
 
 private:
   friend struct test::UniverseTickAccess;
+  friend class WarpManager;
+
+  TickResult advance_motion(double dt_sec, bool pilot_locked, bool drain_craft_commands = false);
 
   // drain commands in submission order. zero duration applies commands only.
   // positive duration preflights motion, advances craft, and publishes the new UT.
@@ -314,6 +347,7 @@ private:
   std::unordered_map<CraftId, ControlSessionId> craft_sessions_;
   std::uint64_t next_session_id_{1};
   std::unique_ptr<LocalPhysics> local_physics_;
+  std::unique_ptr<WarpManager> warp_manager_;
   ParticleManager particles_;
 };
 

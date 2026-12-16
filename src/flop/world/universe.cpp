@@ -14,6 +14,7 @@
 #include "flop/math/utils.hpp"
 #include "flop/world/comoving_frame.hpp"
 #include "flop/world/local_physics.hpp"
+#include "flop/world/warp_manager.hpp"
 
 namespace flop::world {
 namespace {
@@ -172,7 +173,8 @@ Universe::Universe(UniverseConfig config) :
     gravitational_constant_(valid_gravitational_constant(config.gravitational_constant)),
     bodies_(make_bodies(std::move(config.bodies), gravitational_constant_, *this)),
     origins_(make_origins(bodies_)), body_origin_ids_(make_body_origin_ids(bodies_, origins_)),
-    root_origin_id_(root_origin_id(origins_)), resources_(std::move(config.resources)) {}
+    root_origin_id_(root_origin_id(origins_)), resources_(std::move(config.resources)),
+    warp_manager_(std::make_unique<WarpManager>()) {}
 
 std::optional<BodyId> Universe::find_body_id(std::string_view name) const noexcept {
   const auto found = std::ranges::find_if(bodies_, [name](const CelestialBody &candidate) {
@@ -496,7 +498,23 @@ TickResult Universe::tick(double dt_sec) {
   return tick_exact(dt_sec);
 }
 
+const WarpStatus &Universe::warp() const noexcept {
+  return warp_manager_->status();
+}
+
+StepResult Universe::step(StepRequest request) {
+  controls_.set_pilot_locked(warp().rails_only);
+  StepResult result;
+  result.commands = controls_.drain(true);
+  warp_manager_->step(*this, request, result);
+  return result;
+}
+
 TickResult Universe::tick_exact(double dt_sec) {
+  return advance_motion(dt_sec, controls_.pilot_locked(), true);
+}
+
+TickResult Universe::advance_motion(double dt_sec, bool pilot_locked, bool drain_craft_commands) {
   if (!std::isfinite(dt_sec) || dt_sec < 0) {
     throw std::invalid_argument("Universe tick must be finite and nonnegative");
   }
@@ -505,7 +523,7 @@ TickResult Universe::tick_exact(double dt_sec) {
     throw std::invalid_argument("Universe tick must advance to a finite UT");
   }
 
-  (void)controls_.apply_commands();
+  if (drain_craft_commands) (void)controls_.apply_commands();
   if (dt_sec == 0) {
     return {};
   }
@@ -562,7 +580,7 @@ TickResult Universe::tick_exact(double dt_sec) {
             dt_sec,
             seed.origin_id,
             state,
-            controls_.pilot_locked(),
+            pilot_locked,
             orbit::orbital_orientation(seed.state)}}
       );
     } catch (const std::domain_error &error) {
@@ -579,7 +597,7 @@ TickResult Universe::tick_exact(double dt_sec) {
     if (auto blocked = local->prepare(*this, physics_step, next_ut_sec)) {
       return {{}, std::move(blocked)};
     }
-    local->solve(*this, physics_step, dt_sec);
+    local->solve(*this, physics_step, dt_sec, pilot_locked);
   }
 
   // Preserve each same-UT chain and insertion order across craft for ties.

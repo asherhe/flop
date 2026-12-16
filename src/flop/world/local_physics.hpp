@@ -11,6 +11,8 @@
 
 namespace flop::world {
 
+inline constexpr double RAILS_QUIET_SEC = 0.25;
+
 // coordinates the shared solver and each craft's handoff between physics and rails
 struct Universe::LocalPhysics {
   struct SolvedLocalMotion {
@@ -69,7 +71,7 @@ struct Universe::LocalPhysics {
   [[nodiscard]] std::optional<BlockedTick> prepare(
       Universe &universe, Step &step, double next_ut_sec
   );
-  void solve(Universe &universe, Step &step, double dt_sec);
+  void solve(Universe &universe, Step &step, double dt_sec, bool pilot_locked);
   void finish(Universe &universe, Step &step, double next_ut_sec);
 
 private:

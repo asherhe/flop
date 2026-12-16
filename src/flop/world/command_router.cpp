@@ -11,6 +11,10 @@
 namespace flop::world {
 
 std::vector<CommandRouter::Result> CommandRouter::apply_commands() {
+  return drain(false);
+}
+
+std::vector<CommandRouter::Result> CommandRouter::drain(bool include_world_commands) {
   std::vector<CommandRouter::Result> results;
   results.reserve(pending_.size());
   // take the queue so commands submitted during execution (none today) wait for
@@ -19,6 +23,12 @@ std::vector<CommandRouter::Result> CommandRouter::apply_commands() {
   commands.swap(pending_);
 
   for (auto &entry : commands) {
+    if (std::holds_alternative<WorldCommand>(entry.command)) {
+      if (include_world_commands)
+        results.push_back({entry.session, std::move(entry.command), Status::applied, {}});
+      else pending_.push_back(std::move(entry));
+      continue;
+    }
     // Resolve the session's craft at delivery. A command never follows a controller to
     // another craft, and a vanished session or craft fails cleanly.
     const CraftId craft_id = access_->session_craft(entry.session);
@@ -77,9 +87,9 @@ std::vector<CommandRouter::Result> CommandRouter::apply_commands() {
                       return CommandRouter::Status::applied;
                     }
                   },
-                  entry.command
+                  std::get<CraftCommand>(entry.command)
               );
-    results.push_back({entry.session, std::move(entry.command), status});
+    results.push_back({entry.session, std::move(entry.command), status, {}});
   }
   return results;
 }

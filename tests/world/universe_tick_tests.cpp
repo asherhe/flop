@@ -22,7 +22,9 @@
 #include "flop/craft/resource_type_config.hpp"
 #include "flop/input/pilot_controller.hpp"
 #include "flop/math/utils.hpp"
+#include "flop/physics/local_physics_world.hpp"
 #include "flop/world/command_router.hpp"
+#include "flop/world/comoving_frame.hpp"
 #include "flop/world/control_session.hpp"
 #include "flop/world/universe.hpp"
 
@@ -1165,4 +1167,149 @@ TEST_CASE(
       game.advance(2 * app::TickScheduler::REAL_TIME_STEP_SEC, {.toggle_pause = true}, pilots);
   CHECK(catchup.completed_ticks == 40);
   CHECK(world.craft(b).control().throttle() == Approx(0.015));
+}
+
+TEST_CASE("Universe services commands without motion and spends paused grants at nominal warp") {
+  using namespace flop::world;
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
+  const auto id = universe.add_craft(burn_craft(), craft_types());
+  const auto session = universe.open_control(id).value();
+  universe.control(session)->hold({std::nullopt, 0.005, 0});
+  universe.controls().submit(SingleStep{});
+  universe.control(session)->submit(SetThrottle{0.25});
+  universe.controls().submit(TogglePause{});
+  universe.controls().submit(StepWarp{4});
+  const auto service = universe.step(StepRequest::service);
+  REQUIRE(service.commands.size() == 4);
+  CHECK(service.commands[0].status == CommandRouter::Status::unsupported);
+  CHECK(service.commands[1].session == session);
+  CHECK(service.commands[2].status == CommandRouter::Status::applied);
+  CHECK_FALSE(service.advanced);
+  CHECK(universe.warp().paused);
+  CHECK(universe.ut_sec() == 0);
+  CHECK(universe.craft(id).control().throttle() == 0.25);
+
+  universe.controls().submit(SingleStep{});
+  universe.controls().submit(SingleStep{});
+  REQUIRE(universe.step(StepRequest::service).advanced);
+  CHECK(universe.ut_sec() == Approx(20 * NOMINAL_STEP_SEC));
+  CHECK(universe.craft(id).control().throttle() == Approx(0.255));
+  universe.controls().submit(TogglePause{});
+  CHECK_FALSE(universe.step(StepRequest::service).advanced);
+  CHECK_FALSE(universe.warp().paused);
+  REQUIRE(universe.step().advanced);
+  CHECK(universe.craft(id).control().throttle() == Approx(0.260));
+}
+
+TEST_CASE("Universe clamps warp against post-command throttle and held input") {
+  using namespace flop::world;
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
+  const auto id = universe.add_craft(burn_craft(), craft_types());
+  const auto session = universe.open_control(id).value();
+  universe.controls().submit(StepWarp{5});
+  SECTION("discrete throttle after the warp intent") {
+    universe.control(session)->submit(SetThrottle{0.6});
+  }
+  SECTION("held absolute throttle supersedes the rate") {
+    universe.control(session)->hold({0.6, 0.005, 0});
+  }
+
+  const auto service = universe.step(StepRequest::service);
+  CHECK_FALSE(service.advanced);
+  CHECK(universe.warp().warp == 20);
+  REQUIRE(service.commands.front().warp);
+  CHECK(service.commands.front().warp->requested == 50);
+  CHECK(service.commands.front().warp->effective == 20);
+  REQUIRE(universe.step().advanced);
+  CHECK(universe.craft(id).control().throttle() == Approx(0.6));
+}
+
+TEST_CASE("Universe uses the entry lock on descent and discards locked held pulses") {
+  using namespace flop::world;
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
+  const auto id = universe.add_craft(burn_craft(), craft_types());
+  const auto session = universe.open_control(id).value();
+  universe.controls().submit(StepWarp{5});
+  CHECK_FALSE(universe.step(StepRequest::service).advanced);
+  REQUIRE(universe.warp().rails_only);
+
+  universe.control(session)->hold({1.0, 0.005, 0.3});
+  SECTION("warp intent comes before throttle") {
+    universe.controls().submit(StepWarp{-1});
+    universe.control(session)->submit(SetThrottle{1.0});
+  }
+  SECTION("throttle comes before warp intent") {
+    universe.control(session)->submit(SetThrottle{1.0});
+    universe.controls().submit(StepWarp{-1});
+  }
+  const auto descent = universe.step();
+  REQUIRE(descent.commands.size() == 2);
+  CHECK(
+      std::ranges::count(
+          descent.commands, CommandRouter::Status::unsupported, &CommandRouter::Result::status
+      ) == 1
+  );
+  REQUIRE(descent.advanced);
+  CHECK(universe.warp().warp == 20);
+  REQUIRE(universe.step().advanced);
+  CHECK(universe.craft(id).control().throttle() == 0);
+  CHECK(universe.craft(id).control().manual_steering() == 0);
+
+  universe.control(session)->hold({0.4, 0.005, 0});
+  REQUIRE(universe.step().advanced);
+  CHECK(universe.craft(id).control().throttle() == Approx(0.4));
+  REQUIRE(universe.step().advanced);
+  CHECK(universe.craft(id).control().throttle() == Approx(0.405));
+}
+
+TEST_CASE("Universe limits warp for realizable steering and restores the single solver on return") {
+  using namespace flop::world;
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
+  auto config = burn_craft();
+  config.parts.front().plugins.front().values = CommandConfig{true};
+  config.parts.front().plugins.push_back(
+      {"ReactionWheelPlugin", true, flop::craft::plugin::ReactionWheelConfig{40}}
+  );
+  const auto id = universe.add_craft(config, craft_types());
+  const flop::physics::PartColliders square{{{{-.5, -.5}, {.5, -.5}, {.5, .5}, {-.5, .5}}}};
+  const std::array colliders{square, square};
+  universe.enable_local_physics(
+      id, id, colliders, {}, {100, 10}, 4, LocalPhysicsPolicy::event_driven
+  );
+  const auto session = universe.open_control(id).value();
+  universe.control(session)->submit(ToggleAutoSteer{});
+  bool should_clamp = false;
+  SECTION("an aligned passive hold permits rails") {}
+  SECTION("an enabled wheel realizes automatic torque") {
+    universe.control(session)->submit(AimAutoSteer{0.5});
+    should_clamp = true;
+  }
+  SECTION("a disabled wheel cannot realize automatic torque") {
+    universe.control(session)->submit(AimAutoSteer{0.5});
+    universe.control(session)->submit(
+        SetPluginEnabled{
+            {flop::craft::PartId("pod"), flop::craft::PluginId("ReactionWheelPlugin")}, false
+        }
+    );
+  }
+  SECTION("a manual held command is included in the preview") {
+    universe.control(session)->hold({std::nullopt, 0, 0.25});
+    should_clamp = true;
+  }
+
+  universe.controls().submit(StepWarp{5});
+  const auto service = universe.step(StepRequest::service);
+  CHECK_FALSE(service.advanced);
+  CHECK(universe.ut_sec() == 0);
+  CHECK(universe.craft(id).control().manual_steering() == 0);
+  CHECK(universe.craft(id).newtonian().angular_momentum_kg_m2_per_s() == 0);
+  CHECK(universe.warp().warp == (should_clamp ? 20 : 50));
+  CHECK((universe.local_physics_world() != nullptr) == should_clamp);
+  if (!should_clamp) {
+    universe.controls().submit(StepWarp{-1});
+    CHECK_FALSE(universe.step(StepRequest::service).advanced);
+    CHECK(universe.warp().warp == 20);
+    CHECK(universe.local_physics_anchor() == id);
+    CHECK(universe.ut_sec() == 0);
+  }
 }

@@ -58,31 +58,31 @@ TickSchedule TickScheduler::advance(double real_dt, SchedulerActions actions, do
   schedule.paused = paused_;
 
   if (paused_) {
-    // the accumulator does not run while paused
-    real_time_accumulator_sec_ = 0.0;
+    clear_debt();
+    discarded_real_time_sec_ = 0.0;
     schedule.fixed_step_count = actions.single_steps;
-    return schedule;
+  } else {
+    schedule.fixed_step_count = due_steps(real_dt);
+    schedule.discarded_real_time_sec = discarded_real_time_sec();
   }
+  return schedule;
+}
 
-  // accumulate elapsed real time
+int TickScheduler::due_steps(double real_dt) {
+  discarded_real_time_sec_ = 0.0;
   if (real_dt > 0.0) {
     real_time_accumulator_sec_ += real_dt;
   }
-  // schedule steps until accumulated time debt is resolved
-  // step count is capped to prevent gigalag from evil unexpected frame delays
   const double steps_due = real_time_accumulator_sec_ / REAL_TIME_STEP_SEC;
   if (steps_due >= MAX_CATCHUP_STEPS + 1.0) {
-    // drop extra time to avoid accumulating massive time debt
     const double capped_consumption = MAX_CATCHUP_STEPS * REAL_TIME_STEP_SEC;
-    const double excess = real_time_accumulator_sec_ - capped_consumption;
-    real_time_accumulator_sec_ = 0.0;
-    schedule.discarded_real_time_sec = excess;
-    schedule.fixed_step_count = MAX_CATCHUP_STEPS;
-  } else {
-    schedule.fixed_step_count = static_cast<int>(steps_due);
-    real_time_accumulator_sec_ -= schedule.fixed_step_count * REAL_TIME_STEP_SEC;
+    discarded_real_time_sec_ = real_time_accumulator_sec_ - capped_consumption;
+    clear_debt();
+    return MAX_CATCHUP_STEPS;
   }
-  return schedule;
+  const int steps = static_cast<int>(steps_due);
+  real_time_accumulator_sec_ -= steps * REAL_TIME_STEP_SEC;
+  return steps;
 }
 
 } // namespace flop::app

@@ -47,6 +47,7 @@ add_library(flop_core STATIC
     flop/world/local_physics.cpp
     flop/world/coord_frame.cpp
     flop/world/universe.cpp
+    flop/world/warp_manager.cpp
 )
 target_include_directories(flop_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_features(flop_core PUBLIC cxx_std_20)

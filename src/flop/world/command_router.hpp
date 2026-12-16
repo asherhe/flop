@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -15,6 +16,15 @@
 namespace flop::world {
 
 class ControlSession;
+class Universe;
+
+struct StepWarp {
+  int steps;
+};
+struct CancelWarp {};
+struct TogglePause {};
+struct SingleStep {};
+using WorldCommand = std::variant<StepWarp, CancelWarp, TogglePause, SingleStep>;
 
 // routes craft commands and held pilot input through narrow craft access. commands enter only
 // through a ControlSession, which tags each with its session id; the router resolves the
@@ -32,11 +42,20 @@ public:
   };
   struct Result {
     ControlSessionId session;
-    CraftCommand command;
+    std::variant<CraftCommand, WorldCommand> command;
     Status status;
+    struct WarpSelection {
+      double requested;
+      double effective;
+    };
+    std::optional<WarpSelection> warp;
   };
 
   explicit CommandRouter(CraftAccess &access) : access_(&access) {}
+
+  void submit(WorldCommand command) {
+    pending_.push_back({ControlSessionId::invalid, std::move(command)});
+  }
 
   void set_pilot_locked(bool locked) noexcept;
   [[nodiscard]] bool pilot_locked() const noexcept { return pilot_locked_; }
@@ -52,9 +71,12 @@ public:
 
 private:
   friend class ControlSession;
+  friend class Universe;
+
+  std::vector<Result> drain(bool include_world_commands);
   struct PendingCommand {
     ControlSessionId session;
-    CraftCommand command;
+    std::variant<CraftCommand, WorldCommand> command;
   };
   // queue a session's command for the next apply_commands(), preserving submit order
   void submit(ControlSessionId session, CraftCommand command) {

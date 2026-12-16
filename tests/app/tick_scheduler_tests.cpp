@@ -166,3 +166,12 @@ TEST_CASE("A powered ceiling does not lower an existing warp selection") {
   CHECK(unchanged.warp == 50.0);
   CHECK_FALSE(unchanged.warp_limited);
 }
+
+TEST_CASE("Wall-clock pacing can clear partial debt before counting a resume frame") {
+  TickScheduler scheduler;
+  CHECK(scheduler.due_steps(0.5 * STEP) == 0);
+  scheduler.clear_debt();
+  CHECK(scheduler.due_steps(0.5 * STEP) == 0);
+  CHECK(scheduler.due_steps(0.5 * STEP) == 1);
+  CHECK(scheduler.discarded_real_time_sec() == 0);
+}

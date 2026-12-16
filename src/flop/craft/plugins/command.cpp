@@ -88,8 +88,26 @@ void CommandPlugin::set_auto_steer_target(double angle_rad) noexcept {
   previous_target_time_.reset();
 }
 
+CommandPlugin::CommandPlugin(const CommandPlugin &source) :
+    PartPlugin(source.enabled()), config_(source.config_),
+    auto_steer_enabled_(source.auto_steer_enabled_), auto_steer_mode_(source.auto_steer_mode_),
+    auto_steer_target_rad_(source.auto_steer_target_rad_),
+    previous_target_(source.previous_target_), previous_target_time_(source.previous_target_time_),
+    braking_(source.braking_), capturing_(source.capturing_) {}
+
+void CommandPlugin::preview_steering(
+    const CraftContext &ctx, CraftControl &control, const StepState &step
+) const {
+  CommandPlugin preview(*this);
+  if (preview.prepare_steering(step)) preview.steer(ctx, control, step);
+}
+
 void CommandPlugin::tick(CraftContext &ctx, const StepState &step) {
-  if (!auto_steer_enabled_) return;
+  if (prepare_steering(step)) steer(ctx, ctx.control(), step);
+}
+
+bool CommandPlugin::prepare_steering(const StepState &step) {
+  if (!auto_steer_enabled_) return false;
 
   if (const auto direction = hold_direction(auto_steer_mode_, step)) {
     // The craft's nose points along local +Y at zero attitude.
@@ -101,10 +119,12 @@ void CommandPlugin::tick(CraftContext &ctx, const StepState &step) {
     capturing_ = false;
     previous_target_.reset();
     previous_target_time_.reset();
-    return;
+    return false;
   }
+  return true;
+}
 
-  auto &control = ctx.control();
+void CommandPlugin::steer(const CraftContext &ctx, CraftControl &control, const StepState &step) {
   if (control.manual_steering() != 0.0) {
     braking_.reset();
     capturing_ = false;
