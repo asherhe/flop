@@ -37,6 +37,7 @@ target_include_directories(flop_core_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}"
 
 add_executable(flop_app_tests
     "${PROJECT_SOURCE_DIR}/src/flop/render/shader/registry.cpp"
+    support/orbital_scene.cpp
     app/game_scene_tests.cpp
     app/frame_tests.cpp
     app/input_routing_tests.cpp
