@@ -25,7 +25,10 @@
 
 #include "fixtures/flyby-v1.hpp"
 #include "support/orbital_scene.hpp"
+#include "support/universe_physics_access.hpp"
 #include "support/universe_tick_access.hpp"
+
+using flop::world::test::UniversePhysicsAccess;
 
 using flop::world::test::UniverseTickAccess;
 
@@ -488,7 +491,7 @@ TEST_CASE("A burn completes after thrust goes quiet at controllable warp") {
   const std::vector<physics::PartColliders> colliders{
       {.polygons = {{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}}}
   };
-  universe.enable_local_physics(craft, craft, colliders, {8, 6, 1, 1}, {100, 10}, 4);
+  UniversePhysicsAccess::enable(universe, craft, craft, colliders, {8, 6, 1, 1}, {100, 10}, 4);
   const auto site = verified_maneuver_site(universe, craft, universe.ut_sec());
   REQUIRE(site);
   const auto node = game.maneuvers.add(craft, *site);

@@ -2,8 +2,6 @@
 
 #include <numbers>
 
-#include "flop/app/orbital_test_physics.hpp"
-
 namespace flop::test {
 world::UniverseConfig orbital_system() {
   return {
@@ -100,27 +98,16 @@ craft::CraftConfig powered_stack(std::string prefix) {
   };
 }
 
-app::GameScene orbital_scene(bool preview) {
+app::GameScene orbital_scene(bool physics_enabled) {
   app::GameScene scene;
   auto config = orbital_system();
+  config.physics.enabled = physics_enabled;
   for (const auto &body : config.bodies)
     scene.body_visuals.push_back({body.name, body.orbit ? "#438ace" : "#f9b627", {}, {}, {}});
   scene.universe = std::make_unique<world::Universe>(std::move(config));
   auto &world = *scene.universe;
   const auto id = world.add_craft(powered_stack(), stack_types());
   scene.craft.push_back(id);
-  if (preview) {
-    scene.physics_preview_craft = id;
-    world.enable_local_physics(
-        id,
-        id,
-        world.craft(id).part_colliders(),
-        app::ORBITAL_TEST_PREVIEW_WELD,
-        {100, 10},
-        app::ORBITAL_TEST_SUBSTEPS,
-        world::LocalPhysicsPolicy::event_driven
-    );
-  }
   return scene;
 }
 } // namespace flop::test

@@ -1,6 +1,6 @@
 #pragma once
 #include "flop/craft/parts/config.hpp"
-#include "flop/physics/local_physics_world.hpp"
+#include "flop/physics/physics_neighborhood.hpp"
 
 namespace flop::test {
 namespace weld_v1 {

@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "flop/physics/part_colliders.hpp"
+#include "flop/physics/weld_settings.hpp"
 #include "flop/world/coord_frame.hpp"
 #include "flop/world/craft_id.hpp"
 
@@ -16,13 +17,6 @@ struct PartLoad;
 } // namespace flop::craft
 
 namespace flop::physics {
-
-struct WeldSettings {
-  float linear_frequency_hz;
-  float angular_frequency_hz;
-  float linear_damping_ratio;
-  float angular_damping_ratio;
-};
 
 // validate the assembly and derive its rails inertias without creating solver bodies
 [[nodiscard]] std::vector<double> collider_inertias_per_mass_m2(
@@ -54,13 +48,15 @@ struct AssemblyStep {
 using AssemblySteps = std::map<world::CraftId, AssemblyStep>;
 
 // one solver and one frame for all participating craft
-class LocalPhysicsWorld {
+class PhysicsNeighborhood {
 public:
-  LocalPhysicsWorld(const orbit::OriginHierarchy &origins, const world::CoordFrameSnapshot &frame);
-  ~LocalPhysicsWorld();
+  PhysicsNeighborhood(
+      const orbit::OriginHierarchy &origins, const world::CoordFrameSnapshot &frame
+  );
+  ~PhysicsNeighborhood();
 
-  LocalPhysicsWorld(const LocalPhysicsWorld &) = delete;
-  LocalPhysicsWorld &operator=(const LocalPhysicsWorld &) = delete;
+  PhysicsNeighborhood(const PhysicsNeighborhood &) = delete;
+  PhysicsNeighborhood &operator=(const PhysicsNeighborhood &) = delete;
 
   [[nodiscard]] const world::CoordFrameSnapshot &snapshot() const noexcept { return frame_; }
 

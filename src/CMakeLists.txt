@@ -24,7 +24,7 @@ add_library(flop_core STATIC
     flop/orbit/prediction/soi_escape.cpp
     flop/orbit/prediction/soi_intercept.cpp
     flop/orbit/propagators/universal.cpp
-    flop/physics/local_physics_world.cpp
+    flop/physics/physics_neighborhood.cpp
     flop/view/auto_steer.cpp
     flop/view/flight_view.cpp
     flop/view/screen.cpp
@@ -44,7 +44,7 @@ add_library(flop_core STATIC
     flop/world/celestial_body.cpp
     flop/world/comoving_frame.cpp
     flop/world/craft_interaction.cpp
-    flop/world/local_physics.cpp
+    flop/world/physics_manager.cpp
     flop/world/coord_frame.cpp
     flop/world/universe.cpp
     flop/world/warp_manager.cpp

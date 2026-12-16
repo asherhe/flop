@@ -59,7 +59,6 @@ public:
 private:
   friend class ControlSession;
   friend class Universe;
-  friend class WarpManager;
 
   void set_pilot_locked(bool locked) noexcept;
   [[nodiscard]] bool pilot_locked() const noexcept { return pilot_locked_; }

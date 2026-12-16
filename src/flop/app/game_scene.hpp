@@ -1,7 +1,6 @@
 #pragma once
 
 #include <memory>
-#include <optional>
 #include <vector>
 
 #include "flop/config/asset_path.hpp"
@@ -18,7 +17,6 @@ struct GameScene {
   std::unique_ptr<world::Universe> universe;
   std::vector<config::BodyVisualConfig> body_visuals;
   std::vector<world::CraftId> craft;
-  std::optional<world::CraftId> physics_preview_craft;
 };
 
 // the save loaded at startup. a later menu can choose among saves; for now the
@@ -30,7 +28,7 @@ struct GameScene {
 // Discover bodies and load resources, then load the save with its referenced
 // part types and add every craft to the Universe.
 [[nodiscard]] GameScene load_game_scene(
-    const config::AssetResolver &resolver, bool local_physics_preview = false
+    const config::AssetResolver &resolver, world::PhysicsSettings physics = {}
 );
 
 } // namespace flop::app

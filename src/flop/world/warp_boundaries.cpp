@@ -6,25 +6,13 @@
 #include <stdexcept>
 #include <tuple>
 
-#include "flop/world/warp_manager.hpp"
+#include "flop/world/physics_manager.hpp"
 
 namespace flop::world {
 namespace {
 
 constexpr double WARNING_LEAD_SEC = 60.0;
 constexpr double WARNING_ENTRY_TOLERANCE_SEC = 0.001;
-constexpr physics::WeldSettings DEFAULT_WELD{8, 6, 1, 1};
-
-std::optional<double> radius_of(const Universe &universe, CraftId id) {
-  if (const auto radius = universe.craft_interaction_radius_meters(id)) return radius;
-  const auto &craft = universe.craft(id);
-  if (craft.parts().empty() || std::ranges::any_of(craft.parts(), [](const auto &part) {
-        return part.colliders.polygons.empty();
-      }))
-    return {};
-  return interaction_radius_meters(craft, craft.part_colliders());
-}
-
 std::optional<CraftInteraction> forecast_pair(
     Universe &universe, CraftId first, CraftId second, double radius, double end_ut_sec
 ) {
@@ -64,15 +52,17 @@ std::optional<double> first_entry(
 
 } // namespace
 
-std::vector<WarpManager::Boundary> WarpManager::boundaries(Universe &universe, double end_ut_sec) {
+std::vector<PhysicsManager::Boundary> PhysicsManager::boundaries(
+    Universe &universe, double end_ut_sec
+) {
   std::vector<std::pair<CraftId, double>> radii;
   for (const auto id : universe.craft_ids()) {
-    if (const auto radius = radius_of(universe, id)) radii.emplace_back(id, *radius);
+    if (const auto radius = interaction_radius(universe, id)) radii.emplace_back(id, *radius);
   }
 
   const double now = universe.ut_sec();
-  const auto *local = universe.local_physics_.get();
-  const double lookahead_sec = status_.rails_only ? WARNING_LEAD_SEC : ADMISSION_LEAD_SEC;
+  const auto *local = active_.get();
+  const double lookahead_sec = rails_only_ ? WARNING_LEAD_SEC : ADMISSION_LEAD_SEC;
   std::vector<Boundary> due;
   for (auto first = radii.begin(); first != radii.end(); ++first) {
     for (auto second = std::next(first); second != radii.end(); ++second) {
@@ -111,7 +101,7 @@ std::vector<WarpManager::Boundary> WarpManager::boundaries(Universe &universe, d
                         forecast->searched_through_ut_sec >= warned->second)) {
         warned_entries_.erase(pair);
       } else if (
-          status_.rails_only && entry &&
+          rails_only_ && entry &&
           (warned == warned_entries_.end() ||
            std::abs(warned->second - *entry) > WARNING_ENTRY_TOLERANCE_SEC)
       ) {
@@ -127,11 +117,11 @@ std::vector<WarpManager::Boundary> WarpManager::boundaries(Universe &universe, d
   return due;
 }
 
-bool WarpManager::uses_current_world(Universe &universe, Pair pair, double at_ut_sec) const {
-  const auto &local = *universe.local_physics_;
+bool PhysicsManager::uses_current_world(Universe &universe, Pair pair, double at_ut_sec) const {
+  const auto &local = *active_;
   if (local.world.contains(pair.first) || local.world.contains(pair.second)) return true;
 
-  const auto anchor_radius = radius_of(universe, local.anchor_id);
+  const auto anchor_radius = interaction_radius(universe, local.anchor_id);
   if (!anchor_radius) return false;
   for (const auto id : {pair.first, pair.second}) {
     if (id == local.anchor_id) return true;
@@ -139,7 +129,7 @@ bool WarpManager::uses_current_world(Universe &universe, Pair pair, double at_ut
         universe,
         local.anchor_id,
         id,
-        *anchor_radius + radius_of(universe, id).value(),
+        *anchor_radius + interaction_radius(universe, id).value(),
         at_ut_sec + ADMISSION_LEAD_SEC
     );
     if (prediction && (needs_physics_now(*prediction) || prediction->encounter)) return true;
@@ -147,17 +137,21 @@ bool WarpManager::uses_current_world(Universe &universe, Pair pair, double at_ut
   return false;
 }
 
-bool WarpManager::can_admit(Universe &universe, Pair pair, double at_ut_sec) const {
-  const auto *local = universe.local_physics_.get();
+bool PhysicsManager::can_admit(Universe &universe, Pair pair, double at_ut_sec) const {
+  const auto *local = active_.get();
   if (!local || uses_current_world(universe, pair, at_ut_sec)) return true;
   for (auto member = local->members.begin(); member != local->members.end(); ++member) {
     const auto id = member->first;
-    if (requires_physics(universe, id, !status_.rails_only)) return false;
-    const double radius = radius_of(universe, id).value();
+    if (requires_physics(universe, id, !rails_only_)) return false;
+    const double radius = interaction_radius(universe, id).value();
     for (auto other = std::next(member); other != local->members.end(); ++other) {
       const auto other_id = other->first;
       const auto prediction = forecast_pair(
-          universe, id, other_id, radius + radius_of(universe, other_id).value(), universe.ut_sec()
+          universe,
+          id,
+          other_id,
+          radius + interaction_radius(universe, other_id).value(),
+          universe.ut_sec()
       );
       if (!prediction || needs_physics_now(*prediction)) return false;
     }
@@ -165,20 +159,20 @@ bool WarpManager::can_admit(Universe &universe, Pair pair, double at_ut_sec) con
   return true;
 }
 
-bool WarpManager::boundary_stops(Universe &universe, const Boundary &boundary) const {
+bool PhysicsManager::boundary_stops(Universe &universe, const Boundary &boundary) const {
   if (boundary.kind == BoundaryKind::physics) {
     const auto reported = reported_physics_.find(boundary.pair);
     if (reported != reported_physics_.end() && reported->second) return false;
-  } else if (!status_.rails_only) {
+  } else if (!rails_only_) {
     return false;
   }
   return can_admit(universe, boundary.pair, boundary.ut_sec);
 }
 
-bool WarpManager::report_boundaries(
+bool PhysicsManager::report_boundaries(
     Universe &universe, std::span<const Boundary> due, StepResult &result
 ) {
-  const bool was_on_rails = status_.rails_only;
+  const bool was_on_rails = rails_only_;
   StepResult reset;
   bool stopped = false;
   for (const auto &boundary : due) {
@@ -211,13 +205,13 @@ bool WarpManager::report_boundaries(
           PhysicsStop{first, second, boundary.ut_sec, PhysicsStopReason::interaction, enforced}
       );
       if (enforced) {
-        if (status_.rails_only) select(universe, 0, reset);
+        if (rails_only_) universe.select_warp(0, reset);
         admit(universe, boundary.pair);
         stopped = true;
       }
     }
   }
-  if (stopped && status_.rails_only) select(universe, 0, reset);
+  if (stopped && rails_only_) universe.select_warp(0, reset);
   result.facts.insert(
       result.facts.end(),
       std::make_move_iterator(reset.facts.begin()),
@@ -226,26 +220,29 @@ bool WarpManager::report_boundaries(
   return stopped;
 }
 
-void WarpManager::admit(Universe &universe, Pair pair) const {
-  auto *current = universe.local_physics_.get();
-  std::unique_ptr<Universe::LocalPhysics> replacement;
+void PhysicsManager::admit(Universe &universe, Pair pair) {
+  auto *current = active_.get();
+  std::unique_ptr<Active> replacement;
   if (!current || !uses_current_world(universe, pair, universe.ut_sec())) {
-    const auto anchor = universe.sample_live_craft(pair.first).value();
-    replacement = std::make_unique<Universe::LocalPhysics>(
-        pair.first,
-        current ? current->substeps : 4,
+    const auto attached = [&](CraftId id) {
+      const auto *session = universe.control(universe.session_for_craft(id));
+      return session && session->attached();
+    };
+    const auto anchor_id =
+        attached(pair.second) && !attached(pair.first) ? pair.second : pair.first;
+    const auto anchor = universe.sample_live_craft(anchor_id).value();
+    replacement = std::make_unique<Active>(
+        anchor_id,
+        current ? current->substeps : settings_.substeps,
         universe.origins_,
         orbit::OrbitState{anchor.ut_sec, anchor.state, anchor.output_origin_id},
-        current ? current->recenter : RecenterThresholds{100, 10}
+        current ? current->recenter : settings_.recenter
     );
     if (current) {
       replacement->waiting = current->waiting;
       for (const auto &[id, member] : current->members)
         replacement->waiting.emplace(
-            id,
-            Universe::LocalPhysics::Member{
-                member.weld, LocalPhysicsPolicy::event_driven, false, {}, true
-            }
+            id, Member{member.weld, LocalPhysicsPolicy::event_driven, false, {}, true}
         );
     }
   }
@@ -253,7 +250,7 @@ void WarpManager::admit(Universe &universe, Pair pair) const {
   const auto add = [&](CraftId id, CraftId neighbor) {
     if (local.members.contains(id)) return;
     auto pending = local.waiting.extract(id);
-    const auto weld = pending.empty() ? DEFAULT_WELD : pending.mapped().weld;
+    const auto weld = pending.empty() ? settings_.weld : pending.mapped().weld;
     auto &entry = universe.craft_.at(id);
     const auto sample = universe.sample_live_craft(id).value();
     try {
@@ -277,9 +274,9 @@ void WarpManager::admit(Universe &universe, Pair pair) const {
   add(pair.first, pair.second);
   add(pair.second, pair.first);
   if (replacement) {
-    if (current && !universe.return_to_rails_for_warp())
+    if (current && !return_to_rails_for_warp(universe))
       throw std::logic_error("Local physics is not at committed UT");
-    universe.local_physics_ = std::move(replacement);
+    active_ = std::move(replacement);
   }
 }
 

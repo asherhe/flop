@@ -66,11 +66,11 @@ add_executable(flop_physics_benchmark EXCLUDE_FROM_ALL physics/warp_benchmark.cp
 target_link_libraries(flop_physics_benchmark PRIVATE flop_core)
 target_include_directories(flop_physics_benchmark PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(flop_physics_benchmark PRIVATE
-    FLOP_ENABLE_EXACT_TICK_ACCESS
+    FLOP_ENABLE_EXACT_TICK_ACCESS FLOP_ENABLE_PHYSICS_ACCESS
     FLOP_BENCHMARK_SCENARIO="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/warp-v1.yaml")
 
-target_compile_definitions(flop_core_tests PRIVATE FLOP_ENABLE_EXACT_TICK_ACCESS)
-target_compile_definitions(flop_app_tests PRIVATE FLOP_ENABLE_EXACT_TICK_ACCESS)
+target_compile_definitions(flop_core_tests PRIVATE FLOP_ENABLE_EXACT_TICK_ACCESS FLOP_ENABLE_PHYSICS_ACCESS)
+target_compile_definitions(flop_app_tests PRIVATE FLOP_ENABLE_EXACT_TICK_ACCESS FLOP_ENABLE_PHYSICS_ACCESS)
 
 add_executable(flop_content_tests content_tests.cpp)
 target_link_libraries(flop_content_tests PRIVATE flop_core Catch2::Catch2WithMain)

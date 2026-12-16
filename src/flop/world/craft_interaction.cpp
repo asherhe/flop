@@ -56,37 +56,6 @@ void extend_approaches(
 
 } // namespace
 
-double interaction_radius_meters(
-    const craft::Craft &craft, std::span<const physics::PartColliders> colliders
-) {
-  const auto parts = craft.parts();
-  if (parts.empty() || parts.size() != colliders.size()) {
-    throw std::invalid_argument("Interaction bounds require colliders for each installed part");
-  }
-  const auto center = craft.mass_properties().center_of_mass_meters;
-  double radius = 0;
-  for (std::size_t i = 0; i < parts.size(); ++i) {
-    const auto &part = parts[i];
-    const auto offset = part.position_meters - center;
-    if (colliders[i].polygons.empty()) throw std::invalid_argument("Missing part colliders");
-    for (const auto &polygon : colliders[i].polygons) {
-      if (polygon.size() < 3) throw std::invalid_argument("Invalid collider polygon");
-      for (const auto vertex : polygon) {
-        const double distance = (offset + vertex.rotate(part.angle_rad)).length();
-        if (!std::isfinite(distance)) throw std::invalid_argument("Invalid collider vertex");
-        radius = std::max(radius, distance);
-      }
-    }
-  }
-  return radius;
-}
-
-std::optional<double> Universe::craft_interaction_radius_meters(CraftId id) const {
-  const auto &entry = craft_.at(id);
-  if (entry.colliders.empty()) return {};
-  return interaction_radius_meters(*entry.craft, entry.colliders);
-}
-
 CraftInteraction Universe::predict_craft_interaction(
     CraftId first,
     CraftId second,

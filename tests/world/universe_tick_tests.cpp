@@ -21,13 +21,16 @@
 #include "flop/craft/resource_type_config.hpp"
 #include "flop/input/pilot_controller.hpp"
 #include "flop/math/utils.hpp"
-#include "flop/physics/local_physics_world.hpp"
+#include "flop/physics/physics_neighborhood.hpp"
 #include "flop/world/command_router.hpp"
 #include "flop/world/comoving_frame.hpp"
 #include "flop/world/control_session.hpp"
 #include "flop/world/universe.hpp"
 
+#include "support/universe_physics_access.hpp"
 #include "support/universe_tick_access.hpp"
+
+using flop::world::test::UniversePhysicsAccess;
 
 using flop::world::test::UniverseTickAccess;
 
@@ -1314,8 +1317,8 @@ TEST_CASE("Universe limits warp for realizable steering and restores the single 
   const auto id = universe.add_craft(config, craft_types());
   const flop::physics::PartColliders square{{{{-.5, -.5}, {.5, -.5}, {.5, .5}, {-.5, .5}}}};
   const std::array colliders{square, square};
-  universe.enable_local_physics(
-      id, id, colliders, {}, {100, 10}, 4, LocalPhysicsPolicy::event_driven
+  UniversePhysicsAccess::enable(
+      universe, id, id, colliders, {}, {100, 10}, 4, LocalPhysicsPolicy::event_driven
   );
   const auto session = universe.open_control(id).value();
   universe.control(session)->submit(ToggleAutoSteer{});
@@ -1345,12 +1348,12 @@ TEST_CASE("Universe limits warp for realizable steering and restores the single 
   CHECK(universe.craft(id).control().manual_steering() == 0);
   CHECK(universe.craft(id).newtonian().angular_momentum_kg_m2_per_s() == 0);
   CHECK(universe.warp().warp == (should_clamp ? 20 : 50));
-  CHECK((universe.local_physics_world() != nullptr) == should_clamp);
+  CHECK((UniversePhysicsAccess::neighborhood(universe) != nullptr) == should_clamp);
   if (!should_clamp) {
     universe.submit(StepWarp{-1});
     CHECK_FALSE(universe.step(StepRequest::service).advanced);
     CHECK(universe.warp().warp == 20);
-    CHECK(universe.local_physics_anchor() == id);
+    CHECK(UniversePhysicsAccess::neighborhood(universe)->contains(id));
     CHECK(universe.ut_sec() == 0);
   }
 }

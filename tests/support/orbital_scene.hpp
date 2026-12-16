@@ -7,5 +7,5 @@
 namespace flop::test {
 world::UniverseConfig orbital_system();
 craft::CraftConfig powered_stack(std::string prefix = {});
-app::GameScene orbital_scene(bool preview = false);
+app::GameScene orbital_scene(bool physics_enabled = false);
 } // namespace flop::test

@@ -27,7 +27,10 @@
 #include "flop/world/comoving_frame.hpp"
 #include "flop/world/control_session.hpp"
 
+#include "support/universe_physics_access.hpp"
 #include "support/universe_tick_access.hpp"
+
+using flop::world::test::UniversePhysicsAccess;
 
 using flop::world::test::UniverseTickAccess;
 
@@ -180,7 +183,7 @@ BenchmarkScene make_scene(const Scenario &scenario, const physics::WeldSettings 
   }
   const auto id = ids.at(scenario.craft_index);
   const auto colliders = load_colliders(universe->craft(id), scenario.colliders);
-  universe->enable_local_physics(id, id, colliders, weld, {100, 10}, scenario.substeps);
+  UniversePhysicsAccess::enable(*universe, id, id, colliders, weld, {100, 10}, scenario.substeps);
   return {std::move(universe), id};
 }
 
@@ -206,7 +209,7 @@ Measurement measure(const Scenario &scenario, const WeldProfile &profile, StepMo
   auto parts = universe.crafts();
   auto &craft =
       *std::ranges::find(parts, static_cast<std::uint64_t>(scene.id), &craft::Craft::runtime_id);
-  const auto &physics = *universe.local_physics_world();
+  const auto &physics = *UniversePhysicsAccess::neighborhood(universe);
   const auto output_frame = craft.origin_id();
   const double base_tick_sec = 1.0 / scenario.tick_hz;
   // Share each nominal frame evenly across as many ticks as the coarser rate needs.

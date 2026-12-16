@@ -25,10 +25,11 @@
 #include "flop/world/craft_id.hpp"
 #include "flop/world/craft_interaction.hpp"
 #include "flop/world/particle_manager.hpp"
+#include "flop/world/physics_settings.hpp"
 #include "flop/world/universe_context.hpp"
 
 namespace flop::physics {
-class LocalPhysicsWorld;
+class PhysicsNeighborhood;
 struct WeldSettings;
 } // namespace flop::physics
 
@@ -36,10 +37,12 @@ namespace flop::world {
 
 namespace test {
 struct UniverseTickAccess;
+struct UniversePhysicsAccess;
 } // namespace test
 
 struct RecenterThresholds;
 class WarpManager;
+class PhysicsManager;
 
 struct WarpStatus {
   std::size_t index{};
@@ -94,9 +97,6 @@ struct PhysicsStop {
 
 using TickFact = std::variant<AppliedSOICrossing, WarpChanged, CollisionWarning, PhysicsStop>;
 
-// manual assemblies keep authority until handoff. event-driven assemblies start on rails
-enum class LocalPhysicsPolicy : std::uint8_t { manual, event_driven };
-
 enum class TickBlockReason : std::uint8_t {
   incomplete_coverage,
   unresolved_endpoint,
@@ -131,6 +131,7 @@ struct UniverseConfig {
   std::vector<craft::ResourceTypeConfig> resources{};
   double initial_ut_sec{};
   double gravitational_constant{6.67430e-11};
+  PhysicsSettings physics{};
 };
 
 // describes a fullly simulated game world.
@@ -253,41 +254,6 @@ public:
   StepResult step(StepRequest request = StepRequest::due);
 
 
-  // start a shared local world. the anchor may be a separate craft on rails
-  void enable_local_physics(
-      CraftId craft_id,
-      CraftId anchor_id,
-      std::span<const physics::PartColliders> colliders,
-      const physics::WeldSettings &weld,
-      const RecenterThresholds &thresholds,
-      int substeps,
-      LocalPhysicsPolicy policy = LocalPhysicsPolicy::manual
-  );
-  // join the current frame and use its substep count
-  void add_local_physics_craft(
-      CraftId craft_id,
-      std::span<const physics::PartColliders> colliders,
-      const physics::WeldSettings &weld,
-      LocalPhysicsPolicy policy = LocalPhysicsPolicy::manual
-  );
-  // track an event-driven neighbor for the lifetime of this self-anchored local world
-  void track_local_physics_craft(
-      CraftId craft_id,
-      std::vector<physics::PartColliders> colliders,
-      const physics::WeldSettings &weld
-  );
-  // Switch a tracked craft into the anchor role at committed UT. On rejection
-  // return the first craft that would have to leave physics but cannot.
-  [[nodiscard]] std::optional<CraftId> switch_local_physics_anchor(CraftId destination);
-  [[nodiscard]] std::optional<CraftId> local_physics_anchor() const noexcept;
-  // a physical assembly needs a continuous quiet window before removal
-  [[nodiscard]] bool can_return_to_rails(CraftId craft_id) const;
-  // Request a handoff at committed UT. Returns false while the craft is ineligible.
-  bool return_to_rails(CraftId craft_id);
-  // high warp releases the entire world using each craft's committed aggregate
-  bool return_to_rails_for_warp();
-  [[nodiscard]] const physics::LocalPhysicsWorld *local_physics_world() const noexcept;
-  [[nodiscard]] bool local_physics_authoritative(CraftId craft_id) const noexcept;
   [[nodiscard]] const ParticleManager &particles() const noexcept { return particles_; }
 
   // Return the craft-owned effect frame, creating it at committed UT if needed.
@@ -295,9 +261,12 @@ public:
 
 private:
   friend struct test::UniverseTickAccess;
-  friend class WarpManager;
+  friend class PhysicsManager;
+  friend struct test::UniversePhysicsAccess;
   friend class ControlSession;
 
+  void select_warp(std::size_t index, StepResult &result);
+  void discard_held_input();
   CommandRouter::Status apply_held_input(ControlSessionId id);
 
   TickResult advance_motion(double dt_sec, bool pilot_locked, bool drain_craft_commands = false);
@@ -307,7 +276,6 @@ private:
   // if preflight blocks, drained commands stay applied.
   TickResult tick_exact(double dt_sec);
 
-  struct LocalPhysics;
   struct EncounterCache {
     std::uint64_t first_revision;
     std::uint64_t second_revision;
@@ -324,8 +292,6 @@ private:
   [[nodiscard]] LiveOrbitSample sample_craft_orbit(
       const CraftEntry &entry, orbit::OriginId output_origin_id
   ) const;
-  void release_local_craft(CraftId id);
-  void publish_rails_motion(CraftId id);
   void publish_tick(double ut_sec) noexcept;
   void update_nozzle_frames();
 
@@ -355,7 +321,7 @@ private:
   std::unordered_map<ControlSessionId, std::unique_ptr<ControlSession>> sessions_;
   std::unordered_map<CraftId, ControlSessionId> craft_sessions_;
   std::uint64_t next_session_id_{1};
-  std::unique_ptr<LocalPhysics> local_physics_;
+  std::unique_ptr<PhysicsManager> physics_manager_;
   std::unique_ptr<WarpManager> warp_manager_;
   ParticleManager particles_;
 };

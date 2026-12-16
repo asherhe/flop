@@ -1,0 +1,175 @@
+#pragma once
+
+#include <map>
+#include <optional>
+#include <span>
+#include <vector>
+
+#include "flop/physics/physics_neighborhood.hpp"
+#include "flop/world/comoving_frame.hpp"
+#include "flop/world/universe.hpp"
+
+namespace flop::world {
+
+// manual assemblies keep authority until handoff. event-driven assemblies start on rails
+enum class LocalPhysicsPolicy : std::uint8_t { manual, event_driven };
+
+inline constexpr double RAILS_QUIET_SEC = 0.25;
+
+// coordinates the shared solver and each craft's handoff between physics and rails
+class PhysicsManager {
+public:
+  explicit PhysicsManager(PhysicsSettings settings);
+
+  struct SolvedLocalMotion {
+    orbit::OrbitState center_of_mass;
+    double angular_momentum_kg_m2_per_s;
+  };
+
+  struct Outcome {
+    double rails_start_inertia{};
+    bool physics_event{};
+    std::optional<SolvedLocalMotion> motion;
+
+    void coast_if_needed(craft::Craft &craft, double dt_sec) const;
+  };
+
+  struct Step {
+    std::optional<ComovingFrame::PreparedStep> frame_step;
+    physics::AssemblySteps inputs;
+    std::map<CraftId, Outcome> outcomes;
+
+    [[nodiscard]] const Outcome *outcome(CraftId id) const;
+  };
+
+  struct Member {
+    physics::WeldSettings weld;
+    LocalPhysicsPolicy policy;
+    bool authoritative;
+    std::optional<double> quiet_since_ut{};
+    bool automatic{};
+    std::optional<CraftId> admission_neighbor{};
+  };
+
+  struct Active {
+    CraftId anchor_id;
+    int substeps;
+    RecenterThresholds recenter;
+    ComovingFrame frame;
+    physics::PhysicsNeighborhood world;
+    std::map<CraftId, Member> members;
+    std::map<CraftId, Member> waiting;
+
+    Active(
+        CraftId anchor,
+        int count,
+        const orbit::OriginHierarchy &origins,
+        const orbit::OrbitState &state,
+        const RecenterThresholds &thresholds
+    );
+
+    void add(
+        Universe::CraftEntry &entry,
+        const orbit::OrbitState &center,
+        std::span<const physics::PartColliders> colliders,
+        const physics::WeldSettings &weld,
+        LocalPhysicsPolicy policy
+    );
+
+    [[nodiscard]] std::optional<BlockedTick> prepare(
+        Universe &universe, Step &step, double next_ut_sec
+    );
+    void solve(Universe &universe, Step &step, double dt_sec, bool pilot_locked);
+    void finish(Universe &universe, Step &step, double next_ut_sec);
+
+  private:
+    void commit(
+        CraftId id, Universe::CraftEntry &entry, const Outcome &outcome, double next_ut_sec
+    );
+  };
+
+  [[nodiscard]] bool authoritative(CraftId id) const noexcept;
+  [[nodiscard]] const physics::PhysicsNeighborhood *neighborhood() const noexcept;
+  [[nodiscard]] std::optional<double> interaction_radius(
+      const Universe &universe, CraftId id
+  ) const;
+  [[nodiscard]] std::optional<BlockedTick> prepare(
+      Universe &universe, Step &step, double next_ut_sec
+  );
+  void solve(Universe &universe, Step &step, double dt_sec, bool pilot_locked);
+  void finish(Universe &universe, Step &step, double next_ut_sec);
+  void ensure_mandatory_member(Universe &universe);
+  void select_regime(Universe &universe, bool rails_only);
+  [[nodiscard]] bool requires_controllable_warp(Universe &universe, bool preview_held);
+  struct Subdivision {
+    int intervals;
+    double dt_sec;
+  };
+  [[nodiscard]] Subdivision subdivision(const WarpStatus &warp) const;
+
+  using Pair = std::pair<CraftId, CraftId>;
+  enum class BoundaryKind { physics, incomplete, warning };
+  struct Boundary {
+    Pair pair;
+    double ut_sec;
+    BoundaryKind kind;
+    double entry_ut_sec{};
+  };
+  [[nodiscard]] std::vector<Boundary> boundaries(Universe &universe, double end_ut_sec);
+  [[nodiscard]] bool boundary_stops(Universe &universe, const Boundary &boundary) const;
+  [[nodiscard]] bool report_boundaries(
+      Universe &universe, std::span<const Boundary> boundaries, StepResult &result
+  );
+
+private:
+  friend struct test::UniversePhysicsAccess;
+  static bool has_geometry(const craft::Craft &craft);
+  [[nodiscard]] bool requires_physics(Universe &universe, CraftId id, bool preview_held) const;
+  [[nodiscard]] bool can_admit(Universe &universe, Pair pair, double at_ut_sec) const;
+  [[nodiscard]] bool uses_current_world(Universe &universe, Pair pair, double at_ut_sec) const;
+  void admit(Universe &universe, Pair pair);
+  void start(
+      Universe &universe,
+      CraftId id,
+      CraftId anchor_id,
+      std::span<const physics::PartColliders> colliders,
+      const physics::WeldSettings &weld,
+      const RecenterThresholds &thresholds,
+      int substeps,
+      LocalPhysicsPolicy policy
+  );
+  void add_craft(
+      Universe &universe,
+      CraftId id,
+      std::span<const physics::PartColliders> colliders,
+      const physics::WeldSettings &weld,
+      LocalPhysicsPolicy policy
+  );
+  void track_craft(
+      Universe &universe,
+      CraftId id,
+      std::vector<physics::PartColliders> colliders,
+      const physics::WeldSettings &weld
+  );
+  [[nodiscard]] bool can_return_to_rails(const Universe &universe, CraftId id) const;
+  bool return_to_rails(Universe &universe, CraftId id);
+  bool return_to_rails_for_warp(Universe &universe);
+  void release_craft(Universe &universe, CraftId id);
+  void publish_rails_motion(Universe &universe, CraftId id);
+  struct PhysicsSetup {
+    CraftId anchor;
+    int substeps;
+    RecenterThresholds recenter;
+    std::map<CraftId, Member> members;
+    std::map<CraftId, Member> waiting;
+  };
+  PhysicsSettings settings_;
+  std::unique_ptr<Active> active_;
+  std::optional<PhysicsSetup> suspended_;
+  std::map<Pair, double> warned_entries_;
+  std::map<Pair, bool> reported_physics_;
+  mutable std::map<CraftId, std::pair<Vec2d, double>> radius_cache_;
+  bool rails_only_{};
+};
+
+} // namespace flop::world

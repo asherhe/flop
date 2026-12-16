@@ -32,12 +32,6 @@ struct CraftSwitch {
     return {unavailable};
   if (previous == destination) return {unchanged};
 
-  if (scene.physics_preview_craft) {
-    if (const auto blocker = universe.switch_local_physics_anchor(destination))
-      return {blocked, *blocker};
-    scene.physics_preview_craft = destination;
-  }
-
   pilot.assign(universe, destination);
   auto &flight = views.flight;
   auto &map = views.map;

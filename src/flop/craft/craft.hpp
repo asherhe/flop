@@ -24,6 +24,7 @@
 namespace flop::world {
 class ComovingFrame;
 class Universe;
+class PhysicsManager;
 } // namespace flop::world
 
 namespace flop::craft {
@@ -115,6 +116,7 @@ public:
 
 private:
   friend class world::Universe;
+  friend class world::PhysicsManager;
 
   Vec2d step(const plugin::StepState &step);
   void tick_part_plugins(const plugin::StepState &step);

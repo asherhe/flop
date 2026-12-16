@@ -1,0 +1,67 @@
+#pragma once
+
+#ifndef FLOP_ENABLE_PHYSICS_ACCESS
+#error "Universe physics access is restricted to tests and the physics benchmark"
+#endif
+
+#include "flop/world/physics_manager.hpp"
+
+namespace flop::world::test {
+
+struct UniversePhysicsAccess {
+  static void enable(
+      Universe &universe,
+      CraftId id,
+      CraftId anchor,
+      std::span<const physics::PartColliders> colliders,
+      const physics::WeldSettings &weld,
+      const RecenterThresholds &recenter,
+      int substeps,
+      LocalPhysicsPolicy policy = LocalPhysicsPolicy::manual
+  ) {
+    universe.physics_manager_->start(
+        universe, id, anchor, colliders, weld, recenter, substeps, policy
+    );
+  }
+
+  static void add(
+      Universe &universe,
+      CraftId id,
+      std::span<const physics::PartColliders> colliders,
+      const physics::WeldSettings &weld,
+      LocalPhysicsPolicy policy = LocalPhysicsPolicy::manual
+  ) {
+    universe.physics_manager_->add_craft(universe, id, colliders, weld, policy);
+  }
+
+  static void track(
+      Universe &universe,
+      CraftId id,
+      std::vector<physics::PartColliders> colliders,
+      const physics::WeldSettings &weld
+  ) {
+    universe.physics_manager_->track_craft(universe, id, std::move(colliders), weld);
+  }
+
+  [[nodiscard]] static bool can_return_to_rails(const Universe &universe, CraftId id) {
+    return universe.physics_manager_->can_return_to_rails(universe, id);
+  }
+
+  static bool return_to_rails(Universe &universe, CraftId id) {
+    return universe.physics_manager_->return_to_rails(universe, id);
+  }
+
+  static bool return_to_rails_for_warp(Universe &universe) {
+    return universe.physics_manager_->return_to_rails_for_warp(universe);
+  }
+
+  [[nodiscard]] static bool authoritative(const Universe &universe, CraftId id) {
+    return universe.physics_manager_->authoritative(id);
+  }
+
+  [[nodiscard]] static const physics::PhysicsNeighborhood *neighborhood(const Universe &universe) {
+    return universe.physics_manager_->neighborhood();
+  }
+};
+
+} // namespace flop::world::test

@@ -103,7 +103,6 @@ public:
 
 private:
   friend class Universe;
-  friend class WarpManager;
   ControlSession(ControlSessionId id, CraftId craft, Universe &universe) :
       id_(id), craft_(craft), universe_(&universe) {}
 

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <limits>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -17,10 +18,13 @@
 #include "flop/app/tick_scheduler.hpp"
 #include "flop/config/asset_path.hpp"
 #include "flop/craft/plugins/plugins.hpp"
-#include "flop/physics/local_physics_world.hpp"
+#include "flop/physics/physics_neighborhood.hpp"
 #include "flop/world/control_session.hpp"
 
+#include "support/universe_physics_access.hpp"
 #include "support/universe_tick_access.hpp"
+
+using flop::world::test::UniversePhysicsAccess;
 
 using flop::world::test::UniverseTickAccess;
 
@@ -82,11 +86,6 @@ struct WarpFixture {
         flop::orbit::UniversalPropagator(mu, {ut, target, anchor.origin_id()}).state_at(0);
     const auto id = universe.add_craft(std::move(config), flop::test::stack_types());
     game.scene.craft.push_back(id);
-    if (universe.local_physics_world()) {
-      universe.track_local_physics_craft(
-          id, universe.craft(id).part_colliders(), flop::app::ORBITAL_TEST_PREVIEW_WELD
-      );
-    }
     return id;
   }
 
@@ -114,7 +113,7 @@ struct WarpFixture {
 };
 } // namespace
 
-TEST_CASE("Active craft reassignment updates the pilot, displays and physics as one operation") {
+TEST_CASE("Active craft reassignment updates the pilot and displays before physics checks") {
   using namespace flop;
   using enum app::CraftSwitch::Status;
   WarpFixture fixture;
@@ -145,9 +144,7 @@ TEST_CASE("Active craft reassignment updates the pilot, displays and physics as 
     controls.set_throttle(0.5);
     controls.set_steering(1);
     REQUIRE(select(b).status == changed);
-    CHECK(universe.local_physics_anchor() == b);
-    CHECK(universe.local_physics_world()->contains(a));
-    CHECK(scene.physics_preview_craft == b);
+    CHECK_FALSE(UniversePhysicsAccess::neighborhood(universe));
     CHECK(pilot.craft() == b);
     // The new pilot starts with cleared held input.
     const auto held = pilot.sample();
@@ -179,45 +176,39 @@ TEST_CASE("Active craft reassignment updates the pilot, displays and physics as 
     CHECK(craft.control().throttle() == 0.5);
   }
 
-  SECTION("refused and stale requests do not disturb the current assignment") {
-    const auto b = fixture.approach(90, 20);
+  SECTION("stale requests do not disturb the current assignment") {
     universe.control(pilot.session())->hold({0.5, 0, 1});
     auto &controls = static_cast<world::CraftAccess &>(universe).mutable_craft(a)->control();
     controls.set_throttle(0.5);
     controls.set_steering(1);
     const auto session_before = pilot.session();
-    const auto result = select(b);
-    CHECK(result.status == blocked);
-    CHECK(result.blocker == a);
     CHECK(select(world::CraftId::invalid).status == unavailable);
     CHECK(select(a).status == unchanged);
-    // The refused switches left the pilot on A with its steering intact.
+    // The stale request left the pilot on A with its steering intact.
     CHECK(pilot.session() == session_before);
     CHECK(pilot.craft() == a);
     CHECK(universe.craft(a).control().manual_steering() == 1);
-    CHECK(scene.physics_preview_craft == a);
-    CHECK(universe.local_physics_anchor() == a);
     CHECK(views.flight.subject == a);
     CHECK(map.subject == a);
     CHECK(map.maneuvers.subject() == a);
   }
 
-  SECTION("switching on rails redirects the next warning and solver restoration") {
+  SECTION("switching on rails preserves the next pair warning") {
     const auto b = fixture.approach(90, 20);
     CHECK_FALSE(fixture.advance(0, 5).blocked);
     REQUIRE(universe.warp().warp == 50);
-    REQUIRE_FALSE(universe.local_physics_world());
+    REQUIRE_FALSE(UniversePhysicsAccess::neighborhood(universe));
     REQUIRE(select(b).status == changed);
     CHECK(universe.warp().warp == 50);
     CHECK(universe.warp().rails_only);
-    CHECK_FALSE(universe.local_physics_world());
+    CHECK_FALSE(UniversePhysicsAccess::neighborhood(universe));
     const auto update = fixture.advance(fixture.step, 5);
     const auto *warning = find_fact<CollisionWarning>(update);
     REQUIRE(warning);
     CHECK(warning->first == a);
     CHECK(warning->second == b);
     CHECK(warning->enforced);
-    CHECK(universe.local_physics_anchor() == b);
+    CHECK_FALSE(UniversePhysicsAccess::neighborhood(universe));
     CHECK_FALSE(universe.warp().rails_only);
   }
 }
@@ -272,15 +263,17 @@ TEST_CASE("Cycling craft drains the old pilot's commands before attempting the s
     REQUIRE_FALSE(game.advance(fixture.step, false).blocked);
     app::handle_craft_switch(scene, pilot, views, input, announcement);
   };
-  // A full-throttle burn reaches the pilot's craft, and the switch is refused while it burns.
+  // The queued burn reaches A before the switch, and A keeps burning after it detaches.
   advance(route({KeyInput{InputKey::z, true}, next}));
   CHECK(universe.craft(a).control().throttle() == 1);
   CHECK(universe.craft(b).control().throttle() == 0);
-  CHECK(pilot.craft() == a);
-  CHECK(announcement.draw().text.starts_with("Cannot switch"));
-  CHECK(announcement.draw().text.find(universe.craft(a).name()) != std::string_view::npos);
+  CHECK(pilot.craft() == b);
+  CHECK(announcement.draw().text.starts_with("Piloting"));
+  CHECK(announcement.draw().text.find(universe.craft(b).name()) != std::string_view::npos);
 
-  // Cutting throttle reaches the same craft through its session.
+  // Return to A and cut throttle through its existing session.
+  advance(route({previous}));
+  CHECK(pilot.craft() == a);
   advance(route({KeyInput{InputKey::x, true}}));
   CHECK(universe.craft(a).control().throttle() == 0);
   CHECK(pilot.craft() == a);
@@ -307,7 +300,7 @@ TEST_CASE("collision warning truncates high warp once, then full physics handles
   CHECK(game.scene.universe->warp().warp == 1);
   CHECK_FALSE(universe.warp().rails_only);
   CHECK(universe.craft(id).orbit_state() == original);
-  REQUIRE(universe.local_physics_world());
+  CHECK_FALSE(UniversePhysicsAccess::neighborhood(universe));
 
   const auto resumed = fixture.advance(fixture.step, 10);
   REQUIRE_FALSE(resumed.blocked);
@@ -319,18 +312,18 @@ TEST_CASE("collision warning truncates high warp once, then full physics handles
   CHECK(universe.ut_sec() == Catch::Approx(entry - 0.25).margin(0.0001));
   CHECK(game.scene.universe->warp().warp == 1);
   CHECK(universe.craft(id).orbit_state() == original);
-  REQUIRE(universe.local_physics_world());
-  CHECK_FALSE(universe.local_physics_authoritative(id));
+  REQUIRE(UniversePhysicsAccess::neighborhood(universe));
+  CHECK_FALSE(UniversePhysicsAccess::authoritative(universe, id));
   // the bounding circles overlap before the actual part polygons touch
-  while (universe.ut_sec() < 90 && !universe.local_physics_authoritative(id)) {
+  while (universe.ut_sec() < 90 && !UniversePhysicsAccess::authoritative(universe, id)) {
     const auto update = fixture.advance(fixture.step);
     REQUIRE_FALSE(update.blocked);
     REQUIRE(update.completed_steps == 1);
   }
-  CHECK(universe.local_physics_world()->had_contact_impulse(id));
-  CHECK(universe.local_physics_world()->had_contact_impulse(anchor));
-  CHECK(universe.local_physics_authoritative(anchor));
-  CHECK(universe.local_physics_authoritative(id));
+  CHECK(UniversePhysicsAccess::neighborhood(universe)->had_contact_impulse(id));
+  CHECK(UniversePhysicsAccess::neighborhood(universe)->had_contact_impulse(anchor));
+  CHECK(UniversePhysicsAccess::authoritative(universe, anchor));
+  CHECK(UniversePhysicsAccess::authoritative(universe, id));
 }
 
 TEST_CASE("warning search covers a minute beyond the tick and cancels outstanding catch-up steps") {
@@ -421,8 +414,7 @@ TEST_CASE("A current physics requirement caps an increase without leaving contro
   WarpFixture fixture;
   auto &game = fixture.game;
   auto &universe = *game.scene.universe;
-  const auto *solver = universe.local_physics_world();
-  REQUIRE(solver);
+  REQUIRE_FALSE(UniversePhysicsAccess::neighborhood(universe));
   flop::world::CraftId neighbor;
   SECTION("inside the distance margin") {
     neighbor = fixture.approach(0, 0, 6);
@@ -442,7 +434,8 @@ TEST_CASE("A current physics requirement caps an increase without leaving contro
   REQUIRE(admission);
   CHECK(admission->second == neighbor);
   CHECK(admission->enforced);
-  CHECK(universe.local_physics_world() == solver);
+  const auto *solver = UniversePhysicsAccess::neighborhood(universe);
+  REQUIRE(solver);
 
   CHECK(fixture.advance(fixture.step / 2).completed_steps == 0);
   for (int attempt = 0; attempt < 2; ++attempt) {
@@ -452,7 +445,7 @@ TEST_CASE("A current physics requirement caps an increase without leaving contro
     CHECK_FALSE(find_fact<PhysicsStop>(limited));
     CHECK(universe.warp().warp == 20);
     CHECK_FALSE(universe.warp().rails_only);
-    CHECK(universe.local_physics_world() == solver);
+    CHECK(UniversePhysicsAccess::neighborhood(universe) == solver);
   }
   const auto continued = fixture.advance(fixture.step / 2);
   CHECK_FALSE(continued.blocked);
@@ -466,7 +459,7 @@ TEST_CASE("Increasing warp on rails still stops at a future physics boundary") {
   const auto id = fixture.approach(500, 0.02);
   CHECK_FALSE(fixture.advance(0, 5).blocked);
   REQUIRE(game.scene.universe->warp().warp == 50);
-  REQUIRE_FALSE(game.scene.universe->local_physics_world());
+  REQUIRE_FALSE(UniversePhysicsAccess::neighborhood(*game.scene.universe));
   const auto result = fixture.advance(fixture.step, 6);
   const auto *stop = find_fact<PhysicsStop>(result);
   REQUIRE(stop);
@@ -476,7 +469,7 @@ TEST_CASE("Increasing warp on rails still stops at a future physics boundary") {
   CHECK(game.scene.universe->ut_sec() > 0);
   CHECK(game.scene.universe->warp().warp == 1);
   CHECK_FALSE(game.scene.universe->warp().rails_only);
-  CHECK(game.scene.universe->local_physics_world());
+  CHECK(UniversePhysicsAccess::neighborhood(*game.scene.universe));
 }
 
 TEST_CASE("A close pair selected during rails warp forces 1x even on a warp increase") {
@@ -494,7 +487,7 @@ TEST_CASE("A close pair selected during rails warp forces 1x even on a warp incr
   REQUIRE(select(distant) == app::CraftSwitch::Status::changed);
   CHECK_FALSE(fixture.advance(0, 5).blocked);
   REQUIRE(game.scene.universe->warp().warp == 50);
-  REQUIRE_FALSE(scene.universe->local_physics_world());
+  REQUIRE_FALSE(UniversePhysicsAccess::neighborhood(*scene.universe));
   const auto neighbor = fixture.approach(0, 0, 6);
   REQUIRE(select(a) == app::CraftSwitch::Status::changed);
   const auto result = fixture.advance(fixture.step, 1);
@@ -506,7 +499,9 @@ TEST_CASE("A close pair selected during rails warp forces 1x even on a warp incr
   CHECK(stop->second == neighbor);
   CHECK(result.completed_steps == 0);
   CHECK(game.scene.universe->warp().warp == 1);
-  CHECK(scene.universe->local_physics_anchor() == a);
+  REQUIRE(UniversePhysicsAccess::neighborhood(*scene.universe));
+  CHECK(UniversePhysicsAccess::neighborhood(*scene.universe)->contains(a));
+  CHECK(UniversePhysicsAccess::neighborhood(*scene.universe)->contains(neighbor));
   CHECK_FALSE(scene.universe->warp().rails_only);
 }
 
@@ -516,7 +511,7 @@ TEST_CASE("The first scene assembles bodies, visuals, and the saved craft") {
   const auto scene = load_game_scene(resolver);
 
   REQUIRE(scene.universe != nullptr);
-  CHECK_FALSE(scene.universe->local_physics_world());
+  CHECK_FALSE(UniversePhysicsAccess::neighborhood(*scene.universe));
   const auto bodies = scene.universe->bodies();
   const auto folder_count = std::ranges::count_if(
       std::filesystem::directory_iterator(asset_root / "celestialbodies"),
@@ -539,28 +534,34 @@ TEST_CASE("The first scene assembles bodies, visuals, and the saved craft") {
   CHECK_FALSE(scene.universe->craft(scene.craft.front()).parts().empty());
 }
 
-TEST_CASE("The flight scene starts on rails with a full local physics shadow") {
+TEST_CASE("The flight scene admits a craft on demand for thrust") {
   const AssetResolver resolver{std::filesystem::path(FLOP_FIXTURES "/flight-v1")};
-  auto scene = load_game_scene(resolver, true);
+  auto scene = load_game_scene(resolver, {.enabled = true});
   auto &universe = *scene.universe;
   REQUIRE(scene.craft.size() == 1);
   const auto id = scene.craft.front();
-  const auto *physics = universe.local_physics_world();
+  CHECK_FALSE(UniversePhysicsAccess::neighborhood(universe));
+  REQUIRE(universe.open_control(id));
+  const auto initial = universe.sample_live_craft(id).value();
+  REQUIRE_FALSE(universe.step(StepRequest::service).advanced);
+  CHECK_FALSE(UniversePhysicsAccess::neighborhood(universe));
+  CHECK(universe.sample_live_craft(id)->state == initial.state);
+  universe.submit(StepWarp{5});
+  CHECK_FALSE(universe.step(StepRequest::service).blocked);
+  CHECK(universe.warp().rails_only);
+  universe.submit(flop::world::CancelWarp{});
+  CHECK_FALSE(universe.step(StepRequest::service).blocked);
+  CHECK_FALSE(UniversePhysicsAccess::neighborhood(universe));
+  const auto &craft = universe.craft(id);
+  submit_craft(universe, id, flop::world::SetThrottle{1});
+  REQUIRE_FALSE(universe.step(StepRequest::service).blocked);
+  const double starting_inertia = craft.mass_properties().moment_of_inertia_kg_m2;
+  REQUIRE_FALSE(universe.step().blocked);
+  const auto *physics = UniversePhysicsAccess::neighborhood(universe);
   REQUIRE(physics);
   REQUIRE(physics->part_states(id).size() == 3);
-  CHECK_FALSE(universe.local_physics_authoritative(id));
-  auto idle = load_game_scene(resolver, true);
-  idle.universe->submit(StepWarp{5});
-  CHECK_FALSE(idle.universe->step(StepRequest::service).blocked);
-  CHECK(idle.universe->warp().rails_only);
-  const auto &craft = universe.craft(id);
-  const double starting_inertia = craft.mass_properties().moment_of_inertia_kg_m2;
-
-  submit_craft(universe, id, flop::world::SetThrottle{1});
-  constexpr auto dt = flop::app::TickScheduler::REAL_TIME_STEP_SEC;
-  REQUIRE_FALSE(UniverseTickAccess::tick(universe, dt).blocked);
   CHECK(physics->snapshot().origin.epoch == universe.ut_sec());
-  CHECK(universe.local_physics_authoritative(id));
+  CHECK(UniversePhysicsAccess::authoritative(universe, id));
   CHECK(physics->assembly_motion(id).center_of_mass.velocity.length() > 0.001);
 
   const auto loaded = craft.mass_properties();
@@ -574,20 +575,47 @@ TEST_CASE("The flight scene starts on rails with a full local physics shadow") {
   CHECK(loaded.moment_of_inertia_kg_m2 == Catch::Approx(expected_inertia).margin(0.001));
 }
 
+TEST_CASE("Universe rejects invalid physics settings at construction") {
+  using namespace flop::world;
+  auto settings = PhysicsSettings{};
+  SECTION("zero weld frequency") {
+    settings.weld.angular_frequency_hz = 0;
+  }
+  SECTION("negative damping") {
+    settings.weld.linear_damping_ratio = -1;
+  }
+  SECTION("nonfinite recenter threshold") {
+    settings.recenter.velocity_m_per_s = std::numeric_limits<double>::infinity();
+  }
+  SECTION("nonpositive substeps") {
+    settings.substeps = -1;
+  }
+  SECTION("nonpositive interval cap") {
+    settings.step_cap = 0;
+  }
+  auto config = flop::test::orbital_system();
+  config.physics = settings;
+  CHECK_THROWS_AS(Universe(std::move(config)), std::invalid_argument);
+}
+
 TEST_CASE("Controllable warp caps physics steps per universe step") {
   using namespace flop::world;
   struct Policy {
     int selection;
     int warp;
     int intervals;
+    int cap{8};
   };
-  constexpr Policy policies[]{{0, 1, 1}, {1, 2, 2}, {2, 5, 5}, {3, 10, 8}, {4, 20, 8}};
+  constexpr Policy policies[]{
+      {0, 1, 1}, {1, 2, 2}, {2, 5, 5}, {3, 10, 8}, {4, 20, 8}, {4, 20, 3, 3}
+  };
   for (const auto policy : policies) {
-    auto scene = flop::test::orbital_scene(true);
+    auto config = flop::test::orbital_system();
+    config.physics = {.enabled = true, .step_cap = policy.cap};
+    Universe universe(std::move(config));
     auto reference_scene = flop::test::orbital_scene(true);
-    auto &universe = *scene.universe;
     auto &reference = *reference_scene.universe;
-    const auto id = scene.craft.front();
+    const auto id = universe.add_craft(flop::test::powered_stack(), flop::test::stack_types());
     for (auto *world : {&universe, &reference})
       submit_craft(*world, id, SetThrottle{1});
 
@@ -632,7 +660,7 @@ TEST_CASE("The 20x warp gate uses current physical commands and the rails entry 
     REQUIRE(burning.commands.back().warp);
     CHECK(burning.commands.back().warp->effective == 20);
     REQUIRE_FALSE(universe.step().blocked);
-    CHECK_FALSE(universe.can_return_to_rails(id));
+    CHECK_FALSE(UniversePhysicsAccess::can_return_to_rails(universe, id));
   }
 
   SECTION("the rails transition preserves motion and blocks simultaneous descent throttle") {
@@ -642,7 +670,7 @@ TEST_CASE("The 20x warp gate uses current physical commands and the rails entry 
     REQUIRE_FALSE(select(1).blocked);
     REQUIRE(universe.warp().warp == 50);
     CHECK(universe.warp().rails_only);
-    CHECK_FALSE(universe.local_physics_world());
+    CHECK_FALSE(UniversePhysicsAccess::neighborhood(universe));
     CHECK(universe.ut_sec() == before.ut_sec);
     CHECK(universe.sample_live_craft(id)->state == before.state);
     CHECK(craft.newtonian().angle_rad() == angle);
@@ -668,9 +696,9 @@ TEST_CASE("The 20x warp gate uses current physical commands and the rails entry 
     REQUIRE(universe.warp().warp == 20);
     CHECK_FALSE(universe.warp().rails_only);
     CHECK(craft.control().throttle() == 0.0);
-    REQUIRE(universe.local_physics_world());
-    CHECK(universe.local_physics_world()->snapshot().origin.epoch == rails.ut_sec);
-    CHECK_FALSE(universe.local_physics_authoritative(id));
+    REQUIRE(UniversePhysicsAccess::neighborhood(universe));
+    CHECK(UniversePhysicsAccess::neighborhood(universe)->snapshot().origin.epoch == rails.ut_sec);
+    CHECK_FALSE(UniversePhysicsAccess::authoritative(universe, id));
     CHECK(universe.sample_live_craft(id)->state == rails.state);
     CHECK(craft.find_auto_steer_command()->auto_steer_target_rad() == Catch::Approx(target));
     submit_craft(universe, id, SetThrottle{0.3});
@@ -717,7 +745,8 @@ TEST_CASE("Autosteer remains stable at controllable warp") {
       const auto &attitude = scene->universe->craft(id).newtonian();
       CHECK(std::abs(attitude.angle_rad() - next_heading) < 0.05);
       CHECK(std::abs(attitude.angular_velocity_rad_per_s()) < 0.05);
-      const auto welds = scene->universe->local_physics_world()->weld_separations(id);
+      const auto welds =
+          UniversePhysicsAccess::neighborhood(*scene->universe)->weld_separations(id);
       REQUIRE_FALSE(welds.empty());
       for (const auto &weld : welds) {
         CHECK(weld.linear_meters < 0.01);
@@ -768,9 +797,9 @@ TEST_CASE("Universe warns once and stops before an unpiloted encounter on rails"
   CHECK(physics.reason == PhysicsStopReason::interaction);
   CHECK(universe.ut_sec() == Catch::Approx(pair.entry_ut_sec - ADMISSION_LEAD_SEC).margin(0.001));
   CHECK(universe.warp().warp == 1);
-  REQUIRE(universe.local_physics_world());
-  CHECK(universe.local_physics_world()->contains(first));
-  CHECK(universe.local_physics_world()->contains(second));
+  REQUIRE(UniversePhysicsAccess::neighborhood(universe));
+  CHECK(UniversePhysicsAccess::neighborhood(universe)->contains(first));
+  CHECK(UniversePhysicsAccess::neighborhood(universe)->contains(second));
 }
 
 TEST_CASE("Universe reports distant physics boundaries and admits only compatible pairs") {
@@ -780,7 +809,18 @@ TEST_CASE("Universe reports distant physics boundaries and admits only compatibl
   const auto anchor = fixture.game.scene.craft.front();
   const auto [first, second] = fixture.distant_pair(0.5);
   bool can_admit = true;
-  SECTION("the existing world has no mandatory member") {}
+  SECTION("the existing world has no mandatory member") {
+    UniversePhysicsAccess::enable(
+        universe,
+        anchor,
+        anchor,
+        universe.craft(anchor).part_colliders(),
+        {8, 6, 1, 1},
+        {100, 10},
+        4,
+        flop::world::LocalPhysicsPolicy::event_driven
+    );
+  }
   SECTION("the existing world must keep a burning member") {
     submit_craft(universe, anchor, SetThrottle{0.5});
     can_admit = false;
@@ -800,16 +840,16 @@ TEST_CASE("Universe reports distant physics boundaries and admits only compatibl
   CHECK(physics.reason == PhysicsStopReason::interaction);
   CHECK(physics.enforced == can_admit);
   CHECK(universe.warp().warp == 20);
-  REQUIRE(universe.local_physics_world());
+  REQUIRE(UniversePhysicsAccess::neighborhood(universe));
   if (can_admit) {
     CHECK(universe.ut_sec() == Catch::Approx(physics.ut_sec));
-    CHECK(universe.local_physics_world()->contains(first));
-    CHECK(universe.local_physics_world()->contains(second));
+    CHECK(UniversePhysicsAccess::neighborhood(universe)->contains(first));
+    CHECK(UniversePhysicsAccess::neighborhood(universe)->contains(second));
   } else {
     CHECK(universe.ut_sec() == Catch::Approx(20 * NOMINAL_STEP_SEC));
-    CHECK(universe.local_physics_anchor() == anchor);
-    CHECK_FALSE(universe.local_physics_world()->contains(first));
-    CHECK_FALSE(universe.local_physics_world()->contains(second));
+    CHECK(UniversePhysicsAccess::neighborhood(universe)->contains(anchor));
+    CHECK_FALSE(UniversePhysicsAccess::neighborhood(universe)->contains(first));
+    CHECK_FALSE(UniversePhysicsAccess::neighborhood(universe)->contains(second));
   }
   REQUIRE(universe.step().advanced);
 }

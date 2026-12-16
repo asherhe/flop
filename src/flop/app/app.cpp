@@ -118,7 +118,7 @@ std::optional<AppState> App::setup(int argc, char **argv, int &exit_code) {
   AppState state;
   state.tonemap_preview = options->tonemap_preview;
   try {
-    state.game.replace_scene(load_game_scene(options->assets, true));
+    state.game.replace_scene(load_game_scene(options->assets, {.enabled = true}));
   } catch (const std::exception &error) {
     std::fprintf(stderr, "flop: failed to load scene: %s\n", error.what());
     exit_code = 1;

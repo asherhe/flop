@@ -4,13 +4,9 @@
 #include <utility>
 
 #include "flop/world/coord_frame.hpp"
+#include "flop/world/recenter_thresholds.hpp"
 
 namespace flop::world {
-
-struct RecenterThresholds {
-  double position_meters;
-  double velocity_m_per_s;
-};
 
 struct ComovingFrameStep {
   double dt_sec;

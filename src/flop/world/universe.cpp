@@ -14,7 +14,7 @@
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/math/utils.hpp"
 #include "flop/world/comoving_frame.hpp"
-#include "flop/world/local_physics.hpp"
+#include "flop/world/physics_manager.hpp"
 #include "flop/world/warp_manager.hpp"
 
 namespace flop::world {
@@ -175,6 +175,7 @@ Universe::Universe(UniverseConfig config) :
     bodies_(make_bodies(std::move(config.bodies), gravitational_constant_, *this)),
     origins_(make_origins(bodies_)), body_origin_ids_(make_body_origin_ids(bodies_, origins_)),
     root_origin_id_(root_origin_id(origins_)), resources_(std::move(config.resources)),
+    physics_manager_(std::make_unique<PhysicsManager>(config.physics)),
     warp_manager_(std::make_unique<WarpManager>()) {}
 
 std::optional<BodyId> Universe::find_body_id(std::string_view name) const noexcept {
@@ -503,6 +504,24 @@ const WarpStatus &Universe::warp() const noexcept {
   return warp_manager_->status();
 }
 
+std::optional<double> Universe::craft_interaction_radius_meters(CraftId id) const {
+  return physics_manager_->interaction_radius(*this, id);
+}
+
+void Universe::discard_held_input() {
+  for (const auto id : craft_ids()) {
+    if (auto *session = control(session_for_craft(id))) session->held_ = {};
+  }
+}
+
+void Universe::select_warp(std::size_t index, StepResult &result) {
+  const bool rails_only = warp_ladder()[index] > CONTROLLABLE_WARP_LIMIT;
+  physics_manager_->select_regime(*this, rails_only);
+  if (rails_only && !warp().rails_only) discard_held_input();
+  warp_manager_->select(index, ut_sec_, result);
+  controls_.set_pilot_locked(rails_only);
+}
+
 StepResult Universe::step(StepRequest request) {
   controls_.set_pilot_locked(warp().rails_only);
   StepResult result;
@@ -513,9 +532,67 @@ StepResult Universe::step(StepRequest request) {
       std::make_move_iterator(pending.begin()),
       std::make_move_iterator(pending.end())
   );
-  warp_manager_->step(*this, request, result);
+  const bool locked_at_entry = warp().rails_only;
+  if (locked_at_entry) discard_held_input();
+  const auto index = warp_manager_->resolve(result.commands, [&] {
+    return physics_manager_->requires_controllable_warp(*this, !locked_at_entry);
+  });
+  select_warp(index, result);
+  physics_manager_->ensure_mandatory_member(*this);
+
+  if (request == StepRequest::service) {
+    const auto due = physics_manager_->boundaries(*this, ut_sec());
+    (void)physics_manager_->report_boundaries(*this, due, result);
+    return result;
+  }
+
+  bool apply_held = !locked_at_entry && !warp().rails_only;
+  const double start_ut_sec = ut_sec();
+  const auto [intervals, dt_sec] = physics_manager_->subdivision(warp());
+  const auto boundary_fact_count = result.facts.size();
+  for (int interval = 0; interval < intervals; ++interval) {
+    const double now = ut_sec();
+    const auto due = physics_manager_->boundaries(*this, now + dt_sec);
+    const auto stop = std::ranges::find_if(due, [&](const PhysicsManager::Boundary &boundary) {
+      return physics_manager_->boundary_stops(*this, boundary);
+    });
+    const double duration = stop == due.end() ? dt_sec : stop->ut_sec - now;
+    const auto first_fact = result.facts.size();
+    if (duration > 0) {
+      if (apply_held) {
+        for (const auto id : craft_ids()) {
+          const auto *session = control(session_for_craft(id));
+          if (session && session->attached()) (void)apply_held_input(session->id());
+        }
+        apply_held = false;
+      }
+      auto tick = advance_motion(duration, warp().rails_only);
+      if (tick.blocked) {
+        result.facts.resize(boundary_fact_count);
+        result.blocked = std::move(tick.blocked);
+        return result;
+      }
+      result.facts.insert(
+          result.facts.end(),
+          std::make_move_iterator(tick.facts.begin()),
+          std::make_move_iterator(tick.facts.end())
+      );
+    }
+    const bool stopped = physics_manager_->report_boundaries(*this, due, result);
+    std::stable_sort(
+        result.facts.begin() + first_fact,
+        result.facts.end(),
+        [](const TickFact &first, const TickFact &second) {
+          return std::visit([](const auto &fact) { return fact.ut_sec; }, first) <
+                 std::visit([](const auto &fact) { return fact.ut_sec; }, second);
+        }
+    );
+    if (stopped) break;
+  }
+  result.advanced = ut_sec() > start_ut_sec;
   return result;
 }
+
 
 TickResult Universe::tick_exact(double dt_sec) {
   return advance_motion(dt_sec, controls_.pilot_locked(), true);
@@ -530,7 +607,10 @@ TickResult Universe::advance_motion(double dt_sec, bool pilot_locked, bool drain
     throw std::invalid_argument("Universe tick must advance to a finite UT");
   }
 
-  if (drain_craft_commands) (void)controls_.apply_commands();
+  if (drain_craft_commands) {
+    (void)controls_.apply_commands();
+    if (dt_sec > 0) physics_manager_->ensure_mandatory_member(*this);
+  }
   if (dt_sec == 0) {
     return {};
   }
@@ -539,7 +619,7 @@ TickResult Universe::advance_motion(double dt_sec, bool pilot_locked, bool drain
   std::vector<PreparedCrossing> crossings;
   steps.reserve(craft_order_.size());
   for (const auto id : craft_order_) {
-    if (local_physics_authoritative(id)) continue;
+    if (physics_manager_->authoritative(id)) continue;
     const auto &craft = *craft_.at(id).craft;
     const auto invalid_trajectory = [&](const std::exception &error) -> TickResult {
       return {
@@ -598,14 +678,10 @@ TickResult Universe::advance_motion(double dt_sec, bool pilot_locked, bool drain
   }
 
   // validate all rails endpoints before changing shared solver membership
-  auto *local = local_physics_.get();
-  LocalPhysics::Step physics_step;
-  if (local) {
-    if (auto blocked = local->prepare(*this, physics_step, next_ut_sec)) {
-      return {{}, std::move(blocked)};
-    }
-    local->solve(*this, physics_step, dt_sec, pilot_locked);
-  }
+  PhysicsManager::Step physics_step;
+  if (auto blocked = physics_manager_->prepare(*this, physics_step, next_ut_sec))
+    return {{}, std::move(blocked)};
+  physics_manager_->solve(*this, physics_step, dt_sec, pilot_locked);
 
   // Preserve each same-UT chain and insertion order across craft for ties.
   std::ranges::stable_sort(crossings, {}, [](const PreparedCrossing &crossing) {
@@ -631,7 +707,7 @@ TickResult Universe::advance_motion(double dt_sec, bool pilot_locked, bool drain
     }
     (void)craft.step(step.endpoint);
   }
-  if (local) local->finish(*this, physics_step, next_ut_sec);
+  physics_manager_->finish(*this, physics_step, next_ut_sec);
   publish_tick(next_ut_sec);
   for (const auto id : craft_order_) {
     auto &frame = craft_.at(id).craft->effect_frame_;

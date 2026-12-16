@@ -1,4 +1,4 @@
-#include "flop/physics/local_physics_world.hpp"
+#include "flop/physics/physics_neighborhood.hpp"
 
 #include <algorithm>
 #include <array>
@@ -414,7 +414,7 @@ world::CoordFrameSnapshot coasting_frame(
   };
 }
 
-struct LocalPhysicsWorld::Solver {
+struct PhysicsNeighborhood::Solver {
   Solver() {
     auto definition = b2DefaultWorldDef();
     definition.gravity = {};
@@ -437,7 +437,7 @@ struct LocalPhysicsWorld::Solver {
   const CraftAssembly &assembly(world::CraftId id) const { return *assemblies.at(id); }
 };
 
-LocalPhysicsWorld::LocalPhysicsWorld(
+PhysicsNeighborhood::PhysicsNeighborhood(
     const orbit::OriginHierarchy &origins, const world::CoordFrameSnapshot &frame
 ) : frame_(frame), solver_(std::make_unique<Solver>()) {
   (void)origins.origin(frame_.origin.origin_id);
@@ -446,9 +446,9 @@ LocalPhysicsWorld::LocalPhysicsWorld(
   }
 }
 
-LocalPhysicsWorld::~LocalPhysicsWorld() = default;
+PhysicsNeighborhood::~PhysicsNeighborhood() = default;
 
-void LocalPhysicsWorld::add_craft(
+void PhysicsNeighborhood::add_craft(
     const craft::Craft &craft,
     const orbit::OrbitState &center_of_mass,
     std::span<const PartColliders> colliders,
@@ -464,52 +464,52 @@ void LocalPhysicsWorld::add_craft(
   );
 }
 
-void LocalPhysicsWorld::remove_craft(world::CraftId id) {
+void PhysicsNeighborhood::remove_craft(world::CraftId id) {
   if (awaiting_frame_finish_) throw std::logic_error("Finish the preceding physics frame step");
   if (!solver_->assemblies.erase(id)) throw std::out_of_range("Unknown physics assembly");
 }
 
-bool LocalPhysicsWorld::contains(world::CraftId id) const noexcept {
+bool PhysicsNeighborhood::contains(world::CraftId id) const noexcept {
   return solver_->assemblies.contains(id);
 }
 
-world::CoordState LocalPhysicsWorld::part_state(world::CraftId id, std::size_t part_index) const {
+world::CoordState PhysicsNeighborhood::part_state(world::CraftId id, std::size_t part_index) const {
   return solver_->assembly(id).part_state(part_index);
 }
 
-std::vector<world::CoordState> LocalPhysicsWorld::part_states(world::CraftId id) const {
+std::vector<world::CoordState> PhysicsNeighborhood::part_states(world::CraftId id) const {
   return solver_->assembly(id).part_states();
 }
 
-AssemblyMotion LocalPhysicsWorld::assembly_motion(world::CraftId id) const {
+AssemblyMotion PhysicsNeighborhood::assembly_motion(world::CraftId id) const {
   return solver_->assembly(id).motion();
 }
 
-bool LocalPhysicsWorld::has_touching_contacts(world::CraftId id) const {
+bool PhysicsNeighborhood::has_touching_contacts(world::CraftId id) const {
   return solver_->assembly(id).has_touching_contacts();
 }
 
-bool LocalPhysicsWorld::had_contact_impulse(world::CraftId id) const {
+bool PhysicsNeighborhood::had_contact_impulse(world::CraftId id) const {
   return solver_->assembly(id).had_contact_impulse();
 }
 
-double LocalPhysicsWorld::part_mass_kg(world::CraftId id, std::size_t part_index) const {
+double PhysicsNeighborhood::part_mass_kg(world::CraftId id, std::size_t part_index) const {
   return b2Body_GetMass(solver_->assembly(id).bodies.at(part_index));
 }
 
-double LocalPhysicsWorld::part_inertia_kg_m2(world::CraftId id, std::size_t part_index) const {
+double PhysicsNeighborhood::part_inertia_kg_m2(world::CraftId id, std::size_t part_index) const {
   return b2Body_GetRotationalInertia(solver_->assembly(id).bodies.at(part_index));
 }
 
-std::span<const double> LocalPhysicsWorld::part_inertia_per_mass_m2(world::CraftId id) const {
+std::span<const double> PhysicsNeighborhood::part_inertia_per_mass_m2(world::CraftId id) const {
   return solver_->assembly(id).part_inertia_per_mass_m2;
 }
 
-std::vector<WeldSeparation> LocalPhysicsWorld::weld_separations(world::CraftId id) const {
+std::vector<WeldSeparation> PhysicsNeighborhood::weld_separations(world::CraftId id) const {
   return solver_->assembly(id).weld_separations();
 }
 
-void LocalPhysicsWorld::apply_impulse_at_part_center(
+void PhysicsNeighborhood::apply_impulse_at_part_center(
     world::CraftId id, std::size_t part_index, Vec2d impulse_newton_sec
 ) {
   b2Body_ApplyLinearImpulseToCenter(
@@ -517,25 +517,25 @@ void LocalPhysicsWorld::apply_impulse_at_part_center(
   );
 }
 
-void LocalPhysicsWorld::step(double dt_sec, int substeps) {
+void PhysicsNeighborhood::step(double dt_sec, int substeps) {
   if (awaiting_frame_finish_) throw std::logic_error("Finish the preceding physics frame step");
   const float solver_dt_sec = checked_step_duration(dt_sec, substeps);
   b2World_Step(solver_->world, solver_dt_sec, substeps);
   advance_coasting_frame(dt_sec);
 }
 
-void LocalPhysicsWorld::advance_coasting_frame(double dt_sec) {
+void PhysicsNeighborhood::advance_coasting_frame(double dt_sec) {
   frame_.origin.epoch += dt_sec;
   frame_.origin.state.position += frame_.origin.state.velocity * dt_sec;
   frame_.origin_offset_meters += frame_.origin_offset_velocity_m_per_s * dt_sec;
 }
 
-void LocalPhysicsWorld::step(const AssemblySteps &inputs, double dt_sec, int substeps) {
+void PhysicsNeighborhood::step(const AssemblySteps &inputs, double dt_sec, int substeps) {
   solve(inputs, dt_sec, substeps);
   advance_coasting_frame(dt_sec);
 }
 
-std::vector<Vec2d> LocalPhysicsWorld::effective_accelerations(
+std::vector<Vec2d> PhysicsNeighborhood::effective_accelerations(
     world::CraftId id, const world::CoordFrameStep &motion, const world::GravityField &gravity
 ) const {
   const auto begin = motion.begin();
@@ -560,7 +560,7 @@ std::vector<Vec2d> LocalPhysicsWorld::effective_accelerations(
   return accelerations;
 }
 
-void LocalPhysicsWorld::step_in_frame(
+void PhysicsNeighborhood::step_in_frame(
     const AssemblySteps &inputs, const world::CoordFrameSnapshot &end, int substeps
 ) {
   if (end.orientation_rad != 0 || end.angular_velocity_rad_per_s != 0) {
@@ -571,7 +571,7 @@ void LocalPhysicsWorld::step_in_frame(
   awaiting_frame_finish_ = true;
 }
 
-void LocalPhysicsWorld::finish_frame_step(const world::CoordFrameStep &step) {
+void PhysicsNeighborhood::finish_frame_step(const world::CoordFrameStep &step) {
   const auto end = step.end();
   if (!awaiting_frame_finish_) throw std::logic_error("No solved frame step to finish");
   if (end.origin.epoch != frame_.origin.epoch || end.orientation_rad != 0 ||
@@ -605,7 +605,7 @@ void LocalPhysicsWorld::finish_frame_step(const world::CoordFrameStep &step) {
   awaiting_frame_finish_ = false;
 }
 
-void LocalPhysicsWorld::reseed(
+void PhysicsNeighborhood::reseed(
     const craft::Craft &craft,
     const orbit::OrbitState &center_of_mass,
     std::span<const PartColliders> colliders,
@@ -616,7 +616,7 @@ void LocalPhysicsWorld::reseed(
   slot = make_assembly(solver_->world, craft, center_of_mass, frame_, colliders, weld);
 }
 
-void LocalPhysicsWorld::solve(const AssemblySteps &inputs, double dt_sec, int substeps) {
+void PhysicsNeighborhood::solve(const AssemblySteps &inputs, double dt_sec, int substeps) {
   if (awaiting_frame_finish_) throw std::logic_error("Finish the preceding physics frame step");
   const auto solver_dt_sec = checked_step_duration(dt_sec, substeps);
   if (inputs.size() != solver_->assemblies.size()) {
