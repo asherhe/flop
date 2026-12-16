@@ -98,6 +98,11 @@ inline constexpr std::size_t STEP_RETRY_SEARCH_LIMIT = 4 * DEFAULT_ENCOUNTER_STE
     std::size_t retry_limit = STEP_RETRY_SEARCH_LIMIT
 );
 
+// Integrate a finite state only when the whole interval is certified inside its current SOI.
+[[nodiscard]] std::optional<OrbitState> numerical_coast(
+    const OriginHierarchy &origins, const OrbitState &start, double end_ut
+);
+
 // extend a nonempty, resolved prefix from build_patches using the same catalog.
 // return whether published coverage or patches changed; an unresolved end stays unavailable.
 [[nodiscard]] bool extend_patches(

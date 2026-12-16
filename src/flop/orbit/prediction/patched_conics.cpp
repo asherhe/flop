@@ -245,4 +245,104 @@ bool extend_patches(
   return true;
 }
 
+namespace {
+
+constexpr int MAX_INTEGRATION_STEPS = 256;
+constexpr double POSITION_TOLERANCE_M = 0.001;
+constexpr double VELOCITY_TOLERANCE_M_PER_S = 0.00001;
+
+bool finite(StateVectors state) {
+  return is_finite(state.position) && is_finite(state.velocity) &&
+         std::isfinite(state.position.length()) && std::isfinite(state.velocity.length());
+}
+
+std::optional<double> travel_bound(StateVectors start, double mu, double duration) {
+  if (!finite(start)) return {};
+  const double radius = start.position.length();
+  if (!(radius > 0)) return {};
+  // Until radius falls below half its starting value, gravity cannot exceed this bound.
+  const double half_radius = radius / 2;
+  const double acceleration = (mu / half_radius) / half_radius;
+  const double displacement = (start.velocity.length() + 0.5 * acceleration * duration) * duration;
+  if (!(displacement < half_radius)) return {};
+  return displacement;
+}
+
+StateVectors offset_state(StateVectors start, StateVectors rate, double dt) {
+  return {start.position + dt * rate.position, start.velocity + dt * rate.velocity};
+}
+
+StateVectors derivative(StateVectors state, double mu) {
+  const double radius = state.position.length();
+  return {state.velocity, (state.position / radius) * (-(mu / radius) / radius)};
+}
+
+std::optional<StateVectors> integrate(StateVectors start, double mu, double dt, int steps) {
+  auto state = start;
+  const double h = dt / steps;
+  for (int i = 0; i < steps; ++i) {
+    const auto a = derivative(state, mu);
+    const auto b = derivative(offset_state(state, a, h / 2), mu);
+    const auto c = derivative(offset_state(state, b, h / 2), mu);
+    const auto d = derivative(offset_state(state, c, h), mu);
+    if (!finite(a) || !finite(b) || !finite(c) || !finite(d)) return {};
+    state = offset_state(
+        state,
+        {a.position / 6 + b.position / 3 + c.position / 3 + d.position / 6,
+         a.velocity / 6 + b.velocity / 3 + c.velocity / 3 + d.velocity / 6},
+        h
+    );
+    if (!finite(state) || !(state.position.length() > 0)) return {};
+  }
+  return state;
+}
+
+bool agrees(StateVectors first, StateVectors second) {
+  return (first.position - second.position).length() <= POSITION_TOLERANCE_M &&
+         (first.velocity - second.velocity).length() <= VELOCITY_TOLERANCE_M_PER_S;
+}
+
+} // namespace
+
+std::optional<OrbitState> numerical_coast(
+    const OriginHierarchy &origins, const OrbitState &start, double end_ut
+) try {
+  const double duration = end_ut - start.epoch;
+  if (!(duration > 0) || !std::isfinite(duration)) return {};
+  const auto &center = origins.origin(start.origin_id);
+  const auto mu = center.gravitational_parameter;
+  const auto displacement = travel_bound(start.state, mu, duration);
+  if (!displacement) return {};
+  // Bound relative travel for every possible SOI exit or entry over the full interval.
+  if (center.parent && !(start.state.position.length() + *displacement + POSITION_TOLERANCE_M <
+                         center.sphere_of_influence_radius))
+    return {};
+  for (const auto &child : origins.origins()) {
+    if (child.parent != center.id) continue;
+    const auto child_start = origins.propagator_about_parent(child.id).state_at(start.epoch);
+    const auto child_displacement = travel_bound(child_start, mu, duration);
+    if (!child_displacement || !((start.state.position - child_start.position).length() >
+                                 child.sphere_of_influence_radius + *displacement +
+                                     *child_displacement + POSITION_TOLERANCE_M))
+      return {};
+  }
+
+  auto coarse = integrate(start.state, mu, duration, 1);
+  for (int steps = 2; steps <= MAX_INTEGRATION_STEPS; steps *= 2) {
+    const auto fine = integrate(start.state, mu, duration, steps);
+    if (coarse && fine && agrees(*coarse, *fine) &&
+        (fine->position - start.state.position).length() <= *displacement + POSITION_TOLERANCE_M) {
+      const auto round_trip = integrate(*fine, mu, -duration, steps);
+      if (round_trip && agrees(start.state, *round_trip))
+        return OrbitState{end_ut, *fine, start.origin_id};
+    }
+    coarse = fine;
+  }
+  return {};
+} catch (const std::domain_error &) {
+  return {};
+} catch (const std::runtime_error &) {
+  return {};
+}
+
 } // namespace flop::orbit

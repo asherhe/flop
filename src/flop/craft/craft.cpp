@@ -220,6 +220,10 @@ orbit::StateVectors Craft::state_at(double ut_sec) const {
       native_orbit_sample_->seed_revision == seed_revision_) {
     return native_orbit_sample_->state;
   }
+  const auto radius = orbit_state_.state.position.length();
+  if (ut_sec == orbit_state_.epoch && radius > 0 && std::isfinite(radius) &&
+      is_finite(orbit_state_.state.velocity))
+    return orbit_state_.state;
   const auto state = propagator().state_at(ut_sec);
   native_orbit_sample_ = NativeOrbitSample{ut_sec, seed_revision_, state};
   return state;

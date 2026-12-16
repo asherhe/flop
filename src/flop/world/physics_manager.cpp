@@ -832,9 +832,14 @@ void PhysicsManager::solve(Universe &universe, Step &step) {
     local->solve(universe, prepared);
 }
 
-void PhysicsManager::finish(Universe &universe, Step &step, double next_ut_sec) {
-  for (auto &[local, prepared] : step.neighborhoods)
+void PhysicsManager::finish(
+    Universe &universe, Step &step, double next_ut_sec, std::vector<TickFact> &facts
+) {
+  for (auto &[local, prepared] : step.neighborhoods) {
+    if (prepared.frame_step->used_numerical_fallback())
+      facts.emplace_back(NumericalFallback{local->anchor_id, next_ut_sec, true});
     local->finish(universe, prepared, next_ut_sec);
+  }
 }
 
 PhysicsManager::Subdivision PhysicsManager::subdivision(const WarpStatus &warp) const {

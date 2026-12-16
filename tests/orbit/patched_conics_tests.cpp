@@ -264,6 +264,26 @@ TEST_CASE("Live patch search retries once with bounded additional effort") {
   CHECK(exhausted == build_step_patches(origins, initial, 0, end, 0, 1));
 }
 
+TEST_CASE("Numerical coast validates continuity and rejects ambiguous boundaries") {
+  const OriginHierarchy origins({
+      {"planet", PLANET_MU, {}, {}, 0},
+      {"moon", MOON_MU, "planet", MOON, SOI_RADIUS},
+  });
+  const auto planet = origins.origin_id("planet");
+  const OrbitState start{0, {{2000, 0}, {0, 220}}, planet};
+  const auto numerical = numerical_coast(origins, start, 1);
+  REQUIRE(numerical);
+  const auto analytic = UniversalPropagator(PLANET_MU, start).state_at(1);
+  CHECK((numerical->state.position - analytic.position).length() < 0.001);
+  CHECK((numerical->state.velocity - analytic.velocity).length() < 0.00001);
+
+  const OrbitState near_crossing{0, APPROACH, planet};
+  CHECK_FALSE(numerical_coast(origins, near_crossing, 20));
+  auto invalid = start;
+  invalid.state.velocity.x = std::numeric_limits<double>::infinity();
+  CHECK_FALSE(numerical_coast(origins, invalid, 1));
+}
+
 TEST_CASE("Forecast sampling respects gaps and unresolved endpoints") {
   const OriginHierarchy origins({{"planet", PLANET_MU, {}, {}, 0}});
   const auto planet = origins.origin_id("planet");

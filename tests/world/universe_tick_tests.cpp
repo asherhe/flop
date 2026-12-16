@@ -1400,6 +1400,29 @@ TEST_CASE("Universe limits warp for realizable steering and restores the single 
   }
 }
 
+TEST_CASE("A finite trajectory outside the analytic domain advances by numerical fallback") {
+  using namespace flop::world;
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
+  auto config = burn_craft();
+  config.orbit->state = {{1e220, 0}, {0, 3}};
+  const auto id = universe.add_craft(config, craft_types());
+  const auto before = universe.sample_live_craft(id).value();
+  const auto result = universe.step();
+  REQUIRE_FALSE(result.blocked);
+  REQUIRE(result.advanced);
+  REQUIRE(result.facts.size() == 1);
+  const auto &fallback = std::get<NumericalFallback>(result.facts.front());
+  CHECK(fallback.craft_id == id);
+  CHECK_FALSE(fallback.neighborhood_frame);
+  CHECK(fallback.ut_sec == universe.ut_sec());
+  const auto after = universe.sample_live_craft(id).value();
+  CHECK(is_finite(after.state.position));
+  CHECK(is_finite(after.state.velocity));
+  CHECK(after.state.position.x == before.state.position.x);
+  CHECK(after.state.position.y == Approx(3 * NOMINAL_STEP_SEC));
+  CHECK(after.state.velocity.approx(before.state.velocity, 0, 1e-12));
+}
+
 TEST_CASE("Universe reports a blocked preflight without advancing simulation time") {
   using namespace flop::world;
   Universe universe({.bodies = {root_body()}, .resources = resource_types()});

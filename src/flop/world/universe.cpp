@@ -23,6 +23,7 @@ namespace {
 struct PreparedCraftStep {
   CraftId id;
   craft::plugin::StepState endpoint;
+  std::optional<orbit::OrbitState> fallback_seed;
 };
 
 struct PreparedCrossing {
@@ -618,6 +619,32 @@ TickResult Universe::advance_motion(
   for (const auto id : craft_order_) {
     if (physics_manager_->authoritative(id)) continue;
     const auto &craft = *craft_.at(id).craft;
+    const auto recover_trajectory = [&] {
+      if (!recover) return false;
+      try {
+        const auto start = craft.state_at(ut_sec_);
+        const auto seed =
+            orbit::numerical_coast(origins_, {ut_sec_, start, craft.origin_id()}, next_ut_sec);
+        if (!seed) return false;
+        steps.push_back({
+            id,
+            {next_ut_sec,
+             dt_sec,
+             seed->origin_id,
+             seed->state,
+             pilot_locked,
+             orbit::orbital_orientation(start)},
+            seed,
+        });
+        return true;
+      } catch (const std::domain_error &) {
+        return false;
+      } catch (const std::runtime_error &) {
+        return false;
+      } catch (const std::invalid_argument &) {
+        return false;
+      }
+    };
     const auto invalid_trajectory = [&](const std::exception &error) -> TickResult {
       return {
           {},
@@ -669,9 +696,11 @@ TickResult Universe::advance_motion(
             orbit::orbital_orientation(seed.state)}}
       );
     } catch (const std::domain_error &error) {
-      return invalid_trajectory(error);
+      if (!recover_trajectory()) return invalid_trajectory(error);
     } catch (const std::runtime_error &error) {
-      return invalid_trajectory(error);
+      if (!recover_trajectory()) return invalid_trajectory(error);
+    } catch (const std::invalid_argument &error) {
+      if (!recover_trajectory()) return invalid_trajectory(error);
     }
   }
 
@@ -710,13 +739,18 @@ TickResult Universe::advance_motion(
   }
   for (auto &step : steps) {
     auto &craft = *craft_.at(step.id).craft;
-    if (const auto *outcome = physics_step.outcome(step.id)) {
+    const auto *outcome = physics_step.outcome(step.id);
+    if (step.fallback_seed && (!outcome || !outcome->motion)) {
+      craft.install_orbit_seed(*step.fallback_seed);
+      result.facts.emplace_back(NumericalFallback{step.id, next_ut_sec});
+    }
+    if (outcome) {
       outcome->coast_if_needed(craft, dt_sec);
       continue;
     }
     (void)craft.commit_rails_motion(step.endpoint);
   }
-  physics_manager_->finish(*this, physics_step, next_ut_sec);
+  physics_manager_->finish(*this, physics_step, next_ut_sec, result.facts);
   publish_tick(next_ut_sec);
   for (const auto id : craft_order_) {
     auto &frame = craft_.at(id).craft->effect_frame_;

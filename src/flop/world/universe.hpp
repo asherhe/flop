@@ -95,7 +95,14 @@ struct PhysicsStop {
   bool enforced;
 };
 
-using TickFact = std::variant<AppliedSOICrossing, WarpChanged, CollisionWarning, PhysicsStop>;
+struct NumericalFallback {
+  CraftId craft_id;
+  double ut_sec;
+  bool neighborhood_frame{};
+};
+
+using TickFact =
+    std::variant<AppliedSOICrossing, WarpChanged, CollisionWarning, PhysicsStop, NumericalFallback>;
 
 enum class TickBlockReason : std::uint8_t {
   incomplete_coverage,

@@ -27,6 +27,7 @@ public:
     PreparedStep(PreparedStep &&) noexcept = default;
     PreparedStep &operator=(PreparedStep &&) noexcept = default;
     [[nodiscard]] const CoordFrameStep &motion() const;
+    [[nodiscard]] bool used_numerical_fallback() const;
 
   private:
     friend class ComovingFrame;

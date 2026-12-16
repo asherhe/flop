@@ -114,7 +114,7 @@ public:
       Universe &universe, Step &step, double next_ut_sec, bool retry
   );
   void solve(Universe &universe, Step &step);
-  void finish(Universe &universe, Step &step, double next_ut_sec);
+  void finish(Universe &universe, Step &step, double next_ut_sec, std::vector<TickFact> &facts);
   void select_regime(Universe &universe, bool rails_only);
   [[nodiscard]] bool requires_controllable_warp(Universe &universe, bool preview_held);
   struct Subdivision {

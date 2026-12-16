@@ -45,6 +45,15 @@ public:
   ) const override {
     if (!std::isfinite(ut_sec) || ut_sec < begin_.origin.epoch || ut_sec > end_.origin.epoch)
       throw std::invalid_argument("Frame step evaluation time is outside its interval");
+    if (numerical_) {
+      const auto sample = ut_sec == begin_.origin.epoch
+                              ? std::optional{begin_.origin}
+                              : orbit::numerical_coast(origins_, begin_.origin, ut_sec);
+      if (!sample) throw std::domain_error("Numerical frame could not sample its interval");
+      return gravity.differential_acceleration_m_per_s2(
+          {*sample, {}, sample->origin_id}, local_state.position
+      );
+    }
     const auto sample = trajectory_.sample_at(ut_sec, origins_);
     if (!sample) throw std::domain_error("Frame trajectory does not cover evaluation time");
     const orbit::OrbitState origin{ut_sec, sample->state, sample->native_origin_id};
@@ -58,11 +67,16 @@ private:
   CoordFrameSnapshot begin_, end_;
   std::optional<CoordTransform> rebase_;
   orbit::OrbitPatchSegments trajectory_;
+  bool numerical_{};
   orbit::OriginHierarchy origins_;
 };
 
 const CoordFrameStep &ComovingFrame::PreparedStep::motion() const {
   return *step_;
+}
+
+bool ComovingFrame::PreparedStep::used_numerical_fallback() const {
+  return step_->numerical_;
 }
 
 ComovingFrame::ComovingFrame(
@@ -81,28 +95,45 @@ void ComovingFrame::set_thresholds(RecenterThresholds thresholds) {
 
 std::optional<ComovingFrame::PreparedStep> ComovingFrame::prepare_step(
     const orbit::OriginHierarchy &origins, double end_ut_sec, bool retry
-) const try {
+) const {
   const double begin_ut_sec = snapshot_.origin.epoch;
   if (!std::isfinite(end_ut_sec - begin_ut_sec) || end_ut_sec <= begin_ut_sec) {
     throw std::invalid_argument("Comoving frame advance requires a later committed UT");
   }
 
-  auto trajectory = retry ? orbit::build_step_patches(origins, seed_, begin_ut_sec, end_ut_sec)
-                          : orbit::build_patches(origins, seed_, begin_ut_sec, end_ut_sec);
-  const auto *destination = trajectory.patch_at(end_ut_sec);
-  if (!destination) return std::nullopt;
+  const auto fallback = [&]() -> std::optional<PreparedStep> {
+    if (!retry) return {};
+    const auto endpoint = orbit::numerical_coast(origins, snapshot_.origin, end_ut_sec);
+    if (!endpoint) return {};
+    auto step = std::make_shared<Step>(
+        snapshot_, CoordFrameSnapshot{*endpoint}, orbit::OrbitPatchSegments{}, origins
+    );
+    step->numerical_ = true;
+    return PreparedStep(*this, std::move(step));
+  };
 
-  const auto &primary = origins.origin(destination->orbit.origin_id);
-  const auto state = orbit::UniversalPropagator(primary.gravitational_parameter, destination->orbit)
-                         .state_at(end_ut_sec);
-  const CoordFrameSnapshot end{{end_ut_sec, state, primary.id}};
-  return PreparedStep(
-      *this, std::make_shared<Step>(snapshot_, end, std::move(trajectory), origins)
-  );
-} catch (const std::domain_error &) {
-  return std::nullopt;
-} catch (const std::runtime_error &) {
-  return std::nullopt;
+  try {
+    auto trajectory = retry ? orbit::build_step_patches(origins, seed_, begin_ut_sec, end_ut_sec)
+                            : orbit::build_patches(origins, seed_, begin_ut_sec, end_ut_sec);
+    const auto *destination = trajectory.patch_at(end_ut_sec);
+    if (!destination) return std::nullopt;
+
+    const auto &primary = origins.origin(destination->orbit.origin_id);
+    const auto state =
+        orbit::UniversalPropagator(primary.gravitational_parameter, destination->orbit)
+            .state_at(end_ut_sec);
+    const CoordFrameSnapshot end{{end_ut_sec, state, primary.id}};
+    return PreparedStep(
+        *this, std::make_shared<Step>(snapshot_, end, std::move(trajectory), origins)
+    );
+  } catch (const std::domain_error &) {
+    return fallback();
+  } catch (const std::runtime_error &) {
+    return fallback();
+  } catch (const std::invalid_argument &) {
+    if (!retry) throw;
+    return fallback();
+  }
 }
 
 std::shared_ptr<const CoordFrameStep> ComovingFrame::finish_step(
@@ -123,7 +154,8 @@ std::shared_ptr<const CoordFrameStep> ComovingFrame::finish_step(
     step.end_ = recentered;
     seed_ = attached_state;
   } else {
-    seed_ = step.trajectory_.patch_at(attached_state.epoch)->orbit;
+    seed_ =
+        step.numerical_ ? step.end_.origin : step.trajectory_.patch_at(attached_state.epoch)->orbit;
   }
   snapshot_ = step.end_;
   last_step_ = std::move(prepared.step_);
