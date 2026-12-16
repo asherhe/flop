@@ -135,6 +135,8 @@ public:
     double entry_ut_sec{};
   };
   [[nodiscard]] std::vector<Boundary> boundaries(Universe &universe, double end_ut_sec);
+  // Published craft motion and order can change even when UT stays fixed.
+  void invalidate_encounter_envelopes() noexcept { envelope_rows_.clear(); }
   [[nodiscard]] bool boundary_stops(Universe &universe, const Boundary &boundary) const;
   [[nodiscard]] bool report_boundaries(
       Universe &universe, std::span<const Boundary> boundaries, StepResult &result
@@ -231,11 +233,19 @@ private:
     Vec2d center;
     double radius;
   };
-  [[nodiscard]] bool clearly_separated(Universe &universe, Pair pair, double radius, double end_ut);
-  [[nodiscard]] const std::optional<EncounterEnvelope> &envelope(
-      Universe &universe, CraftId id, double end_ut
+  // Entries follow Universe::craft_order() and are absent when the arc cannot be certified.
+  using EnvelopeRow = std::vector<std::optional<EncounterEnvelope>>;
+  [[nodiscard]] const EnvelopeRow &prepare_envelope_row(Universe &universe, double end_ut);
+  [[nodiscard]] std::optional<EncounterEnvelope> build_envelope(
+      const Universe &universe, CraftId id, double dt
+  ) const;
+  [[nodiscard]] static bool clearly_separated(
+      const std::optional<EncounterEnvelope> &first,
+      const std::optional<EncounterEnvelope> &second,
+      double radius
   );
-  std::map<std::pair<CraftId, double>, std::optional<EncounterEnvelope>> envelopes_;
+  std::map<double, EnvelopeRow> envelope_rows_;
+  std::vector<std::optional<orbit::StateVectors>> body_samples_;
   std::optional<double> envelope_epoch_;
   std::map<Pair, double> warned_entries_;
   std::map<Pair, double> linked_until_;

@@ -4,6 +4,7 @@
 #error "Universe physics access is restricted to tests and the physics benchmark"
 #endif
 
+#include <algorithm>
 #include <utility>
 
 #include "flop/world/physics_manager.hpp"
@@ -11,6 +12,20 @@
 namespace flop::world::test {
 
 struct UniversePhysicsAccess {
+  static auto encounter_envelope(Universe &universe, CraftId id, double horizon) {
+    const auto order = universe.craft_order();
+    const auto index = std::ranges::find(order, id) - order.begin();
+    return universe.physics_manager_->prepare_envelope_row(universe, horizon).at(index);
+  }
+
+  static std::size_t encounter_row_count(const Universe &universe) {
+    return universe.physics_manager_->envelope_rows_.size();
+  }
+
+  static auto encounter_boundaries(Universe &universe, double horizon) {
+    return universe.physics_manager_->boundaries(universe, horizon);
+  }
+
   static void enable(
       Universe &universe,
       CraftId id,

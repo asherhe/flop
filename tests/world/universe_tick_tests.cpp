@@ -430,6 +430,44 @@ TEST_CASE("A numerical preflight failure leaves the last committed orbit readabl
 }
 
 
+TEST_CASE("Encounter envelope rows use exact horizons and committed craft order") {
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
+  const auto first = universe.add_craft(burn_craft(), craft_types());
+  const auto second = universe.add_craft(burn_craft(), craft_types());
+  const double end = 0.25;
+  const double longer_end = std::nextafter(end, 1.0);
+  const auto initial = UniversePhysicsAccess::encounter_envelope(universe, second, end);
+  REQUIRE(initial);
+  CHECK(UniversePhysicsAccess::encounter_row_count(universe) == 1);
+  REQUIRE(UniversePhysicsAccess::encounter_envelope(universe, first, end));
+  CHECK(UniversePhysicsAccess::encounter_row_count(universe) == 1);
+  REQUIRE(UniversePhysicsAccess::encounter_envelope(universe, first, longer_end));
+  CHECK(UniversePhysicsAccess::encounter_row_count(universe) == 2);
+
+  auto moved = universe.craft(second).orbit_state();
+  moved.state.position.x += 10'000;
+  UniverseTickAccess::install_seed(universe, second, moved);
+  const auto unpublished = UniversePhysicsAccess::encounter_envelope(universe, second, end);
+  REQUIRE(unpublished);
+  CHECK(unpublished->center == initial->center);
+  UniverseTickAccess::publish_at_current_ut(universe);
+  CHECK(universe.ut_sec() == 0);
+  CHECK(UniversePhysicsAccess::encounter_row_count(universe) == 0);
+  const auto published = UniversePhysicsAccess::encounter_envelope(universe, second, end);
+  REQUIRE(published);
+  CHECK(published->center == moved.state.position);
+
+  const auto added = universe.add_craft(burn_craft(), craft_types());
+  const auto appended = UniversePhysicsAccess::encounter_envelope(universe, added, end);
+  REQUIRE(appended);
+  CHECK(appended->center == universe.sample_live_craft(added)->state.position);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 0.1).blocked);
+  const auto advanced = UniversePhysicsAccess::encounter_envelope(universe, second, end);
+  REQUIRE(advanced);
+  CHECK(advanced->center == universe.sample_live_craft(second)->state.position);
+  CHECK(advanced->center != published->center);
+}
+
 TEST_CASE("Live crossings commit in time order while the display forecast stays separate") {
   Universe universe({.bodies = {crossing_root(), crossing_moon()}, .resources = resource_types()});
   const auto later_id = universe.add_craft(approaching_craft(-650), craft_types());
@@ -446,6 +484,7 @@ TEST_CASE("Live crossings commit in time order while the display forecast stays 
   auto &earlier = *std::next(crafts.begin());
 
   constexpr double HORIZON_SEC = 7;
+  CHECK_FALSE(UniversePhysicsAccess::encounter_envelope(universe, earlier_id, HORIZON_SEC));
   const auto later_forecast = later.predict_patches(0, HORIZON_SEC);
   const auto earlier_forecast = earlier.predict_patches(0, HORIZON_SEC);
   REQUIRE(later_forecast.segments.patches.size() == 2);
@@ -476,6 +515,9 @@ TEST_CASE("Live crossings commit in time order while the display forecast stays 
   CHECK(later.seed_revision() == later_revision + 1);
   CHECK_FALSE(earlier.forecast().source_seed_revision);
   CHECK(earlier.forecast().forecast_revision == earlier_forecast.forecast_revision + 1);
+  const auto inside = UniversePhysicsAccess::encounter_envelope(universe, earlier_id, HORIZON_SEC);
+  REQUIRE(inside);
+  CHECK(inside->center.approx(universe.sample_live_craft(earlier_id, root)->state.position));
 
   for (const auto &crossing : {first, second}) {
     const auto &craft = universe.craft(crossing.craft_id);

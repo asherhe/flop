@@ -375,6 +375,38 @@ TEST_CASE("collision warning truncates high warp once, then full physics handles
   CHECK(UniversePhysicsAccess::authoritative(universe, id));
 }
 
+TEST_CASE("An uncertified encounter envelope keeps the detailed forecast path") {
+  using namespace flop::world;
+  WarpFixture fixture;
+  auto &universe = *fixture.game.scene.universe;
+  const auto anchor = fixture.game.scene.craft.front();
+  const auto neighbor = fixture.approach(30, 20);
+  const double horizon = 1000;
+  REQUIRE_FALSE(UniversePhysicsAccess::encounter_envelope(universe, neighbor, horizon));
+  const auto pair = std::pair{anchor, neighbor};
+
+  SECTION("the detailed entry still schedules a physics boundary") {
+    const auto due = UniversePhysicsAccess::encounter_boundaries(universe, horizon);
+    const auto contact = std::ranges::find_if(due, [&](const auto &boundary) {
+      return boundary.pair == pair && boundary.kind == PhysicsManager::BoundaryKind::physics;
+    });
+    REQUIRE(contact != due.end());
+    CHECK(contact->ut_sec > 0);
+    CHECK(contact->ut_sec < 30);
+  }
+
+  SECTION("incomplete coverage still schedules an incomplete boundary") {
+    auto working = universe.craft(neighbor).orbit_state();
+    working.state.position.x += 1;
+    UniverseTickAccess::install_seed(universe, neighbor, working);
+    const auto due = UniversePhysicsAccess::encounter_boundaries(universe, horizon);
+    REQUIRE(due.size() == 1);
+    CHECK(due.front().pair == pair);
+    CHECK(due.front().kind == PhysicsManager::BoundaryKind::incomplete);
+    CHECK(due.front().ut_sec == universe.ut_sec());
+  }
+}
+
 TEST_CASE("warning search covers a minute beyond the tick and cancels outstanding catch-up steps") {
   WarpFixture fixture;
   auto &game = fixture.game;
@@ -1234,6 +1266,9 @@ TEST_CASE("One frozen craft preserves its committed state while a separate solve
   CHECK(universe.craft(a).mass_properties().total_mass_kg < mass_a);
   CHECK(UniversePhysicsAccess::neighborhood(universe, a) == local_a);
   CHECK_FALSE(UniversePhysicsAccess::neighborhood(universe, b));
+  const double horizon = universe.ut_sec() + 0.25;
+  const auto checkpoint = UniversePhysicsAccess::encounter_envelope(universe, b, horizon);
+  REQUIRE(checkpoint);
 
   const auto retry = universe.step();
   REQUIRE_FALSE(retry.blocked);
@@ -1243,6 +1278,11 @@ TEST_CASE("One frozen craft preserves its committed state while a separate solve
     return recovered && recovered->craft_id == b;
   }));
   CHECK_FALSE(universe.craft_is_frozen(b));
+  const auto awake = UniversePhysicsAccess::encounter_envelope(universe, b, horizon);
+  REQUIRE(awake);
+  const auto root = universe.origin_id("Sun");
+  CHECK(awake->center.approx(universe.sample_live_craft(b, root)->state.position));
+  CHECK(awake->center != checkpoint->center);
   CHECK(&universe.craft(b) == identity);
   CHECK(universe.session_for_craft(b) == session_b);
   CHECK_FALSE(universe.control(session_b)->held().throttle_set);

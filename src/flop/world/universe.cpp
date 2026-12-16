@@ -347,6 +347,7 @@ CraftId Universe::add_craft(
     throw;
   }
   ++next_craft_id_;
+  physics_manager_->invalidate_encounter_envelopes();
   return id;
 }
 
@@ -470,6 +471,7 @@ CommandRouter::Status Universe::apply_held_input(ControlSessionId id) {
 }
 
 void Universe::publish_tick(double ut_sec) noexcept {
+  physics_manager_->invalidate_encounter_envelopes();
   for (auto &[id, entry] : craft_) {
     if (entry.frozen) continue;
     entry.published_seed = entry.craft->orbit_state();

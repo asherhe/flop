@@ -384,6 +384,7 @@ void PhysicsManager::publish_rails_motion(Universe &universe, CraftId craft_id) 
     newtonian.coast(inertia, 0);
     entry.published_seed = craft.orbit_state();
     entry.published_seed_revision = craft.seed_revision();
+    invalidate_encounter_envelopes();
   }
 }
 
@@ -633,7 +634,10 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
   std::vector<CraftId> ids;
   std::vector<double> radii;
   std::vector<Active *> owners;
-  for (const auto id : universe.craft_ids()) {
+  std::vector<std::size_t> envelope_indices;
+  const auto order = universe.craft_order();
+  for (std::size_t i = 0; i < order.size(); ++i) {
+    const auto id = order[i];
     if ((universe.craft_is_frozen(id) && !waking.contains(id)) ||
         std::ranges::find(excluded, id) != excluded.end())
       continue;
@@ -643,6 +647,7 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
     ids.push_back(id);
     radii.push_back(radius.value_or(0));
     owners.push_back(owner);
+    envelope_indices.push_back(i);
   }
 
   std::vector<std::size_t> parent(ids.size());
@@ -654,6 +659,12 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
     }
     return index;
   };
+  const double resident_horizon = now + ADMISSION_LEAD_SEC;
+  const double other_horizon = std::max(next_ut_sec, resident_horizon);
+  const double resident_end = std::ceil(resident_horizon / ADMISSION_LEAD_SEC) * ADMISSION_LEAD_SEC;
+  const double other_end = std::ceil(other_horizon / ADMISSION_LEAD_SEC) * ADMISSION_LEAD_SEC;
+  const EnvelopeRow *resident_row = nullptr;
+  const EnvelopeRow *other_row = nullptr;
   for (std::size_t a = 0; a < ids.size(); ++a) {
     for (std::size_t b = a + 1; b < ids.size(); ++b) {
       const bool resident = owners[a] && owners[a] == owners[b];
@@ -663,37 +674,39 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
       const bool forced =
           std::ranges::find(forced_links, Pair{ids[a], ids[b]}) != forced_links.end();
       current = ids[a];
-      const double horizon =
-          resident ? now + ADMISSION_LEAD_SEC : std::max(next_ut_sec, now + ADMISSION_LEAD_SEC);
-      const double forecast_end = std::ceil(horizon / ADMISSION_LEAD_SEC) * ADMISSION_LEAD_SEC;
+      const double horizon = resident ? resident_horizon : other_horizon;
+      const double forecast_end = resident ? resident_end : other_end;
       const double radius =
           radii[a] + radii[b] + BASELINE_MARGIN_METERS + (resident ? RELEASE_MARGIN_METERS : 0);
       const Pair pair{ids[a], ids[b]};
       bool linked = touching || forced;
-      if (!pinned && !linked && radii[a] > 0 && radii[b] > 0 &&
-          !clearly_separated(universe, {ids[a], ids[b]}, radius, forecast_end)) {
-        const auto pair_state = universe.predict_craft_interaction(
-            ids[a],
-            ids[b],
-            radii[a] + radii[b] + (resident ? RELEASE_MARGIN_METERS : 0),
-            forecast_end
-        );
-        linked =
-            pair_state.within_baseline ||
-            (pair_state.encounter && pair_state.encounter->ut_sec <= horizon) ||
-            (pair_state.time_to_impact_sec && *pair_state.time_to_impact_sec <= ADMISSION_LEAD_SEC);
-        const bool unclear = !pair_state.complete && pair_state.searched_through_ut_sec <= horizon;
-        if (resident && unclear) linked = true;
-        if (!resident && !linked && unclear && advances &&
-            pair_state.searched_through_ut_sec <= next_ut_sec && !waking.contains(ids[a]) &&
-            !waking.contains(ids[b])) {
-          return BlockedTick{
+      if (!pinned && !linked && radii[a] > 0 && radii[b] > 0) {
+        auto *&row = resident ? resident_row : other_row;
+        if (!row) row = &prepare_envelope_row(universe, forecast_end);
+        if (!clearly_separated((*row)[envelope_indices[a]], (*row)[envelope_indices[b]], radius)) {
+          const auto pair_state = universe.predict_craft_interaction(
               ids[a],
-              next_ut_sec,
-              pair_state.searched_through_ut_sec,
-              TickBlockReason::incomplete_coverage,
-              "Craft interaction search could not clear the requested interval"
-          };
+              ids[b],
+              radii[a] + radii[b] + (resident ? RELEASE_MARGIN_METERS : 0),
+              forecast_end
+          );
+          linked =
+              pair_state.within_baseline ||
+              (pair_state.encounter && pair_state.encounter->ut_sec <= horizon) ||
+              (pair_state.time_to_impact_sec && *pair_state.time_to_impact_sec <= ADMISSION_LEAD_SEC);
+          const bool unclear = !pair_state.complete && pair_state.searched_through_ut_sec <= horizon;
+          if (resident && unclear) linked = true;
+          if (!resident && !linked && unclear && advances &&
+              pair_state.searched_through_ut_sec <= next_ut_sec && !waking.contains(ids[a]) &&
+              !waking.contains(ids[b])) {
+            return BlockedTick{
+                ids[a],
+                next_ut_sec,
+                pair_state.searched_through_ut_sec,
+                TickBlockReason::incomplete_coverage,
+                "Craft interaction search could not clear the requested interval"
+            };
+          }
         }
       }
       if (linked) linked_until[pair] = now + ENCOUNTER_COOLDOWN_SEC;

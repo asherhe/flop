@@ -63,90 +63,122 @@ std::optional<double> travel_bound(const orbit::StateVectors &start, double mu, 
 
 } // namespace
 
-const std::optional<PhysicsManager::EncounterEnvelope> &PhysicsManager::envelope(
-    Universe &universe, CraftId id, double end_ut
+const PhysicsManager::EnvelopeRow &PhysicsManager::prepare_envelope_row(
+    Universe &universe, double end_ut
 ) {
   const double now = universe.ut_sec();
   if (envelope_epoch_ != now) {
-    envelopes_.clear();
+    envelope_rows_.clear();
+    const auto origins = universe.origins_.origins();
+    body_samples_.assign(origins.size() + 1, std::nullopt);
+    for (const auto &body : origins) {
+      if (!body.parent) continue;
+      try {
+        body_samples_[static_cast<std::size_t>(body.id)] =
+            universe.origins_.propagator_about_parent(body.id).state_at(now);
+      } catch (const std::domain_error &) {
+      } catch (const std::runtime_error &) {}
+    }
     envelope_epoch_ = now;
   }
-  auto [entry, inserted] = envelopes_.try_emplace({id, end_ut});
-  if (!inserted) return entry->second;
-  const auto compute = [&]() -> std::optional<EncounterEnvelope> {
-    const auto sample = universe.sample_live_craft(id);
-    if (!sample) return {};
-    const auto &origins = universe.origins_;
-    const auto &native = origins.origin(sample->output_origin_id);
-    const auto dt = end_ut - now;
-    const auto native_travel = travel_bound(sample->state, native.gravitational_parameter, dt);
-    if (!native_travel) return {};
-    if (native.parent &&
-        !(sample->state.position.length() + *native_travel < native.sphere_of_influence_radius))
+  if (const auto existing = envelope_rows_.find(end_ut); existing != envelope_rows_.end())
+    return existing->second;
+
+  EnvelopeRow row;
+  row.reserve(universe.craft_count());
+  for (const auto id : universe.craft_order()) {
+    std::optional<EncounterEnvelope> bound;
+    try {
+      bound = build_envelope(universe, id, end_ut - now);
+    } catch (const std::domain_error &) {
+    } catch (const std::runtime_error &) {}
+    row.push_back(bound);
+  }
+  return envelope_rows_.emplace(end_ut, std::move(row)).first->second;
+}
+
+std::optional<PhysicsManager::EncounterEnvelope> PhysicsManager::build_envelope(
+    const Universe &universe, CraftId id, double dt
+) const {
+  const auto sample = universe.sample_live_craft(id);
+  if (!sample) return {};
+  const auto &origins = universe.origins_;
+  const auto &native = origins.origin(sample->output_origin_id);
+  const auto native_travel = travel_bound(sample->state, native.gravitational_parameter, dt);
+  if (!native_travel) return {};
+  if (native.parent &&
+      !(sample->state.position.length() + *native_travel < native.sphere_of_influence_radius))
+    return {};
+  for (const auto &child : origins.origins()) {
+    if (child.parent != native.id) continue;
+    const auto &motion = body_samples_[static_cast<std::size_t>(child.id)];
+    if (!motion) return {};
+    const auto child_travel = travel_bound(*motion, native.gravitational_parameter, dt);
+    if (!child_travel || !((sample->state.position - motion->position).length() >
+                           child.sphere_of_influence_radius + *child_travel + *native_travel))
       return {};
-    for (const auto &child : origins.origins()) {
-      if (child.parent != native.id) continue;
-      const auto motion = origins.propagator_about_parent(child.id).state_at(now);
-      const auto child_travel = travel_bound(motion, native.gravitational_parameter, dt);
-      if (!child_travel || !((sample->state.position - motion.position).length() >
-                             child.sphere_of_influence_radius + *child_travel + *native_travel))
-        return {};
-    }
-    // Each ancestor adds a bounded arc in the same parallel axes.
-    auto center = sample->state.position;
-    double radius = *native_travel;
-    double magnitudes = center.length();
-    for (auto source = native.id; origins.origin(source).parent;) {
-      const auto parent = *origins.origin(source).parent;
-      const auto motion = origins.propagator_about_parent(source).state_at(now);
-      const auto travel = travel_bound(motion, origins.origin(parent).gravitational_parameter, dt);
-      if (!travel) return {};
-      center += motion.position;
-      magnitudes += motion.position.length();
-      radius += *travel;
-      source = parent;
-    }
-    radius += 64 * std::numeric_limits<double>::epsilon() * magnitudes;
-    if (!is_finite(center) || !std::isfinite(radius)) return {};
-    return EncounterEnvelope{center, radius};
-  };
-  try {
-    entry->second = compute();
-  } catch (const std::domain_error &) {
-  } catch (const std::runtime_error &) {}
-  return entry->second;
+  }
+  // Each ancestor adds a bounded arc in the same parallel axes.
+  auto center = sample->state.position;
+  double radius = *native_travel;
+  double magnitudes = center.length();
+  for (auto source = native.id; origins.origin(source).parent;) {
+    const auto parent = *origins.origin(source).parent;
+    const auto &motion = body_samples_[static_cast<std::size_t>(source)];
+    if (!motion) return {};
+    const auto travel = travel_bound(*motion, origins.origin(parent).gravitational_parameter, dt);
+    if (!travel) return {};
+    center += motion->position;
+    magnitudes += motion->position.length();
+    radius += *travel;
+    source = parent;
+  }
+  radius += 64 * std::numeric_limits<double>::epsilon() * magnitudes;
+  if (!is_finite(center) || !std::isfinite(radius)) return {};
+  return EncounterEnvelope{center, radius};
 }
 
 bool PhysicsManager::clearly_separated(
-    Universe &universe, Pair pair, double radius, double end_ut
+    const std::optional<EncounterEnvelope> &first,
+    const std::optional<EncounterEnvelope> &second,
+    double radius
 ) {
-  const auto &first = envelope(universe, pair.first, end_ut);
-  if (!first) return false;
-  const auto &second = envelope(universe, pair.second, end_ut);
-  return second &&
+  return first && second &&
          (first->center - second->center).length() > radius + first->radius + second->radius;
 }
 
 std::vector<PhysicsManager::Boundary> PhysicsManager::boundaries(
     Universe &universe, double end_ut_sec
 ) {
-  std::vector<std::pair<CraftId, double>> radii;
-  for (const auto id : universe.craft_ids()) {
+  struct Candidate {
+    CraftId id;
+    std::size_t index;
+    double radius;
+  };
+  std::vector<Candidate> candidates;
+  const auto order = universe.craft_order();
+  for (std::size_t i = 0; i < order.size(); ++i) {
+    const auto id = order[i];
     if (universe.craft_is_frozen(id)) continue;
-    if (const auto radius = interaction_radius(universe, id)) radii.emplace_back(id, *radius);
+    if (const auto radius = interaction_radius(universe, id)) candidates.push_back({id, i, *radius});
   }
+  if (candidates.size() < 2) return {};
 
   const double now = universe.ut_sec();
   const double admission_end = end_ut_sec + ADMISSION_LEAD_SEC;
+  const double warning_end = end_ut_sec + WARNING_LEAD_SEC;
+  const auto &admission = prepare_envelope_row(universe, admission_end);
+  const EnvelopeRow *warning = nullptr;
   std::vector<Boundary> due;
-  for (auto first = radii.begin(); first != radii.end(); ++first) {
-    for (auto second = std::next(first); second != radii.end(); ++second) {
-      const Pair pair{first->first, second->first};
-      const double combined_radius = first->second + second->second;
+  for (auto first = candidates.begin(); first != candidates.end(); ++first) {
+    for (auto second = std::next(first); second != candidates.end(); ++second) {
+      const Pair pair{first->id, second->id};
+      const double combined_radius = first->radius + second->radius;
       const bool may_warn =
           rails_only_ && (controlled(universe, pair.first) || controlled(universe, pair.second));
       const double margin_radius = combined_radius + BASELINE_MARGIN_METERS;
-      const bool admission_clear = clearly_separated(universe, pair, margin_radius, admission_end);
+      const bool admission_clear =
+          clearly_separated(admission[first->index], admission[second->index], margin_radius);
       const auto *resident = find(pair.first);
       const bool both_live = resident && resident == find(pair.second);
       if (admission_clear) reported_physics_.erase(pair);
@@ -183,8 +215,10 @@ std::vector<PhysicsManager::Boundary> PhysicsManager::boundaries(
         warned_entries_.erase(pair);
         continue;
       }
-      const double warning_end = end_ut_sec + WARNING_LEAD_SEC;
-      if (!may_warn || clearly_separated(universe, pair, combined_radius, warning_end)) continue;
+      if (!may_warn) continue;
+      if (!warning) warning = &prepare_envelope_row(universe, warning_end);
+      if (clearly_separated((*warning)[first->index], (*warning)[second->index], combined_radius))
+        continue;
       const auto forecast =
           forecast_pair(universe, pair.first, pair.second, combined_radius, warning_end);
       if (!forecast) continue;
