@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cmath>
 #include <exception>
+#include <filesystem>
 #include <iomanip>
 #include <iostream>
 #include <memory>
@@ -39,7 +40,7 @@ struct WeldProfile {
 };
 
 struct Scenario {
-  std::string assets = FLOP_BENCHMARK_ASSET_ROOT;
+  std::string assets;
   std::string save = app::scene_save_path().address();
   std::size_t craft_index{};
   YAML::Node colliders;
@@ -59,11 +60,11 @@ struct Scenario {
   };
 };
 
-Scenario load_scenario(const YAML::Node &node) {
-  Scenario scenario;
-  if (!node) return scenario;
+Scenario load_scenario(const std::filesystem::path &path, Scenario scenario = {}) {
+  const auto node = YAML::LoadFile(path.string());
   if (!node.IsMap()) throw std::invalid_argument("Scenario must be a YAML mapping");
-  scenario.assets = node["assets"].as<std::string>(scenario.assets);
+  if (const auto assets = node["assets"])
+    scenario.assets = (path.parent_path() / assets.as<std::string>()).lexically_normal().string();
   scenario.save = node["save"].as<std::string>(scenario.save);
   scenario.craft_index = node["craft_index"].as<std::size_t>(scenario.craft_index);
   scenario.thrust_scale = node["thrust_scale"].as<double>(scenario.thrust_scale);
@@ -295,7 +296,8 @@ int main(int argc, char **argv) try {
     std::cerr << "Usage: flop_physics_benchmark [scenario.yaml]\n";
     return argc > 2 ? 2 : 0;
   }
-  const auto scenario = argc == 2 ? load_scenario(YAML::LoadFile(argv[1])) : Scenario{};
+  auto scenario = load_scenario(FLOP_BENCHMARK_SCENARIO);
+  if (argc == 2) scenario = load_scenario(std::filesystem::absolute(argv[1]), std::move(scenario));
   std::cout << "weld,step_mode,warp,base_tick_hz,ticks,total_tick_ms,mean_frame_ms,p95_frame_ms,"
                "peak_weld_mm,peak_weld_deg,settled_after_sec,final_velocity_error_m_per_s,"
                "spin_after_pulse_rad_per_s,outer_step_ms,final_position_error_m,"

@@ -8,7 +8,7 @@ cmake --build --preset tests --target flop_physics_benchmark
 .\build\tests\tests\flop_physics_benchmark.exe
 ```
 
-Pass a YAML file as the only argument to customize the run. Omitted keys use the defaults shown below. The default asset root is the repository's `assets` directory. Set `assets` to use a different asset catalog. The save address uses the normal `assets/` prefix, and `craft_index` selects a craft in save order starting at zero.
+Pass a YAML file as the only argument to customize the run. Omitted keys use the defaults shown below. The default asset root is the frozen flight-v1 catalog used by `tests/fixtures/warp-v1.yaml`. Set `assets` to use a different asset catalog. Relative roots resolve from the scenario file. The save address uses the normal `assets/` prefix, and `craft_index` selects a craft in save order starting at zero.
 
 ```yaml
 save: assets/saves/orbital_test.yaml

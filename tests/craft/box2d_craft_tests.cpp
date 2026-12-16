@@ -12,13 +12,6 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "flop/app/game_scene.hpp"
-#include "flop/app/orbital_test_physics.hpp"
-#include "flop/config/asset_path.hpp"
-#include "flop/config/decode/body.hpp"
-#include "flop/config/decode/part.hpp"
-#include "flop/config/decode/resources.hpp"
-#include "flop/config/decode/save.hpp"
-#include "flop/config/load.hpp"
 #include "flop/craft/craft.hpp"
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/math/utils.hpp"
@@ -29,29 +22,26 @@
 #include "flop/world/control_session.hpp"
 #include "flop/world/universe.hpp"
 
+#include "fixtures/weld-v1.hpp"
+#include "support/orbital_scene.hpp"
+
 namespace {
 
 using Catch::Approx;
 using flop::Vec2d;
-using flop::config::AssetPath;
-using flop::config::AssetResolver;
-using flop::config::load_config;
 using flop::craft::Craft;
-using flop::craft::PartTypeConfig;
-using flop::craft::ResourceTypeConfig;
 using flop::physics::LocalPhysicsWorld;
 using flop::physics::PartColliders;
 using flop::physics::WeldSeparation;
-using flop::world::BodyConfig;
 using flop::world::CommandRouter;
 using flop::world::CraftId;
 using flop::world::LocalPhysicsPolicy;
 using flop::world::Universe;
 
 constexpr float DT_SEC = 1.0f / 60.0f;
-constexpr int SUBSTEPS = flop::app::ORBITAL_TEST_SUBSTEPS;
+constexpr int SUBSTEPS = flop::test::weld_v1::substeps;
 constexpr int STEPS = 180;
-constexpr auto WELD = flop::app::ORBITAL_TEST_BASELINE_WELD;
+constexpr auto WELD = flop::test::weld_v1::settings;
 
 void enable_self_anchored_physics(
     Universe &universe,
@@ -63,46 +53,17 @@ void enable_self_anchored_physics(
   universe.enable_local_physics(id, id, colliders, WELD, thresholds, SUBSTEPS, policy);
 }
 
-Universe load_universe(const AssetResolver &resolver) {
-  return Universe(
-      {.bodies =
-           {
-               load_config<BodyConfig>(resolver, AssetPath("assets/celestialbodies/Sun/Sun.yaml")),
-               load_config<BodyConfig>(
-                   resolver, AssetPath("assets/celestialbodies/Hamswell/Hamswell.yaml")
-               ),
-           },
-       .resources = load_config<std::vector<ResourceTypeConfig>>(
-           resolver, AssetPath("assets/resources.yaml")
-       )}
-  );
-}
-
-Craft &load_craft(const AssetResolver &resolver, Universe &universe, Vec2d offset_meters = {}) {
-  std::vector<PartTypeConfig> types{
-      flop::config::load_part_type(resolver, "TestingCommandPod"),
-      flop::config::load_part_type(resolver, "TestingTank"),
-      flop::config::load_part_type(resolver, "TestingEngine"),
-  };
-  auto saved =
-      flop::config::load_save(resolver, AssetPath("assets/saves/orbital_test.yaml"), types);
-  REQUIRE(saved.size() == 1);
-  REQUIRE(saved.front().orbit);
-  saved.front().instantiate_ids = true;
-  saved.front().orbit->state.position += offset_meters;
-  saved.front().initial_attitude.angular_momentum_kg_m2_per_s = 0;
-  const auto id = universe.add_craft(std::move(saved.front()), std::move(types));
-  auto crafts = universe.crafts();
-  const auto selected =
-      std::ranges::find(crafts, static_cast<std::uint64_t>(id), &Craft::runtime_id);
-  REQUIRE(selected != crafts.end());
-  return *selected;
+Craft &add_stack(Universe &universe, Vec2d offset_meters = {}) {
+  auto config = flop::test::powered_stack(std::to_string(universe.craft_count()) + "-");
+  config.orbit->state.position += offset_meters;
+  config.initial_attitude.angular_momentum_kg_m2_per_s = 0;
+  const auto id = universe.add_craft(std::move(config), flop::test::stack_types());
+  return *static_cast<flop::world::CraftAccess &>(universe).mutable_craft(id);
 }
 
 struct OrbitalCraftFixture {
-  const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
-  Universe universe = load_universe(resolver);
-  Craft &craft = load_craft(resolver, universe);
+  Universe universe = Universe(flop::test::orbital_system());
+  Craft &craft = add_stack(universe);
   const std::vector<PartColliders> colliders = craft.part_colliders();
   const CraftId id = static_cast<CraftId>(craft.runtime_id());
   LocalPhysicsWorld physics{
@@ -158,7 +119,7 @@ WeldSeparation peak_separation(const LocalPhysicsWorld &physics, CraftId id) {
 
 } // namespace
 
-TEST_CASE("The saved three-part craft coasts in Box2D without startup preload") {
+TEST_CASE("The three-part craft coasts in Box2D without startup preload") {
   OrbitalCraftFixture fixture;
   auto &physics = fixture.physics;
   const auto id = fixture.id;
@@ -239,11 +200,11 @@ TEST_CASE("A failed reseed preserves the live assembly until a valid replacement
   CHECK(physics.snapshot().origin.epoch == Approx(seed.epoch + DT_SEC));
 }
 
-TEST_CASE("The saved three-part craft's Box2D welds settle after a transverse disturbance") {
+TEST_CASE("The three-part craft's Box2D welds settle after a transverse disturbance") {
   OrbitalCraftFixture fixture;
   auto &physics = fixture.physics;
   const auto id = fixture.id;
-  constexpr double IMPULSE_NEWTON_SEC = 480;
+  constexpr double IMPULSE_NEWTON_SEC = flop::test::weld_v1::impulse_newton_sec;
   const auto states = physics.part_states(id);
   const auto pod_to_tank = states[0].pose.position_meters - states[1].pose.position_meters;
   const auto tank_to_engine = states[1].pose.position_meters - states[2].pose.position_meters;
@@ -330,11 +291,10 @@ void step_with_actuators(Craft &craft, LocalPhysicsWorld &physics) {
 TEST_CASE(
     "Box2D consumes engine loads from a craft away from the frame anchor and command target"
 ) {
-  const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
-  auto universe = load_universe(resolver);
-  auto &anchor = load_craft(resolver, universe);
+  auto universe = Universe(flop::test::orbital_system());
+  auto &anchor = add_stack(universe);
   const Vec2d displacement_meters{24, -12};
-  auto &craft = load_craft(resolver, universe, displacement_meters);
+  auto &craft = add_stack(universe, displacement_meters);
   const auto anchor_id = static_cast<CraftId>(anchor.runtime_id());
   const auto anchor_session = universe.open_control(anchor_id);
   REQUIRE(anchor_session);
@@ -438,7 +398,7 @@ TEST_CASE("A shared solver validates the whole batch before applying any craft l
   OrbitalCraftFixture fixture;
   auto &world = fixture.physics;
   const auto a = fixture.id;
-  auto &other = load_craft(fixture.resolver, fixture.universe, {24, 0});
+  auto &other = add_stack(fixture.universe, {24, 0});
   const auto b = static_cast<CraftId>(other.runtime_id());
   world.add_craft(other, other.orbit_state(), fixture.colliders, WELD);
   REQUIRE_THROWS_AS(
@@ -464,7 +424,7 @@ TEST_CASE("A shared solver validates the whole batch before applying any craft l
 TEST_CASE("Reseeding and removing a neighbor preserves the other assembly and its welds") {
   OrbitalCraftFixture fixture;
   auto &world = fixture.physics;
-  auto &other = load_craft(fixture.resolver, fixture.universe, {24, 0});
+  auto &other = add_stack(fixture.universe, {24, 0});
   const auto b = static_cast<CraftId>(other.runtime_id());
   world.add_craft(other, other.orbit_state(), fixture.colliders, WELD);
   world.apply_impulse_at_part_center(b, 0, {60, 0});
@@ -484,10 +444,9 @@ TEST_CASE("Reseeding and removing a neighbor preserves the other assembly and it
 }
 
 TEST_CASE("A neighbor can join and leave at committed UT without interrupting a powered anchor") {
-  const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
-  auto universe = load_universe(resolver);
-  auto &anchor = load_craft(resolver, universe);
-  const auto &neighbor = load_craft(resolver, universe, {16, 0});
+  auto universe = Universe(flop::test::orbital_system());
+  auto &anchor = add_stack(universe);
+  const auto &neighbor = add_stack(universe, {16, 0});
   const auto a = static_cast<CraftId>(anchor.runtime_id());
   const auto b = static_cast<CraftId>(neighbor.runtime_id());
   const auto colliders = anchor.part_colliders();
@@ -522,15 +481,14 @@ TEST_CASE("A neighbor can join and leave at committed UT without interrupting a 
   }
 }
 
-TEST_CASE("returning from high warp restores tracking for every saved craft in the preview") {
-  const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
-  auto scene = flop::app::load_game_scene(resolver, true);
+TEST_CASE("returning from high warp restores tracking for every craft in the preview") {
+  auto scene = flop::test::orbital_scene(true);
   auto &universe = *scene.universe;
   flop::app::TickScheduler scheduler;
   REQUIRE(flop::app::schedule_scene_ticks(scene, scheduler, {.warp_steps = 5}, 0).warp == 50);
   REQUIRE_FALSE(universe.local_physics_world());
-  const auto near_id = static_cast<CraftId>(load_craft(resolver, universe, {5, 0}).runtime_id());
-  const auto far_id = static_cast<CraftId>(load_craft(resolver, universe, {500, 0}).runtime_id());
+  const auto near_id = static_cast<CraftId>(add_stack(universe, {5, 0}).runtime_id());
+  const auto far_id = static_cast<CraftId>(add_stack(universe, {500, 0}).runtime_id());
   REQUIRE_FALSE(universe.tick(1).blocked);
   REQUIRE(flop::app::schedule_scene_ticks(scene, scheduler, {.warp_cancel = true}, 0).warp == 1);
   const auto *world = universe.local_physics_world();
@@ -543,14 +501,13 @@ TEST_CASE("returning from high warp restores tracking for every saved craft in t
 }
 
 TEST_CASE("Switching the physics anchor keeps overlapping assemblies and checks every eviction") {
-  const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
-  auto universe = load_universe(resolver);
-  auto &anchor = load_craft(resolver, universe);
+  auto universe = Universe(flop::test::orbital_system());
+  auto &anchor = add_stack(universe);
   const auto a = static_cast<CraftId>(anchor.runtime_id());
   const auto colliders = anchor.part_colliders();
   enable_self_anchored_physics(universe, a, colliders, {100, 10}, LocalPhysicsPolicy::event_driven);
   const auto track = [&](double offset) {
-    auto &craft = load_craft(resolver, universe, {offset, 0});
+    auto &craft = add_stack(universe, {offset, 0});
     const auto id = static_cast<CraftId>(craft.runtime_id());
     universe.track_local_physics_craft(id, colliders, WELD);
     return id;
@@ -613,8 +570,7 @@ TEST_CASE("Switching the physics anchor keeps overlapping assemblies and checks 
 }
 
 TEST_CASE("A shared contact promotes both participants and leaves a third craft on rails") {
-  const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
-  auto universe = load_universe(resolver);
+  auto universe = Universe(flop::test::orbital_system());
   const auto add_box = [&](double x, double vx) {
     return universe.add_craft(
         {
@@ -666,12 +622,11 @@ TEST_CASE("A shared contact promotes both participants and leaves a third craft 
 }
 
 TEST_CASE("Shared physics advances each engine once and rebases all assemblies together") {
-  const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
-  auto shared = load_universe(resolver);
-  auto reference = load_universe(resolver);
-  auto &anchor = load_craft(resolver, shared);
-  auto &neighbor = load_craft(resolver, shared, {10, 0});
-  auto &solo = load_craft(resolver, reference, {10, 0});
+  auto shared = Universe(flop::test::orbital_system());
+  auto reference = Universe(flop::test::orbital_system());
+  auto &anchor = add_stack(shared);
+  auto &neighbor = add_stack(shared, {10, 0});
+  auto &solo = add_stack(reference, {10, 0});
   const auto a = static_cast<CraftId>(anchor.runtime_id());
   const auto b = static_cast<CraftId>(neighbor.runtime_id());
   const auto s = static_cast<CraftId>(solo.runtime_id());
@@ -720,10 +675,9 @@ TEST_CASE("Shared physics advances each engine once and rebases all assemblies t
 }
 
 TEST_CASE("Universe advances a local physics craft and its separate rails anchor") {
-  const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
-  auto universe = load_universe(resolver);
-  auto &anchor = load_craft(resolver, universe);
-  auto &craft = load_craft(resolver, universe, {100, -80});
+  auto universe = Universe(flop::test::orbital_system());
+  auto &anchor = add_stack(universe);
+  auto &craft = add_stack(universe, {100, -80});
   const auto id = static_cast<CraftId>(craft.runtime_id());
   const auto anchor_id = static_cast<CraftId>(anchor.runtime_id());
   anchor.control().set_throttle(0.25);
@@ -768,7 +722,7 @@ TEST_CASE("Universe advances a local physics craft and its separate rails anchor
 
   SECTION("a blocked rails preflight leaves the local solver and fuel untouched") {
     const auto largest = std::numeric_limits<double>::max();
-    const auto &invalid = load_craft(resolver, universe, {largest, largest});
+    const auto &invalid = add_stack(universe, {largest, largest});
     const double tank_mass = physics.part_mass_kg(id, 1);
     craft.control().set_throttle(1);
     const auto result = universe.tick(DT_SEC);
@@ -783,11 +737,10 @@ TEST_CASE("Universe advances a local physics craft and its separate rails anchor
 }
 
 TEST_CASE("Universe recenters a self-anchored Box2D craft after solving its loads") {
-  const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
-  auto tight = load_universe(resolver);
-  auto loose = load_universe(resolver);
-  auto &tight_craft = load_craft(resolver, tight);
-  auto &loose_craft = load_craft(resolver, loose);
+  auto tight = Universe(flop::test::orbital_system());
+  auto loose = Universe(flop::test::orbital_system());
+  auto &tight_craft = add_stack(tight);
+  auto &loose_craft = add_stack(loose);
   const auto id = static_cast<CraftId>(tight_craft.runtime_id());
 
   enable_self_anchored_physics(
@@ -860,11 +813,10 @@ TEST_CASE("Universe recenters a self-anchored Box2D craft after solving its load
 }
 
 TEST_CASE("A physics event promotes the shadow without burning fuel twice") {
-  const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
-  auto universe = load_universe(resolver);
-  auto reference = load_universe(resolver);
-  auto &craft = load_craft(resolver, universe);
-  auto &control = load_craft(resolver, reference);
+  auto universe = Universe(flop::test::orbital_system());
+  auto reference = Universe(flop::test::orbital_system());
+  auto &craft = add_stack(universe);
+  auto &control = add_stack(reference);
   const auto id = static_cast<CraftId>(craft.runtime_id());
   REQUIRE(id == static_cast<CraftId>(control.runtime_id()));
   const auto colliders = craft.part_colliders();
@@ -910,8 +862,7 @@ TEST_CASE("A physics event promotes the shadow without burning fuel twice") {
 }
 
 TEST_CASE("A drifting physics shadow is reseeded from the authoritative rails state") {
-  const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
-  auto universe = load_universe(resolver);
+  auto universe = Universe(flop::test::orbital_system());
   const auto id = universe.add_craft(
       {
           .name = "Fast spinner",
@@ -966,9 +917,8 @@ TEST_CASE("A drifting physics shadow is reseeded from the authoritative rails st
 }
 
 TEST_CASE("A settled Box2D craft returns to rails at the committed tick on request") {
-  const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
-  auto universe = load_universe(resolver);
-  auto &craft = load_craft(resolver, universe);
+  auto universe = Universe(flop::test::orbital_system());
+  auto &craft = add_stack(universe);
   const auto id = static_cast<CraftId>(craft.runtime_id());
   const auto colliders = craft.part_colliders();
   CHECK_FALSE(universe.return_to_rails(id));
@@ -1068,12 +1018,11 @@ TEST_CASE("A settled Box2D craft returns to rails at the committed tick on reque
 
 TEST_CASE("Flight visibility follows the camera across local physics and rails") {
   using namespace flop;
-  const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
-  auto universe = load_universe(resolver);
-  const auto &anchor = load_craft(resolver, universe);
+  auto universe = Universe(flop::test::orbital_system());
+  const auto &anchor = add_stack(universe);
   const auto a = static_cast<CraftId>(anchor.runtime_id());
-  const auto b = static_cast<CraftId>(load_craft(resolver, universe, {12, 0}).runtime_id());
-  const auto c = static_cast<CraftId>(load_craft(resolver, universe, {1000, 0}).runtime_id());
+  const auto b = static_cast<CraftId>(add_stack(universe, {12, 0}).runtime_id());
+  const auto c = static_cast<CraftId>(add_stack(universe, {1000, 0}).runtime_id());
   const auto colliders = anchor.part_colliders();
   enable_self_anchored_physics(universe, a, colliders, {100, 10}, LocalPhysicsPolicy::manual);
   universe.track_local_physics_craft(b, colliders, WELD);
@@ -1117,9 +1066,8 @@ TEST_CASE("Flight visibility follows the camera across local physics and rails")
 
 TEST_CASE("Flight sprites and mounted lights follow committed Box2D part poses") {
   using namespace flop;
-  const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
-  auto universe = load_universe(resolver);
-  auto &craft = load_craft(resolver, universe);
+  auto universe = Universe(flop::test::orbital_system());
+  auto &craft = add_stack(universe);
   const auto id = static_cast<CraftId>(craft.runtime_id());
   enable_self_anchored_physics(
       universe, id, craft.part_colliders(), {1e6, 0.001}, LocalPhysicsPolicy::manual
@@ -1194,8 +1142,7 @@ TEST_CASE("Flight sprites and mounted lights follow committed Box2D part poses")
 
 TEST_CASE("A touching assembly cannot hand off to rails even when motion is settled") {
   using namespace flop;
-  const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
-  auto universe = load_universe(resolver);
+  auto universe = Universe(flop::test::orbital_system());
   bool touching = false;
   auto policy = LocalPhysicsPolicy::manual;
   SECTION("with a contact impulse while running in shadow") {
@@ -1252,9 +1199,8 @@ TEST_CASE("A touching assembly cannot hand off to rails even when motion is sett
 
 TEST_CASE("Craft effect frame survives independent physics and rails handoffs") {
   using namespace flop;
-  const AssetResolver resolver{FLOP_TEST_ASSET_ROOT};
-  auto universe = load_universe(resolver);
-  auto &craft = load_craft(resolver, universe);
+  auto universe = Universe(flop::test::orbital_system());
+  auto &craft = add_stack(universe);
   const auto id = static_cast<CraftId>(craft.runtime_id());
   const auto frame = universe.effect_frame(id);
   REQUIRE(frame.lock());

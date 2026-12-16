@@ -1,0 +1,13 @@
+assets: flight-v1
+save: assets/saves/orbital_test.yaml
+craft_index: 0
+thrust_scale: 1
+burn_sec: 4
+pulse_sec: 0.4
+coast_sec: 4
+substeps: 4
+tick_hz: 60
+warps: [1, 2, 5, 10, 20, 50, 100]
+welds:
+  baseline: [5, 4, 0.6, 0.6]
+  stiffer: [8, 6, 1, 1]
