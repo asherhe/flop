@@ -122,9 +122,9 @@ void PhysicsManager::Outcome::coast_if_needed(craft::Craft &craft, double dt_sec
 }
 
 std::optional<BlockedTick> PhysicsManager::Active::prepare(
-    Universe &universe, NeighborhoodStep &step, double next_ut_sec
+    Universe &universe, NeighborhoodStep &step, double next_ut_sec, bool retry
 ) {
-  step.frame_step = frame.prepare_step(universe.origins_, next_ut_sec);
+  step.frame_step = frame.prepare_step(universe.origins_, next_ut_sec, retry);
   if (!step.frame_step) {
     return BlockedTick{
         anchor_id,
@@ -604,7 +604,7 @@ std::optional<double> PhysicsManager::interaction_radius(
 }
 
 std::optional<BlockedTick> PhysicsManager::prepare(
-    Universe &universe, Step &step, double next_ut_sec
+    Universe &universe, Step &step, double next_ut_sec, bool retry
 ) {
   const auto original_size = active_.size();
   std::vector<CraftId> releasing;
@@ -643,13 +643,13 @@ std::optional<BlockedTick> PhysicsManager::prepare(
         }
       }
       auto &entry = step.neighborhoods.emplace_back(local.get(), NeighborhoodStep{});
-      if (auto blocked = local->prepare(universe, entry.second, next_ut_sec)) {
+      if (auto blocked = local->prepare(universe, entry.second, next_ut_sec, retry)) {
         rollback();
         return blocked;
       }
     }
     if (settings_.enabled && !rails_only_) {
-      if (auto blocked = stage_regrouping(universe, step, next_ut_sec, transfers, current)) {
+      if (auto blocked = stage_regrouping(universe, step, next_ut_sec, transfers, current, retry)) {
         rollback();
         return blocked;
       }
@@ -682,7 +682,8 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
     Step &step,
     double next_ut_sec,
     std::vector<Transfer> &transfers,
-    CraftId &current
+    CraftId &current,
+    bool retry
 ) {
   const auto link = [&](CraftId a, CraftId b, bool releasing) {
     current = a;
@@ -767,7 +768,8 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
       auto *destination = split.get();
       active_.push_back(std::move(split));
       auto &prepared = step.neighborhoods.emplace_back(destination, NeighborhoodStep{}).second;
-      if (auto blocked = destination->prepare(universe, prepared, next_ut_sec)) return blocked;
+      if (auto blocked = destination->prepare(universe, prepared, next_ut_sec, retry))
+        return blocked;
       transfers.push_back({other, source, destination});
     }
   }

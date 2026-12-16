@@ -192,6 +192,24 @@ OrbitPatchSegments build_patches(
   return prediction;
 }
 
+OrbitPatchSegments build_step_patches(
+    const OriginHierarchy &origins,
+    const OrbitState &orbit,
+    double begin_ut,
+    double end_ut,
+    std::size_t initial_limit,
+    std::size_t retry_limit
+) {
+  auto coverage = build_patches(origins, orbit, begin_ut, end_ut, initial_limit);
+  if (coverage.patch_at(end_ut) || retry_limit <= initial_limit) return coverage;
+  if (!coverage.endpoint_resolved) {
+    // A suffix cannot repair an unresolved transition at its own starting time.
+    return build_patches(origins, orbit, begin_ut, end_ut, retry_limit);
+  }
+  (void)extend_patches(origins, coverage, end_ut, retry_limit);
+  return coverage;
+}
+
 bool extend_patches(
     const OriginHierarchy &origins,
     OrbitPatchSegments &prefix,

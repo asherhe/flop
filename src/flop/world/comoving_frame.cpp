@@ -80,14 +80,15 @@ void ComovingFrame::set_thresholds(RecenterThresholds thresholds) {
 }
 
 std::optional<ComovingFrame::PreparedStep> ComovingFrame::prepare_step(
-    const orbit::OriginHierarchy &origins, double end_ut_sec
+    const orbit::OriginHierarchy &origins, double end_ut_sec, bool retry
 ) const try {
   const double begin_ut_sec = snapshot_.origin.epoch;
   if (!std::isfinite(end_ut_sec - begin_ut_sec) || end_ut_sec <= begin_ut_sec) {
     throw std::invalid_argument("Comoving frame advance requires a later committed UT");
   }
 
-  auto trajectory = orbit::build_patches(origins, seed_, begin_ut_sec, end_ut_sec);
+  auto trajectory = retry ? orbit::build_step_patches(origins, seed_, begin_ut_sec, end_ut_sec)
+                          : orbit::build_patches(origins, seed_, begin_ut_sec, end_ut_sec);
   const auto *destination = trajectory.patch_at(end_ut_sec);
   if (!destination) return std::nullopt;
 

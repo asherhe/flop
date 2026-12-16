@@ -88,7 +88,7 @@ public:
     );
 
     [[nodiscard]] std::optional<BlockedTick> prepare(
-        Universe &universe, NeighborhoodStep &step, double next_ut_sec
+        Universe &universe, NeighborhoodStep &step, double next_ut_sec, bool retry
     );
     void rollback_preparation(const NeighborhoodStep &step);
     void apply_membership(Universe &universe, const NeighborhoodStep &step);
@@ -111,7 +111,7 @@ public:
       const Universe &universe, CraftId id
   ) const;
   [[nodiscard]] std::optional<BlockedTick> prepare(
-      Universe &universe, Step &step, double next_ut_sec
+      Universe &universe, Step &step, double next_ut_sec, bool retry
   );
   void solve(Universe &universe, Step &step);
   void finish(Universe &universe, Step &step, double next_ut_sec);
@@ -150,7 +150,8 @@ private:
       Step &step,
       double next_ut_sec,
       std::vector<Transfer> &transfers,
-      CraftId &current
+      CraftId &current,
+      bool retry
   );
   void commit_transfers(Universe &universe, Step &step, std::span<const Transfer> transfers);
   void choose_anchor(const Universe &universe, Active &local) const;

@@ -524,7 +524,7 @@ void Universe::select_warp(std::size_t index, StepResult &result) {
 
 StepResult Universe::step(StepRequest request) {
   return step(request, [](Universe &universe, double duration, bool locked, bool held) {
-    return universe.advance_motion(duration, locked, false, held);
+    return universe.advance_motion(duration, locked, false, held, true);
   });
 }
 
@@ -597,7 +597,7 @@ TickResult Universe::tick_exact(double dt_sec) {
 }
 
 TickResult Universe::advance_motion(
-    double dt_sec, bool pilot_locked, bool drain_craft_commands, bool apply_held
+    double dt_sec, bool pilot_locked, bool drain_craft_commands, bool apply_held, bool recover
 ) {
   if (!std::isfinite(dt_sec) || dt_sec < 0) {
     throw std::invalid_argument("Universe tick must be finite and nonnegative");
@@ -630,7 +630,8 @@ TickResult Universe::advance_motion(
     try {
       // Resolve crossings only over this tick, starting from the committed orbit.
       const auto coverage =
-          orbit::build_patches(origins_, craft.orbit_state(), ut_sec_, next_ut_sec);
+          recover ? orbit::build_step_patches(origins_, craft.orbit_state(), ut_sec_, next_ut_sec)
+                  : orbit::build_patches(origins_, craft.orbit_state(), ut_sec_, next_ut_sec);
       const auto *destination = coverage.patch_at(next_ut_sec);
       if (!destination) {
         const bool resolved = coverage.endpoint_resolved;
@@ -676,7 +677,7 @@ TickResult Universe::advance_motion(
 
   // validate all rails endpoints before changing shared solver membership
   PhysicsManager::Step physics_step;
-  if (auto blocked = physics_manager_->prepare(*this, physics_step, next_ut_sec))
+  if (auto blocked = physics_manager_->prepare(*this, physics_step, next_ut_sec, recover))
     return {{}, std::move(blocked)};
   if (apply_held) {
     for (const auto id : craft_order_) {

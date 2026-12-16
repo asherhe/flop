@@ -47,7 +47,7 @@ public:
 
   // predict the interval in the current frame without committing or recentering.
   [[nodiscard]] std::optional<PreparedStep> prepare_step(
-      const orbit::OriginHierarchy &origins, double end_ut_sec
+      const orbit::OriginHierarchy &origins, double end_ut_sec, bool retry = false
   ) const;
   // finish with the tracked object's solved endpoint, returning the shared committed interval.
   [[nodiscard]] std::shared_ptr<const CoordFrameStep> finish_step(

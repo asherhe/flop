@@ -272,7 +272,11 @@ private:
   CommandRouter::Status apply_held_input(ControlSessionId id);
 
   TickResult advance_motion(
-      double dt_sec, bool pilot_locked, bool drain_craft_commands, bool apply_held = false
+      double dt_sec,
+      bool pilot_locked,
+      bool drain_craft_commands,
+      bool apply_held = false,
+      bool recover = false
   );
 
   // drain commands in submission order. zero duration applies commands only.

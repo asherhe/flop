@@ -245,6 +245,25 @@ TEST_CASE("Patch prediction follows a chain of SOI transitions at the same UT") 
   CHECK(extended == build_patches(origins, initial, 0, 1));
 }
 
+TEST_CASE("Live patch search retries once with bounded additional effort") {
+  const OriginHierarchy origins({
+      {"planet", PLANET_MU, {}, {}, 0},
+      {"moon", MOON_MU, "planet", MOON, SOI_RADIUS},
+  });
+  const OrbitState initial{0, APPROACH, origins.origin_id("planet")};
+  constexpr double end = 20;
+  const auto initial_coverage = build_patches(origins, initial, 0, end, 0);
+  REQUIRE_FALSE(initial_coverage.patch_at(end));
+  const auto complete = build_step_patches(origins, initial, 0, end, 0, 1024);
+  const auto expected = build_patches(origins, initial, 0, end, 1024);
+  REQUIRE(expected.patch_at(end));
+  REQUIRE(complete.patch_at(end));
+  CHECK(complete == expected);
+  const auto exhausted = build_step_patches(origins, initial, 0, end, 0, 1);
+  CHECK_FALSE(exhausted.patch_at(end));
+  CHECK(exhausted == build_step_patches(origins, initial, 0, end, 0, 1));
+}
+
 TEST_CASE("Forecast sampling respects gaps and unresolved endpoints") {
   const OriginHierarchy origins({{"planet", PLANET_MU, {}, {}, 0}});
   const auto planet = origins.origin_id("planet");

@@ -87,6 +87,17 @@ struct OrbitForecast {
     std::size_t step_limit = DEFAULT_ENCOUNTER_STEP_LIMIT
 );
 
+// Retry an inconclusive live interval once with a larger per-search evaluation budget.
+inline constexpr std::size_t STEP_RETRY_SEARCH_LIMIT = 4 * DEFAULT_ENCOUNTER_STEP_LIMIT;
+[[nodiscard]] OrbitPatchSegments build_step_patches(
+    const OriginHierarchy &origins,
+    const OrbitState &orbit,
+    double begin_ut,
+    double end_ut,
+    std::size_t initial_limit = DEFAULT_ENCOUNTER_STEP_LIMIT,
+    std::size_t retry_limit = STEP_RETRY_SEARCH_LIMIT
+);
+
 // extend a nonempty, resolved prefix from build_patches using the same catalog.
 // return whether published coverage or patches changed; an unresolved end stays unavailable.
 [[nodiscard]] bool extend_patches(
