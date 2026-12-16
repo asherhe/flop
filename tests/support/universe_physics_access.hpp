@@ -26,6 +26,15 @@ struct UniversePhysicsAccess {
     return universe.physics_manager_->boundaries(universe, horizon);
   }
 
+  static StepResult admit_encounter(Universe &universe, CraftId first, CraftId second) {
+    const PhysicsManager::Boundary boundary{
+        {first, second}, universe.ut_sec(), PhysicsManager::BoundaryKind::physics
+    };
+    StepResult result;
+    (void)universe.physics_manager_->report_boundaries(universe, std::span(&boundary, 1), result);
+    return result;
+  }
+
   static void enable(
       Universe &universe,
       CraftId id,

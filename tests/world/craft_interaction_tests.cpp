@@ -352,6 +352,34 @@ TEST_CASE("the baseline boundary is the combined radius plus two meters") {
   CHECK_FALSE(just_outside.query(0, radius).within_baseline);
 }
 
+TEST_CASE("An admitted encounter does not stop again while the craft share a solver") {
+  using namespace flop::world;
+  Pair pair({5.0, 0}, {-6.0, 0});
+  auto &universe = pair.universe;
+  const auto &local = pair.enable_anchor();
+
+  // A verified entry has already admitted this pair. The current sample is just
+  // outside the distance margin, but the linked solver remains in its release margin.
+  const auto admission = UniversePhysicsAccess::admit_encounter(universe, pair.first, pair.second);
+  REQUIRE_FALSE(admission.blocked);
+  REQUIRE(admission.facts.size() == 1);
+  REQUIRE(std::holds_alternative<PhysicsStop>(admission.facts.front()));
+  REQUIRE(local.contains(pair.second));
+
+  // The short query misses the entry that the longer query sees.
+  CHECK(UniversePhysicsAccess::encounter_boundaries(universe, universe.ut_sec()).empty());
+  REQUIRE_FALSE(
+      UniversePhysicsAccess::encounter_boundaries(universe, universe.ut_sec() + 0.1).empty()
+  );
+  for (int i = 0; i < 5; ++i) {
+    const auto result = universe.step();
+    REQUIRE_FALSE(result.blocked);
+    REQUIRE(result.advanced);
+    CHECK(result.facts.empty());
+    REQUIRE(local.contains(pair.second));
+  }
+}
+
 TEST_CASE("A newcomer linked to two active groups joins them in one transaction") {
   Universe universe({.bodies = {{"Root", 3e6, 9.8, 86400, {}}}, .physics = {.enabled = true}});
   const auto first = add(universe, pod({3e6, 0}, {0, 5000}));

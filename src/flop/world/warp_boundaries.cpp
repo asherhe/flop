@@ -160,7 +160,8 @@ std::vector<PhysicsManager::Boundary> PhysicsManager::boundaries(
   for (std::size_t i = 0; i < order.size(); ++i) {
     const auto id = order[i];
     if (universe.craft_is_frozen(id)) continue;
-    if (const auto radius = interaction_radius(universe, id)) candidates.push_back({id, i, *radius});
+    if (const auto radius = interaction_radius(universe, id))
+      candidates.push_back({id, i, *radius});
   }
   if (candidates.size() < 2) return {};
 
@@ -181,7 +182,9 @@ std::vector<PhysicsManager::Boundary> PhysicsManager::boundaries(
           clearly_separated(admission[first->index], admission[second->index], margin_radius);
       const auto *resident = find(pair.first);
       const bool both_live = resident && resident == find(pair.second);
-      if (admission_clear) reported_physics_.erase(pair);
+      // A shorter forecast can miss an entry that already admitted this pair.
+      // Only losing shared residency makes a reported admission eligible again.
+      if (!both_live) reported_physics_.erase(pair);
       if (admission_clear && !may_warn) continue;
 
       double physics_ut_sec = std::numeric_limits<double>::infinity();
@@ -204,7 +207,6 @@ std::vector<PhysicsManager::Boundary> PhysicsManager::boundaries(
         if (immediate) physics_ut_sec = now;
         else if (entry) physics_ut_sec = std::min(physics_ut_sec, *entry - ADMISSION_LEAD_SEC);
         physics_ut_sec = std::max(physics_ut_sec, now);
-        if (physics_ut_sec > now) reported_physics_.erase(pair);
         if (physics_ut_sec <= end_ut_sec)
           due.push_back({pair, physics_ut_sec, BoundaryKind::physics});
         if (!immediate && (!forecast->complete || !margin || !margin->complete))
@@ -245,8 +247,11 @@ std::vector<PhysicsManager::Boundary> PhysicsManager::boundaries(
 
 bool PhysicsManager::boundary_stops(Universe &universe, const Boundary &boundary) const {
   if (boundary.kind == BoundaryKind::physics) {
-    const auto reported = reported_physics_.find(boundary.pair);
-    if (reported != reported_physics_.end() && reported->second) return false;
+    if (reported_physics_.contains(boundary.pair)) {
+      const auto &[first, second] = boundary.pair;
+      const auto *local = find(first);
+      if (local && local == find(second)) return false;
+    }
   } else if (!rails_only_) {
     return false;
   }
@@ -281,7 +286,8 @@ bool PhysicsManager::report_boundaries(
       );
       stopped |= enforced;
     } else {
-      if (reported_physics_.contains(boundary.pair)) continue;
+      // Advancing to the predicted boundary may have regrouped the craft.
+      if (!boundary_stops(universe, boundary)) continue;
       due_links.push_back(boundary.pair);
       stopped = true;
     }
