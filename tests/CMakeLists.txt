@@ -66,7 +66,7 @@ add_executable(flop_physics_benchmark EXCLUDE_FROM_ALL
     physics/warp_benchmark.cpp
     support/orbital_scene.cpp
 )
-target_link_libraries(flop_physics_benchmark PRIVATE flop_core)
+target_link_libraries(flop_physics_benchmark PRIVATE flop_core box2d::box2d)
 target_include_directories(flop_physics_benchmark PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(flop_physics_benchmark PRIVATE
     FLOP_ENABLE_EXACT_TICK_ACCESS FLOP_ENABLE_PHYSICS_ACCESS

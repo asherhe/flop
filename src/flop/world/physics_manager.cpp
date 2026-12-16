@@ -663,8 +663,14 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
       const bool forced =
           std::ranges::find(forced_links, Pair{ids[a], ids[b]}) != forced_links.end();
       current = ids[a];
+      const double horizon =
+          resident ? now + ADMISSION_LEAD_SEC : std::max(next_ut_sec, now + ADMISSION_LEAD_SEC);
+      const double forecast_end = std::ceil(horizon / ADMISSION_LEAD_SEC) * ADMISSION_LEAD_SEC;
+      const double radius =
+          radii[a] + radii[b] + BASELINE_MARGIN_METERS + (resident ? RELEASE_MARGIN_METERS : 0);
       if (pinned || touching || forced ||
           (radii[a] > 0 && radii[b] > 0 &&
+           !clearly_separated(universe, {ids[a], ids[b]}, radius, forecast_end) &&
            needs_assembly(
                universe,
                ids[a],

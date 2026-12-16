@@ -406,3 +406,47 @@ TEST_CASE("An uncontrolled separated pair releases its last neighborhood") {
   CHECK_FALSE(UniversePhysicsAccess::neighborhood(universe, first));
   CHECK_FALSE(UniversePhysicsAccess::neighborhood(universe, second));
 }
+
+TEST_CASE("A slow pair joins across different primaries during sequential SOI crossings") {
+  using flop::world::BodyOrbitConfig;
+  Universe universe({
+      .bodies =
+          {
+              {"Root", 1000, 100, 100, {}},
+              {"Moon", 100, 5, 100, BodyOrbitConfig{"Root", 10000, 0, 0, 0, 0}},
+          },
+      .physics = {.enabled = true},
+  });
+  const auto moon = universe.origin_id("Moon");
+  const auto root = universe.origin_id("Root");
+  const auto &origins = universe.orbital_origins();
+  const auto moon_state = origins.offset(moon, root, 0);
+  const auto edge = origins.origin(moon).sphere_of_influence_radius;
+  const auto first =
+      add(universe,
+          pod(moon_state.position + Vec2d{edge + 0.8, 0}, moon_state.velocity + Vec2d{-6, 0}));
+  const auto second =
+      add(universe,
+          pod(moon_state.position + Vec2d{edge + 6, 0}, moon_state.velocity + Vec2d{-6.8, 0}));
+  const flop::physics::PhysicsNeighborhood *shared = nullptr;
+  bool first_entered = false;
+  bool second_entered = false;
+  for (int tick = 0; tick < 100 && !second_entered; ++tick) {
+    REQUIRE_FALSE(universe.step().blocked);
+    const auto first_origin = universe.craft(first).origin_id();
+    const auto second_origin = universe.craft(second).origin_id();
+    if (first_origin == moon && second_origin == root) {
+      first_entered = true;
+      const auto *local = UniversePhysicsAccess::neighborhood(universe, first);
+      if (local && local->contains(second)) shared = local;
+    }
+    if (second_origin == moon) {
+      REQUIRE(first_entered);
+      REQUIRE(shared);
+      CHECK(UniversePhysicsAccess::neighborhood(universe, second) == shared);
+      second_entered = true;
+    }
+  }
+  CHECK(first_entered);
+  CHECK(second_entered);
+}

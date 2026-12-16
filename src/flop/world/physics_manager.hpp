@@ -218,6 +218,16 @@ private:
   [[nodiscard]] Active *find(CraftId id) const noexcept;
   std::vector<std::unique_ptr<Active>> active_;
   std::vector<PhysicsSetup> suspended_;
+  struct EncounterEnvelope {
+    Vec2d center;
+    double radius;
+  };
+  [[nodiscard]] bool clearly_separated(Universe &universe, Pair pair, double radius, double end_ut);
+  [[nodiscard]] const std::optional<EncounterEnvelope> &envelope(
+      Universe &universe, CraftId id, double end_ut
+  );
+  std::map<std::pair<CraftId, double>, std::optional<EncounterEnvelope>> envelopes_;
+  std::optional<double> envelope_epoch_;
   std::map<Pair, double> warned_entries_;
   std::map<Pair, bool> reported_physics_;
   mutable std::map<CraftId, std::pair<Vec2d, double>> radius_cache_;

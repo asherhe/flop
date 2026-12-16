@@ -50,7 +50,82 @@ std::optional<double> first_entry(
   }
 }
 
+// Bound the distance traveled while radius stays above half its initial value.
+// Meeting the displacement bound proves that the arc cannot leave that region.
+std::optional<double> travel_bound(const orbit::StateVectors &start, double mu, double dt) {
+  const double half_radius = start.position.length() / 2;
+  if (!(half_radius > 0) || !std::isfinite(half_radius)) return {};
+  const double acceleration = (mu / half_radius) / half_radius;
+  const double distance = (start.velocity.length() + 0.5 * acceleration * dt) * dt;
+  if (!(distance < half_radius)) return {};
+  return distance;
+}
+
 } // namespace
+
+const std::optional<PhysicsManager::EncounterEnvelope> &PhysicsManager::envelope(
+    Universe &universe, CraftId id, double end_ut
+) {
+  const double now = universe.ut_sec();
+  if (envelope_epoch_ != now) {
+    envelopes_.clear();
+    envelope_epoch_ = now;
+  }
+  auto [entry, inserted] = envelopes_.try_emplace({id, end_ut});
+  if (!inserted) return entry->second;
+  const auto compute = [&]() -> std::optional<EncounterEnvelope> {
+    const auto sample = universe.sample_live_craft(id);
+    if (!sample || universe.craft_is_frozen(id)) return {};
+    const auto &origins = universe.origins_;
+    const auto &native = origins.origin(sample->output_origin_id);
+    const auto dt = end_ut - now;
+    const auto native_travel = travel_bound(sample->state, native.gravitational_parameter, dt);
+    if (!native_travel) return {};
+    if (native.parent &&
+        !(sample->state.position.length() + *native_travel < native.sphere_of_influence_radius))
+      return {};
+    for (const auto &child : origins.origins()) {
+      if (child.parent != native.id) continue;
+      const auto motion = origins.propagator_about_parent(child.id).state_at(now);
+      const auto child_travel = travel_bound(motion, native.gravitational_parameter, dt);
+      if (!child_travel || !((sample->state.position - motion.position).length() >
+                             child.sphere_of_influence_radius + *child_travel + *native_travel))
+        return {};
+    }
+    // Each ancestor adds a bounded arc in the same parallel axes.
+    auto center = sample->state.position;
+    double radius = *native_travel;
+    double magnitudes = center.length();
+    for (auto source = native.id; origins.origin(source).parent;) {
+      const auto parent = *origins.origin(source).parent;
+      const auto motion = origins.propagator_about_parent(source).state_at(now);
+      const auto travel = travel_bound(motion, origins.origin(parent).gravitational_parameter, dt);
+      if (!travel) return {};
+      center += motion.position;
+      magnitudes += motion.position.length();
+      radius += *travel;
+      source = parent;
+    }
+    radius += 64 * std::numeric_limits<double>::epsilon() * magnitudes;
+    if (!is_finite(center) || !std::isfinite(radius)) return {};
+    return EncounterEnvelope{center, radius};
+  };
+  try {
+    entry->second = compute();
+  } catch (const std::domain_error &) {
+  } catch (const std::runtime_error &) {}
+  return entry->second;
+}
+
+bool PhysicsManager::clearly_separated(
+    Universe &universe, Pair pair, double radius, double end_ut
+) {
+  const auto &first = envelope(universe, pair.first, end_ut);
+  if (!first) return false;
+  const auto &second = envelope(universe, pair.second, end_ut);
+  return second &&
+         (first->center - second->center).length() > radius + first->radius + second->radius;
+}
 
 std::vector<PhysicsManager::Boundary> PhysicsManager::boundaries(
     Universe &universe, double end_ut_sec
@@ -62,50 +137,65 @@ std::vector<PhysicsManager::Boundary> PhysicsManager::boundaries(
   }
 
   const double now = universe.ut_sec();
-  const double lookahead_sec = rails_only_ ? WARNING_LEAD_SEC : ADMISSION_LEAD_SEC;
+  const double admission_end = end_ut_sec + ADMISSION_LEAD_SEC;
   std::vector<Boundary> due;
   for (auto first = radii.begin(); first != radii.end(); ++first) {
     for (auto second = std::next(first); second != radii.end(); ++second) {
       const Pair pair{first->first, second->first};
       const double combined_radius = first->second + second->second;
-      const auto forecast = forecast_pair(
-          universe, pair.first, pair.second, combined_radius, end_ut_sec + lookahead_sec
-      );
-      if (!forecast) {
-        due.push_back({pair, now, BoundaryKind::incomplete});
-        continue;
-      }
-      const auto entry = first_entry(universe, pair.first, pair.second, combined_radius, *forecast);
+      const bool may_warn =
+          rails_only_ && (controlled(universe, pair.first) || controlled(universe, pair.second));
+      const double margin_radius = combined_radius + BASELINE_MARGIN_METERS;
+      const bool admission_clear = clearly_separated(universe, pair, margin_radius, admission_end);
       const auto *resident = find(pair.first);
       const bool both_live = resident && resident == find(pair.second);
-      const bool immediate = needs_physics_now(*forecast);
+      if (admission_clear) reported_physics_.erase(pair);
+      if (admission_clear && !may_warn) continue;
 
-      const double margin_radius = combined_radius + BASELINE_MARGIN_METERS;
-      const auto margin =
-          forecast_pair(universe, pair.first, pair.second, margin_radius, end_ut_sec);
-      const auto margin_entry =
-          margin ? first_entry(universe, pair.first, pair.second, margin_radius, *margin)
-                 : std::optional<double>{};
-      double physics_ut_sec = margin_entry.value_or(std::numeric_limits<double>::infinity());
-      if (immediate) physics_ut_sec = now;
-      else if (entry) physics_ut_sec = std::min(physics_ut_sec, *entry - ADMISSION_LEAD_SEC);
-      physics_ut_sec = std::max(physics_ut_sec, now);
-      if (physics_ut_sec > now) reported_physics_.erase(pair);
-      if (physics_ut_sec <= end_ut_sec)
-        due.push_back({pair, physics_ut_sec, BoundaryKind::physics});
-      if (!both_live && !immediate && (!forecast->complete || !margin))
-        due.push_back({pair, now, BoundaryKind::incomplete});
+      double physics_ut_sec = std::numeric_limits<double>::infinity();
+      if (!admission_clear) {
+        const auto forecast =
+            forecast_pair(universe, pair.first, pair.second, combined_radius, admission_end);
+        if (!forecast) {
+          due.push_back({pair, now, BoundaryKind::incomplete});
+          continue;
+        }
+        const bool immediate = needs_physics_now(*forecast);
+        const auto entry =
+            first_entry(universe, pair.first, pair.second, combined_radius, *forecast);
+        const auto margin =
+            forecast_pair(universe, pair.first, pair.second, margin_radius, end_ut_sec);
+        const auto margin_entry =
+            margin ? first_entry(universe, pair.first, pair.second, margin_radius, *margin)
+                   : std::optional<double>{};
+        physics_ut_sec = margin_entry.value_or(physics_ut_sec);
+        if (immediate) physics_ut_sec = now;
+        else if (entry) physics_ut_sec = std::min(physics_ut_sec, *entry - ADMISSION_LEAD_SEC);
+        physics_ut_sec = std::max(physics_ut_sec, now);
+        if (physics_ut_sec > now) reported_physics_.erase(pair);
+        if (physics_ut_sec <= end_ut_sec)
+          due.push_back({pair, physics_ut_sec, BoundaryKind::physics});
+        if (!both_live && !immediate && (!forecast->complete || !margin || !margin->complete))
+          due.push_back({pair, now, BoundaryKind::incomplete});
+      }
 
+      if (both_live) {
+        warned_entries_.erase(pair);
+        continue;
+      }
+      const double warning_end = end_ut_sec + WARNING_LEAD_SEC;
+      if (!may_warn || clearly_separated(universe, pair, combined_radius, warning_end)) continue;
+      const auto forecast =
+          forecast_pair(universe, pair.first, pair.second, combined_radius, warning_end);
+      if (!forecast) continue;
+      const auto entry = first_entry(universe, pair.first, pair.second, combined_radius, *forecast);
       const auto warned = warned_entries_.find(pair);
-      if (both_live || (!entry && forecast->complete && warned != warned_entries_.end() &&
-                        forecast->searched_through_ut_sec >= warned->second)) {
+      if (!entry && forecast->complete && warned != warned_entries_.end() &&
+          forecast->searched_through_ut_sec >= warned->second) {
         warned_entries_.erase(pair);
       } else if (
-          rails_only_ && entry &&
-          (controlled(universe, pair.first) || controlled(universe, pair.second) ||
-           *entry <= now + ADMISSION_LEAD_SEC) &&
-          (warned == warned_entries_.end() ||
-           std::abs(warned->second - *entry) > WARNING_ENTRY_TOLERANCE_SEC)
+          entry && (warned == warned_entries_.end() ||
+                    std::abs(warned->second - *entry) > WARNING_ENTRY_TOLERANCE_SEC)
       ) {
         const double warning_ut_sec = std::max(now, *entry - WARNING_LEAD_SEC);
         if (warning_ut_sec <= end_ut_sec && warning_ut_sec < physics_ut_sec)
