@@ -224,8 +224,9 @@ void WarpManager::step(Universe &universe, StepRequest request, StepResult &resu
 
   bool apply_held = !locked_at_entry && !status_.rails_only;
   const double start_ut_sec = universe.ut_sec();
-  const int intervals = status_.rails_only ? 1 : static_cast<int>(status_.warp);
-  const double dt_sec = status_.rails_only ? status_.warp * NOMINAL_STEP_SEC : NOMINAL_STEP_SEC;
+  constexpr int STEP_CAP = 8;
+  const int intervals = status_.rails_only ? 1 : std::min(static_cast<int>(status_.warp), STEP_CAP);
+  const double dt_sec = status_.warp * NOMINAL_STEP_SEC / intervals;
   const auto boundary_fact_count = result.facts.size();
   for (int interval = 0; interval < intervals; ++interval) {
     const double now = universe.ut_sec();

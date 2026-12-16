@@ -574,26 +574,35 @@ TEST_CASE("The flight scene starts on rails with a full local physics shadow") {
   CHECK(loaded.moment_of_inertia_kg_m2 == Catch::Approx(expected_inertia).margin(0.001));
 }
 
-TEST_CASE("Controllable warp repeats fixed Universe ticks through 20x") {
+TEST_CASE("Controllable warp caps physics steps per universe step") {
   using namespace flop::world;
-  auto scene = flop::test::orbital_scene(true);
-  auto reference_scene = flop::test::orbital_scene(true);
-  auto &universe = *scene.universe;
-  auto &reference = *reference_scene.universe;
-  const auto id = scene.craft.front();
-  for (auto *world : {&universe, &reference})
-    submit_craft(*world, id, SetThrottle{1});
+  struct Policy {
+    int selection;
+    int warp;
+    int intervals;
+  };
+  constexpr Policy policies[]{{0, 1, 1}, {1, 2, 2}, {2, 5, 5}, {3, 10, 8}, {4, 20, 8}};
+  for (const auto policy : policies) {
+    auto scene = flop::test::orbital_scene(true);
+    auto reference_scene = flop::test::orbital_scene(true);
+    auto &universe = *scene.universe;
+    auto &reference = *reference_scene.universe;
+    const auto id = scene.craft.front();
+    for (auto *world : {&universe, &reference})
+      submit_craft(*world, id, SetThrottle{1});
 
-  universe.submit(StepWarp{4});
-  const auto step = universe.step();
-  REQUIRE_FALSE(step.blocked);
-  CHECK(step.advanced);
-  REQUIRE(universe.warp().warp == 20);
-  CHECK_FALSE(universe.warp().rails_only);
-  for (int tick = 0; tick < 20; ++tick)
-    REQUIRE_FALSE(UniverseTickAccess::tick(reference, NOMINAL_STEP_SEC).blocked);
-  CHECK(universe.ut_sec() == Catch::Approx(20 * NOMINAL_STEP_SEC));
-  CHECK(universe.sample_live_craft(id)->state == reference.sample_live_craft(id)->state);
+    universe.submit(StepWarp{policy.selection});
+    const auto step = universe.step();
+    REQUIRE_FALSE(step.blocked);
+    CHECK(step.advanced);
+    REQUIRE(universe.warp().warp == policy.warp);
+    CHECK_FALSE(universe.warp().rails_only);
+    const double dt = policy.warp * NOMINAL_STEP_SEC / policy.intervals;
+    for (int tick = 0; tick < policy.intervals; ++tick)
+      REQUIRE_FALSE(UniverseTickAccess::tick(reference, dt).blocked);
+    CHECK(universe.ut_sec() == Catch::Approx(policy.warp * NOMINAL_STEP_SEC));
+    CHECK(universe.sample_live_craft(id)->state == reference.sample_live_craft(id)->state);
+  }
 }
 
 TEST_CASE("The 20x warp gate uses current physical commands and the rails entry lock") {
@@ -670,7 +679,7 @@ TEST_CASE("The 20x warp gate uses current physical commands and the rails entry 
   }
 }
 
-TEST_CASE("Fixed-tick autosteer follows the same trajectory at 1x and 20x") {
+TEST_CASE("Autosteer remains stable at controllable warp") {
   using namespace flop;
   using namespace flop::app;
   auto normal = flop::test::orbital_scene(true);
@@ -695,14 +704,31 @@ TEST_CASE("Fixed-tick autosteer follows the same trajectory at 1x and 20x") {
   for (int tick = 0; tick < 100; ++tick)
     REQUIRE_FALSE(UniverseTickAccess::tick(*normal.universe, dt).blocked);
 
-  const auto &fixed_attitude = normal.universe->craft(id).newtonian();
-  const auto &warped_attitude = fast.universe->craft(id).newtonian();
-  CHECK(fast.universe->ut_sec() == normal.universe->ut_sec());
-  CHECK(warped_attitude.angle_rad() == fixed_attitude.angle_rad());
-  CHECK(
-      warped_attitude.angular_velocity_rad_per_s() == fixed_attitude.angular_velocity_rad_per_s()
-  );
-  CHECK(std::abs(warped_attitude.angle_rad() - requested_heading) < 0.15);
+  const double next_heading = start_heading - 0.5;
+  for (auto *scene : {&normal, &fast})
+    submit_craft(*scene->universe, id, world::AimAutoSteer{next_heading});
+  for (int tick = 0; tick < 18; ++tick)
+    REQUIRE_FALSE(fast.universe->step().blocked);
+  for (int tick = 0; tick < 360; ++tick)
+    REQUIRE_FALSE(UniverseTickAccess::tick(*normal.universe, dt).blocked);
+  // After settling, the craft must hold the new heading throughout a further second.
+  for (int sample = 0; sample < 4; ++sample) {
+    for (const auto *scene : {&normal, &fast}) {
+      const auto &attitude = scene->universe->craft(id).newtonian();
+      CHECK(std::abs(attitude.angle_rad() - next_heading) < 0.05);
+      CHECK(std::abs(attitude.angular_velocity_rad_per_s()) < 0.05);
+      const auto welds = scene->universe->local_physics_world()->weld_separations(id);
+      REQUIRE_FALSE(welds.empty());
+      for (const auto &weld : welds) {
+        CHECK(weld.linear_meters < 0.01);
+        CHECK(weld.angular_rad < 0.01);
+      }
+    }
+    if (sample == 3) break;
+    REQUIRE_FALSE(fast.universe->step().blocked);
+    for (int tick = 0; tick < 20; ++tick)
+      REQUIRE_FALSE(UniverseTickAccess::tick(*normal.universe, dt).blocked);
+  }
 }
 
 TEST_CASE("Universe warns once and stops before an unpiloted encounter on rails") {
