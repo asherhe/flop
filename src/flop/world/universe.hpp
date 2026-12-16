@@ -250,6 +250,8 @@ public:
   CommandRouter::Status apply_held_input(ControlSessionId id);
 
   [[nodiscard]] const WarpStatus &warp() const noexcept;
+  [[nodiscard]] static std::span<const double> warp_ladder() noexcept;
+  void submit(WorldCommand command) { controls_.submit(std::move(command)); }
   // service resolves queued commands and boundaries at committed UT without offering motion.
   StepResult step(StepRequest request = StepRequest::due);
 

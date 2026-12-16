@@ -15,7 +15,6 @@
 #include "flop/app/game_scene.hpp"
 #include "flop/app/orbital_test_physics.hpp"
 #include "flop/app/tick_scheduler.hpp"
-#include "flop/app/warp_policy.hpp"
 #include "flop/config/asset_path.hpp"
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/physics/local_physics_world.hpp"
@@ -27,6 +26,24 @@ using flop::world::test::UniverseTickAccess;
 
 namespace {
 using flop::app::load_game_scene;
+using flop::world::CollisionWarning;
+using flop::world::PhysicsStop;
+using flop::world::PhysicsStopReason;
+using flop::world::StepRequest;
+using flop::world::StepWarp;
+
+template <class Fact> const Fact *find_fact(const flop::app::GameUpdate &update) {
+  for (const auto &fact : update.facts) {
+    if (const auto *match = std::get_if<Fact>(&fact)) return match;
+  }
+  return nullptr;
+}
+
+bool clamped(const flop::app::GameUpdate &update) {
+  return std::ranges::any_of(update.commands, [](const auto &command) {
+    return command.warp && command.warp->effective < command.warp->requested;
+  });
+}
 using flop::config::AssetResolver;
 
 // Open (or reuse) a session on a craft and submit a command through it, as a pilot would.
@@ -46,6 +63,11 @@ struct WarpFixture {
   flop::app::Game game;
   WarpFixture() { game.scene = flop::test::orbital_scene(true); }
 
+  flop::app::GameUpdate advance(double seconds, int warp_steps = 0) {
+    if (warp_steps) game.scene.universe->submit(StepWarp{warp_steps});
+    return game.advance(seconds, false, {});
+  }
+
   // construct an orbit passing the anchor at the chosen UT in its native frame
   flop::world::CraftId approach(double ut, double speed, double miss = 0) {
     auto &universe = *game.scene.universe;
@@ -60,9 +82,11 @@ struct WarpFixture {
         flop::orbit::UniversalPropagator(mu, {ut, target, anchor.origin_id()}).state_at(0);
     const auto id = universe.add_craft(std::move(config), flop::test::stack_types());
     game.scene.craft.push_back(id);
-    universe.track_local_physics_craft(
-        id, universe.craft(id).part_colliders(), flop::app::ORBITAL_TEST_PREVIEW_WELD
-    );
+    if (universe.local_physics_world()) {
+      universe.track_local_physics_craft(
+          id, universe.craft(id).part_colliders(), flop::app::ORBITAL_TEST_PREVIEW_WELD
+      );
+    }
     return id;
   }
 
@@ -142,7 +166,13 @@ TEST_CASE("Active craft reassignment updates the pilot, displays and physics as 
     pilot.apply(input::SetSteering{-1});
     universe.control(pilot.session())->hold(pilot.sample());
     const std::array<world::ControlSessionId, 1> pilots{pilot.session()};
-    REQUIRE_FALSE(game.advance(fixture.step, {}, pilots).blocked);
+    const auto admission = game.advance(fixture.step, false, pilots);
+    REQUIRE_FALSE(admission.blocked);
+    REQUIRE(admission.completed_steps == 0);
+    const auto *stop = find_fact<PhysicsStop>(admission);
+    REQUIRE(stop);
+    CHECK(stop->enforced);
+    REQUIRE_FALSE(game.advance(fixture.step, false, pilots).blocked);
     CHECK(universe.craft(b).control().throttle() > 0);
     CHECK(craft.control().throttle() == 0.5);
   }
@@ -170,18 +200,21 @@ TEST_CASE("Active craft reassignment updates the pilot, displays and physics as 
 
   SECTION("switching on rails redirects the next warning and solver restoration") {
     const auto b = fixture.approach(90, 20);
-    REQUIRE(game.advance(0, {.warp_steps = 5}, {}).schedule.warp == 50);
+    CHECK_FALSE(fixture.advance(0, 5).blocked);
+    REQUIRE(universe.warp().warp == 50);
     REQUIRE_FALSE(universe.local_physics_world());
     REQUIRE(select(b).status == changed);
-    CHECK(game.scheduler.warp() == 50);
-    CHECK(universe.controls().pilot_locked());
+    CHECK(universe.warp().warp == 50);
+    CHECK(universe.warp().rails_only);
     CHECK_FALSE(universe.local_physics_world());
-    const auto update = game.advance(fixture.step, {.warp_steps = 5}, {});
-    REQUIRE(update.schedule.stop);
-    CHECK(update.schedule.stop->reason == app::WarpStopReason::collision_warning);
-    CHECK(update.schedule.stop->neighbor == a);
+    const auto update = fixture.advance(fixture.step, 5);
+    const auto *warning = find_fact<CollisionWarning>(update);
+    REQUIRE(warning);
+    CHECK(warning->first == a);
+    CHECK(warning->second == b);
+    CHECK(warning->enforced);
     CHECK(universe.local_physics_anchor() == b);
-    CHECK_FALSE(universe.controls().pilot_locked());
+    CHECK_FALSE(universe.warp().rails_only);
   }
 }
 
@@ -225,12 +258,14 @@ TEST_CASE("Cycling craft drains the old pilot's commands before attempting the s
     for (const auto &action : input.pilot)
       pilot.apply(action);
     if (auto *session = universe.control(pilot.session())) {
-      for (const auto &command : input.commands)
-        session->submit(command);
+      for (const auto &command : input.commands) {
+        if (const auto *craft = std::get_if<world::CraftCommand>(&command)) session->submit(*craft);
+        else universe.submit(std::get<world::WorldCommand>(command));
+      }
       session->hold(pilot.sample());
     }
     const std::array<world::ControlSessionId, 1> pilots{pilot.session()};
-    REQUIRE_FALSE(game.advance(fixture.step, {}, pilots).blocked);
+    REQUIRE_FALSE(game.advance(fixture.step, false, pilots).blocked);
     app::handle_craft_switch(scene, pilot, views, input, announcement);
   };
   // A full-throttle burn reaches the pilot's craft, and the switch is refused while it burns.
@@ -255,34 +290,38 @@ TEST_CASE("collision warning truncates high warp once, then full physics handles
   const auto id = fixture.approach(90, 20);
   const auto anchor = game.scene.craft.front();
   const auto original = universe.craft(id).orbit_state();
-  const auto warned = game.advance(fixture.step, {.warp_steps = 10}, {});
+  const auto warned = fixture.advance(fixture.step, 10);
   REQUIRE_FALSE(warned.blocked);
-  REQUIRE(warned.schedule.stop);
-  CHECK(warned.schedule.stop->reason == WarpStopReason::collision_warning);
-  CHECK(warned.schedule.limiting_craft == id);
-  REQUIRE(warned.schedule.stop->entry_ut_sec);
-  const auto entry = *warned.schedule.stop->entry_ut_sec;
+  const auto *warning = find_fact<CollisionWarning>(warned);
+  REQUIRE(warning);
+  CHECK(warning->enforced);
+  CHECK(warning->first == anchor);
+  CHECK(warning->second == id);
+  const auto entry = warning->entry_ut_sec;
   CHECK(entry == Catch::Approx(90 - fixture.combined_radius(id) / 20).margin(0.001));
   CHECK(universe.ut_sec() == Catch::Approx(entry - 60));
-  CHECK(game.scheduler.warp() == 1);
-  CHECK_FALSE(universe.controls().pilot_locked());
+  CHECK(game.scene.universe->warp().warp == 1);
+  CHECK_FALSE(universe.warp().rails_only);
   CHECK(universe.craft(id).orbit_state() == original);
   REQUIRE(universe.local_physics_world());
 
-  const auto resumed = game.advance(fixture.step, {.warp_steps = 10}, {});
+  const auto resumed = fixture.advance(fixture.step, 10);
   REQUIRE_FALSE(resumed.blocked);
-  REQUIRE(resumed.schedule.stop);
-  CHECK(resumed.schedule.stop->reason == WarpStopReason::physics_required);
+  const auto *stop = find_fact<PhysicsStop>(resumed);
+  REQUIRE(stop);
+  CHECK(stop->enforced);
+  CHECK(stop->reason == PhysicsStopReason::interaction);
+  CHECK(stop->second == id);
   CHECK(universe.ut_sec() == Catch::Approx(entry - 0.25).margin(0.0001));
-  CHECK(game.scheduler.warp() == 1);
+  CHECK(game.scene.universe->warp().warp == 1);
   CHECK(universe.craft(id).orbit_state() == original);
   REQUIRE(universe.local_physics_world());
   CHECK_FALSE(universe.local_physics_authoritative(id));
   // the bounding circles overlap before the actual part polygons touch
   while (universe.ut_sec() < 90 && !universe.local_physics_authoritative(id)) {
-    const auto update = game.advance(fixture.step, {}, {});
+    const auto update = fixture.advance(fixture.step);
     REQUIRE_FALSE(update.blocked);
-    REQUIRE(update.completed_ticks == 1);
+    REQUIRE(update.completed_steps == 1);
   }
   CHECK(universe.local_physics_world()->had_contact_impulse(id));
   CHECK(universe.local_physics_world()->had_contact_impulse(anchor));
@@ -295,30 +334,34 @@ TEST_CASE("warning search covers a minute beyond the tick and cancels outstandin
   auto &game = fixture.game;
   fixture.approach(62, 20);
   const auto id = fixture.approach(61, 20);
-  const auto result = game.advance(3 * fixture.step, {.warp_steps = 5}, {});
-  REQUIRE(result.schedule.stop);
-  CHECK(result.schedule.stop->reason == flop::app::WarpStopReason::collision_warning);
-  CHECK(result.schedule.limiting_craft == id);
-  CHECK(result.completed_ticks == 1);
+  const auto result = fixture.advance(3 * fixture.step, 5);
+  const auto *warning = find_fact<CollisionWarning>(result);
+  REQUIRE(warning);
+  CHECK(warning->enforced);
+  CHECK(warning->second == id);
+  CHECK(result.due_steps == 3);
+  CHECK(result.completed_steps == 1);
   CHECK(
       game.scene.universe->ut_sec() ==
       Catch::Approx(1 - fixture.combined_radius(id) / 20).margin(0.001)
   );
-  CHECK(game.scheduler.warp() == 1);
+  CHECK(game.scene.universe->warp().warp == 1);
 }
 
 TEST_CASE("an imminent encounter warns immediately on entering rails and allows manual override") {
   WarpFixture fixture;
   auto &game = fixture.game;
   const auto id = fixture.approach(30, 20);
-  const auto first = game.advance(fixture.step, {.warp_steps = 5}, {});
-  REQUIRE(first.schedule.stop);
-  CHECK(first.schedule.stop->reason == flop::app::WarpStopReason::collision_warning);
-  CHECK(first.schedule.limiting_craft == id);
+  const auto first = fixture.advance(fixture.step, 5);
+  const auto *warning = find_fact<CollisionWarning>(first);
+  REQUIRE(warning);
+  CHECK(warning->enforced);
+  CHECK(warning->second == id);
   CHECK(game.scene.universe->ut_sec() == 0);
-  const auto next = game.advance(fixture.step, {.warp_steps = 5}, {});
-  CHECK_FALSE(next.schedule.stop);
-  CHECK(next.schedule.warp == 50);
+  const auto next = fixture.advance(fixture.step, 5);
+  CHECK_FALSE(find_fact<CollisionWarning>(next));
+  CHECK_FALSE(find_fact<PhysicsStop>(next));
+  CHECK(game.scene.universe->warp().warp == 50);
   CHECK(game.scene.universe->ut_sec() == Catch::Approx(50 * fixture.step));
 }
 
@@ -327,18 +370,20 @@ TEST_CASE("controllable warp and clear flybys have no collision warning") {
   auto &game = fixture.game;
   SECTION("only controllable warp requested") {
     fixture.approach(30, 20);
-    const auto result = game.advance(fixture.step, {.warp_steps = 4}, {});
-    CHECK_FALSE(result.schedule.stop);
-    CHECK(result.schedule.warp == 20);
+    const auto result = fixture.advance(fixture.step, 4);
+    CHECK_FALSE(find_fact<CollisionWarning>(result));
+    CHECK_FALSE(find_fact<PhysicsStop>(result));
+    CHECK(game.scene.universe->warp().warp == 20);
   }
   SECTION("a near miss inside the old rendezvous margin") {
     const auto id = fixture.approach(30, 20, 12);
     const auto radius = fixture.combined_radius(id);
     REQUIRE(radius + 2 < 12);
     REQUIRE(radius + 10 > 12);
-    const auto result = game.advance(fixture.step, {.warp_steps = 10}, {});
-    CHECK_FALSE(result.schedule.stop);
-    CHECK(result.schedule.warp == 10000);
+    const auto result = fixture.advance(fixture.step, 10);
+    CHECK_FALSE(find_fact<CollisionWarning>(result));
+    CHECK_FALSE(find_fact<PhysicsStop>(result));
+    CHECK(game.scene.universe->warp().warp == 10000);
     CHECK(game.scene.universe->ut_sec() == Catch::Approx(10000 * fixture.step));
   }
 }
@@ -347,9 +392,13 @@ TEST_CASE("a slow approach reaches the two-meter physics margin before the warni
   WarpFixture fixture;
   auto &game = fixture.game;
   const auto id = fixture.approach(500, 0.02);
-  const auto stopped = game.advance(fixture.step, {.warp_steps = 11}, {});
-  REQUIRE(stopped.schedule.stop);
-  CHECK(stopped.schedule.stop->reason == flop::app::WarpStopReason::physics_required);
+  const auto stopped = fixture.advance(fixture.step, 11);
+  const auto *stop = find_fact<PhysicsStop>(stopped);
+  REQUIRE(stop);
+  CHECK(stop->enforced);
+  CHECK(stop->reason == PhysicsStopReason::interaction);
+  CHECK(stop->second == id);
+  CHECK_FALSE(find_fact<CollisionWarning>(stopped));
   const auto &universe = *game.scene.universe;
   const auto a = universe.sample_live_craft(game.scene.craft.front());
   const auto b = universe.sample_live_craft(id);
@@ -357,12 +406,11 @@ TEST_CASE("a slow approach reaches the two-meter physics margin before the warni
       (a->state.position - b->state.position).length() ==
       Catch::Approx(fixture.combined_radius(id) + 2).margin(1e-4)
   );
-  const auto retry = game.advance(fixture.step, {.warp_steps = 5}, {});
-  CHECK_FALSE(retry.schedule.stop);
-  CHECK(retry.schedule.warp_limited);
-  CHECK(retry.schedule.limiting_craft == id);
-  CHECK(game.scheduler.warp() == 20);
-  CHECK(retry.completed_ticks == 20);
+  const auto retry = fixture.advance(fixture.step, 5);
+  CHECK_FALSE(find_fact<PhysicsStop>(retry));
+  CHECK(clamped(retry));
+  CHECK(game.scene.universe->warp().warp == 20);
+  CHECK(retry.completed_steps == 1);
 }
 
 TEST_CASE("A current physics requirement caps an increase without leaving controllable warp") {
@@ -384,21 +432,27 @@ TEST_CASE("A current physics requirement caps an increase without leaving contro
     REQUIRE(pair.time_to_impact_sec);
     REQUIRE(*pair.time_to_impact_sec < flop::world::ADMISSION_LEAD_SEC);
   }
-  REQUIRE(game.advance(fixture.step / 2, {.warp_steps = 3}, {}).schedule.warp == 10);
+  const auto first = fixture.advance(0, 3);
+  REQUIRE(universe.warp().warp == 10);
+  const auto *admission = find_fact<PhysicsStop>(first);
+  REQUIRE(admission);
+  CHECK(admission->second == neighbor);
+  CHECK(admission->enforced);
+  CHECK(universe.local_physics_world() == solver);
+
+  CHECK(fixture.advance(fixture.step / 2).completed_steps == 0);
   for (int attempt = 0; attempt < 2; ++attempt) {
-    const auto limited = game.advance(0, {.warp_steps = 2}, {});
-    REQUIRE(limited.schedule.warp_limited);
-    CHECK(limited.schedule.limiting_craft == neighbor);
-    CHECK_FALSE(limited.schedule.stop);
-    CHECK(limited.schedule.warp == 20);
-    CHECK(game.scheduler.warp() == 20);
-    CHECK_FALSE(universe.controls().pilot_locked());
+    const auto limited = fixture.advance(0, 2);
+    REQUIRE(clamped(limited));
+    CHECK_FALSE(find_fact<CollisionWarning>(limited));
+    CHECK_FALSE(find_fact<PhysicsStop>(limited));
+    CHECK(universe.warp().warp == 20);
+    CHECK_FALSE(universe.warp().rails_only);
     CHECK(universe.local_physics_world() == solver);
-    CHECK(game.scene.warned_entries.empty());
   }
-  const auto continued = game.advance(fixture.step / 2, {}, {});
+  const auto continued = fixture.advance(fixture.step / 2);
   CHECK_FALSE(continued.blocked);
-  CHECK(continued.completed_ticks == 20);
+  CHECK(continued.completed_steps == 1);
   CHECK(universe.ut_sec() == Catch::Approx(20 * fixture.step));
 }
 
@@ -406,15 +460,18 @@ TEST_CASE("Increasing warp on rails still stops at a future physics boundary") {
   WarpFixture fixture;
   auto &game = fixture.game;
   const auto id = fixture.approach(500, 0.02);
-  REQUIRE(game.advance(0, {.warp_steps = 5}, {}).schedule.warp == 50);
+  CHECK_FALSE(fixture.advance(0, 5).blocked);
+  REQUIRE(game.scene.universe->warp().warp == 50);
   REQUIRE_FALSE(game.scene.universe->local_physics_world());
-  const auto result = game.advance(fixture.step, {.warp_steps = 6}, {});
-  REQUIRE(result.schedule.stop);
-  CHECK(result.schedule.stop->reason == flop::app::WarpStopReason::physics_required);
-  CHECK(result.schedule.limiting_craft == id);
+  const auto result = fixture.advance(fixture.step, 6);
+  const auto *stop = find_fact<PhysicsStop>(result);
+  REQUIRE(stop);
+  CHECK(stop->enforced);
+  CHECK(stop->reason == PhysicsStopReason::interaction);
+  CHECK(stop->second == id);
   CHECK(game.scene.universe->ut_sec() > 0);
-  CHECK(game.scheduler.warp() == 1);
-  CHECK_FALSE(game.scene.universe->controls().pilot_locked());
+  CHECK(game.scene.universe->warp().warp == 1);
+  CHECK_FALSE(game.scene.universe->warp().rails_only);
   CHECK(game.scene.universe->local_physics_world());
 }
 
@@ -424,7 +481,6 @@ TEST_CASE("A close pair selected during rails warp forces 1x even on a warp incr
   auto &game = fixture.game;
   auto &scene = game.scene;
   const auto a = scene.craft.front();
-  const auto neighbor = fixture.approach(0, 0, 6);
   const auto distant = fixture.approach(90, 20);
   input::PilotController pilot;
   view::ViewState views;
@@ -432,17 +488,22 @@ TEST_CASE("A close pair selected during rails warp forces 1x even on a warp incr
     return app::switch_active_craft(scene, pilot, views, id).status;
   };
   REQUIRE(select(distant) == app::CraftSwitch::Status::changed);
-  REQUIRE(game.advance(0, {.warp_steps = 5}, {}).schedule.warp == 50);
+  CHECK_FALSE(fixture.advance(0, 5).blocked);
+  REQUIRE(game.scene.universe->warp().warp == 50);
   REQUIRE_FALSE(scene.universe->local_physics_world());
+  const auto neighbor = fixture.approach(0, 0, 6);
   REQUIRE(select(a) == app::CraftSwitch::Status::changed);
-  const auto result = game.advance(fixture.step, {.warp_steps = 1}, {});
-  REQUIRE(result.schedule.stop);
-  CHECK(result.schedule.stop->reason == app::WarpStopReason::physics_required);
-  CHECK(result.schedule.limiting_craft == neighbor);
-  CHECK(result.completed_ticks == 0);
-  CHECK(game.scheduler.warp() == 1);
+  const auto result = fixture.advance(fixture.step, 1);
+  const auto *stop = find_fact<PhysicsStop>(result);
+  REQUIRE(stop);
+  CHECK(stop->enforced);
+  CHECK(stop->reason == PhysicsStopReason::interaction);
+  CHECK(stop->first == a);
+  CHECK(stop->second == neighbor);
+  CHECK(result.completed_steps == 0);
+  CHECK(game.scene.universe->warp().warp == 1);
   CHECK(scene.universe->local_physics_anchor() == a);
-  CHECK_FALSE(scene.universe->controls().pilot_locked());
+  CHECK_FALSE(scene.universe->warp().rails_only);
 }
 
 TEST_CASE("The first scene assembles bodies, visuals, and the saved craft") {
@@ -484,7 +545,10 @@ TEST_CASE("The flight scene starts on rails with a full local physics shadow") {
   REQUIRE(physics);
   REQUIRE(physics->part_states(id).size() == 3);
   CHECK_FALSE(universe.local_physics_authoritative(id));
-  CHECK(std::isinf(flop::app::warp_ceiling(universe)));
+  auto idle = load_game_scene(resolver, true);
+  idle.universe->submit(StepWarp{5});
+  CHECK_FALSE(idle.universe->step(StepRequest::service).blocked);
+  CHECK(idle.universe->warp().rails_only);
   const auto &craft = universe.craft(id);
   const double starting_inertia = craft.mass_properties().moment_of_inertia_kg_m2;
 
@@ -507,99 +571,99 @@ TEST_CASE("The flight scene starts on rails with a full local physics shadow") {
 }
 
 TEST_CASE("Controllable warp repeats fixed Universe ticks through 20x") {
-  using namespace flop::app;
+  using namespace flop::world;
   auto scene = flop::test::orbital_scene(true);
   auto reference_scene = flop::test::orbital_scene(true);
   auto &universe = *scene.universe;
   auto &reference = *reference_scene.universe;
-  constexpr double step = TickScheduler::REAL_TIME_STEP_SEC;
-  TickScheduler scheduler;
-
   const auto id = scene.craft.front();
-  for (auto *world : {&universe, &reference}) {
-    submit_craft(*world, id, flop::world::SetThrottle{1});
-  }
-  const auto schedule = schedule_scene_ticks(scene, scheduler, {.warp_steps = 4}, step);
-  REQUIRE(schedule.fixed_step_count == 1);
-  CHECK_FALSE(schedule.warp_limited);
-  REQUIRE(schedule.warp == 20);
-  CHECK_FALSE(universe.controls().pilot_locked());
-  const auto batch = simulation_batch(schedule.warp);
-  REQUIRE(batch.tick_count == 20);
-  REQUIRE(batch.tick_sec == step);
-  for (int tick = 0; tick < batch.tick_count; ++tick) {
-    REQUIRE_FALSE(UniverseTickAccess::tick(universe, batch.tick_sec).blocked);
-    REQUIRE_FALSE(UniverseTickAccess::tick(reference, step).blocked);
-  }
-  CHECK(universe.ut_sec() == Catch::Approx(20.0 / 60));
+  for (auto *world : {&universe, &reference})
+    submit_craft(*world, id, SetThrottle{1});
+
+  universe.submit(StepWarp{4});
+  const auto step = universe.step();
+  REQUIRE_FALSE(step.blocked);
+  CHECK(step.advanced);
+  REQUIRE(universe.warp().warp == 20);
+  CHECK_FALSE(universe.warp().rails_only);
+  for (int tick = 0; tick < 20; ++tick)
+    REQUIRE_FALSE(UniverseTickAccess::tick(reference, NOMINAL_STEP_SEC).blocked);
+  CHECK(universe.ut_sec() == Catch::Approx(20 * NOMINAL_STEP_SEC));
   CHECK(universe.sample_live_craft(id)->state == reference.sample_live_craft(id)->state);
 }
 
-TEST_CASE("The 20x warp gate uses the current physical commands") {
-  using namespace flop::app;
+TEST_CASE("The 20x warp gate uses current physical commands and the rails entry lock") {
+  using namespace flop::world;
   auto scene = flop::test::orbital_scene(true);
   auto &universe = *scene.universe;
-  auto &controls = universe.controls();
   const auto id = scene.craft.front();
-  constexpr double dt = TickScheduler::REAL_TIME_STEP_SEC;
-  constexpr SchedulerActions increase{.warp_steps = 1};
-  TickScheduler scheduler;
-  REQUIRE(schedule_scene_ticks(scene, scheduler, {.warp_steps = 4}, 0).warp == 20);
-
-  const auto turning = schedule_scene_ticks(
-      scene, scheduler, increase, 0, std::array{PilotPreview{id, {std::nullopt, 0, 1}}}
-  );
-  CHECK(turning.warp_limited);
-  CHECK(turning.warp == 20);
-  CHECK_FALSE(controls.pilot_locked());
-
-  submit_craft(universe, id, flop::world::SetThrottle{1.0});
-  const auto burning = schedule_scene_ticks(scene, scheduler, increase, 0);
-  CHECK(burning.warp_limited);
-  CHECK(burning.warp == 20);
-  REQUIRE_FALSE(UniverseTickAccess::tick(universe, dt).blocked);
-  CHECK_FALSE(universe.can_return_to_rails(id));
-
-  submit_craft(universe, id, flop::world::SetThrottle{0.0});
-  submit_craft(universe, id, flop::world::ToggleAutoSteer{});
   const auto &craft = universe.craft(id);
-  const double target = craft.newtonian().angle_rad() + 0.5;
-  submit_craft(universe, id, flop::world::AimAutoSteer{target});
-  const auto before = universe.sample_live_craft(id).value();
-  const double angle = craft.newtonian().angle_rad();
-  const double momentum = craft.newtonian().angular_momentum_kg_m2_per_s();
-  const auto fast = schedule_scene_ticks(scene, scheduler, increase, dt);
-  CHECK_FALSE(fast.warp_limited);
-  REQUIRE(fast.warp == 50);
-  CHECK(fast.fixed_step_count == 1);
-  CHECK(controls.pilot_locked());
-  CHECK_FALSE(universe.local_physics_world());
-  CHECK(universe.ut_sec() == before.ut_sec);
-  CHECK(universe.sample_live_craft(id)->state == before.state);
-  CHECK(craft.newtonian().angle_rad() == angle);
-  CHECK(craft.newtonian().angular_momentum_kg_m2_per_s() == momentum);
+  const auto select = [&](int steps) {
+    universe.submit(StepWarp{steps});
+    return universe.step(StepRequest::service);
+  };
+  REQUIRE_FALSE(select(4).blocked);
+  REQUIRE(universe.warp().warp == 20);
 
-  submit_craft(universe, id, flop::world::SetThrottle{1});
-  REQUIRE(schedule_scene_ticks(scene, scheduler, {}, 0).warp == 50);
-  CHECK(craft.control().throttle() == 0);
-  const auto batch = simulation_batch(fast.warp);
-  REQUIRE(batch.tick_count == 1);
-  CHECK(batch.tick_sec == Catch::Approx(50.0 / 60));
-  REQUIRE_FALSE(UniverseTickAccess::tick(universe, batch.tick_sec).blocked);
-  CHECK(craft.newtonian().angular_momentum_kg_m2_per_s() == momentum);
-  CHECK(craft.find_auto_steer_command()->auto_steer_target_rad() == Catch::Approx(target));
+  SECTION("manual or powered actuation limits the ascent") {
+    const auto session = universe.open_control(id).value();
+    universe.control(session)->hold({std::nullopt, 0, 1});
+    const auto turning = select(1);
+    REQUIRE(turning.commands.back().warp);
+    CHECK(turning.commands.back().warp->requested == 50);
+    CHECK(turning.commands.back().warp->effective == 20);
+    CHECK_FALSE(universe.warp().rails_only);
+    universe.control(session)->hold({});
+    submit_craft(universe, id, SetThrottle{1.0});
+    const auto burning = select(1);
+    REQUIRE(burning.commands.back().warp);
+    CHECK(burning.commands.back().warp->effective == 20);
+    REQUIRE_FALSE(universe.step().blocked);
+    CHECK_FALSE(universe.can_return_to_rails(id));
+  }
 
-  const auto rails = universe.sample_live_craft(id).value();
-  submit_craft(universe, id, flop::world::SetThrottle{0.3});
-  const auto slow = schedule_scene_ticks(scene, scheduler, {.warp_steps = -1}, dt);
-  REQUIRE(slow.warp == 20);
-  CHECK_FALSE(controls.pilot_locked());
-  CHECK(craft.control().throttle() == 0.3);
-  REQUIRE(universe.local_physics_world());
-  CHECK(universe.local_physics_world()->snapshot().origin.epoch == rails.ut_sec);
-  CHECK_FALSE(universe.local_physics_authoritative(id));
-  CHECK(universe.sample_live_craft(id)->state == rails.state);
-  CHECK(craft.find_auto_steer_command()->auto_steer_target_rad() == Catch::Approx(target));
+  SECTION("the rails transition preserves motion and blocks simultaneous descent throttle") {
+    const auto before = universe.sample_live_craft(id).value();
+    const double angle = craft.newtonian().angle_rad();
+    const double momentum = craft.newtonian().angular_momentum_kg_m2_per_s();
+    REQUIRE_FALSE(select(1).blocked);
+    REQUIRE(universe.warp().warp == 50);
+    CHECK(universe.warp().rails_only);
+    CHECK_FALSE(universe.local_physics_world());
+    CHECK(universe.ut_sec() == before.ut_sec);
+    CHECK(universe.sample_live_craft(id)->state == before.state);
+    CHECK(craft.newtonian().angle_rad() == angle);
+    CHECK(craft.newtonian().angular_momentum_kg_m2_per_s() == momentum);
+
+    const double target = angle + 0.5;
+    submit_craft(universe, id, ToggleAutoSteer{});
+    submit_craft(universe, id, AimAutoSteer{target});
+    submit_craft(universe, id, SetThrottle{1});
+    const auto locked = universe.step();
+    REQUIRE_FALSE(locked.blocked);
+    CHECK(locked.advanced);
+    CHECK(universe.ut_sec() - before.ut_sec == Catch::Approx(50 * NOMINAL_STEP_SEC));
+    CHECK(craft.control().throttle() == 0);
+    CHECK(craft.newtonian().angular_momentum_kg_m2_per_s() == momentum);
+    CHECK(craft.find_auto_steer_command()->auto_steer_target_rad() == Catch::Approx(target));
+
+    const auto rails = universe.sample_live_craft(id).value();
+    submit_craft(universe, id, SetThrottle{0.3});
+    const auto slow = select(-1);
+    REQUIRE(slow.commands.size() == 2);
+    CHECK(slow.commands.front().status == CommandRouter::Status::unsupported);
+    REQUIRE(universe.warp().warp == 20);
+    CHECK_FALSE(universe.warp().rails_only);
+    CHECK(craft.control().throttle() == 0.0);
+    REQUIRE(universe.local_physics_world());
+    CHECK(universe.local_physics_world()->snapshot().origin.epoch == rails.ut_sec);
+    CHECK_FALSE(universe.local_physics_authoritative(id));
+    CHECK(universe.sample_live_craft(id)->state == rails.state);
+    CHECK(craft.find_auto_steer_command()->auto_steer_target_rad() == Catch::Approx(target));
+    submit_craft(universe, id, SetThrottle{0.3});
+    REQUIRE_FALSE(universe.step(StepRequest::service).blocked);
+    CHECK(craft.control().throttle() == 0.3);
+  }
 }
 
 TEST_CASE("Fixed-tick autosteer follows the same trajectory at 1x and 20x") {
@@ -618,15 +682,14 @@ TEST_CASE("Fixed-tick autosteer follows the same trajectory at 1x and 20x") {
     REQUIRE(scene->universe->craft(id).find_auto_steer_command()->auto_steer_enabled());
   }
 
-  TickScheduler fast_scheduler;
-  const auto schedule = schedule_scene_ticks(fast, fast_scheduler, {.warp_steps = 4}, dt);
-  REQUIRE(schedule.warp == 20);
-  CHECK_FALSE(fast.universe->controls().pilot_locked());
-  const auto batch = simulation_batch(schedule.warp);
-  for (int index = 0; index < 5 * batch.tick_count; ++index) {
-    REQUIRE_FALSE(UniverseTickAccess::tick(*fast.universe, batch.tick_sec).blocked);
+  fast.universe->submit(world::StepWarp{4});
+  REQUIRE_FALSE(fast.universe->step(world::StepRequest::service).blocked);
+  REQUIRE(fast.universe->warp().warp == 20);
+  CHECK_FALSE(fast.universe->warp().rails_only);
+  for (int tick = 0; tick < 5; ++tick)
+    REQUIRE_FALSE(fast.universe->step().blocked);
+  for (int tick = 0; tick < 100; ++tick)
     REQUIRE_FALSE(UniverseTickAccess::tick(*normal.universe, dt).blocked);
-  }
 
   const auto &fixed_attitude = normal.universe->craft(id).newtonian();
   const auto &warped_attitude = fast.universe->craft(id).newtonian();

@@ -10,6 +10,7 @@
 #include <format>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <string_view>
 #include <utility>
 #include <variant>
@@ -20,7 +21,6 @@
 #include "flop/app/active_craft.hpp"
 #include "flop/app/game_scene.hpp"
 #include "flop/app/tick_scheduler.hpp"
-#include "flop/app/warp_policy.hpp"
 #include "flop/config/asset_path.hpp"
 #include "flop/craft/craft.hpp"
 #include "flop/craft/plugins/plugins.hpp"
@@ -359,19 +359,22 @@ bool App::loop_once(AppState &state) {
   if (input.invalidate_map) presented.reset();
 
   auto &universe = *state.game.scene.universe;
-  if (input.release_pilot) state.pilot.release(universe);
-  for (const auto &action : input.pilot)
-    state.pilot.apply(action);
-  // Forward craft commands and the held input through the pilot's session.
-  if (auto *session = universe.control(state.pilot.session())) {
-    for (const auto &command : input.commands)
-      session->submit(command);
-    session->hold(state.pilot.sample());
+  const bool will_pause = state.game.paused != input.toggle_pause;
+  if (!will_pause) {
+    if (input.release_pilot) state.pilot.release(universe);
+    for (const auto &action : input.pilot)
+      state.pilot.apply(action);
+    auto *session = universe.control(state.pilot.session());
+    for (const auto &command : input.commands) {
+      if (const auto *world_command = std::get_if<world::WorldCommand>(&command))
+        universe.submit(*world_command);
+      else if (session) session->submit(std::get<world::CraftCommand>(command));
+    }
+    if (session) session->hold(state.pilot.sample());
   }
   const std::array<world::ControlSessionId, 1> pilots{state.pilot.session()};
   const auto result =
-      state.game.advance(real_elapsed, input.scheduler, pilots, std::chrono::milliseconds(8));
-  const auto &schedule = result.schedule;
+      state.game.advance(real_elapsed, input.toggle_pause, pilots, std::chrono::milliseconds(8));
   if (result.blocked) {
     const auto &failure = *result.blocked;
     std::fprintf(
@@ -384,53 +387,62 @@ bool App::loop_once(AppState &state) {
     );
   }
   // Finish the previous pilot's addressed input before testing the handoff.
-  // A warp stop takes priority over the normal switch announcement.
-  handle_craft_switch(state.game.scene, state.pilot, state.views, input, state.announcement);
-  if (schedule.warp_limited && schedule.stop) {
-    const auto &stop = *schedule.stop;
-    const auto &universe = *state.game.scene.universe;
-    const auto name = universe.craft(stop.neighbor).name();
-    if (stop.reason == WarpStopReason::collision_warning) {
+  const auto previous_pilot = state.pilot.craft();
+  if (!state.game.paused)
+    handle_craft_switch(state.game.scene, state.pilot, state.views, input, state.announcement);
+  const auto stop_fact = std::ranges::find_if(result.facts, [](const world::TickFact &fact) {
+    if (const auto *warning = std::get_if<world::CollisionWarning>(&fact)) return warning->enforced;
+    const auto *stop = std::get_if<world::PhysicsStop>(&fact);
+    return stop && stop->enforced;
+  });
+  const auto reversed_commands = result.commands | std::views::reverse;
+  const auto selected = std::ranges::find_if(reversed_commands, [](const auto &command) {
+    return command.warp.has_value();
+  });
+  if (stop_fact != result.facts.end()) {
+    if (const auto *warning = std::get_if<world::CollisionWarning>(&*stop_fact)) {
+      const auto neighbor = warning->first == previous_pilot ? warning->second : warning->first;
       state.announcement.show(
           std::format(
               "Potential collision with {} in {:.0f} s. Warp cancelled.",
-              name,
-              *stop.entry_ut_sec - universe.ut_sec()
-          )
-      );
-    } else if (stop.reason == WarpStopReason::physics_required) {
-      state.announcement.show(std::format("Close to {}. Warp cancelled for physics.", name));
-    } else {
-      state.announcement.show(
-          std::format("Incomplete encounter forecast for {}. Warp cancelled.", name)
-      );
-    }
-  } else if (!input.switch_to && schedule.warp_limited) {
-    if (schedule.limiting_craft && *schedule.limiting_craft != state.pilot.craft()) {
-      const auto &neighbor = state.game.scene.universe->craft(*schedule.limiting_craft);
-      state.announcement.show(
-          std::format(
-              "Warp limited to x{:g}. {} needs local physics.", schedule.warp, neighbor.name()
+              universe.craft(neighbor).name(),
+              warning->entry_ut_sec - universe.ut_sec()
           )
       );
     } else {
-      state.announcement.show(
-          std::format(
-              "Release thrust and manual steering to warp above x{:g}.", CONTROLLABLE_WARP_LIMIT
-          )
-      );
+      const auto &stop = std::get<world::PhysicsStop>(*stop_fact);
+      const auto neighbor = stop.first == previous_pilot ? stop.second : stop.first;
+      const auto &name = universe.craft(neighbor).name();
+      const bool cancelled = std::ranges::any_of(result.facts, [&](const auto &fact) {
+        const auto *change = std::get_if<world::WarpChanged>(&fact);
+        return change && change->ut_sec == stop.ut_sec && change->effective == 1.0;
+      });
+      if (stop.reason == world::PhysicsStopReason::incomplete_forecast)
+        state.announcement.show(
+            std::format("Incomplete encounter forecast for {}. Warp cancelled.", name)
+        );
+      else if (cancelled)
+        state.announcement.show(std::format("Close to {}. Warp cancelled for physics.", name));
     }
-  } else if (!input.switch_to && result.budget_limited) {
-    const double completed_warp = double(result.completed_ticks) / schedule.fixed_step_count;
+  } else if (
+      !input.switch_to && selected != reversed_commands.end() &&
+      selected->warp->effective < selected->warp->requested
+  ) {
+    state.announcement.show(
+        std::format("Warp limited to x{:g}. Physics required.", universe.warp().warp)
+    );
+  } else if (!input.switch_to && result.budget_limited && result.due_steps > 0) {
+    const double completed_warp =
+        result.simulated_sec / (result.due_steps * world::NOMINAL_STEP_SEC);
     state.announcement.show(
         std::format(
             "Time Warp: x{:.0f} requested | x{:.0f} simulated this batch",
-            schedule.warp,
+            universe.warp().warp,
             completed_warp
         )
     );
-  } else if (!input.switch_to && (input.scheduler.warp_cancel || input.scheduler.warp_steps != 0)) {
-    state.announcement.show(std::format("Time Warp: x{:.0f}", schedule.warp));
+  } else if (!input.switch_to && selected != reversed_commands.end()) {
+    state.announcement.show(std::format("Time Warp: x{:.0f}", universe.warp().warp));
   }
   return present_frame(state, input, logical, drawable, real_elapsed);
 }

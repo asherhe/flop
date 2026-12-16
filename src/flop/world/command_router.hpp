@@ -23,6 +23,7 @@ struct StepWarp {
 };
 struct CancelWarp {};
 using WorldCommand = std::variant<StepWarp, CancelWarp>;
+using SimulationCommand = std::variant<CraftCommand, WorldCommand>;
 
 // routes craft commands and held pilot input through narrow craft access. commands enter only
 // through a ControlSession, which tags each with its session id; the router resolves the
@@ -40,7 +41,7 @@ public:
   };
   struct Result {
     ControlSessionId session;
-    std::variant<CraftCommand, WorldCommand> command;
+    SimulationCommand command;
     Status status;
     struct WarpSelection {
       double requested;
@@ -74,7 +75,7 @@ private:
   std::vector<Result> drain(bool include_world_commands);
   struct PendingCommand {
     ControlSessionId session;
-    std::variant<CraftCommand, WorldCommand> command;
+    SimulationCommand command;
   };
   // queue a session's command for the next apply_commands(), preserving submit order
   void submit(ControlSessionId session, CraftCommand command) {

@@ -32,13 +32,9 @@ struct CraftSwitch {
     return {unavailable};
   if (previous == destination) return {unchanged};
 
-  // In high warp there is no solver. Change the monitored craft and let the
-  // normal warp exit rebuild the neighborhood at its eventual committed time.
   if (scene.physics_preview_craft) {
-    if (universe.local_physics_world()) {
-      if (const auto blocker = universe.switch_local_physics_anchor(destination))
-        return {blocked, *blocker};
-    }
+    if (const auto blocker = universe.switch_local_physics_anchor(destination))
+      return {blocked, *blocker};
     scene.physics_preview_craft = destination;
   }
 

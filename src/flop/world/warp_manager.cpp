@@ -23,6 +23,10 @@ static_assert(WARP_LADDER[CONTROLLABLE_INDEX] == CONTROLLABLE_WARP_LIMIT);
 
 } // namespace
 
+std::span<const double> Universe::warp_ladder() noexcept {
+  return WARP_LADDER;
+}
+
 bool WarpManager::requires_physics(Universe &universe, CraftId id, bool preview_held) const {
   const auto &craft = universe.craft(id);
   auto control = craft.control();
@@ -71,6 +75,26 @@ bool WarpManager::requires_physics(Universe &universe, CraftId id, bool preview_
           (!member.quiet_since_ut || universe.ut_sec() - *member.quiet_since_ut < RAILS_QUIET_SEC));
 }
 
+void WarpManager::switch_rails_anchor(CraftId destination) {
+  if (!physics_setup_) throw std::logic_error("Switching requires a local physics preview");
+  auto &setup = *physics_setup_;
+  if (setup.anchor == destination) return;
+  if (!setup.members.contains(destination) && !setup.waiting.contains(destination))
+    throw std::invalid_argument("Destination is not tracked by local physics");
+
+  if (auto previous = setup.members.extract(setup.anchor)) {
+    previous.mapped() = Universe::LocalPhysics::Member{
+        previous.mapped().weld, LocalPhysicsPolicy::event_driven, false, {}, true
+    };
+    setup.waiting.insert(std::move(previous));
+  }
+  if (auto next = setup.waiting.extract(destination)) setup.members.insert(std::move(next));
+  auto &member = setup.members.at(destination);
+  member.automatic = false;
+  member.admission_neighbor.reset();
+  setup.anchor = destination;
+}
+
 void WarpManager::discard_held_input(Universe &universe) const {
   for (const auto id : universe.craft_ids()) {
     if (auto *session = universe.control(universe.session_for_craft(id))) {
@@ -86,7 +110,12 @@ void WarpManager::select(Universe &universe, std::size_t index, StepResult &resu
     if (const auto *local = universe.local_physics_.get()) {
       physics_setup_.emplace(
           PhysicsSetup{
-              local->anchor_id, local->substeps, local->recenter, local->members, local->waiting
+              local->anchor_id,
+              local->substeps,
+              local->recenter,
+              local->members,
+              local->waiting,
+              universe.craft_count()
           }
       );
       if (!universe.return_to_rails_for_warp()) {
@@ -123,6 +152,17 @@ void WarpManager::select(Universe &universe, std::size_t index, StepResult &resu
       }
     }
     universe.local_physics_ = std::move(local);
+    if (setup.members.contains(setup.anchor)) {
+      const auto weld = setup.members.at(setup.anchor).weld;
+      for (const auto id : (universe.craft_ids() | std::views::drop(setup.craft_count))) {
+        const auto &craft = universe.craft(id);
+        if (!craft.parts().empty() && std::ranges::all_of(craft.parts(), [](const auto &part) {
+              return !part.colliders.polygons.empty();
+            })) {
+          universe.track_local_physics_craft(id, craft.part_colliders(), weld);
+        }
+      }
+    }
     physics_setup_.reset();
   }
   if (status_.index != index) {

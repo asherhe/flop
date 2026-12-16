@@ -115,7 +115,8 @@ void InputRouter::game_key(const platform::KeyInput &key, RoutedInput &result) {
     break;
   case Action::toggle_auto_steer:
     auto_steer_capture_.reset();
-    if (pilot_ != world::CraftId::invalid) result.commands.emplace_back(world::ToggleAutoSteer{});
+    if (pilot_ != world::CraftId::invalid)
+      result.commands.emplace_back(world::CraftCommand{world::ToggleAutoSteer{}});
     break;
   case Action::cut_throttle:
     if (pilot_ != world::CraftId::invalid) result.pilot.emplace_back(input::SetThrottle{0.0});
@@ -123,10 +124,16 @@ void InputRouter::game_key(const platform::KeyInput &key, RoutedInput &result) {
   case Action::full_throttle:
     if (pilot_ != world::CraftId::invalid) result.pilot.emplace_back(input::SetThrottle{1.0});
     break;
-  case Action::warp_down: --result.scheduler.warp_steps; break;
-  case Action::warp_up: ++result.scheduler.warp_steps; break;
-  case Action::cancel_warp: result.scheduler.warp_cancel = true; break;
-  case Action::pause: result.scheduler.toggle_pause = true; break;
+  case Action::warp_down:
+    result.commands.emplace_back(world::WorldCommand{world::StepWarp{-1}});
+    break;
+  case Action::warp_up:
+    result.commands.emplace_back(world::WorldCommand{world::StepWarp{1}});
+    break;
+  case Action::cancel_warp:
+    result.commands.emplace_back(world::WorldCommand{world::CancelWarp{}});
+    break;
+  case Action::pause: result.toggle_pause = true; break;
   default: break;
   }
 }
@@ -220,7 +227,9 @@ RoutedInput InputRouter::route(
     auto direction = widget->to_ui(pixels) - widget->layout.center;
     if (!is_finite(direction)) return;
     if (direction == Vec2d{}) direction = {1.0, 0.0};
-    result.commands.emplace_back(world::AimAutoSteer{widget->layout.attitude_for(direction)});
+    result.commands.emplace_back(
+        world::CraftCommand{world::AimAutoSteer{widget->layout.attitude_for(direction)}}
+    );
   };
   const auto pointer_over_map = [&] {
     return window_focused_ && pointer_ && !auto_steer_capture_ && !widget_button(*pointer_) &&
@@ -515,9 +524,9 @@ RoutedInput InputRouter::route(
           if (const auto *button = widget_button(edge->pixels);
               button && button->mode == capture.mode)
             result.commands.emplace_back(
-                world::SelectAutoSteerHold{
+                world::CraftCommand{world::SelectAutoSteerHold{
                     button->mode, widget->layout.attitude_for(button->direction)
-                }
+                }}
             );
         }
       } else if (capture_) {

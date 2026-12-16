@@ -1,9 +1,7 @@
 #include "flop/app/game.hpp"
 
 #include <algorithm>
-#include <stdexcept>
-
-#include "flop/app/warp_policy.hpp"
+#include <iterator>
 
 namespace flop::app {
 namespace {
@@ -30,59 +28,71 @@ void forward_guidance(
 
 GameUpdate Game::advance(
     double real_elapsed,
-    SchedulerActions actions,
+    bool toggle_pause,
     std::span<const world::ControlSessionId> pilots,
     std::optional<std::chrono::steady_clock::duration> accelerated_budget
 ) {
   auto &universe = *scene.universe;
-  auto &controls = universe.controls();
-
-  // Build the warp preview from each attached session's latched held input.
-  std::vector<PilotPreview> previews;
-  for (const auto id : pilots) {
-    const auto *session = universe.control(id);
-    if (session && session->attached()) previews.push_back({session->craft(), session->held()});
-  }
-
   GameUpdate result;
-  result.schedule =
-      schedule_scene_ticks(scene, scheduler, actions, real_elapsed, previews, &result.commands);
-  maneuvers.update_plans(universe);
-  forward_guidance(universe, maneuvers, pilots);
-  if (physics_blocked) return result;
-
-  const auto batch = simulation_batch(result.schedule.warp);
-  const auto start = std::chrono::steady_clock::now();
-  for (int step = 0; step < result.schedule.fixed_step_count; ++step) {
-    for (int tick = 0; tick < batch.tick_count; ++tick) {
-      if (accelerated_budget && batch.tick_count > 1 && result.completed_ticks > 0 &&
-          std::chrono::steady_clock::now() - start >= *accelerated_budget) {
-        result.budget_limited = true;
-        return result;
-      }
-      // only apply held input when the first tick in this real-time step will run
-      if (tick == 0 && !controls.pilot_locked())
-        for (const auto id : pilots)
-          (void)universe.apply_held_input(id);
-      const auto &stop = result.schedule.stop;
-      const bool stopping = stop && universe.ut_sec() + batch.tick_sec >= stop->ut_sec;
-      const double duration = stopping ? stop->ut_sec - universe.ut_sec() : batch.tick_sec;
-      const auto burns = maneuvers.prepare_burns(universe);
-      const auto outcome = universe.tick(duration);
-      if (outcome.blocked) {
-        physics_blocked = true;
-        result.blocked = outcome.blocked;
-        return result;
-      }
-      ++result.completed_ticks;
-      maneuvers.record_burns(burns, universe, outcome);
-      forward_guidance(universe, maneuvers, pilots);
-      if (stopping) {
-        finish_warp_stop(scene, scheduler, result.schedule);
-        return result;
-      }
-    }
+  if (toggle_pause) {
+    paused = !paused;
+    scheduler.clear_debt();
   }
+  maneuvers.update_plans(universe);
+  if (paused || physics_blocked) return result;
+
+  result.due_steps = scheduler.due_steps(real_elapsed);
+  result.discarded_real_time_sec = scheduler.discarded_real_time_sec();
+  const auto start = std::chrono::steady_clock::now();
+
+  const auto collect = [&](world::StepResult &step) {
+    const bool stopped = std::ranges::any_of(step.facts, [](const auto &fact) {
+      if (const auto *warning = std::get_if<world::CollisionWarning>(&fact))
+        return warning->enforced;
+      const auto *stop = std::get_if<world::PhysicsStop>(&fact);
+      return stop && stop->enforced;
+    });
+    result.commands.insert(
+        result.commands.end(),
+        std::make_move_iterator(step.commands.begin()),
+        std::make_move_iterator(step.commands.end())
+    );
+    result.facts.insert(
+        result.facts.end(),
+        std::make_move_iterator(step.facts.begin()),
+        std::make_move_iterator(step.facts.end())
+    );
+    if (step.blocked) {
+      physics_blocked = true;
+      result.blocked = std::move(step.blocked);
+    }
+    if (stopped || physics_blocked) scheduler.clear_debt();
+    return stopped || physics_blocked;
+  };
+
+  if (result.due_steps == 0) {
+    forward_guidance(universe, maneuvers, pilots);
+    auto step = universe.step(world::StepRequest::service);
+    (void)collect(step);
+    return result;
+  }
+  const double first_ut = universe.ut_sec();
+  for (int i = 0; i < result.due_steps; ++i) {
+    if (i > 0 && accelerated_budget && universe.warp().warp > 1 &&
+        std::chrono::steady_clock::now() - start >= *accelerated_budget) {
+      result.budget_limited = true;
+      break;
+    }
+    forward_guidance(universe, maneuvers, pilots);
+    const auto burns = maneuvers.prepare_burns(universe);
+    auto step = universe.step();
+    if (step.advanced) {
+      ++result.completed_steps;
+      maneuvers.record_burns(burns, universe, step.blocked.has_value());
+    }
+    if (collect(step)) break;
+  }
+  result.simulated_sec = universe.ut_sec() - first_ut;
   return result;
 }
 } // namespace flop::app

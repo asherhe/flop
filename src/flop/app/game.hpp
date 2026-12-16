@@ -6,14 +6,18 @@
 
 #include "flop/app/game_scene.hpp"
 #include "flop/app/maneuver_planner.hpp"
+#include "flop/app/tick_scheduler.hpp"
 #include "flop/world/control_session.hpp"
 
 namespace flop::app {
 
 struct GameUpdate {
-  TickSchedule schedule;
   std::vector<world::CommandRouter::Result> commands;
-  int completed_ticks{};
+  std::vector<world::TickFact> facts;
+  int due_steps{};
+  int completed_steps{};
+  double simulated_sec{};
+  double discarded_real_time_sec{};
   bool budget_limited{};
   std::optional<world::BlockedTick> blocked;
 };
@@ -24,13 +28,12 @@ struct Game {
   TickScheduler scheduler;
   ManeuverPlanner maneuvers;
   bool physics_blocked{};
+  bool paused{};
 
-  // The attached control sessions driving this update, including while paused. Each session's
-  // latched held input is applied once per advancing step; throttle deltas are measured per
-  // fixed real-time step, independent of simulation warp.
+  // Offer whole nominal steps and observe the committed endpoint of each advancing step.
   [[nodiscard]] GameUpdate advance(
       double real_elapsed,
-      SchedulerActions actions,
+      bool toggle_pause,
       std::span<const world::ControlSessionId> pilots,
       std::optional<std::chrono::steady_clock::duration> accelerated_budget = {}
   );

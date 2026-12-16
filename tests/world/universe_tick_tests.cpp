@@ -13,7 +13,6 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "flop/app/game.hpp"
-#include "flop/app/warp_policy.hpp"
 #include "flop/craft/config.hpp"
 #include "flop/craft/craft.hpp"
 #include "flop/craft/plugins/config.hpp"
@@ -241,24 +240,31 @@ TEST_CASE("Held axes reach only the addressed craft once") {
 
 TEST_CASE("The warp ceiling drops to the powered limit when a craft is burning") {
   Universe universe({.bodies = {root_body()}, .resources = resource_types()});
-  CommandRouter &controls = universe.controls();
   const CraftId id = universe.add_craft(burn_craft(), craft_types());
 
-  // no craft powered yet: no ceiling
-  CHECK(std::isinf(flop::app::warp_ceiling(universe)));
+  using namespace flop::world;
+  universe.submit(StepWarp{5});
+  CHECK_FALSE(universe.step(StepRequest::service).blocked);
+  CHECK(universe.warp().warp == 50);
+  universe.submit(CancelWarp{});
+  CHECK_FALSE(universe.step(StepRequest::service).blocked);
+  REQUIRE(universe.warp().warp == 1);
 
-  // open the throttle on the craft
   submit_throttle(universe, id, 0.5);
-  (void)controls.apply_commands();
-
+  universe.submit(StepWarp{5});
   const auto before = tank_fuel(universe.craft(id));
-  CHECK(flop::app::warp_ceiling(universe) == flop::app::CONTROLLABLE_WARP_LIMIT);
+  const auto limited = universe.step(StepRequest::service);
+  REQUIRE(limited.commands.back().warp);
+  CHECK(limited.commands.back().warp->requested == 50);
+  CHECK(limited.commands.back().warp->effective == 20);
   CHECK(tank_fuel(universe.craft(id)) == before);
 
   auto &craft = *universe.crafts().begin();
   craft.part("engine").get_plugin<ResourcePlugin>()->find_slot("NTO")->amount_units = 0.0;
   CHECK(craft.control().throttle() == 0.5);
-  CHECK(std::isinf(flop::app::warp_ceiling(universe)));
+  universe.submit(StepWarp{1});
+  CHECK_FALSE(universe.step(StepRequest::service).blocked);
+  CHECK(universe.warp().warp == 50);
 }
 
 TEST_CASE("Every craft actuates at the same endpoint UT") {
@@ -989,8 +995,8 @@ TEST_CASE("Game accounts for a burn only after every craft passes preflight") {
   constexpr auto step = app::TickScheduler::REAL_TIME_STEP_SEC;
 
   SECTION("a committed step reports the impulse and spends fuel") {
-    const auto result = game.advance(step, {}, {});
-    REQUIRE(result.completed_ticks == 1);
+    const auto result = game.advance(step, false, {});
+    REQUIRE(result.completed_steps == 1);
     CHECK_FALSE(result.blocked);
     CHECK(world.ut_sec() == Approx(step));
     CHECK(tank_fuel(world.craft(id)) < fuel);
@@ -1004,17 +1010,17 @@ TEST_CASE("Game accounts for a burn only after every craft passes preflight") {
     const double largest = std::numeric_limits<double>::max();
     invalid.orbit->state.position = {largest, largest};
     const auto other = world.add_craft(invalid, craft_types());
-    const auto result = game.advance(3 * step, {}, {});
+    const auto result = game.advance(3 * step, false, {});
     REQUIRE(result.blocked);
     CHECK(result.blocked->craft_id == other);
     REQUIRE(result.commands.size() == 1);
     CHECK(result.commands.front().status == CommandRouter::Status::applied);
     CHECK(world.craft(id).control().throttle() == 0.5);
-    CHECK(result.completed_ticks == 0);
+    CHECK(result.completed_steps == 0);
     CHECK(game.physics_blocked);
-    const auto next = game.advance(step, {}, {});
+    const auto next = game.advance(step, false, {});
     CHECK(next.commands.empty());
-    CHECK(next.completed_ticks == 0);
+    CHECK(next.completed_steps == 0);
     CHECK(world.ut_sec() == 0);
     CHECK(tank_fuel(world.craft(id)) == fuel);
     REQUIRE(game.maneuvers.find(node));
@@ -1038,7 +1044,7 @@ TEST_CASE("Detaching a pilot releases only its steering before scheduling") {
   world.control(sb)->hold({std::nullopt, 0, -0.5});
   submit_throttle(world, a, 0.6);
   std::array pilots{sa, sb};
-  REQUIRE(game.advance(app::TickScheduler::REAL_TIME_STEP_SEC, {}, pilots).completed_ticks == 1);
+  REQUIRE(game.advance(app::TickScheduler::REAL_TIME_STEP_SEC, false, pilots).completed_steps == 1);
   const auto &first = world.craft(a).control();
   const auto &second = world.craft(b).control();
   REQUIRE(first.manual_steering() == 0.75);
@@ -1047,22 +1053,29 @@ TEST_CASE("Detaching a pilot releases only its steering before scheduling") {
   // Detaching the first pilot releases its steering but keeps its throttle; the other is left.
   world.control(sa)->set_attached(false);
   std::array remaining{sb};
-  const auto paused = game.advance(0, {.toggle_pause = true}, remaining);
-  REQUIRE(paused.schedule.paused);
+  CHECK(game.advance(0, true, remaining).completed_steps == 0);
+  REQUIRE(game.paused);
   CHECK(first.manual_steering() == 0);
   CHECK(first.throttle() == 0.6);
   CHECK(second.manual_steering() == -0.5);
 
   world.control(sb)->set_attached(false);
   const std::array<world::ControlSessionId, 0> none{};
-  const auto limited = game.advance(0, {.warp_steps = 5}, none);
+  world.submit(flop::world::StepWarp{5});
+  CHECK(game.advance(0, false, none).commands.empty());
+  CHECK(world.warp().warp == 1);
+  const auto limited = game.advance(0, true, none);
   CHECK(second.manual_steering() == 0);
   CHECK(first.throttle() == 0.6);
-  CHECK(limited.schedule.limiting_craft == a);
+  REQUIRE(limited.commands.front().warp);
+  CHECK(limited.commands.front().warp->requested == 50);
+  CHECK(limited.commands.front().warp->effective == 20);
   submit_throttle(world, a, 0);
-  const auto warp = game.advance(0, {.warp_steps = 5}, none);
-  CHECK_FALSE(warp.schedule.warp_limited);
-  CHECK(warp.schedule.warp == 50);
+  world.submit(flop::world::StepWarp{1});
+  const auto warp = game.advance(0, false, none);
+  REQUIRE(warp.commands.back().warp);
+  CHECK(warp.commands.back().warp->effective == 50);
+  CHECK(world.warp().warp == 50);
 }
 
 TEST_CASE("two pilots share one clock and keep throttle on each craft through takeover") {
@@ -1093,10 +1106,10 @@ TEST_CASE("two pilots share one clock and keep throttle on each craft through ta
   pilots[1].apply(input::SetThrottleRate{-1});
   pilots[1].apply(input::SetSteering{-0.25});
   hold_all();
-  const auto result = game.advance(step, {}, sessions());
+  const auto result = game.advance(step, false, sessions());
   REQUIRE_FALSE(result.blocked);
   REQUIRE(result.commands.size() == 2);
-  REQUIRE(result.completed_ticks == 1);
+  REQUIRE(result.completed_steps == 1);
   CHECK(world.ut_sec() == Approx(step));
   CHECK(first.control().manual_steering() == 0.5);
   CHECK(second.control().manual_steering() == -0.25);
@@ -1110,65 +1123,77 @@ TEST_CASE("two pilots share one clock and keep throttle on each craft through ta
   pilots[0].apply(input::SetThrottleRate{1});
   pilots[0].apply(input::SetSteering{-1});
   hold_all();
-  REQUIRE(game.advance(step, {}, sessions()).completed_ticks == 1);
+  REQUIRE(game.advance(step, false, sessions()).completed_steps == 1);
   CHECK(first.control().throttle() == Approx(0.605));
   CHECK(second.control().throttle() == Approx(0.1));
   CHECK(second.control().manual_steering() == -1);
   pilots[0].release(world);
   submit_throttle(world, b, 0);
-  REQUIRE(game.advance(0, {.warp_steps = 4}, sessions()).schedule.warp == 20);
+  world.submit(flop::world::StepWarp{4});
+  CHECK_FALSE(game.advance(0, false, sessions()).blocked);
+  REQUIRE(world.warp().warp == 20);
   const auto fuel = tank_fuel(first);
   const auto other_fuel = tank_fuel(second);
-  const auto limited = game.advance(step, {.warp_steps = 1}, sessions());
-  REQUIRE(limited.schedule.warp_limited);
-  CHECK(limited.schedule.limiting_craft == a);
-  CHECK(limited.schedule.warp == 20);
-  CHECK(limited.completed_ticks == 20);
+  world.submit(flop::world::StepWarp{1});
+  const auto limited = game.advance(step, false, sessions());
+  REQUIRE(limited.commands.back().warp);
+  CHECK(limited.commands.back().warp->requested == 50);
+  CHECK(limited.commands.back().warp->effective == 20);
+  CHECK(world.warp().warp == 20);
+  CHECK(limited.completed_steps == 1);
   CHECK(world.ut_sec() == Approx(22 * step));
   CHECK(tank_fuel(first) < fuel);
   CHECK(tank_fuel(second) == other_fuel);
   CHECK(world.sample_live_craft(a)->ut_sec == world.sample_live_craft(b)->ut_sec);
 }
 
-TEST_CASE(
-    "paused commands drain once and a prospective burn limits warp without integrating twice"
-) {
+TEST_CASE("App pause defers commands and resume applies held throttle once per due step") {
   using namespace flop;
   app::Game game;
   game.scene.universe = std::make_unique<Universe>(
       UniverseConfig{.bodies = std::vector{root_body()}, .resources = resource_types()}
   );
-  auto &world = *game.scene.universe;
-  const auto a = world.add_craft(burn_craft(), craft_types());
-  const auto b = world.add_craft(burn_craft(), craft_types());
-  const auto sa = *world.open_control(a);
-  const auto sb = *world.open_control(b);
-  std::array pilots{sa, sb};
-  world.control(sa)->submit(flop::world::SetThrottle{0.4});
-  world.control(sa)->submit(flop::world::SetThrottle{1});
-  world.control(sa)->submit(flop::world::SetThrottle{0});
-  const auto paused = game.advance(0, {.toggle_pause = true, .warp_steps = 4}, pilots);
-  REQUIRE(paused.commands.size() == 3);
-  CHECK(paused.commands[0].status == CommandRouter::Status::applied);
-  CHECK(paused.commands[1].status == CommandRouter::Status::applied);
-  CHECK(paused.commands[2].status == CommandRouter::Status::applied);
-  CHECK(world.craft(a).control().throttle() == 0);
-  CHECK(world.ut_sec() == 0);
-  world.control(sb)->hold({std::nullopt, 0.005, 0});
-  const auto preview = game.advance(1, {.warp_steps = 1}, pilots);
-  CHECK(preview.commands.empty());
-  CHECK(preview.schedule.limiting_craft == b);
-  CHECK(world.craft(b).control().throttle() == 0);
-  CHECK(preview.completed_ticks == 0);
-  CHECK(world.ut_sec() == 0);
-  const auto resumed =
-      game.advance(app::TickScheduler::REAL_TIME_STEP_SEC, {.toggle_pause = true}, pilots);
-  CHECK(resumed.completed_ticks == 20);
-  CHECK(world.craft(b).control().throttle() == Approx(0.005));
-  CHECK(world.ut_sec() == Approx(20 * app::TickScheduler::REAL_TIME_STEP_SEC));
-  const auto catchup = game.advance(2 * app::TickScheduler::REAL_TIME_STEP_SEC, {}, pilots);
-  CHECK(catchup.completed_ticks == 40);
-  CHECK(world.craft(b).control().throttle() == Approx(0.015));
+  auto &universe = *game.scene.universe;
+  const auto a = universe.add_craft(burn_craft(), craft_types());
+  const auto b = universe.add_craft(burn_craft(), craft_types());
+  const auto sa = universe.open_control(a).value();
+  const auto sb = universe.open_control(b).value();
+  const std::array pilots{sa, sb};
+  constexpr auto step = world::NOMINAL_STEP_SEC;
+  CHECK(game.advance(step / 2, false, pilots).completed_steps == 0);
+  universe.control(sa)->submit(world::SetThrottle{0.4});
+  universe.control(sa)->submit(world::SetThrottle{1.0});
+  universe.control(sa)->submit(world::SetThrottle{0.0});
+  universe.submit(world::StepWarp{4});
+  CHECK(game.advance(step, true, pilots).commands.empty());
+  REQUIRE(game.paused);
+  universe.control(sb)->hold({std::nullopt, 0.005, 0});
+  universe.submit(world::StepWarp{1});
+  const auto paused = game.advance(1, false, pilots);
+  CHECK(paused.commands.empty());
+  CHECK(paused.completed_steps == 0);
+  CHECK(universe.warp().warp == 1);
+  CHECK(universe.craft(b).control().throttle() == 0);
+  CHECK(universe.ut_sec() == 0);
+
+  const auto service = game.advance(step / 2, true, pilots);
+  REQUIRE(service.commands.size() == 5);
+  for (std::size_t i = 0; i < 3; ++i)
+    CHECK(service.commands[i].status == CommandRouter::Status::applied);
+  CHECK(universe.craft(a).control().throttle() == 0);
+  REQUIRE(service.commands.back().warp);
+  CHECK(service.commands.back().warp->requested == 50);
+  CHECK(service.commands.back().warp->effective == 20);
+  CHECK(universe.craft(b).control().throttle() == 0);
+  CHECK(service.completed_steps == 0);
+
+  const auto resumed = game.advance(step / 2, false, pilots);
+  CHECK(resumed.completed_steps == 1);
+  CHECK(universe.craft(b).control().throttle() == Approx(0.005));
+  CHECK(universe.ut_sec() == Approx(20 * step));
+  const auto catchup = game.advance(2 * step, false, pilots);
+  CHECK(catchup.completed_steps == 2);
+  CHECK(universe.craft(b).control().throttle() == Approx(0.015));
 }
 
 TEST_CASE("Universe services ordered commands without advancing or consuming held input") {
@@ -1201,6 +1226,25 @@ TEST_CASE("Universe services ordered commands without advancing or consuming hel
   CHECK(universe.craft(id).control().throttle() == Approx(0.255));
   REQUIRE(universe.step().advanced);
   CHECK(universe.craft(id).control().throttle() == Approx(0.260));
+}
+
+TEST_CASE("The Universe warp ladder climbs, descends, and cancels in submission order") {
+  using namespace flop::world;
+  Universe universe({.bodies = {root_body()}});
+  universe.submit(StepWarp{1});
+  universe.submit(StepWarp{1});
+  universe.submit(StepWarp{1});
+  universe.submit(StepWarp{-1});
+  universe.submit(CancelWarp{});
+  const auto result = universe.step(StepRequest::service);
+  const std::array expected{2.0, 5.0, 10.0, 5.0, 1.0};
+  REQUIRE(result.commands.size() == expected.size());
+  for (std::size_t i = 0; i < expected.size(); ++i) {
+    REQUIRE(result.commands[i].warp);
+    CHECK(result.commands[i].warp->effective == expected[i]);
+  }
+  CHECK(universe.warp().warp == 1);
+  CHECK(universe.ut_sec() == 0);
 }
 
 TEST_CASE("Universe clamps warp against post-command throttle and held input") {

@@ -126,7 +126,10 @@ TEST_CASE("Toggling the map keeps a flight drag and piloting available") {
       {KeyInput{InputKey::w, false}, KeyInput{InputKey::period, true}, KeyInput{InputKey::z, true}}
   );
   CHECK(throttle_rate(controls) == 0);
-  CHECK(controls.scheduler.warp_steps == 1);
+  REQUIRE(controls.commands.size() == 1);
+  CHECK(
+      std::get<world::StepWarp>(std::get<world::WorldCommand>(controls.commands.front())).steps == 1
+  );
   // Z resolves to a full-throttle pilot action, not a craft command.
   CHECK(throttle_set(controls) == 1.0);
   CHECK(throttle_rate(route(router, map, {KeyInput{InputKey::s, true}})) == -1);
@@ -487,7 +490,6 @@ TEST_CASE("A focused text field owns keys and clears held piloting input") {
   );
   CHECK(editing.active == ViewMode::flight);
   CHECK(throttle_rate(editing) == 0);
-  CHECK(editing.scheduler.warp_steps == 0);
   CHECK(editing.commands.empty());
   REQUIRE(editing.field.size() == 5);
   CHECK(std::get<TextInput>(editing.field[0]).text == "12.5");
@@ -730,7 +732,11 @@ TEST_CASE("Autosteer takes the E press and captures drag and hold input from its
       }
   );
   REQUIRE(toggle.commands.size() == 1);
-  CHECK(std::holds_alternative<world::ToggleAutoSteer>(toggle.commands.front()));
+  CHECK(
+      std::holds_alternative<world::ToggleAutoSteer>(
+          std::get<world::CraftCommand>(toggle.commands.front())
+      )
+  );
 
   const Vec2d handle{384, 120};
   CHECK(route(router, context, {PointerEdge{PointerButton::left, handle, true}}).commands.empty());
@@ -738,7 +744,8 @@ TEST_CASE("Autosteer takes the E press and captures drag and hold input from its
   CHECK(drag.camera.empty());
   CHECK(drag.auto_steer_dragging);
   REQUIRE(drag.commands.size() == 1);
-  const auto aim = std::get<world::AimAutoSteer>(drag.commands.front());
+  const auto aim =
+      std::get<world::AimAutoSteer>(std::get<world::CraftCommand>(drag.commands.front()));
   CHECK(aim.angle_rad == Catch::Approx(-std::numbers::pi / 2.0));
   const auto release =
       route(router, context, {PointerEdge{PointerButton::left, {320, 160}, false}});
@@ -757,7 +764,8 @@ TEST_CASE("Autosteer takes the E press and captures drag and hold input from its
   CHECK(hold.camera.empty());
   CHECK(hold.picks.empty());
   REQUIRE(hold.commands.size() == 1);
-  const auto selected = std::get<world::SelectAutoSteerHold>(hold.commands.front());
+  const auto selected =
+      std::get<world::SelectAutoSteerHold>(std::get<world::CraftCommand>(hold.commands.front()));
   CHECK(selected.mode == AutoSteerMode::prograde);
   CHECK(selected.angle_rad == Catch::Approx(std::numbers::pi / 2.0));
 
@@ -773,7 +781,8 @@ TEST_CASE("Autosteer takes the E press and captures drag and hold input from its
   );
   REQUIRE(burn.commands.size() == 1);
   CHECK(
-      std::get<world::SelectAutoSteerHold>(burn.commands.front()).mode == AutoSteerMode::maneuver
+      std::get<world::SelectAutoSteerHold>(std::get<world::CraftCommand>(burn.commands.front()))
+          .mode == AutoSteerMode::maneuver
   );
 
   (void)route(router, context, {PointerEdge{PointerButton::left, handle, true}});
@@ -885,7 +894,11 @@ TEST_CASE("Full-map autosteer captures its buttons before map interactions") {
   CHECK(select.selection.pinned.empty());
   CHECK_FALSE(select.selection.hovered);
   REQUIRE(select.commands.size() == 1);
-  CHECK(std::holds_alternative<world::SelectAutoSteerHold>(select.commands.front()));
+  CHECK(
+      std::holds_alternative<world::SelectAutoSteerHold>(
+          std::get<world::CraftCommand>(select.commands.front())
+      )
+  );
 
   draw.maneuver = draw.prograde;
   widget.layout = layout_auto_steer(draw, {1.0}, drawable, grid).value();
@@ -902,7 +915,8 @@ TEST_CASE("Full-map autosteer captures its buttons before map interactions") {
        PointerEdge{PointerButton::left, maneuver, false}}
   );
   REQUIRE(burn.commands.size() == 1);
-  const auto held = std::get<world::SelectAutoSteerHold>(burn.commands.front());
+  const auto held =
+      std::get<world::SelectAutoSteerHold>(std::get<world::CraftCommand>(burn.commands.front()));
   CHECK(held.mode == AutoSteerMode::maneuver);
   CHECK(held.angle_rad == Catch::Approx(-std::numbers::pi / 2));
   CHECK(burn.picks.empty());
@@ -917,7 +931,11 @@ TEST_CASE("Full-map autosteer captures its buttons before map interactions") {
   );
   CHECK(drag.camera.empty());
   REQUIRE(drag.commands.size() == 1);
-  CHECK(std::holds_alternative<world::AimAutoSteer>(drag.commands.front()));
+  CHECK(
+      std::holds_alternative<world::AimAutoSteer>(
+          std::get<world::CraftCommand>(drag.commands.front())
+      )
+  );
 
   const auto switched = route(
       router,
@@ -1165,7 +1183,7 @@ TEST_CASE("The minimap menu stays within its crop and lets outside input through
       {PointerWheel{{380, 110}, 1}, KeyInput{InputKey::w, true}, KeyInput{InputKey::escape, true}}
   );
   CHECK_FALSE(controls.context_menu);
-  CHECK_FALSE(controls.scheduler.toggle_pause);
+  CHECK_FALSE(controls.toggle_pause);
   CHECK(throttle_rate(controls) == 1);
   REQUIRE(controls.camera.size() == 1);
   CHECK(controls.camera.front().view == ViewMode::map);
@@ -1266,7 +1284,11 @@ TEST_CASE("keyboard actions resolve only while a pilot is bound and never follow
   CHECK(throttle_set(a) == 1.0);
   CHECK(throttle_rate(a) == 1);
   REQUIRE(a.commands.size() == 1);
-  CHECK(std::holds_alternative<world::ToggleAutoSteer>(a.commands.front()));
+  CHECK(
+      std::holds_alternative<world::ToggleAutoSteer>(
+          std::get<world::CraftCommand>(a.commands.front())
+      )
+  );
 
   context.pilot = world::CraftId{9};
   const auto b = route(router, context, {KeyInput{InputKey::x, true}});

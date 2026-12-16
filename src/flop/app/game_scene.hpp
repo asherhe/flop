@@ -1,13 +1,9 @@
 #pragma once
 
-#include <map>
 #include <memory>
 #include <optional>
-#include <span>
 #include <vector>
 
-#include "flop/app/pilot_preview.hpp"
-#include "flop/app/tick_scheduler.hpp"
 #include "flop/config/asset_path.hpp"
 #include "flop/config/body_visual_config.hpp"
 #include "flop/world/craft_id.hpp"
@@ -23,8 +19,6 @@ struct GameScene {
   std::vector<config::BodyVisualConfig> body_visuals;
   std::vector<world::CraftId> craft;
   std::optional<world::CraftId> physics_preview_craft;
-  // inbound crossing already announced for each pair, independent of forecast revisions
-  std::map<std::pair<world::CraftId, world::CraftId>, double> warned_entries;
 };
 
 // the save loaded at startup. a later menu can choose among saves; for now the
@@ -37,19 +31,6 @@ struct GameScene {
 // part types and add every craft to the Universe.
 [[nodiscard]] GameScene load_game_scene(
     const config::AssetResolver &resolver, bool local_physics_preview = false
-);
-
-// restore pilot control and the full solver at the committed stop time
-void finish_warp_stop(GameScene &scene, TickScheduler &scheduler, TickSchedule &schedule);
-
-// Apply frame commands and select the motion regime at the committed UT.
-[[nodiscard]] TickSchedule schedule_scene_ticks(
-    GameScene &scene,
-    TickScheduler &scheduler,
-    SchedulerActions actions,
-    double real_dt,
-    std::span<const PilotPreview> previews = {},
-    std::vector<world::CommandRouter::Result> *results = nullptr
 );
 
 } // namespace flop::app

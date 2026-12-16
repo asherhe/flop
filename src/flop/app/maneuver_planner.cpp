@@ -434,11 +434,9 @@ std::vector<TrackedManeuverBurn> ManeuverPlanner::prepare_burns(
 }
 
 void ManeuverPlanner::record_burns(
-    std::span<const TrackedManeuverBurn> burns,
-    world::Universe &universe,
-    const world::TickResult &tick
+    std::span<const TrackedManeuverBurn> burns, world::Universe &universe, bool blocked
 ) {
-  if (burns.empty() || tick.blocked) return;
+  if (burns.empty() || blocked) return;
   const double now = universe.ut_sec();
   const auto &origins = universe.orbital_origins();
   for (const auto &burn : burns) {

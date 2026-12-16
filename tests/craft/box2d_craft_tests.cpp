@@ -487,16 +487,25 @@ TEST_CASE("A neighbor can join and leave at committed UT without interrupting a 
 TEST_CASE("returning from high warp restores tracking for every craft in the preview") {
   auto scene = flop::test::orbital_scene(true);
   auto &universe = *scene.universe;
-  flop::app::TickScheduler scheduler;
-  REQUIRE(flop::app::schedule_scene_ticks(scene, scheduler, {.warp_steps = 5}, 0).warp == 50);
+  universe.submit(flop::world::StepWarp{5});
+  CHECK_FALSE(universe.step(flop::world::StepRequest::service).blocked);
+  REQUIRE(universe.warp().warp == 50);
   REQUIRE_FALSE(universe.local_physics_world());
   const auto near_id = static_cast<CraftId>(add_stack(universe, {5, 0}).runtime_id());
   const auto far_id = static_cast<CraftId>(add_stack(universe, {500, 0}).runtime_id());
   REQUIRE_FALSE(UniverseTickAccess::tick(universe, 1).blocked);
-  REQUIRE(flop::app::schedule_scene_ticks(scene, scheduler, {.warp_cancel = true}, 0).warp == 1);
+  universe.submit(flop::world::CancelWarp{});
+  const auto restored = universe.step(flop::world::StepRequest::service);
+  CHECK_FALSE(restored.blocked);
+  CHECK_FALSE(restored.advanced);
+  CHECK(std::ranges::any_of(restored.facts, [&](const auto &fact) {
+    const auto *stop = std::get_if<flop::world::PhysicsStop>(&fact);
+    return stop && stop->second == near_id && stop->enforced;
+  }));
+  REQUIRE(universe.warp().warp == 1);
   const auto *world = universe.local_physics_world();
   REQUIRE(world);
-  CHECK_FALSE(world->contains(near_id));
+  CHECK(world->contains(near_id));
   REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   CHECK(world->contains(scene.craft.front()));
   CHECK(world->contains(near_id));

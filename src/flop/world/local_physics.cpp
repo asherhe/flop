@@ -8,6 +8,7 @@
 
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/math/utils.hpp"
+#include "flop/world/warp_manager.hpp"
 
 namespace flop::world {
 namespace {
@@ -397,6 +398,10 @@ std::optional<CraftId> Universe::local_physics_anchor() const noexcept {
 }
 
 std::optional<CraftId> Universe::switch_local_physics_anchor(CraftId destination) {
+  if (warp().rails_only) {
+    warp_manager_->switch_rails_anchor(destination);
+    return {};
+  }
   if (!local_physics_ || !local_physics_->members.contains(local_physics_->anchor_id))
     throw std::logic_error("Switching requires a self-anchored physics world");
   auto &local = *local_physics_;

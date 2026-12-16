@@ -2,8 +2,10 @@
 #include <array>
 #include <cmath>
 #include <numbers>
+#include <numeric>
 #include <tuple>
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include "flop/app/game.hpp"
@@ -12,6 +14,7 @@
 #include "flop/craft/config.hpp"
 #include "flop/craft/plugins/config.hpp"
 #include "flop/craft/plugins/plugins.hpp"
+#include "flop/craft/plugins/resource.hpp"
 #include "flop/craft/resource_type_config.hpp"
 #include "flop/view/input_router.hpp"
 #include "flop/view/maneuver_map.hpp"
@@ -181,7 +184,7 @@ TEST_CASE("Only committed impulses in the scheduled burn window change the remai
   REQUIRE(burns.front().node == first);
   const auto tick = UniverseTickAccess::tick(universe, 0.1);
   REQUIRE_FALSE(tick.blocked);
-  planner.record_burns(burns, universe, tick);
+  planner.record_burns(burns, universe, tick.blocked.has_value());
 
   // delivered = planned - remaining, where remaining is target velocity at the site minus
   // the craft's current state coasted back to the site (the metric's t_ref).
@@ -214,6 +217,46 @@ TEST_CASE("Only committed impulses in the scheduled burn window change the remai
   CHECK(planner.find(first)->delivered_delta_v == delivered);
 }
 
+TEST_CASE("A nominal step ending outside the burn window logs no delta-v") {
+  Game game;
+  game.scene.universe = std::make_unique<world::Universe>(world::UniverseConfig{
+      .bodies = {{"Hamswell", 3.0e6, 9.8, 86400, {}}}, .resources = aligned_resources()
+  });
+  auto &universe = *game.scene.universe;
+  const auto craft = universe.add_craft(aligned_burn_craft(), aligned_part_types());
+  const auto site = verified_maneuver_site(universe, craft, 0).value();
+  const auto node = game.maneuvers.add(craft, site);
+  REQUIRE(set_components(game.maneuvers, node, {20, 0}));
+  const auto window = game.maneuvers.next_burn(universe.craft(craft), universe).value().window;
+  double inside = 0;
+  double outside = window.period / 2;
+  for (int i = 0; i < 64; ++i) {
+    const double mid = std::midpoint(inside, outside);
+    if (window.covers_time(mid)) inside = mid;
+    else outside = mid;
+  }
+  const double start = inside - 0.10;
+  REQUIRE(window.covers_time(start + world::NOMINAL_STEP_SEC));
+  REQUIRE_FALSE(window.covers_time(start + 20 * world::NOMINAL_STEP_SEC));
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, start).blocked);
+  const auto &ship = universe.craft(craft);
+  const auto *tank = ship.part("engine").get_plugin<craft::plugin::ResourcePlugin>();
+  REQUIRE(tank);
+  const double before = tank->find_slot("NTO")->amount_units;
+  submit_command(universe, craft, world::SetThrottle{0.5});
+  universe.submit(world::StepWarp{4});
+
+  const auto step = game.advance(world::NOMINAL_STEP_SEC, false, {});
+  REQUIRE_FALSE(step.blocked);
+  CHECK(step.completed_steps == 1);
+  CHECK(universe.warp().warp == 20);
+  CHECK(universe.ut_sec() - start == Catch::Approx(20 * world::NOMINAL_STEP_SEC));
+  CHECK(tank->find_slot("NTO")->amount_units < before);
+  REQUIRE(game.maneuvers.find(node));
+  CHECK_FALSE(game.maneuvers.find(node)->execution);
+  CHECK(game.maneuvers.find(node)->delivered_delta_v == Vec2d{});
+}
+
 TEST_CASE("Burn progress measures remaining-to-target regardless of thrust direction") {
   // delivered is derived as planned minus the remaining velocity to the target orbit at
   // the scheduled UT, so progress is defined relative to the target. An off-axis burn
@@ -236,7 +279,7 @@ TEST_CASE("Burn progress measures remaining-to-target regardless of thrust direc
   REQUIRE(burns.size() == 1);
   const auto tick = UniverseTickAccess::tick(universe, 0.2);
   REQUIRE_FALSE(tick.blocked);
-  planner.record_burns(burns, universe, tick);
+  planner.record_burns(burns, universe, tick.blocked.has_value());
 
   const auto after = universe.sample_live_craft(craft);
   REQUIRE(after);
@@ -294,7 +337,7 @@ TEST_CASE("An executing burn holds the chain steady and Done rebases from the ac
     const auto burns = planner.prepare_burns(universe);
     const auto tick = UniverseTickAccess::tick(universe, 0.1);
     REQUIRE_FALSE(tick.blocked);
-    planner.record_burns(burns, universe, tick);
+    planner.record_burns(burns, universe, tick.blocked.has_value());
     planner.update_plans(universe);
     const auto preview = map.update_preview(planner, universe);
     REQUIRE_FALSE(preview.empty());
@@ -403,7 +446,7 @@ TEST_CASE("A satisfied burn hands off only after applied delta-v goes quiet") {
     const auto burns = planner.prepare_burns(universe);
     const auto tick = UniverseTickAccess::tick(universe, 0.1);
     REQUIRE_FALSE(tick.blocked);
-    planner.record_burns(burns, universe, tick);
+    planner.record_burns(burns, universe, tick.blocked.has_value());
   }
   REQUIRE(planner.find(id));
   REQUIRE(planner.find(id)->burn_satisfied());
@@ -414,12 +457,12 @@ TEST_CASE("A satisfied burn hands off only after applied delta-v goes quiet") {
   auto burns = planner.prepare_burns(universe);
   auto tick = UniverseTickAccess::tick(universe, 0.1);
   REQUIRE_FALSE(tick.blocked);
-  planner.record_burns(burns, universe, tick);
+  planner.record_burns(burns, universe, tick.blocked.has_value());
   REQUIRE(planner.find(id));
   burns = planner.prepare_burns(universe);
   tick = UniverseTickAccess::tick(universe, 0.2);
   REQUIRE_FALSE(tick.blocked);
-  planner.record_burns(burns, universe, tick);
+  planner.record_burns(burns, universe, tick.blocked.has_value());
   CHECK_FALSE(planner.find(id));
   REQUIRE(planner.last_burn(craft));
   CHECK(planner.last_burn(craft)->actual_exit.epoch == universe.ut_sec());
@@ -476,7 +519,7 @@ TEST_CASE("Map maneuver hold follows the remaining burn vector while throttle st
     const auto stepped = planner.prepare_burns(universe);
     const auto tick = UniverseTickAccess::tick(universe, 0.02);
     REQUIRE_FALSE(tick.blocked);
-    planner.record_burns(stepped, universe, tick);
+    planner.record_burns(stepped, universe, tick.blocked.has_value());
     if (!planner.find(first)) break;
     if (planner.find(first)->delivered_delta_v != Vec2d{} &&
         !planner.find(first)->burn_satisfied()) {
@@ -1089,7 +1132,7 @@ TEST_CASE("The map maneuver editor captures numeric fields and wheel steps") {
     (void)route({TextInput{"-10"}, KeyInput{InputKey::enter, true}});
     REQUIRE(editor.typing());
     const auto escape = route({KeyInput{InputKey::escape, true}});
-    CHECK_FALSE(escape.scheduler.toggle_pause);
+    CHECK_FALSE(escape.toggle_pause);
     CHECK_FALSE(editor.typing());
     CHECK(planner.find(node)->site.ut_sec == site->ut_sec + 10);
 
@@ -1510,8 +1553,8 @@ TEST_CASE(
     for (int tick = 0; tick < 3; ++tick) {
       universe.control(*pilot)->hold({std::nullopt, 0.005, 0.5});
       const std::array<world::ControlSessionId, 1> pilots{*pilot};
-      const auto update = game.advance(TickScheduler::REAL_TIME_STEP_SEC, {}, pilots);
-      REQUIRE(update.completed_ticks == 1);
+      const auto update = game.advance(TickScheduler::REAL_TIME_STEP_SEC, false, pilots);
+      REQUIRE(update.completed_steps == 1);
       for (int i = 0; i < builds; ++i)
         draw();
     }
@@ -1588,7 +1631,8 @@ TEST_CASE("Paused game updates drain maneuver input once and reject stale reques
   const auto first =
       input.requests.create(craft, verified_maneuver_site(world, craft, now + 60).value(), nullptr);
   CHECK_FALSE(input.plan.find(first));
-  REQUIRE(game.advance(0, {.toggle_pause = true}, {}).schedule.paused);
+  CHECK(game.advance(0, true, {}).completed_steps == 0);
+  REQUIRE(game.paused);
   REQUIRE(input.plan.find(first));
   auto left = *input.plan.find(first);
   auto right = left;
@@ -1600,17 +1644,17 @@ TEST_CASE("Paused game updates drain maneuver input once and reject stale reques
   const auto stale_child =
       input.requests.create(craft, verified_maneuver_site(world, craft, now + 120).value(), &right);
   CHECK(input.plan.find(first)->planned_delta_v == Vec2d{});
-  CHECK(game.advance(0, {}, {}).completed_ticks == 0);
+  CHECK(game.advance(0, false, {}).completed_steps == 0);
   CHECK_FALSE(input.requests.pending_edit(ticket));
   REQUIRE(input.plan.find(first));
   CHECK(input.plan.find(first)->planned_delta_v == left.planned_delta_v);
   CHECK_FALSE(input.plan.find(stale_child));
   const auto revision = input.plan.find(first)->edit_revision;
-  CHECK(game.advance(0, {}, {}).completed_ticks == 0);
+  CHECK(game.advance(0, false, {}).completed_steps == 0);
   CHECK(input.plan.find(first)->edit_revision == revision);
   input.requests.erase(*input.plan.find(first));
   CHECK_FALSE(input.plan.nodes().empty());
-  CHECK(game.advance(0, {}, {}).completed_ticks == 0);
+  CHECK(game.advance(0, false, {}).completed_steps == 0);
   CHECK(input.plan.nodes().empty());
   CHECK(world.ut_sec() == now);
 }

@@ -235,9 +235,7 @@ void flight_scene() {
     return forecast(tick_sec, DEFAULT_ENCOUNTER_STEP_LIMIT);
   });
   run("flight-v1-patch-max-warp", 10000, [&] {
-    return forecast(
-        tick_sec * app::TickScheduler::warp_ladder().back(), DEFAULT_ENCOUNTER_STEP_LIMIT
-    );
+    return forecast(tick_sec * world::Universe::warp_ladder().back(), DEFAULT_ENCOUNTER_STEP_LIMIT);
   });
   run("flight-v1-patch-one-orbit", 10000, [&] { return forecast(period, 1024); });
   const auto target = origins.origin_id("Mozza");
@@ -267,10 +265,12 @@ void flight_scene() {
 }
 
 void map_cases() {
-  world::Universe world({.bodies = {
-      {"Root", 1, 1, 86400, {}},
-      {"Target", 0.01, 0.01, 86400, world::BodyOrbitConfig{"Root", 1, 0, 0, 0, 0}},
-  }});
+  world::Universe world(
+      {.bodies = {
+           {"Root", 1, 1, 86400, {}},
+           {"Target", 0.01, 0.01, 86400, world::BodyOrbitConfig{"Root", 1, 0, 0, 0, 0}},
+       }}
+  );
   const auto root = world.origin_id("Root");
   const OrbitState subject{0, {{100, 0}, {0, 0.1}}, root};
   const view::Focus target{std::string("Target")};

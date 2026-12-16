@@ -10,6 +10,7 @@ class WarpManager {
 public:
   [[nodiscard]] const WarpStatus &status() const noexcept { return status_; }
   void step(Universe &universe, StepRequest request, StepResult &result);
+  void switch_rails_anchor(CraftId destination);
 
 private:
   using Pair = std::pair<CraftId, CraftId>;
@@ -28,6 +29,7 @@ private:
     RecenterThresholds recenter;
     std::map<CraftId, Universe::LocalPhysics::Member> members;
     std::map<CraftId, Universe::LocalPhysics::Member> waiting;
+    std::size_t craft_count;
   };
 
   [[nodiscard]] bool requires_physics(Universe &universe, CraftId id, bool preview_held) const;

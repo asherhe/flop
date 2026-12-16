@@ -13,7 +13,6 @@
 
 namespace flop::world {
 class Universe;
-struct TickResult;
 } // namespace flop::world
 
 namespace flop::craft {
@@ -204,9 +203,7 @@ public:
       const world::Universe &universe
   ) const;
   void record_burns(
-      std::span<const TrackedManeuverBurn> burns,
-      world::Universe &universe,
-      const world::TickResult &tick
+      std::span<const TrackedManeuverBurn> burns, world::Universe &universe, bool blocked
   );
 
 private:
