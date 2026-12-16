@@ -44,3 +44,19 @@ To compare bounded larger steps at the same warp, set `scaled_min_tick_hz: 30` f
 Set `auto_steer_deg` to a heading offset from the starting attitude. This uses the in-game command controller throughout the burn and coast, including when the offset is zero. The steering phase remains a timed coast in this mode. The heading columns report the error at engine cutoff and the end of the run.
 
 CSV goes to stdout and includes the base tick rate and the measured configuration's outer step size. The 95th-percentile frame cost groups the ticks needed to advance one nominal app frame at the requested warp. Weld peaks are sampled at each universe tick, so a coarse tick can miss a transient peak. Settling time runs from the end of the steering pulse to the first sample after which every weld stays within 1 mm and 0.001 rad. A blank value means the craft was still outside those bounds at the end. The spin column reports the craft heading rate at steering cutoff. Final orbital COM velocity error is measured against a fixed 1× run for the same scenario and weld profile.
+
+
+## Orbital neighborhood costs
+
+Build the excluded benchmark with `cmake --build --preset tests --target flop_physics_benchmark`.
+Run `build/tests/tests/flop_physics_benchmark.exe` with one of these options.
+
+- `--idle-neighborhoods` measures 0, 1, 2, 4, 8 and 16 independent controlled craft at 1x and 20x. The zero-craft case measures fixed Universe step overhead.
+- `--distributed-neighborhoods` measures 64 controlled craft at both rates. The frozen orbital fixture has 23 craft at Hamswell, 17 at Mozza, 16 at Yerf, four at Discus, three at Cratos and one at Yerb. Radius and orbital phase vary with index.
+- `--world-lifecycle` measures create/destroy pairs for a raw Box2D world, a neighborhood with no craft, and a craft assembly in an existing neighborhood.
+
+The timing output is CSV in wall-clock microseconds. Step modes discard 40 warm-up steps,
+report mean and p95, and verify both craft and solver counts. The lifecycle fixture runs 4,000
+pairs per operation. To estimate break-even idle time, add neighborhood and assembly lifecycle
+means, divide by the difference between the one-craft and zero-craft step means, and multiply
+by 1/60 second of real time or warp/60 second of simulation time.

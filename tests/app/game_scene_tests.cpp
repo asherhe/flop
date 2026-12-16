@@ -1137,7 +1137,7 @@ TEST_CASE("Blocked rails preflight preserves two live neighborhoods and held inp
   CHECK(universe.control(session_b)->held().throttle_set == 0.5);
 }
 
-TEST_CASE("A blocked neighborhood frame rolls back another solver's staged admission") {
+TEST_CASE("A blocked neighborhood frame leaves the other solver membership intact") {
   using namespace flop::world;
   WarpFixture fixture;
   auto &universe = *fixture.game.scene.universe;
@@ -1286,6 +1286,52 @@ TEST_CASE("Game retries after a blocked frame without carrying the previous batc
   CHECK(next.due_steps == 1);
   CHECK(next.completed_steps == 1);
   CHECK(universe.ut_sec() == Catch::Approx(ut + NOMINAL_STEP_SEC));
+}
+
+TEST_CASE("At Box2D capacity an idle shadow releases its slot and wakes on demand") {
+  using namespace flop::world;
+  using flop::physics::PhysicsNeighborhood;
+  WarpFixture fixture;
+  auto &universe = *fixture.game.scene.universe;
+  const auto id = fixture.game.scene.craft.front();
+  const auto session = universe.open_control(id).value();
+  const auto &craft = universe.craft(id);
+  const CoordFrameSnapshot frame{craft.orbit_state()};
+  std::vector<std::unique_ptr<PhysicsNeighborhood>> other_worlds;
+  for (int slot = 0; slot < 127; ++slot)
+    other_worlds.push_back(
+        std::make_unique<PhysicsNeighborhood>(universe.orbital_origins(), frame)
+    );
+  REQUIRE_FALSE(PhysicsNeighborhood::at_world_capacity());
+
+  REQUIRE(universe.step().advanced);
+  CHECK_FALSE(UniversePhysicsAccess::neighborhood(universe, id));
+  CHECK_FALSE(PhysicsNeighborhood::at_world_capacity());
+  REQUIRE(universe.step().advanced);
+  CHECK_FALSE(UniversePhysicsAccess::neighborhood(universe, id));
+  CHECK(universe.session_for_craft(id) == session);
+
+  SECTION("held actuation wakes the shadow before the engine applies thrust") {
+    universe.control(session)->hold({0.5, 0, 0});
+    const auto mass = craft.mass_properties().total_mass_kg;
+    const auto result = universe.step();
+    REQUIRE_FALSE(result.blocked);
+    REQUIRE(result.advanced);
+    CHECK(UniversePhysicsAccess::neighborhood(universe, id));
+    CHECK(UniversePhysicsAccess::authoritative(universe, id));
+    CHECK(craft.mass_properties().total_mass_kg < mass);
+    CHECK(universe.session_for_craft(id) == session);
+  }
+
+  SECTION("an approaching craft wakes the shadow into the encounter solver") {
+    const auto other = fixture.approach(0, 0, 4);
+    const auto result = universe.step();
+    REQUIRE_FALSE(result.blocked);
+    const auto *local = UniversePhysicsAccess::neighborhood(universe, id);
+    REQUIRE(local);
+    CHECK(local->contains(other));
+    CHECK(universe.session_for_craft(id) == session);
+  }
 }
 
 TEST_CASE("An unpiloted encounter is enforced while an unrelated craft keeps burning") {

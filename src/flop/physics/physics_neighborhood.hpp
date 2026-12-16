@@ -61,6 +61,8 @@ public:
   );
   ~PhysicsNeighborhood();
 
+  [[nodiscard]] static bool at_world_capacity() noexcept;
+
   PhysicsNeighborhood(const PhysicsNeighborhood &) = delete;
   PhysicsNeighborhood &operator=(const PhysicsNeighborhood &) = delete;
 

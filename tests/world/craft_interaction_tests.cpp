@@ -243,17 +243,22 @@ TEST_CASE("neighbors retain spin while crossing the release margin and rejoining
     REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
     REQUIRE(world.contains(pair.second));
   }
+  // Separation clears the margin before the cooldown reaches its deadline.
   REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
-  REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
+  REQUIRE(world.contains(pair.second));
+  for (int i = 0; i < 24 && world.contains(pair.second); ++i)
+    REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   CHECK_FALSE(world.contains(pair.second));
   CHECK(world.contains(pair.first));
   CHECK(neighbor.orbit_state() == seed);
   CHECK(neighbor.newtonian().angular_velocity_rad_per_s() == spin);
-  CHECK(neighbor.newtonian().angle_rad() == Approx(8 * DT_SEC * spin));
-  neighbor.newtonian().apply_force_at_part(0, {}, Vec2d{-18000, 0}.rotate(-spin * 9 * DT_SEC));
-  REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
-  CHECK_FALSE(world.contains(pair.second));
-  REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
+  CHECK(neighbor.newtonian().angle_rad() == Approx(universe.ut_sec() * spin));
+  // A short rails impulse aimed toward the original orbit makes a new approach.
+  neighbor.newtonian().apply_force_at_part(
+      0, {}, Vec2d{-24000, 0}.rotate(-spin * (universe.ut_sec() + DT_SEC))
+  );
+  for (int i = 0; i < 6 && !world.contains(pair.second); ++i)
+    REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   CHECK(world.contains(pair.second));
   CHECK_FALSE(UniversePhysicsAccess::authoritative(universe, pair.second));
   CHECK(neighbor.newtonian().angular_velocity_rad_per_s() == spin);
@@ -272,9 +277,9 @@ TEST_CASE("a departing neighbor remains in physics until its loads and quiet per
     REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   CHECK(world.contains(pair.second));
   CHECK(UniversePhysicsAccess::authoritative(universe, pair.second));
-  for (int i = 0; i < 15; ++i)
+  for (int i = 0; i < 28; ++i)
     REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
-  CHECK_FALSE(world.contains(pair.second));
+  CHECK_FALSE(UniversePhysicsAccess::neighborhood(universe, pair.second));
   CHECK_FALSE(UniversePhysicsAccess::authoritative(universe, pair.second));
 }
 
@@ -364,14 +369,32 @@ TEST_CASE("A newcomer linked to two active groups joins them in one transaction"
 
   const auto bridge = add(universe, pod({3e6 + 8, 0}, {0, 5000}));
   const auto *identity = &universe.craft(third);
-  REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
-  CHECK(UniversePhysicsAccess::neighborhood(universe, first) == left);
-  for (const auto id : {second, third, fourth, bridge}) {
-    CHECK(UniversePhysicsAccess::neighborhood(universe, id) == left);
+  SECTION("validated transfers commit together") {
+    REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
+    CHECK(UniversePhysicsAccess::neighborhood(universe, first) == left);
+    for (const auto id : {second, third, fourth, bridge}) {
+      CHECK(UniversePhysicsAccess::neighborhood(universe, id) == left);
+    }
+    CHECK(&universe.craft(third) == identity);
+    REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
+    CHECK(UniversePhysicsAccess::neighborhood(universe, bridge) == left);
   }
-  CHECK(&universe.craft(third) == identity);
-  REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
-  CHECK(UniversePhysicsAccess::neighborhood(universe, bridge) == left);
+  SECTION("an invalid bridge assembly rolls back transferred bodies") {
+    const std::vector<PartColliders> degenerate{{.polygons = {{{-1, 0}, {0, 0}, {1, 0}}}}};
+    UniversePhysicsAccess::install_geometry(universe, bridge, degenerate);
+    const auto before = universe.ut_sec();
+    const auto parts = right->part_states(third);
+    REQUIRE_THROWS_AS(UniverseTickAccess::tick(universe, DT_SEC), std::invalid_argument);
+    CHECK(universe.ut_sec() == before);
+    CHECK(UniversePhysicsAccess::neighborhood(universe, first) == left);
+    CHECK(UniversePhysicsAccess::neighborhood(universe, third) == right);
+    CHECK_FALSE(left->contains(third));
+    CHECK_FALSE(left->contains(fourth));
+    CHECK_FALSE(left->contains(bridge));
+    CHECK(right->contains(fourth));
+    CHECK(right->part_state(third, 0).pose.position_meters == parts.front().pose.position_meters);
+    CHECK(right->part_state(third, 0).velocity_m_per_s == parts.front().velocity_m_per_s);
+  }
 }
 
 TEST_CASE("Two internally linked pairs drifting apart keep separate solvers") {

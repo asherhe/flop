@@ -842,6 +842,7 @@ TickResult Universe::advance_motion(
   }
   physics_manager_->finish(*this, physics_step, next_ut_sec, result.facts);
   publish_tick(next_ut_sec);
+  physics_manager_->relieve_world_pressure(*this);
   for (const auto id : craft_order_) {
     auto &frame = craft_.at(id).craft->effect_frame_;
     if (!frame) continue;

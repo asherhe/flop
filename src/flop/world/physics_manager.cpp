@@ -18,6 +18,7 @@ namespace flop::world {
 namespace {
 
 constexpr double RELEASE_MARGIN_METERS = 1.0;
+constexpr double ENCOUNTER_COOLDOWN_SEC = 0.125;
 constexpr double RAILS_POSITION_ERROR_METERS = 0.001;
 constexpr double RAILS_ANGLE_ERROR_RAD = 0.001;
 constexpr double RAILS_VELOCITY_ERROR_M_PER_S = 0.01;
@@ -562,14 +563,16 @@ std::optional<BlockedTick> PhysicsManager::prepare(
   const auto original_size = active_.size();
   const bool advances = next_ut_sec > universe.ut_sec();
   std::vector<Transfer> transfers;
+  std::vector<CraftId> deferred;
+  std::map<Pair, double> linked_until;
   CraftId current = CraftId::invalid;
   const auto rollback = [&] {
-    for (const auto &[id, source, destination, geometry] : transfers)
+    for (const auto &[id, source, destination, geometry, incoming] : transfers)
       if (destination && destination->world.contains(id)) destination->world.remove_craft(id);
     active_.resize(original_size);
   };
   try {
-    if (advances) ensure_members(universe, current, excluded, waking);
+    if (advances) ensure_members(universe, current, excluded, waking, deferred);
     step.neighborhoods.reserve(active_.size());
     for (const auto &local : active_) {
       current = local->anchor_id;
@@ -587,7 +590,16 @@ std::optional<BlockedTick> PhysicsManager::prepare(
     }
     if (!rails_only_) {
       if (auto blocked = stage_regrouping(
-              universe, step, next_ut_sec, transfers, current, retry, excluded, waking, forced_links
+              universe,
+              step,
+              next_ut_sec,
+              transfers,
+              current,
+              retry,
+              excluded,
+              waking,
+              forced_links,
+              linked_until
           )) {
         rollback();
         return blocked;
@@ -603,6 +615,12 @@ std::optional<BlockedTick> PhysicsManager::prepare(
     throw;
   }
   commit_transfers(universe, step, transfers);
+  linked_until_ = std::move(linked_until);
+  for (const auto id : deferred)
+    if (!find(id)) mark_dormant(universe, id);
+  std::erase_if(dormant_, [&](const auto &entry) {
+    return find(entry.first) || !controlled(universe, entry.first);
+  });
   for (const auto id : excluded) {
     auto *local = find(id);
     if (!local) continue;
@@ -625,7 +643,8 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
     bool retry,
     std::span<const CraftId> excluded,
     const std::map<CraftId, orbit::OrbitState> &waking,
-    std::span<const Pair> forced_links
+    std::span<const Pair> forced_links,
+    std::map<Pair, double> &linked_until
 ) {
   const auto now = universe.ut_sec();
   const bool advances = next_ut_sec > now;
@@ -655,7 +674,6 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
   };
   for (std::size_t a = 0; a < ids.size(); ++a) {
     for (std::size_t b = a + 1; b < ids.size(); ++b) {
-      if (root(a) == root(b)) continue;
       const bool resident = owners[a] && owners[a] == owners[b];
       const bool pinned = resident && !owners[a]->members.at(ids[a]).managed &&
                           !owners[b]->members.at(ids[b]).managed;
@@ -668,9 +686,10 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
       const double forecast_end = std::ceil(horizon / ADMISSION_LEAD_SEC) * ADMISSION_LEAD_SEC;
       const double radius =
           radii[a] + radii[b] + BASELINE_MARGIN_METERS + (resident ? RELEASE_MARGIN_METERS : 0);
-      if (pinned || touching || forced ||
+      const Pair pair{ids[a], ids[b]};
+      const bool linked =
+          touching || forced ||
           (radii[a] > 0 && radii[b] > 0 &&
-           !clearly_separated(universe, {ids[a], ids[b]}, radius, forecast_end) &&
            needs_assembly(
                universe,
                ids[a],
@@ -678,9 +697,13 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
                ids[b],
                resident,
                resident ? now + ADMISSION_LEAD_SEC : std::max(next_ut_sec, now + ADMISSION_LEAD_SEC)
-           ))) {
-        parent[root(b)] = root(a);
+           ));
+      if (linked) linked_until[pair] = now + ENCOUNTER_COOLDOWN_SEC;
+      if (resident && !linked) {
+        const auto last = linked_until_.find(pair);
+        if (last != linked_until_.end() && last->second > now) linked_until[pair] = last->second;
       }
+      if (pinned || linked_until.contains(pair)) parent[root(b)] = root(a);
     }
   }
 
@@ -788,6 +811,11 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
         const auto &entry = universe.craft_.at(current);
         move.geometry = entry.colliders.empty() ? entry.craft->part_colliders() : entry.colliders;
         destination->world.add_craft(*entry.craft, sample(current), move.geometry, settings_.weld);
+        std::map<CraftId, Member> staged;
+        staged.emplace(
+            current, Member{settings_.weld, LocalPhysicsPolicy::event_driven, false, {}, true}
+        );
+        move.incoming = staged.extract(current);
       }
       if (advances) {
         auto &target = prepared(destination);
@@ -804,11 +832,9 @@ void PhysicsManager::commit_transfers(
     Universe &universe, Step &step, std::span<Transfer> transfers
 ) {
   if (transfers.empty()) return;
-  for (auto &[id, source, destination, geometry] : transfers) {
+  for (auto &[id, source, destination, geometry, incoming] : transfers) {
     if (!source) {
-      destination->members.emplace(
-          id, Member{settings_.weld, LocalPhysicsPolicy::event_driven, false, {}, true}
-      );
+      destination->members.insert(std::move(incoming));
       universe.craft_.at(id).colliders = std::move(geometry);
       continue;
     }
@@ -876,14 +902,31 @@ void PhysicsManager::ensure_members(
     Universe &universe,
     CraftId &current,
     std::span<const CraftId> excluded,
-    const std::map<CraftId, orbit::OrbitState> &waking
+    const std::map<CraftId, orbit::OrbitState> &waking,
+    std::vector<CraftId> &deferred
 ) {
   if (!settings_.enabled || rails_only_) return;
+  std::vector<std::pair<CraftId, bool>> requests;
   for (const auto id : universe.craft_ids()) {
-    auto &entry = universe.craft_.at(id);
     if (find(id) || std::ranges::find(excluded, id) != excluded.end()) continue;
+    const auto session_id = universe.session_for_craft(id);
+    const auto *session = universe.control(session_id);
+    bool needed = requires_physics(universe, id, true);
+    if (const auto dormant = dormant_.find(id); dormant != dormant_.end() && session) {
+      needed |= session_id != dormant->second.session ||
+                (session->attached() && !dormant->second.attached);
+      if (!needed) continue;
+    }
+    if (needed || session) requests.emplace_back(id, needed);
+  }
+  std::ranges::stable_sort(requests, std::ranges::greater{}, &std::pair<CraftId, bool>::second);
+  for (const auto &[id, needed] : requests) {
+    auto &entry = universe.craft_.at(id);
     const bool has_session = controlled(universe, id);
-    if (!has_session && !requires_physics(universe, id, true)) continue;
+    if (!needed && physics::PhysicsNeighborhood::at_world_capacity()) {
+      deferred.push_back(id);
+      continue;
+    }
     current = id;
     if (entry.colliders.empty() && !has_geometry(*entry.craft)) {
       if (has_session) throw std::domain_error("Controlled craft has no physics colliders");
@@ -912,6 +955,39 @@ void PhysicsManager::ensure_members(
       );
     }
     active_.back()->members.at(id).managed = true;
+  }
+}
+
+void PhysicsManager::mark_dormant(const Universe &universe, CraftId id) {
+  const auto session_id = universe.session_for_craft(id);
+  if (const auto *session = universe.control(session_id))
+    dormant_.insert_or_assign(id, DormantShadow{session_id, session->attached()});
+}
+
+void PhysicsManager::relieve_world_pressure(Universe &universe) {
+  if (!physics::PhysicsNeighborhood::at_world_capacity()) return;
+  const auto urgent = boundaries(universe, universe.ut_sec());
+  std::optional<std::pair<bool, CraftId>> candidate;
+  for (const auto &local : active_) {
+    if (local->members.size() != 1) continue;
+    const auto id = local->members.begin()->first;
+    const auto &member = local->members.begin()->second;
+    const auto *session = universe.control(universe.session_for_craft(id));
+    if (!session || !member.managed || member.authoritative || requires_physics(universe, id, true))
+      continue;
+    if (std::ranges::any_of(urgent, [&](const Boundary &boundary) {
+          return boundary.pair.first == id || boundary.pair.second == id;
+        }))
+      continue;
+    const auto score = std::pair{session->attached(), id};
+    if (!candidate || score < *candidate) candidate = score;
+  }
+  // Leave a slot for the next mandatory encounter. This is a committed-UT
+  // release of a quiet shadow, separate from speculative solver transfers.
+  if (candidate) {
+    const auto id = candidate->second;
+    mark_dormant(universe, id);
+    release_craft(universe, id);
   }
 }
 
@@ -977,6 +1053,10 @@ bool PhysicsManager::requires_physics(Universe &universe, CraftId id, bool previ
 
 
 void PhysicsManager::select_regime(Universe &universe, bool rails_only) {
+  if (rails_only && !rails_only_) {
+    dormant_.clear();
+    linked_until_.clear();
+  }
   if (rails_only && !rails_only_ && !active_.empty()) {
     for (const auto &local : active_) {
       if (std::ranges::all_of(local->members, [](const auto &item) { return item.second.managed; }))

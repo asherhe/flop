@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <box2d/box2d.h>
 #include <box2d/math_functions.h>
 #include <cassert>
@@ -431,6 +432,10 @@ world::CoordFrameSnapshot coasting_frame(
   };
 }
 
+namespace {
+std::atomic<int> neighborhood_worlds{};
+} // namespace
+
 struct PhysicsNeighborhood::Solver {
   Solver() {
     auto definition = b2DefaultWorldDef();
@@ -441,11 +446,13 @@ struct PhysicsNeighborhood::Solver {
     if (!b2World_IsValid(world)) {
       throw std::runtime_error("Box2D world capacity exhausted");
     }
+    ++neighborhood_worlds;
   }
 
   ~Solver() {
     assemblies.clear();
     b2DestroyWorld(world);
+    --neighborhood_worlds;
   }
 
   b2WorldId world;
@@ -464,6 +471,10 @@ PhysicsNeighborhood::PhysicsNeighborhood(
 }
 
 PhysicsNeighborhood::~PhysicsNeighborhood() = default;
+
+bool PhysicsNeighborhood::at_world_capacity() noexcept {
+  return neighborhood_worlds >= B2_MAX_WORLDS;
+}
 
 void PhysicsNeighborhood::add_craft(
     const craft::Craft &craft,

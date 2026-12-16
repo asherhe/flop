@@ -118,6 +118,7 @@ public:
   void solve(Universe &universe, Step &step);
   void finish(Universe &universe, Step &step, double next_ut_sec, std::vector<TickFact> &facts);
   void select_regime(Universe &universe, bool rails_only);
+  void relieve_world_pressure(Universe &universe);
   [[nodiscard]] bool requires_controllable_warp(Universe &universe, bool preview_held);
   struct Subdivision {
     int intervals;
@@ -146,12 +147,14 @@ private:
     Active *source;
     Active *destination;
     std::vector<physics::PartColliders> geometry{};
+    std::map<CraftId, Member>::node_type incoming;
   };
   void ensure_members(
       Universe &universe,
       CraftId &current,
       std::span<const CraftId> excluded,
-      const std::map<CraftId, orbit::OrbitState> &waking
+      const std::map<CraftId, orbit::OrbitState> &waking,
+      std::vector<CraftId> &deferred
   );
   [[nodiscard]] std::optional<BlockedTick> stage_regrouping(
       Universe &universe,
@@ -162,7 +165,8 @@ private:
       bool retry,
       std::span<const CraftId> excluded,
       const std::map<CraftId, orbit::OrbitState> &waking,
-      std::span<const Pair> forced_links
+      std::span<const Pair> forced_links,
+      std::map<Pair, double> &linked_until
   );
   void commit_transfers(Universe &universe, Step &step, std::span<Transfer> transfers);
   void choose_anchor(const Universe &universe, Active &local) const;
@@ -229,6 +233,13 @@ private:
   std::map<std::pair<CraftId, double>, std::optional<EncounterEnvelope>> envelopes_;
   std::optional<double> envelope_epoch_;
   std::map<Pair, double> warned_entries_;
+  std::map<Pair, double> linked_until_;
+  struct DormantShadow {
+    ControlSessionId session;
+    bool attached;
+  };
+  std::map<CraftId, DormantShadow> dormant_;
+  void mark_dormant(const Universe &universe, CraftId id);
   std::map<Pair, bool> reported_physics_;
   mutable std::map<CraftId, std::pair<Vec2d, double>> radius_cache_;
   bool rails_only_{};
