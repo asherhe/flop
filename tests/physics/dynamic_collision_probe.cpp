@@ -11,9 +11,47 @@
 #include <utility>
 #include <vector>
 
+#ifdef FLOP_PROBE_NEIGHBORHOOD
+#include "flop/craft/craft.hpp"
+#include "flop/physics/physics_neighborhood.hpp"
+#include "flop/world/universe.hpp"
+#include "support/orbital_scene.hpp"
+#endif
 
 extern "C" int flopCollisionFlags(b2WorldId world, b2BodyId body);
 
+#ifdef FLOP_PROBE_NEIGHBORHOOD
+namespace {
+struct NeighborhoodCapture {
+  b2WorldId world = b2_nullWorldId;
+  std::vector<b2BodyId> bodies;
+  std::vector<b2JointId> welds;
+};
+NeighborhoodCapture *neighborhood_capture = nullptr;
+}
+
+extern "C" b2WorldId __real_b2CreateWorld(const b2WorldDef *def);
+extern "C" b2BodyId __real_b2CreateBody(b2WorldId world, const b2BodyDef *def);
+extern "C" b2JointId __real_b2CreateWeldJoint(b2WorldId world, const b2WeldJointDef *def);
+
+extern "C" b2WorldId __wrap_b2CreateWorld(const b2WorldDef *def) {
+  const auto id = __real_b2CreateWorld(def);
+  if (neighborhood_capture) neighborhood_capture->world = id;
+  return id;
+}
+
+extern "C" b2BodyId __wrap_b2CreateBody(b2WorldId world, const b2BodyDef *def) {
+  const auto id = __real_b2CreateBody(world, def);
+  if (neighborhood_capture) neighborhood_capture->bodies.push_back(id);
+  return id;
+}
+
+extern "C" b2JointId __wrap_b2CreateWeldJoint(b2WorldId world, const b2WeldJointDef *def) {
+  const auto id = __real_b2CreateWeldJoint(world, def);
+  if (neighborhood_capture) neighborhood_capture->welds.push_back(id);
+  return id;
+}
+#endif
 
 namespace {
 
@@ -732,6 +770,10 @@ void performance(bool indexed) {
     }
   }
 }
+#include "dynamic_collision_sustained.inc"
+#ifdef FLOP_PROBE_NEIGHBORHOOD
+#include "dynamic_collision_neighborhood.inc"
+#endif
 } // namespace
 
 int main(int argc, char **argv) {
@@ -740,9 +782,14 @@ int main(int argc, char **argv) {
   else if (argc == 2 && std::strcmp(argv[1], "verify-index") == 0) return verify_index();
   else if (argc == 2 && std::strcmp(argv[1], "rebase") == 0) warm_rebase();
   else if (argc == 2 && std::strcmp(argv[1], "spot") == 0) spot_checks();
+  else if (argc == 2 && std::strcmp(argv[1], "sustained") == 0) sustained_matrix();
+#ifdef FLOP_PROBE_NEIGHBORHOOD
+  else if (argc == 2 && std::strcmp(argv[1], "sustained-live") == 0) sustained_live();
+#endif
   else if (argc == 1) correctness();
   else {
-    std::fputs("Usage: flop_dynamic_collision_probe [spot|rebase|timing|timing-indexed|verify-index]\n", stderr);
+    std::fputs("Usage: flop_dynamic_collision_probe [spot|rebase|timing|timing-indexed|verify-index|"
+               "sustained|sustained-live]\n", stderr);
     return 2;
   }
 }

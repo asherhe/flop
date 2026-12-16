@@ -79,6 +79,16 @@ add_executable(flop_dynamic_collision_probe EXCLUDE_FROM_ALL
 )
 target_link_libraries(flop_dynamic_collision_probe PRIVATE box2d::box2d)
 target_include_directories(flop_dynamic_collision_probe PRIVATE "${flop_box2d_source}/src")
+if(MINGW OR (UNIX AND NOT APPLE))
+    target_sources(flop_dynamic_collision_probe PRIVATE support/orbital_scene.cpp)
+    target_link_libraries(flop_dynamic_collision_probe PRIVATE flop_core)
+    target_include_directories(flop_dynamic_collision_probe PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_definitions(flop_dynamic_collision_probe PRIVATE FLOP_PROBE_NEIGHBORHOOD)
+    target_link_options(flop_dynamic_collision_probe PRIVATE
+        "LINKER:--wrap=b2CreateWorld"
+        "LINKER:--wrap=b2CreateBody"
+        "LINKER:--wrap=b2CreateWeldJoint")
+endif()
 
 target_compile_definitions(flop_core_tests PRIVATE FLOP_ENABLE_EXACT_TICK_ACCESS FLOP_ENABLE_PHYSICS_ACCESS)
 target_compile_definitions(flop_app_tests PRIVATE FLOP_ENABLE_EXACT_TICK_ACCESS FLOP_ENABLE_PHYSICS_ACCESS)
