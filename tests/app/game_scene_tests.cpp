@@ -21,6 +21,10 @@
 #include "flop/physics/local_physics_world.hpp"
 #include "flop/world/control_session.hpp"
 
+#include "support/universe_tick_access.hpp"
+
+using flop::world::test::UniverseTickAccess;
+
 namespace {
 using flop::app::load_game_scene;
 using flop::config::AssetResolver;
@@ -469,7 +473,7 @@ TEST_CASE("The flight scene starts on rails with a full local physics shadow") {
 
   submit_craft(universe, id, flop::world::SetThrottle{1});
   constexpr auto dt = flop::app::TickScheduler::REAL_TIME_STEP_SEC;
-  REQUIRE_FALSE(universe.tick(dt).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, dt).blocked);
   CHECK(physics->snapshot().origin.epoch == universe.ut_sec());
   CHECK(universe.local_physics_authoritative(id));
   CHECK(physics->assembly_motion(id).center_of_mass.velocity.length() > 0.001);
@@ -507,8 +511,8 @@ TEST_CASE("Controllable warp repeats fixed Universe ticks through 20x") {
   REQUIRE(batch.tick_count == 20);
   REQUIRE(batch.tick_sec == step);
   for (int tick = 0; tick < batch.tick_count; ++tick) {
-    REQUIRE_FALSE(universe.tick(batch.tick_sec).blocked);
-    REQUIRE_FALSE(reference.tick(step).blocked);
+    REQUIRE_FALSE(UniverseTickAccess::tick(universe, batch.tick_sec).blocked);
+    REQUIRE_FALSE(UniverseTickAccess::tick(reference, step).blocked);
   }
   CHECK(universe.ut_sec() == Catch::Approx(20.0 / 60));
   CHECK(universe.sample_live_craft(id)->state == reference.sample_live_craft(id)->state);
@@ -536,7 +540,7 @@ TEST_CASE("The 20x warp gate uses the current physical commands") {
   const auto burning = schedule_scene_ticks(scene, scheduler, increase, 0);
   CHECK(burning.warp_limited);
   CHECK(burning.warp == 20);
-  REQUIRE_FALSE(universe.tick(dt).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, dt).blocked);
   CHECK_FALSE(universe.can_return_to_rails(id));
 
   submit_craft(universe, id, flop::world::SetThrottle{0.0});
@@ -564,7 +568,7 @@ TEST_CASE("The 20x warp gate uses the current physical commands") {
   const auto batch = simulation_batch(fast.warp);
   REQUIRE(batch.tick_count == 1);
   CHECK(batch.tick_sec == Catch::Approx(50.0 / 60));
-  REQUIRE_FALSE(universe.tick(batch.tick_sec).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, batch.tick_sec).blocked);
   CHECK(craft.newtonian().angular_momentum_kg_m2_per_s() == momentum);
   CHECK(craft.find_auto_steer_command()->auto_steer_target_rad() == Catch::Approx(target));
 
@@ -593,7 +597,7 @@ TEST_CASE("Fixed-tick autosteer follows the same trajectory at 1x and 20x") {
   for (auto *scene : {&normal, &fast}) {
     submit_craft(*scene->universe, id, world::ToggleAutoSteer{});
     submit_craft(*scene->universe, id, world::AimAutoSteer{requested_heading});
-    REQUIRE_FALSE(scene->universe->tick(0).blocked);
+    REQUIRE_FALSE(UniverseTickAccess::tick(*scene->universe, 0).blocked);
     REQUIRE(scene->universe->craft(id).find_auto_steer_command()->auto_steer_enabled());
   }
 
@@ -603,8 +607,8 @@ TEST_CASE("Fixed-tick autosteer follows the same trajectory at 1x and 20x") {
   CHECK_FALSE(fast.universe->controls().pilot_locked());
   const auto batch = simulation_batch(schedule.warp);
   for (int index = 0; index < 5 * batch.tick_count; ++index) {
-    REQUIRE_FALSE(fast.universe->tick(batch.tick_sec).blocked);
-    REQUIRE_FALSE(normal.universe->tick(dt).blocked);
+    REQUIRE_FALSE(UniverseTickAccess::tick(*fast.universe, batch.tick_sec).blocked);
+    REQUIRE_FALSE(UniverseTickAccess::tick(*normal.universe, dt).blocked);
   }
 
   const auto &fixed_attitude = normal.universe->craft(id).newtonian();

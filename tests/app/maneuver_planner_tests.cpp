@@ -21,6 +21,9 @@
 
 #include "fixtures/flyby-v1.hpp"
 #include "support/orbital_scene.hpp"
+#include "support/universe_tick_access.hpp"
+
+using flop::world::test::UniverseTickAccess;
 
 using namespace flop;
 using namespace flop::app;
@@ -176,7 +179,7 @@ TEST_CASE("Only committed impulses in the scheduled burn window change the remai
   const auto burns = planner.prepare_burns(universe);
   REQUIRE(burns.size() == 1);
   REQUIRE(burns.front().node == first);
-  const auto tick = universe.tick(0.1);
+  const auto tick = UniverseTickAccess::tick(universe, 0.1);
   REQUIRE_FALSE(tick.blocked);
   planner.record_burns(burns, universe, tick);
 
@@ -231,7 +234,7 @@ TEST_CASE("Burn progress measures remaining-to-target regardless of thrust direc
   submit_command(universe, craft, world::SetThrottle{1.0});
   const auto burns = planner.prepare_burns(universe);
   REQUIRE(burns.size() == 1);
-  const auto tick = universe.tick(0.2);
+  const auto tick = UniverseTickAccess::tick(universe, 0.2);
   REQUIRE_FALSE(tick.blocked);
   planner.record_burns(burns, universe, tick);
 
@@ -289,7 +292,7 @@ TEST_CASE("An executing burn holds the chain steady and Done rebases from the ac
   submit_command(universe, craft, world::SetThrottle{0.5});
   for (int i = 0; i < 2; ++i) {
     const auto burns = planner.prepare_burns(universe);
-    const auto tick = universe.tick(0.1);
+    const auto tick = UniverseTickAccess::tick(universe, 0.1);
     REQUIRE_FALSE(tick.blocked);
     planner.record_burns(burns, universe, tick);
     planner.update_plans(universe);
@@ -398,7 +401,7 @@ TEST_CASE("A satisfied burn hands off only after applied delta-v goes quiet") {
   for (int step = 0; step < 400 && planner.find(id) && !planner.find(id)->burn_satisfied();
        ++step) {
     const auto burns = planner.prepare_burns(universe);
-    const auto tick = universe.tick(0.1);
+    const auto tick = UniverseTickAccess::tick(universe, 0.1);
     REQUIRE_FALSE(tick.blocked);
     planner.record_burns(burns, universe, tick);
   }
@@ -409,12 +412,12 @@ TEST_CASE("A satisfied burn hands off only after applied delta-v goes quiet") {
   // Cut thrust, then confirm handoff waits for the quiet settle window to elapse.
   submit_command(universe, craft, world::SetThrottle{0});
   auto burns = planner.prepare_burns(universe);
-  auto tick = universe.tick(0.1);
+  auto tick = UniverseTickAccess::tick(universe, 0.1);
   REQUIRE_FALSE(tick.blocked);
   planner.record_burns(burns, universe, tick);
   REQUIRE(planner.find(id));
   burns = planner.prepare_burns(universe);
-  tick = universe.tick(0.2);
+  tick = UniverseTickAccess::tick(universe, 0.2);
   REQUIRE_FALSE(tick.blocked);
   planner.record_burns(burns, universe, tick);
   CHECK_FALSE(planner.find(id));
@@ -457,7 +460,7 @@ TEST_CASE("Map maneuver hold follows the remaining burn vector while throttle st
           AutoSteerMode::maneuver, std::atan2(direction->y, direction->x) - std::numbers::pi / 2
       }
   );
-  REQUIRE_FALSE(universe.tick(0).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 0).blocked);
   apply_guidance(universe, planner);
   CHECK(command->auto_steer_mode() == AutoSteerMode::maneuver);
   CHECK(Vec2d{0, 1}.rotate(command->auto_steer_target_rad()).approx(*direction));
@@ -471,7 +474,7 @@ TEST_CASE("Map maneuver hold follows the remaining burn vector while throttle st
   bool partial = false;
   for (int step = 0; step < 50; ++step) {
     const auto stepped = planner.prepare_burns(universe);
-    const auto tick = universe.tick(0.02);
+    const auto tick = UniverseTickAccess::tick(universe, 0.02);
     REQUIRE_FALSE(tick.blocked);
     planner.record_burns(stepped, universe, tick);
     if (!planner.find(first)) break;
@@ -849,7 +852,7 @@ TEST_CASE("An overdue maneuver preview keeps its original burn position and time
   ManeuverNode node{1, craft, *site, {}, {}};
   REQUIRE(node.set_components({20, 0}));
 
-  REQUIRE_FALSE(universe.tick(60).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 60).blocked);
   const auto live = universe.sample_live_craft(craft);
   REQUIRE(live);
   REQUIRE(live->state.position != site->state.position);
@@ -905,7 +908,7 @@ TEST_CASE("Periodic hover and labels pick a verified UT on the next pass") {
   const double period = orbit::geometry(mu, seed).period;
   REQUIRE(period > 20);
   REQUIRE(request_maneuver_coverage(universe, craft, start + period));
-  REQUIRE_FALSE(universe.tick(20).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 20).blocked);
   const auto now = universe.ut_sec();
 
   ManeuverPlanner planner;

@@ -24,6 +24,9 @@
 #include "flop/world/control_session.hpp"
 
 #include "support/orbital_scene.hpp"
+#include "support/universe_tick_access.hpp"
+
+using flop::world::test::UniverseTickAccess;
 
 TEST_CASE("Announcements hold, fade, and restart when replaced") {
   flop::view::Announcement announcement;
@@ -463,7 +466,7 @@ TEST_CASE("The planet surface rotates at committed UT without rotating the camer
   camera.orientation_rad = 0.25;
   const auto before =
       view::build_map_view({world, flop::world::CraftId::invalid, camera, {801, 601}});
-  REQUIRE_FALSE(world.tick(2.0).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(world, 2.0).blocked);
   const auto after =
       view::build_map_view({world, flop::world::CraftId::invalid, camera, {801, 601}});
   const auto &first = before.draw.bodies.back();
@@ -617,7 +620,7 @@ TEST_CASE("Map samples the current world and projects nearby objects with an ind
   REQUIRE(turned.draw.craft_symbols.size() == 1);
   CHECK(turned.draw.craft_symbols[0].heading_rad == Catch::Approx(std::numbers::pi / 4));
 
-  world.tick(0.02);
+  UniverseTickAccess::tick(world, 0.02);
   const auto updated = view::build_map_view({world, id, map, viewport});
   const auto live = world.sample_live_craft(id);
   REQUIRE(live);
@@ -947,7 +950,7 @@ TEST_CASE("A moon's orbit follows its moving parent and its SOI follows the moon
     CHECK(soi.radius_pixels == Catch::Approx(radius));
   };
   check_geometry({800, 600});
-  REQUIRE_FALSE(world.tick(2.0).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(world, 2.0).blocked);
   camera.update({15, -10, 2}, 720, 540, 1080, 1080);
   camera.orientation_rad = 0.31;
   check_geometry({1080, 1080});
@@ -1027,7 +1030,7 @@ TEST_CASE("The map and inset show both orbits but only the subject owns the swee
     );
     for (const auto &marker : map.draw.orbit_markers)
       CHECK(marker.id.craft == subject);
-    REQUIRE_FALSE(world.tick(0.1).blocked);
+    REQUIRE_FALSE(UniverseTickAccess::tick(world, 0.1).blocked);
   }
 }
 
@@ -1353,7 +1356,7 @@ TEST_CASE("The map requests forecast coverage and replaces its trajectory after 
   }
   const auto initial_revision = trajectory.forecast().forecast_revision;
   const double initial_path_start = initial_paths.front().samples.front().ut_sec;
-  REQUIRE_FALSE(world.tick(0.4).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(world, 0.4).blocked);
   const auto coast = trajectory.update(world, id);
   REQUIRE_FALSE(coast.empty());
   CHECK(coast.front().samples.front().ut_sec == initial_path_start);
@@ -1368,7 +1371,7 @@ TEST_CASE("The map requests forecast coverage and replaces its trajectory after 
 
   const auto before_burn = craft.seed_revision();
   static_cast<flop::world::CraftAccess &>(world).mutable_craft(id)->control().set_throttle(1.0);
-  REQUIRE_FALSE(world.tick(0.4).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(world, 0.4).blocked);
   REQUIRE(craft.seed_revision() != before_burn);
   const auto updated_paths = trajectory.update(world, id);
   REQUIRE_FALSE(updated_paths.empty());
@@ -1440,7 +1443,7 @@ TEST_CASE("An active burn updates the open map trajectory through its draw bound
   view::MapTrajectory trajectory;
   for (int tick = 0; tick < 3; ++tick) {
     const auto previous_revision = craft.seed_revision();
-    REQUIRE_FALSE(world.tick(0.1).blocked);
+    REQUIRE_FALSE(UniverseTickAccess::tick(world, 0.1).blocked);
     REQUIRE(craft.seed_revision() != previous_revision);
     const auto live = world.sample_live_craft(id);
     REQUIRE(live);
@@ -1507,7 +1510,7 @@ TEST_CASE("The map draws the verified prefix while its forecast request is incom
   const auto camera = view::make_map_camera(world, id, size);
   const auto crossing_ut = extended.front().samples.back().ut_sec;
   for (int step = 0; step < 2; ++step) {
-    REQUIRE_FALSE(world.tick(crossing_ut / 4).blocked);
+    REQUIRE_FALSE(UniverseTickAccess::tick(world, crossing_ut / 4).blocked);
     const auto coast = trajectory.update(world, id);
     REQUIRE_FALSE(coast.empty());
     CHECK(coast.front().samples.front().ut_sec == 0);
@@ -1644,7 +1647,7 @@ TEST_CASE("The map requests an open forecast through verified escape on its firs
            event.anchor_pixels.approx(arrival_start);
   }));
   for (const double step : {5.0, 5.0}) {
-    REQUIRE_FALSE(world.tick(step).blocked);
+    REQUIRE_FALSE(UniverseTickAccess::tick(world, step).blocked);
     paths = trajectory.update(world, id);
     REQUIRE_FALSE(paths.empty());
     CHECK(trajectory.forecast().forecast_revision == revision);
@@ -2458,7 +2461,7 @@ TEST_CASE("Map closest approaches project a verified minimum for the selected mo
   const auto previous_pin = view::pin_id(marker->id);
   const auto seed_revision = world.craft(craft).seed_revision();
   static_cast<flop::world::CraftAccess &>(world).mutable_craft(craft)->control().set_throttle(1);
-  REQUIRE_FALSE(world.tick(0.1).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(world, 0.1).blocked);
   REQUIRE(world.craft(craft).seed_revision() != seed_revision);
   const auto updated_paths = prediction.update(world, craft, 4096);
   const auto after_burn = prediction.encounters(world, view::Focus{std::string("Moon")});
@@ -2538,7 +2541,7 @@ TEST_CASE("The map shows only the next two approaches across live and planned pa
       {5, 15},
       {false, true}
   );
-  REQUIRE_FALSE(world.tick(6).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(world, 6).blocked);
   check(
       view::build_map_view(
           {world,
@@ -2730,7 +2733,7 @@ TEST_CASE("The map finds approaches within the current pass") {
   };
   const auto pin = encounter_pin(map.draw.orbit_markers);
 
-  REQUIRE_FALSE(world.tick(0.25 * period).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(world, 0.25 * period).blocked);
   paths = forecast.update(world, ship);
   const auto remaining = forecast.encounters(world, target);
   REQUIRE(remaining.size() == 1);
@@ -2774,7 +2777,7 @@ TEST_CASE("A later lunar capture appears when it reaches the current pass") {
   const auto early = forecast.update(world, ship);
   REQUIRE(early.size() == 1);
   CHECK(early.front().closed);
-  REQUIRE_FALSE(world.tick(2 * period).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(world, 2 * period).blocked);
   const auto paths = forecast.update(world, ship);
   REQUIRE(paths.size() >= 2);
   REQUIRE(paths[1].origin_id == moon);
@@ -2925,7 +2928,7 @@ TEST_CASE("Map encounter forecasts continue beyond their first bounded search") 
   REQUIRE_FALSE(first.empty());
   const double first_frontier = forecast.searched_through();
   CHECK(first_frontier < 70);
-  REQUIRE_FALSE(world.tick(70).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(world, 70).blocked);
 
   const auto continued =
       forecast.update(world, flop::world::CraftId::invalid, target, {&path, 1}, 200);
@@ -3012,7 +3015,7 @@ TEST_CASE("A selected target craft gets an encounter forecast from its committed
   CHECK(live.forecast().segments.patches.empty());
   CHECK(world.ut_sec() == -0.125);
 
-  REQUIRE_FALSE(world.tick(0.01).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(world, 0.01).blocked);
   const auto reused =
       forecast.update(world, flop::world::CraftId::invalid, view::Focus{target}, {&path, 1}, 0.125);
   REQUIRE(reused.size() == 1);
@@ -3061,7 +3064,7 @@ TEST_CASE("Flight engine shake shifts scene projection and picking without movin
   CHECK(camera.shake_offset_pixels() == flop::Vec2d{});
   auto &control = static_cast<flop::world::CraftAccess &>(world).mutable_craft(id)->control();
   control.set_throttle(1.0);
-  REQUIRE_FALSE(world.tick(0.02).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(world, 0.02).blocked);
   const auto before = flop::view::build_flight(
       camera, {world, id, scene.body_visuals, &world.particles(), viewport}
   );
@@ -3091,7 +3094,7 @@ TEST_CASE("Flight engine shake shifts scene projection and picking without movin
   CHECK(picked->approx(after.sprites[0].camera_relative_meters + position, 0, 1e-4));
   CHECK(after.hud.text.size() == before.hud.text.size());
   control.set_throttle(0.0);
-  REQUIRE_FALSE(world.tick(0.02).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(world, 0.02).blocked);
   camera.advance_shake(world, viewport, 0.02);
   CHECK(camera.shake_offset_pixels() == flop::Vec2d{});
 }

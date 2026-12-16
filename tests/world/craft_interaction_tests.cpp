@@ -14,6 +14,10 @@
 #include "flop/world/craft_interaction.hpp"
 #include "flop/world/universe.hpp"
 
+#include "support/universe_tick_access.hpp"
+
+using flop::world::test::UniverseTickAccess;
+
 namespace {
 
 using Catch::Approx;
@@ -115,7 +119,7 @@ TEST_CASE("forecast reuses pair minima across query order, radius and coasting t
   REQUIRE(narrow.complete);
   CHECK_FALSE(narrow.encounter);
   auto &universe = pair.universe;
-  REQUIRE_FALSE(universe.tick(1).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 1).blocked);
   const auto wider = universe.predict_craft_interaction(pair.second, pair.first, 3, 8, 0);
   REQUIRE(wider.complete);
   REQUIRE(wider.encounter);
@@ -125,7 +129,7 @@ TEST_CASE("forecast reuses pair minima across query order, radius and coasting t
   const auto entering = pair.query(4.95);
   REQUIRE(entering.encounter);
   CHECK(entering.encounter->ut_sec == 4.95);
-  REQUIRE_FALSE(universe.tick(5).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 5).blocked);
   CHECK_FALSE(pair.query(8).encounter);
   CHECK(universe.local_physics_world() == nullptr);
 }
@@ -146,7 +150,7 @@ TEST_CASE("a partial search can resume and an orbital kick discards the old mini
     ++it;
     (*it).newtonian().apply_force_at_part(0, {}, {100, 0});
   }
-  REQUIRE_FALSE(universe.tick(1).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 1).blocked);
   const auto changed = pair.query(8);
   CHECK(changed.complete);
   CHECK_FALSE(changed.encounter);
@@ -177,15 +181,15 @@ TEST_CASE("an approaching neighbor joins as a shadow and promotes only on contac
   const auto other = add(universe, pod({3e6 + 30, 0}, {0, 5000}));
   const auto &world = pair.track();
   universe.track_local_physics_craft(other, BOX, WELD);
-  REQUIRE_FALSE(universe.tick(0).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 0).blocked);
   CHECK_FALSE(world.contains(pair.second));
   const auto seed = universe.craft(pair.second).orbit_state();
-  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   REQUIRE(world.contains(pair.second));
   CHECK_FALSE(universe.local_physics_authoritative(pair.second));
   CHECK(universe.craft(pair.second).orbit_state() == seed);
   for (int i = 0; i < 20 && !world.had_contact_impulse(pair.first); ++i) {
-    REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+    REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   }
   CHECK(world.had_contact_impulse(pair.first));
   CHECK(world.had_contact_impulse(pair.second));
@@ -198,16 +202,16 @@ TEST_CASE("coasting neighbors reuse forecast coverage without entering the solve
   Pair pair({10, 0}, {-20, 0});
   const auto &world = pair.track();
   auto &universe = pair.universe;
-  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
-  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   const auto &forecast = universe.craft(pair.second).forecast();
   const auto revision = forecast.forecast_revision;
   REQUIRE(forecast.segments.searched_through >= 0.5);
-  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   CHECK(forecast.forecast_revision == revision);
   CHECK_FALSE(world.contains(pair.second));
   for (int i = 0; i < 5; ++i)
-    REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+    REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   CHECK(world.contains(pair.second));
   CHECK_FALSE(universe.local_physics_authoritative(pair.second));
 }
@@ -223,20 +227,20 @@ TEST_CASE("tracked neighbors retain spin while crossing the release margin and r
   REQUIRE(spin > 0);
   const auto seed = neighbor.orbit_state();
   for (int tick = 0; tick < 6; ++tick) {
-    REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+    REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
     REQUIRE(world.contains(pair.second));
   }
-  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
-  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   CHECK_FALSE(world.contains(pair.second));
   CHECK(world.contains(pair.first));
   CHECK(neighbor.orbit_state() == seed);
   CHECK(neighbor.newtonian().angular_velocity_rad_per_s() == spin);
   CHECK(neighbor.newtonian().angle_rad() == Approx(8 * DT_SEC * spin));
   neighbor.newtonian().apply_force_at_part(0, {}, Vec2d{-18000, 0}.rotate(-spin * 9 * DT_SEC));
-  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   CHECK_FALSE(world.contains(pair.second));
-  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   CHECK(world.contains(pair.second));
   CHECK_FALSE(universe.local_physics_authoritative(pair.second));
   CHECK(neighbor.newtonian().angular_velocity_rad_per_s() == spin);
@@ -249,14 +253,14 @@ TEST_CASE("a departing neighbor remains in physics until its loads and quiet per
   auto crafts = universe.crafts();
   auto &neighbor = *std::next(crafts.begin());
   neighbor.newtonian().apply_force_at_part(0, {}, {60, 0});
-  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   REQUIRE(universe.local_physics_authoritative(pair.second));
   for (int i = 0; i < 10; ++i)
-    REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+    REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   CHECK(world.contains(pair.second));
   CHECK(universe.local_physics_authoritative(pair.second));
   for (int i = 0; i < 15; ++i)
-    REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+    REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   CHECK_FALSE(world.contains(pair.second));
   CHECK_FALSE(universe.local_physics_authoritative(pair.second));
 }
@@ -274,7 +278,7 @@ TEST_CASE("a fast miss stays on rails and only valid, distinct craft can be trac
   const auto third = add(universe, pod({3e6, 40}, {0, 5000}));
   CHECK_THROWS_AS(universe.track_local_physics_craft(third, {}, WELD), std::invalid_argument);
   universe.add_local_physics_craft(third, BOX, WELD, flop::world::LocalPhysicsPolicy::event_driven);
-  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   CHECK_FALSE(world.contains(pair.second));
   CHECK(world.contains(third));
 }

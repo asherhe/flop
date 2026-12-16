@@ -493,6 +493,10 @@ void Universe::update_nozzle_frames() {
 }
 
 TickResult Universe::tick(double dt_sec) {
+  return tick_exact(dt_sec);
+}
+
+TickResult Universe::tick_exact(double dt_sec) {
   if (!std::isfinite(dt_sec) || dt_sec < 0) {
     throw std::invalid_argument("Universe tick must be finite and nonnegative");
   }

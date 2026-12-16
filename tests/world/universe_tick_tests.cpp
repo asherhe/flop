@@ -26,6 +26,10 @@
 #include "flop/world/control_session.hpp"
 #include "flop/world/universe.hpp"
 
+#include "support/universe_tick_access.hpp"
+
+using flop::world::test::UniverseTickAccess;
+
 namespace {
 
 using Catch::Approx;
@@ -157,7 +161,7 @@ TEST_CASE("A zero-duration tick drains commands in order without stepping craft"
 
   submit_throttle(universe, id, 0.25);
   submit_throttle(universe, id, 0.75);
-  const auto tick = universe.tick(0.0);
+  const auto tick = UniverseTickAccess::tick(universe, 0.0);
 
   CHECK_FALSE(tick.blocked);
   CHECK(tick.facts.empty());
@@ -185,12 +189,12 @@ TEST_CASE("Invalid tick durations leave queued commands untouched") {
         std::numeric_limits<double>::quiet_NaN(),
         std::numeric_limits<double>::denorm_min()}) {
     CAPTURE(dt_sec);
-    CHECK_THROWS_AS(universe.tick(dt_sec), std::invalid_argument);
+    CHECK_THROWS_AS(UniverseTickAccess::tick(universe, dt_sec), std::invalid_argument);
     CHECK(controls.has_pending());
     CHECK(universe.ut_sec() == 1.0);
   }
 
-  universe.tick(0.0);
+  UniverseTickAccess::tick(universe, 0.0);
   CHECK(universe.craft(id).control().throttle() == 0.5);
   CHECK_FALSE(controls.has_pending());
 }
@@ -206,7 +210,7 @@ TEST_CASE("The pilot throttle is written to the craft before the step and burns 
   const double fuel_before = tank_fuel(universe.craft(id));
 
   // advance by the supplied simulation interval of 0.4 s
-  universe.tick(0.4);
+  UniverseTickAccess::tick(universe, 0.4);
 
   CHECK(universe.craft(id).control().throttle() == Approx(throttle));
   // UT advanced by the simulation duration
@@ -224,7 +228,7 @@ TEST_CASE("Held axes reach only the addressed craft once") {
   const CraftId second = universe.add_craft(burn_craft(), craft_types());
 
   hold_input(universe, first, 0.5, -0.25);
-  universe.tick(0.02);
+  UniverseTickAccess::tick(universe, 0.02);
 
   CHECK(universe.craft(first).control().throttle() == Approx(0.5));
   CHECK(universe.craft(first).control().steering() == Approx(-0.25));
@@ -264,7 +268,7 @@ TEST_CASE("Every craft actuates at the same endpoint UT") {
   const auto second = universe.add_craft(burn_craft(), craft_types());
   submit_throttle(universe, first, 0.5);
   submit_throttle(universe, second, 0.5);
-  universe.tick(0.4);
+  UniverseTickAccess::tick(universe, 0.4);
   CHECK_FALSE(controls.has_pending());
   CHECK(universe.craft(first).orbit_state().epoch == Approx(10.4));
   CHECK(universe.craft(second).orbit_state().epoch == Approx(10.4));
@@ -304,7 +308,7 @@ TEST_CASE("Live craft queries publish the completed tick's UT and seed revision"
   );
   const auto &forecast = craft.predict_patches(initial->ut_sec, initial->ut_sec + 10.0);
   REQUIRE(forecast.segments.patch_at(initial->ut_sec + DT_SEC));
-  const auto tick = universe.tick(DT_SEC);
+  const auto tick = UniverseTickAccess::tick(universe, DT_SEC);
   CHECK_FALSE(tick.blocked);
 
   const auto burned = universe.sample_live_craft(id);
@@ -339,7 +343,7 @@ TEST_CASE("Live craft queries publish the completed tick's UT and seed revision"
 
   const auto seed_after_burn = craft.orbit_state();
   submit_throttle(universe, id, 0);
-  const auto coast_tick = universe.tick(0.4);
+  const auto coast_tick = UniverseTickAccess::tick(universe, 0.4);
   CHECK_FALSE(coast_tick.blocked);
   CHECK(coast_tick.facts.empty());
   CHECK(craft.orbit_state() == seed_after_burn);
@@ -372,7 +376,7 @@ TEST_CASE("Endpoint torque preserves the coasted attitude and exact orbital seed
   const auto expected_state = craft.state_at(universe.ut_sec() + DT_SEC);
 
   hold_input(universe, id, 0.0, 0.5);
-  const auto tick = universe.tick(DT_SEC);
+  const auto tick = UniverseTickAccess::tick(universe, DT_SEC);
 
   CHECK_FALSE(tick.blocked);
   CHECK(tick.facts.empty());
@@ -403,7 +407,7 @@ TEST_CASE("A numerical preflight failure leaves the last committed orbit readabl
   REQUIRE(before);
   REQUIRE(before->craft);
   submit_throttle(universe, first, 0.5);
-  const auto tick = universe.tick(0.4);
+  const auto tick = UniverseTickAccess::tick(universe, 0.4);
   REQUIRE(tick.blocked);
   CHECK(tick.blocked->craft_id == bad);
   CHECK(tick.blocked->reason == TickBlockReason::invalid_trajectory);
@@ -444,7 +448,7 @@ TEST_CASE("Live crossings commit in time order while the display forecast stays 
   REQUIRE(earlier_ut < later_ut);
 
   // The live tick leaves the display forecast untouched while both craft coast.
-  const auto coast = universe.tick(earlier_ut / 2);
+  const auto coast = UniverseTickAccess::tick(universe, earlier_ut / 2);
   CHECK_FALSE(coast.blocked);
   CHECK(coast.facts.empty());
   CHECK(earlier.forecast().forecast_revision == earlier_forecast.forecast_revision);
@@ -452,7 +456,7 @@ TEST_CASE("Live crossings commit in time order while the display forecast stays 
   CHECK(earlier.forecast().segments == earlier_forecast.segments);
   CHECK(earlier.orbit_state() == initial_earlier);
 
-  const auto tick = universe.tick(HORIZON_SEC - universe.ut_sec());
+  const auto tick = UniverseTickAccess::tick(universe, HORIZON_SEC - universe.ut_sec());
   CHECK_FALSE(tick.blocked);
   REQUIRE(tick.facts.size() == 2);
   const auto &first = std::get<AppliedSOICrossing>(tick.facts[0]);
@@ -547,7 +551,7 @@ TEST_CASE("A powered endpoint resolves the entire same-UT crossing chain before 
   );
 
   submit_throttle(universe, id, 0.5);
-  const auto tick = universe.tick(endpoint_ut);
+  const auto tick = UniverseTickAccess::tick(universe, endpoint_ut);
 
   CHECK_FALSE(tick.blocked);
   REQUIRE(tick.facts.size() == 2);
@@ -602,7 +606,7 @@ TEST_CASE("A forecast ending before the live interval cannot backdate a crossing
   const auto &old_forecast = craft.predict_patches(0, START_UT, 0);
   REQUIRE(old_forecast.segments.searched_through == 0.0);
 
-  const auto tick = universe.tick(0.1);
+  const auto tick = UniverseTickAccess::tick(universe, 0.1);
 
   CHECK_FALSE(tick.blocked);
   REQUIRE(tick.facts.size() == 1);
@@ -643,7 +647,7 @@ TEST_CASE("Incomplete coverage for one craft blocks all coast and actuation") {
   submit_throttle(universe, ready_id, 0.5);
   submit_throttle(universe, distant_id, 0.75);
   constexpr double DT_SEC = 1e8;
-  const auto tick = universe.tick(DT_SEC);
+  const auto tick = UniverseTickAccess::tick(universe, DT_SEC);
 
   REQUIRE(tick.blocked);
   CHECK(tick.blocked->craft_id == distant_id);
@@ -690,7 +694,7 @@ TEST_CASE("Effect frames track their own craft") {
   CHECK_FALSE(first_frame == second_frame);
   CHECK_FALSE(universe.effect_frame(CraftId::invalid).lock());
   CHECK(first_frame.lock()->snapshot().origin.epoch == universe.ut_sec());
-  REQUIRE_FALSE(universe.tick(0.1).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 0.1).blocked);
   manager.step(universe, 0.1);
   REQUIRE(first_frame.lock());
   REQUIRE(second_frame.lock());
@@ -718,7 +722,7 @@ TEST_CASE("Nozzle core and comoving trails run together independently") {
   ready.parts[1].plugins.push_back({"TrailA", true, trail});
   const auto id = universe.add_craft(ready, craft_types());
   submit_throttle(universe, id, 1.0);
-  REQUIRE_FALSE(universe.tick(0.1).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 0.1).blocked);
   auto batches = universe.particles().batches();
   REQUIRE(batches.size() == 2);
   REQUIRE(batches[0].particles->particles().size() == 10);
@@ -744,7 +748,7 @@ TEST_CASE("Nozzle core and comoving trails run together independently") {
   const auto angle = craft.newtonian().angle_rad();
   craft.newtonian() = flop::craft::CraftNewtonian({angle + 0.5, 0});
   submit_throttle(universe, id, 0.0);
-  REQUIRE_FALSE(universe.tick(1e-6).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 1e-6).blocked);
   batches = universe.particles().batches();
   REQUIRE(batches.size() == 2);
   CHECK(batches[0].frame.orientation_rad == Approx(core_frame_angle + 0.5));
@@ -774,7 +778,7 @@ TEST_CASE("Compatible trail emitters share a frame without owning their particle
   ready.parts[1].plugins.push_back({"TrailB", true, plume});
   const auto id = universe.add_craft(ready, craft_types());
   submit_throttle(universe, id, 1.0);
-  REQUIRE_FALSE(universe.tick(0.1).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 0.1).blocked);
   auto batches = universe.particles().batches();
   REQUIRE(batches.size() == 1);
   REQUIRE(batches[0].particles->particles().size() == 20);
@@ -785,7 +789,7 @@ TEST_CASE("Compatible trail emitters share a frame without owning their particle
               {flop::craft::PartId{"engine"}, flop::craft::PluginId{"TrailA"}}, false
           }
       );
-  REQUIRE_FALSE(universe.tick(0.1).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 0.1).blocked);
   batches = universe.particles().batches();
   REQUIRE(batches.size() == 1);
   REQUIRE(batches[0].particles->particles().size() == 30);
@@ -809,7 +813,7 @@ TEST_CASE("Destroyed emitters preserve trails and isolate lost nozzle frames") {
   for (const auto id : {first, second}) {
     submit_throttle(universe, id, 1.0);
   }
-  REQUIRE_FALSE(universe.tick(0.1).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 0.1).blocked);
   auto batches = universe.particles().batches();
   REQUIRE(batches.size() == 4);
   for (const auto &batch : batches)
@@ -842,18 +846,18 @@ TEST_CASE("Destroyed emitters preserve trails and isolate lost nozzle frames") {
   CHECK(batches.front().particles->particles().front().age_sec == trail_age);
 
   // Pausing neither ages the surviving trail nor performs committed-tick cleanup.
-  REQUIRE_FALSE(universe.tick(0).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 0).blocked);
   REQUIRE(universe.particles().batches().size() == 3);
   CHECK(universe.particles().batches().front().particles->particles().front().age_sec == trail_age);
 
-  REQUIRE_FALSE(universe.tick(0.1).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 0.1).blocked);
   batches = universe.particles().batches();
   REQUIRE(batches.size() == 3);
   REQUIRE(batches.front().particles->particles().size() == 10);
   CHECK(batches.front().particles->particles().front().age_sec == Approx(trail_age + 0.1));
   CHECK(batches[1].particles->particles().size() == 20);
   CHECK(batches[2].particles->particles().size() == 20);
-  REQUIRE_FALSE(universe.tick(0.5).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 0.5).blocked);
   CHECK(universe.particles().batches().size() == 2);
   CHECK(trail_config.expired());
   CHECK(effect.lock());
@@ -874,7 +878,7 @@ TEST_CASE("Particle capacity is shared across nozzle frames") {
   const auto second = universe.add_craft(ready, craft_types());
   submit_throttle(universe, first, 1.0);
   submit_throttle(universe, second, 1.0);
-  REQUIRE_FALSE(universe.tick(0.1).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 0.1).blocked);
   const auto batches = universe.particles().batches();
   REQUIRE(batches.size() == 2);
   CHECK(universe.particles().particle_count() == flop::world::ParticleSystem::capacity);
@@ -894,7 +898,7 @@ TEST_CASE("A blocked universe tick leaves existing particles unchanged") {
   ready.parts[1].plugins.push_back({"ParticlePlugin", true, plume});
   const auto id = universe.add_craft(ready, craft_types());
   submit_throttle(universe, id, 0.5);
-  REQUIRE_FALSE(universe.tick(0.1).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 0.1).blocked);
   const auto &before = universe.particles().batches().front().particles->particles();
   REQUIRE_FALSE(before.empty());
   const auto count = before.size();
@@ -904,7 +908,7 @@ TEST_CASE("A blocked universe tick leaves existing particles unchanged") {
   constexpr double radius = 10000.01;
   distant.orbit->state = {{0, radius}, {-std::sqrt(1e8 / radius), 0}};
   (void)universe.add_craft(distant, craft_types());
-  const auto blocked = universe.tick(1e8);
+  const auto blocked = UniverseTickAccess::tick(universe, 1e8);
   REQUIRE(blocked.blocked);
   const auto &after = universe.particles().batches().front().particles->particles();
   REQUIRE(after.size() == count);
@@ -938,7 +942,7 @@ TEST_CASE("A grazing flyby commits the same crossing with split ticks and a warm
 
     std::vector<double> crossings;
     const auto step_to = [&](double time) {
-      const auto tick = universe.tick(time - universe.ut_sec());
+      const auto tick = UniverseTickAccess::tick(universe, time - universe.ut_sec());
       REQUIRE_FALSE(tick.blocked);
       for (const auto &fact : tick.facts) {
         if (const auto *crossing = std::get_if<AppliedSOICrossing>(&fact)) {

@@ -27,6 +27,10 @@
 #include "flop/world/comoving_frame.hpp"
 #include "flop/world/control_session.hpp"
 
+#include "support/universe_tick_access.hpp"
+
+using flop::world::test::UniverseTickAccess;
+
 namespace {
 using namespace flop;
 using Clock = std::chrono::steady_clock;
@@ -249,7 +253,7 @@ Measurement measure(const Scenario &scenario, const WeldProfile &profile, StepMo
       const double dt = time_left + END_EPSILON_SEC >= tick_sec ? tick_sec : time_left;
       const double time = duration - time_left + dt;
       const auto start = Clock::now();
-      const auto tick = universe.tick(dt);
+      const auto tick = UniverseTickAccess::tick(universe, dt);
       frame_ms += std::chrono::duration<double, std::milli>(Clock::now() - start).count();
       if (tick.blocked) throw std::runtime_error(tick.blocked->detail);
       ++result.ticks;

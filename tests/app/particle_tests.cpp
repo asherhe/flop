@@ -14,6 +14,9 @@
 #include "flop/world/particles.hpp"
 
 #include "support/orbital_scene.hpp"
+#include "support/universe_tick_access.hpp"
+
+using flop::world::test::UniverseTickAccess;
 
 namespace {
 void disable_trail(const flop::craft::plugin::ParticlePlugin &core) {
@@ -100,7 +103,7 @@ TEST_CASE("Exhaust trail advances linearly and transforms the endpoint rebase") 
 
   static_cast<flop::world::CraftAccess &>(world).mutable_craft(id)->control().set_throttle(1.0);
   constexpr double dt = 0.5;
-  REQUIRE_FALSE(world.tick(dt).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(world, dt).blocked);
   const auto sample = world.sample_live_craft(id).value();
   const auto update = frame.advance(
       world.orbital_origins(), {sample.ut_sec, sample.state, sample.output_origin_id}
@@ -202,7 +205,7 @@ TEST_CASE("Engine emits both the core and the trail") {
   auto &world = *scene.universe;
   const auto id = scene.craft.front();
   static_cast<flop::world::CraftAccess &>(world).mutable_craft(id)->control().set_throttle(1.0);
-  REQUIRE_FALSE(world.tick(0.02).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(world, 0.02).blocked);
   const auto batches = world.particles().batches();
   REQUIRE(batches.size() == 2);
   CHECK_FALSE(batches[0].particles->particles().empty());
@@ -255,7 +258,7 @@ TEST_CASE("Engine plumes remain attached through motion and camera changes") {
   const auto &origins = world.orbital_origins();
   constexpr double dt_sec = 0.02;
   const auto advance_plume = [&] {
-    REQUIRE_FALSE(world.tick(dt_sec).blocked);
+    REQUIRE_FALSE(UniverseTickAccess::tick(world, dt_sec).blocked);
     particles.step(world, dt_sec);
   };
 
@@ -287,7 +290,7 @@ TEST_CASE("Engine plumes remain attached through motion and camera changes") {
   CHECK(emitter_frame.orientation_rad == Catch::Approx(expected_nozzle.orientation_rad));
   const auto universe_age =
       world.particles().batches().front().particles->particles().front().age_sec;
-  REQUIRE_FALSE(world.tick(0).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(world, 0).blocked);
   CHECK(world.particles().batches().front().particles->particles().front().age_sec == universe_age);
   REQUIRE_FALSE(particles.batches().front().particles->particles().empty());
   const auto count = particles.batches().front().particles->particles().size();
@@ -366,7 +369,7 @@ TEST_CASE("Engine plumes remain attached through motion and camera changes") {
   const double old_angle = craft.newtonian().angle_rad();
   craft.newtonian() = flop::craft::CraftNewtonian({old_angle + 0.5, 0});
   static_cast<flop::world::CraftAccess &>(world).mutable_craft(id)->control().set_throttle(0.0);
-  REQUIRE_FALSE(world.tick(1e-6).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(world, 1e-6).blocked);
   particles.step(world, 1e-6);
   const auto after_turn =
       flop::view::build_flight(camera, {world, id, scene.body_visuals, &particles});
@@ -405,7 +408,7 @@ TEST_CASE("Engine light uses world time and remains stable between ticks") {
   REQUIRE(dormant != before.lights.end());
   CHECK(dormant->color[0] == 0.0f);
   static_cast<flop::world::CraftAccess &>(world).mutable_craft(id)->control().set_throttle(1.0);
-  world.tick(0.02);
+  UniverseTickAccess::tick(world, 0.02);
   const auto first = light->strength();
   CHECK(first > 0.0);
   const auto frame = flop::view::build_flight(camera, {world, id, scene.body_visuals});
@@ -415,7 +418,7 @@ TEST_CASE("Engine light uses world time and remains stable between ticks") {
   REQUIRE(drawn != frame.lights.end());
   CHECK(drawn->color[0] > 0.0f);
   CHECK(light->strength() == first);
-  world.tick(0.2);
+  UniverseTickAccess::tick(world, 0.2);
   const auto second = light->strength();
   CHECK(second != Catch::Approx(first));
 }

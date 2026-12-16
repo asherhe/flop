@@ -11,6 +11,10 @@
 #include "flop/world/universe.hpp"
 #include "flop/world/universe_context.hpp"
 
+#include "support/universe_tick_access.hpp"
+
+using flop::world::test::UniverseTickAccess;
+
 namespace {
 using Catch::Approx;
 using Catch::Matchers::ContainsSubstring;
@@ -240,17 +244,20 @@ TEST_CASE("Universe rejects invalid initial time and gravitational constant") {
 
 TEST_CASE("Universe ticks strictly forward in supplied simulation seconds") {
   Universe universe({.bodies = {ROOT}, .initial_ut_sec = 100});
-  universe.tick(0);
+  UniverseTickAccess::tick(universe, 0);
   CHECK(universe.ut_sec() == 100);
-  universe.tick(0.02);
+  UniverseTickAccess::tick(universe, 0.02);
   CHECK(universe.ut_sec() > 100);
-  universe.tick(20);
+  UniverseTickAccess::tick(universe, 20);
   CHECK(universe.ut_sec() == Approx(120.02));
 }
 
 TEST_CASE("Universe rejects an overflowing endpoint without changing UT") {
   Universe near_limit({.bodies = {ROOT}, .initial_ut_sec = std::numeric_limits<double>::max()});
-  CHECK_THROWS_AS(near_limit.tick(std::numeric_limits<double>::max()), std::invalid_argument);
+  CHECK_THROWS_AS(
+      UniverseTickAccess::tick(near_limit, std::numeric_limits<double>::max()),
+      std::invalid_argument
+  );
   CHECK(near_limit.ut_sec() == std::numeric_limits<double>::max());
 }
 

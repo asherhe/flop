@@ -34,6 +34,10 @@ struct WeldSettings;
 
 namespace flop::world {
 
+namespace test {
+struct UniverseTickAccess;
+} // namespace test
+
 struct RecenterThresholds;
 
 struct CraftOrbitStamp {
@@ -251,12 +255,17 @@ public:
   // Return the craft-owned effect frame, creating it at committed UT if needed.
   [[nodiscard]] CoordFrameHandle effect_frame(CraftId craft);
 
-  // Drain commands ordered by submission. A zero duration applies commands only.
-  // A positive duration preflights motion, advances craft, and publishes the new UT.
-  // If preflight blocks, drained commands stay applied.
+  // legacy entry point for the app scheduler and diagnostic tools
   TickResult tick(double dt_sec);
 
 private:
+  friend struct test::UniverseTickAccess;
+
+  // drain commands in submission order. zero duration applies commands only.
+  // positive duration preflights motion, advances craft, and publishes the new UT.
+  // if preflight blocks, drained commands stay applied.
+  TickResult tick_exact(double dt_sec);
+
   struct LocalPhysics;
   struct EncounterCache {
     std::uint64_t first_revision;

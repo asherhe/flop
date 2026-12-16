@@ -24,6 +24,9 @@
 
 #include "fixtures/weld-v1.hpp"
 #include "support/orbital_scene.hpp"
+#include "support/universe_tick_access.hpp"
+
+using flop::world::test::UniverseTickAccess;
 
 namespace {
 
@@ -454,7 +457,7 @@ TEST_CASE("A neighbor can join and leave at committed UT without interrupting a 
   enable_self_anchored_physics(universe, a, colliders, {100, 10}, policy);
   const auto *world = universe.local_physics_world();
   anchor.control().set_throttle(1.0);
-  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   REQUIRE(universe.local_physics_authoritative(a));
   REQUIRE_THROWS_AS(universe.add_local_physics_craft(b, {}, WELD, policy), std::invalid_argument);
   CHECK_FALSE(world->contains(b));
@@ -470,14 +473,14 @@ TEST_CASE("A neighbor can join and leave at committed UT without interrupting a 
     );
     CHECK(world->assembly_motion(b).center_of_mass.approx(expected, 0, 3e-6));
     const double mass = world->part_mass_kg(a, 1);
-    REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+    REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
     CHECK(world->part_mass_kg(a, 1) < mass);
     CHECK_FALSE(universe.return_to_rails(a));
     REQUIRE(universe.return_to_rails(b));
     REQUIRE(universe.local_physics_world() == world);
     CHECK_FALSE(world->contains(b));
     CHECK(universe.local_physics_authoritative(a));
-    REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+    REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   }
 }
 
@@ -489,12 +492,12 @@ TEST_CASE("returning from high warp restores tracking for every craft in the pre
   REQUIRE_FALSE(universe.local_physics_world());
   const auto near_id = static_cast<CraftId>(add_stack(universe, {5, 0}).runtime_id());
   const auto far_id = static_cast<CraftId>(add_stack(universe, {500, 0}).runtime_id());
-  REQUIRE_FALSE(universe.tick(1).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 1).blocked);
   REQUIRE(flop::app::schedule_scene_ticks(scene, scheduler, {.warp_cancel = true}, 0).warp == 1);
   const auto *world = universe.local_physics_world();
   REQUIRE(world);
   CHECK_FALSE(world->contains(near_id));
-  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   CHECK(world->contains(scene.craft.front()));
   CHECK(world->contains(near_id));
   CHECK_FALSE(world->contains(far_id));
@@ -516,13 +519,13 @@ TEST_CASE("Switching the physics anchor keeps overlapping assemblies and checks 
   const auto distant = track(100000);
   const auto companion = track(100006);
   const auto *original = universe.local_physics_world();
-  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   REQUIRE(original->contains(b));
   REQUIRE_FALSE(original->contains(distant));
   const auto now = universe.ut_sec();
   SECTION("nearby switch preserves a powered assembly, which blocks a later distant switch") {
     anchor.control().set_throttle(1);
-    REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+    REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
     REQUIRE(universe.local_physics_authoritative(a));
     const auto before = original->part_state(a, 1);
     REQUIRE_FALSE(universe.switch_local_physics_anchor(b));
@@ -536,7 +539,7 @@ TEST_CASE("Switching the physics anchor keeps overlapping assemblies and checks 
     CHECK(universe.local_physics_anchor() == b);
     CHECK_FALSE(original->contains(distant));
     CHECK(original->contains(a));
-    REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+    REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
     CHECK(universe.local_physics_authoritative(a));
   }
   SECTION("a disjoint switch moves the origin and restores tracking in both directions") {
@@ -552,11 +555,11 @@ TEST_CASE("Switching the physics anchor keeps overlapping assemblies and checks 
     CHECK_FALSE(local->contains(b));
     CHECK(local->contains(distant));
     CHECK(local->contains(companion));
-    REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+    REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
     REQUIRE_FALSE(universe.switch_local_physics_anchor(a));
     REQUIRE(universe.local_physics_world()->contains(b));
     CHECK_FALSE(universe.local_physics_world()->contains(companion));
-    CHECK_FALSE(universe.tick(DT_SEC).blocked);
+    CHECK_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   }
   SECTION("a blocked switch leaves the entire neighborhood intact") {
     anchor.control().set_throttle(1);
@@ -595,11 +598,11 @@ TEST_CASE("A shared contact promotes both participants and leaves a third craft 
   universe.add_local_physics_craft(b, boxes, WELD, policy);
   universe.add_local_physics_craft(c, boxes, WELD, policy);
   const auto &world = *universe.local_physics_world();
-  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   CHECK_FALSE(universe.local_physics_authoritative(a));
   CHECK_FALSE(universe.local_physics_authoritative(b));
   for (int i = 0; i < 5 && !world.had_contact_impulse(a); ++i) {
-    REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+    REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   }
   REQUIRE(world.had_contact_impulse(a));
   CHECK(world.had_contact_impulse(b));
@@ -640,8 +643,8 @@ TEST_CASE("Shared physics advances each engine once and rebases all assemblies t
   neighbor.control().set_throttle(0.5);
   solo.control().set_throttle(0.5);
   for (int i = 0; i < 3; ++i) {
-    REQUIRE_FALSE(shared.tick(DT_SEC).blocked);
-    REQUIRE_FALSE(reference.tick(DT_SEC).blocked);
+    REQUIRE_FALSE(UniverseTickAccess::tick(shared, DT_SEC).blocked);
+    REQUIRE_FALSE(UniverseTickAccess::tick(reference, DT_SEC).blocked);
     CHECK(shared.ut_sec() == reference.ut_sec());
     CHECK(world.snapshot().origin.epoch == shared.ut_sec());
     REQUIRE(shared.local_physics_authoritative(b));
@@ -690,7 +693,7 @@ TEST_CASE("Universe advances a local physics craft and its separate rails anchor
   const auto initial = sample_assembly(physics, id);
 
   SECTION("a zero tick applies commands and the first positive tick applies differential gravity") {
-    REQUIRE_FALSE(universe.tick(0).blocked);
+    REQUIRE_FALSE(UniverseTickAccess::tick(universe, 0).blocked);
     CHECK(anchor.control().throttle() == 0.0);
     CHECK(physics.snapshot().origin == initial_frame.origin);
 
@@ -705,7 +708,7 @@ TEST_CASE("Universe advances a local physics craft and its separate rails anchor
     }
 
     const auto rails_endpoint = anchor.state_at(DT_SEC);
-    REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+    REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
     const auto solved = sample_assembly(physics, id);
     const auto impulse = solved.momentum_kg_m_per_s - initial.momentum_kg_m_per_s;
     CHECK(expected_impulse.length() > 0.001);
@@ -725,7 +728,7 @@ TEST_CASE("Universe advances a local physics craft and its separate rails anchor
     const auto &invalid = add_stack(universe, {largest, largest});
     const double tank_mass = physics.part_mass_kg(id, 1);
     craft.control().set_throttle(1);
-    const auto result = universe.tick(DT_SEC);
+    const auto result = UniverseTickAccess::tick(universe, DT_SEC);
     REQUIRE(result.blocked);
     CHECK(result.blocked->craft_id == static_cast<CraftId>(invalid.runtime_id()));
     CHECK(universe.ut_sec() == initial_frame.origin.epoch);
@@ -786,8 +789,8 @@ TEST_CASE("Universe recenters a self-anchored Box2D craft after solving its load
     craft->control().set_throttle(1);
     craft->newtonian().apply_torque_at_part(0, 400);
   }
-  REQUIRE_FALSE(tight.tick(DT_SEC).blocked);
-  REQUIRE_FALSE(loose.tick(DT_SEC).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(tight, DT_SEC).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(loose, DT_SEC).blocked);
   CHECK(tight.sample_live_craft(id)->state == recentered.snapshot().origin.state);
   CHECK(recentered.assembly_motion(id).center_of_mass.velocity.length() < 2e-6);
   CHECK(control.assembly_motion(id).center_of_mass.velocity.length() > 0.001);
@@ -799,8 +802,8 @@ TEST_CASE("Universe recenters a self-anchored Box2D craft after solving its load
 
   tight_craft.control().set_throttle(0);
   loose_craft.control().set_throttle(0);
-  REQUIRE_FALSE(tight.tick(DT_SEC).blocked);
-  REQUIRE_FALSE(loose.tick(DT_SEC).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(tight, DT_SEC).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(loose, DT_SEC).blocked);
   const auto next_errors = check_equivalence();
   for (std::size_t index = 0; index < next_errors.size(); ++index) {
     // The engines are off. Compare each body's momentum change through the first
@@ -835,8 +838,8 @@ TEST_CASE("A physics event promotes the shadow without burning fuel twice") {
       DT_SEC * engine->config().thrust_newtons / (engine->config().isp_sec * 9.8);
   craft.control().set_throttle(1.0);
   control.control().set_throttle(1.0);
-  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
-  REQUIRE_FALSE(reference.tick(DT_SEC).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(reference, DT_SEC).blocked);
 
   CHECK(universe.local_physics_authoritative(id));
   CHECK(universe.local_physics_world() == shadow);
@@ -850,13 +853,13 @@ TEST_CASE("A physics event promotes the shadow without burning fuel twice") {
   craft.control().set_throttle(0.0);
   CHECK(universe.local_physics_authoritative(id));
   for (int step = 0; step < STEPS && universe.local_physics_authoritative(id); ++step) {
-    REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+    REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   }
   CHECK_FALSE(universe.local_physics_authoritative(id));
   CHECK(universe.local_physics_world() == shadow);
   CHECK(shadow->snapshot().origin.epoch == universe.ut_sec());
   const auto seed = craft.orbit_state();
-  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   CHECK_FALSE(universe.local_physics_authoritative(id));
   CHECK(craft.orbit_state() == seed);
 }
@@ -890,7 +893,7 @@ TEST_CASE("A drifting physics shadow is reseeded from the authoritative rails st
   uncorrected.add_craft(craft, seed, colliders, WELD);
   uncorrected.step(DT_SEC, SUBSTEPS);
 
-  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   CHECK_FALSE(universe.local_physics_authoritative(id));
   CHECK(universe.local_physics_world() == shadow);
   CHECK(craft.orbit_state() == seed);
@@ -929,12 +932,12 @@ TEST_CASE("A settled Box2D craft returns to rails at the committed tick on reque
   craft.control().set_throttle(1);
   craft.newtonian().apply_torque_at_part(0, 400);
   CHECK_FALSE(universe.return_to_rails(id));
-  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   craft.control().set_throttle(0);
   CHECK_FALSE(universe.can_return_to_rails(id));
   CHECK_FALSE(universe.return_to_rails(id));
   for (int index = 0; index < STEPS; ++index) {
-    REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+    REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   }
 
   const auto *physics = universe.local_physics_world();
@@ -992,7 +995,7 @@ TEST_CASE("A settled Box2D craft returns to rails at the committed tick on reque
 
   CHECK_FALSE(universe.can_return_to_rails(id));
   for (int index = 0; index < 20; ++index) {
-    REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+    REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
     if (index < 15) CHECK_FALSE(universe.can_return_to_rails(id));
   }
   REQUIRE(universe.can_return_to_rails(id));
@@ -1003,16 +1006,16 @@ TEST_CASE("A settled Box2D craft returns to rails at the committed tick on reque
   craft.control().set_throttle(0);
   craft.newtonian().apply_torque_at_part(0, 1);
   CHECK_FALSE(universe.can_return_to_rails(id));
-  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   CHECK_FALSE(universe.can_return_to_rails(id));
-  REQUIRE_FALSE(universe.tick(0).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 0).blocked);
   CHECK_FALSE(universe.can_return_to_rails(id));
   for (int index = 0; index < 20; ++index) {
-    REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+    REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   }
   REQUIRE(universe.return_to_rails(id));
   const auto coast = craft.state_at(universe.ut_sec() + DT_SEC);
-  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   CHECK(universe.sample_live_craft(id)->state == coast);
 }
 
@@ -1027,7 +1030,7 @@ TEST_CASE("Flight visibility follows the camera across local physics and rails")
   enable_self_anchored_physics(universe, a, colliders, {100, 10}, LocalPhysicsPolicy::manual);
   universe.track_local_physics_craft(b, colliders, WELD);
   universe.track_local_physics_craft(c, colliders, WELD);
-  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   REQUIRE(universe.local_physics_authoritative(a));
   REQUIRE_FALSE(universe.local_physics_world()->contains(b));
   REQUIRE_FALSE(universe.local_physics_world()->contains(c));
@@ -1079,7 +1082,7 @@ TEST_CASE("Flight sprites and mounted lights follow committed Box2D part poses")
   light->set_enabled(true);
   craft.newtonian().apply_torque_at_part(POD, 40000);
   craft.control().set_throttle(1);
-  REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
 
   view::CameraState camera{id};
   camera.position_meters = {0.4, -0.6};
@@ -1130,7 +1133,7 @@ TEST_CASE("Flight sprites and mounted lights follow committed Box2D part poses")
   // Remove the spin from the rendering disturbance before settling for handoff.
   craft.newtonian().apply_torque_at_part(POD, -40000);
   for (int index = 0; index < STEPS; ++index) {
-    REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+    REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   }
   REQUIRE(universe.return_to_rails(id));
   const auto rails = universe.sample_live_craft(id).value();
@@ -1183,13 +1186,13 @@ TEST_CASE("A touching assembly cannot hand off to rails even when motion is sett
   enable_self_anchored_physics(universe, id, colliders, {100, 10}, policy);
   if (policy == LocalPhysicsPolicy::event_driven) {
     CHECK_FALSE(universe.local_physics_authoritative(id));
-    REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+    REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
     CHECK(universe.local_physics_world()->had_contact_impulse(id));
     CHECK(universe.local_physics_authoritative(id));
     return;
   }
   for (int index = 0; index < 30; ++index) {
-    REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
+    REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   }
   REQUIRE(universe.local_physics_world());
   CHECK(universe.local_physics_world()->has_touching_contacts(id) == touching);
@@ -1205,7 +1208,7 @@ TEST_CASE("Craft effect frame survives independent physics and rails handoffs") 
   const auto frame = universe.effect_frame(id);
   REQUIRE(frame.lock());
   craft.control().set_throttle(1.0);
-  REQUIRE_FALSE(universe.tick(0.1).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 0.1).blocked);
   auto batches = universe.particles().batches();
   REQUIRE(batches.size() == 2);
   REQUIRE_FALSE(batches[1].particles->particles().empty());
@@ -1219,7 +1222,7 @@ TEST_CASE("Craft effect frame survives independent physics and rails handoffs") 
       universe.local_physics_world()->snapshot().origin.epoch ==
       frame.lock()->snapshot().origin.epoch
   );
-  REQUIRE_FALSE(universe.tick(0.1).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 0.1).blocked);
   batches = universe.particles().batches();
   REQUIRE(batches.size() == 2);
   REQUIRE_FALSE(batches[1].particles->particles().empty());
@@ -1235,7 +1238,7 @@ TEST_CASE("Craft effect frame survives independent physics and rails handoffs") 
       frame.lock()->snapshot().origin.epoch
   );
   REQUIRE(universe.return_to_rails_for_warp());
-  REQUIRE_FALSE(universe.tick(0.1).blocked);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 0.1).blocked);
   CHECK(frame == universe.effect_frame(id));
   CHECK(frame.lock()->snapshot().origin.epoch == Approx(universe.ut_sec()));
   batches = universe.particles().batches();
