@@ -138,10 +138,18 @@ bool PhysicsManager::uses_current_world(Universe &universe, Pair pair, double at
 
 bool PhysicsManager::can_admit(Universe &universe, Pair pair, double at_ut_sec) const {
   const auto *local = primary();
-  if (!local || uses_current_world(universe, pair, at_ut_sec)) return true;
+  if (!local) {
+    if (!settings_.enabled || rails_only_) return true;
+    const auto ids = universe.craft_ids();
+    return std::ranges::none_of(ids, [&](CraftId id) {
+      return id != pair.first && id != pair.second && interaction_radius(universe, id) &&
+             requires_physics(universe, id, true);
+    });
+  }
+  if (uses_current_world(universe, pair, at_ut_sec)) return true;
   for (auto member = local->members.begin(); member != local->members.end(); ++member) {
     const auto id = member->first;
-    if (requires_physics(universe, id, !rails_only_)) return false;
+    if (controlled(universe, id) || requires_physics(universe, id, !rails_only_)) return false;
     const double radius = interaction_radius(universe, id).value();
     for (auto other = std::next(member); other != local->members.end(); ++other) {
       const auto other_id = other->first;

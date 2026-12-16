@@ -64,6 +64,12 @@ struct UniversePhysicsAccess {
     return universe.physics_manager_->authoritative(id);
   }
 
+  [[nodiscard]] static const physics::PhysicsNeighborhood *neighborhood(
+      const Universe &universe, CraftId id
+  ) {
+    return universe.physics_manager_->neighborhood(id);
+  }
+
   [[nodiscard]] static const physics::PhysicsNeighborhood *neighborhood(const Universe &universe) {
     const auto *local = universe.physics_manager_->primary();
     return local ? &local->world : nullptr;

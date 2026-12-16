@@ -538,7 +538,6 @@ StepResult Universe::step(StepRequest request) {
     return physics_manager_->requires_controllable_warp(*this, !locked_at_entry);
   });
   select_warp(index, result);
-  physics_manager_->ensure_mandatory_member(*this);
 
   if (request == StepRequest::service) {
     const auto due = physics_manager_->boundaries(*this, ut_sec());
@@ -559,14 +558,8 @@ StepResult Universe::step(StepRequest request) {
     const double duration = stop == due.end() ? dt_sec : stop->ut_sec - now;
     const auto first_fact = result.facts.size();
     if (duration > 0) {
-      if (apply_held) {
-        for (const auto id : craft_ids()) {
-          const auto *session = control(session_for_craft(id));
-          if (session && session->attached()) (void)apply_held_input(session->id());
-        }
-        apply_held = false;
-      }
-      auto tick = advance_motion(duration, warp().rails_only);
+      auto tick = advance_motion(duration, warp().rails_only, false, apply_held);
+      apply_held = false;
       if (tick.blocked) {
         result.facts.resize(boundary_fact_count);
         result.blocked = std::move(tick.blocked);
@@ -598,7 +591,9 @@ TickResult Universe::tick_exact(double dt_sec) {
   return advance_motion(dt_sec, controls_.pilot_locked(), true);
 }
 
-TickResult Universe::advance_motion(double dt_sec, bool pilot_locked, bool drain_craft_commands) {
+TickResult Universe::advance_motion(
+    double dt_sec, bool pilot_locked, bool drain_craft_commands, bool apply_held
+) {
   if (!std::isfinite(dt_sec) || dt_sec < 0) {
     throw std::invalid_argument("Universe tick must be finite and nonnegative");
   }
@@ -607,10 +602,7 @@ TickResult Universe::advance_motion(double dt_sec, bool pilot_locked, bool drain
     throw std::invalid_argument("Universe tick must advance to a finite UT");
   }
 
-  if (drain_craft_commands) {
-    (void)controls_.apply_commands();
-    if (dt_sec > 0) physics_manager_->ensure_mandatory_member(*this);
-  }
+  if (drain_craft_commands) (void)controls_.apply_commands();
   if (dt_sec == 0) {
     return {};
   }
@@ -681,6 +673,12 @@ TickResult Universe::advance_motion(double dt_sec, bool pilot_locked, bool drain
   PhysicsManager::Step physics_step;
   if (auto blocked = physics_manager_->prepare(*this, physics_step, next_ut_sec))
     return {{}, std::move(blocked)};
+  if (apply_held) {
+    for (const auto id : craft_order_) {
+      const auto *session = control(session_for_craft(id));
+      if (session && session->attached()) (void)apply_held_input(session->id());
+    }
+  }
   physics_manager_->collect_inputs(*this, physics_step, dt_sec, pilot_locked);
   for (const auto &step : steps) {
     if (!physics_step.contains(step.id))

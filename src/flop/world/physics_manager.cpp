@@ -160,6 +160,7 @@ std::optional<BlockedTick> PhysicsManager::Active::prepare(
     for (const auto &[id, member] : members) {
       current = id;
       if (member.automatic && !member.authoritative &&
+          !universe.physics_manager_->controlled(universe, id) &&
           universe.physics_manager_->can_return_to_rails(universe, id) && !needed(id)) {
         step.leaving.push_back(id);
       } else {
@@ -168,7 +169,7 @@ std::optional<BlockedTick> PhysicsManager::Active::prepare(
     }
     for (const auto &[id, member] : waiting) {
       current = id;
-      if (!needed(id)) continue;
+      if (universe.physics_manager_->find(id) || !needed(id)) continue;
       const auto center = universe.sample_live_craft(id).value();
       step.entering.push_back(id);
       world.add_craft(
@@ -352,10 +353,11 @@ void PhysicsManager::start(
 
   auto &entry = universe.craft_.at(craft_id);
   const auto anchor = universe.sample_live_craft(anchor_id);
-  if (!anchor) throw std::out_of_range("Unknown local physics anchor");
-  const auto center = universe.sample_live_craft(craft_id).value();
+  if (!anchor) throw std::domain_error("Local physics anchor has no committed orbital state");
+  const auto center = universe.sample_live_craft(craft_id);
+  if (!center) throw std::domain_error("Local physics craft has no committed orbital state");
   const orbit::OrbitState anchor_state{universe.ut_sec_, anchor->state, anchor->output_origin_id};
-  const orbit::OrbitState center_state{universe.ut_sec_, center.state, center.output_origin_id};
+  const orbit::OrbitState center_state{universe.ut_sec_, center->state, center->output_origin_id};
   auto local =
       std::make_unique<Active>(anchor_id, substeps, universe.origins_, anchor_state, thresholds);
   radius_cache_.erase(craft_id);
@@ -593,25 +595,61 @@ std::optional<double> PhysicsManager::interaction_radius(
 std::optional<BlockedTick> PhysicsManager::prepare(
     Universe &universe, Step &step, double next_ut_sec
 ) {
-  step.neighborhoods.reserve(active_.size());
+  const auto original_size = active_.size();
+  std::vector<CraftId> releasing;
+  CraftId current = CraftId::invalid;
   const auto rollback = [&] {
     for (auto &[local, prepared] : step.neighborhoods)
       local->rollback_preparation(prepared);
+    active_.resize(original_size);
   };
   try {
+    ensure_members(universe, current);
+    step.neighborhoods.reserve(active_.size());
     for (const auto &local : active_) {
+      current = local->anchor_id;
+      const auto anchor = local->members.find(current);
+      if (local->members.size() == 1 && anchor != local->members.end() && anchor->second.managed &&
+          !controlled(universe, current) && !requires_physics(universe, current, true)) {
+        const auto radius = interaction_radius(universe, current).value();
+        const auto ids = universe.craft_ids();
+        if (std::ranges::none_of(ids, [&](CraftId other) {
+              return other != current && interaction_radius(universe, other) &&
+                     needs_assembly(
+                         universe,
+                         current,
+                         radius,
+                         other,
+                         false,
+                         universe.ut_sec() + ADMISSION_LEAD_SEC
+                     );
+            })) {
+          releasing.push_back(current);
+          continue;
+        }
+      }
       auto &entry = step.neighborhoods.emplace_back(local.get(), NeighborhoodStep{});
       if (auto blocked = local->prepare(universe, entry.second, next_ut_sec)) {
         rollback();
         return blocked;
       }
     }
+  } catch (const std::domain_error &error) {
+    rollback();
+    return BlockedTick{
+        current, next_ut_sec, std::nullopt, TickBlockReason::invalid_trajectory, error.what()
+    };
   } catch (...) {
     rollback();
     throw;
   }
   for (const auto &[local, prepared] : step.neighborhoods)
     local->apply_membership(universe, prepared);
+  for (const auto id : releasing)
+    release_craft(universe, id);
+  for (const auto &local : active_) {
+    std::erase_if(local->waiting, [&](const auto &item) { return find(item.first) != nullptr; });
+  }
   return std::nullopt;
 }
 
@@ -651,29 +689,36 @@ bool PhysicsManager::requires_controllable_warp(Universe &universe, bool preview
   );
 }
 
-void PhysicsManager::ensure_mandatory_member(Universe &universe) {
-  if (!settings_.enabled || rails_only_ || primary()) return;
-  const auto mandatory = [&](CraftId id) {
-    return has_geometry(universe.craft(id)) && requires_physics(universe, id, true);
-  };
-  const auto ids = universe.craft_ids();
-  auto selected = std::ranges::find_if(ids, [&](CraftId id) {
-    const auto *session = universe.control(universe.session_for_craft(id));
-    return session && session->attached() && mandatory(id);
-  });
-  if (selected == ids.end()) selected = std::ranges::find_if(ids, mandatory);
-  if (selected == ids.end()) return;
-  const auto id = *selected;
-  start(
-      universe,
-      id,
-      id,
-      universe.craft(id).part_colliders(),
-      settings_.weld,
-      settings_.recenter,
-      settings_.substeps,
-      LocalPhysicsPolicy::event_driven
-  );
+bool PhysicsManager::controlled(const Universe &universe, CraftId id) const noexcept {
+  return universe.session_for_craft(id) != ControlSessionId::invalid;
+}
+
+void PhysicsManager::ensure_members(Universe &universe, CraftId &current) {
+  if (!settings_.enabled || rails_only_) return;
+  for (const auto id : universe.craft_ids()) {
+    auto &entry = universe.craft_.at(id);
+    if (find(id)) continue;
+    const bool has_session = controlled(universe, id);
+    if (!has_session && !requires_physics(universe, id, true)) continue;
+    current = id;
+    if (entry.colliders.empty() && !has_geometry(*entry.craft)) {
+      if (has_session) throw std::domain_error("Controlled craft has no physics colliders");
+      continue;
+    }
+    const auto colliders =
+        entry.colliders.empty() ? entry.craft->part_colliders() : entry.colliders;
+    start(
+        universe,
+        id,
+        id,
+        colliders,
+        settings_.weld,
+        settings_.recenter,
+        settings_.substeps,
+        LocalPhysicsPolicy::event_driven
+    );
+    active_.back()->members.at(id).managed = true;
+  }
 }
 
 bool PhysicsManager::requires_physics(Universe &universe, CraftId id, bool preview_held) const {
@@ -727,10 +772,13 @@ bool PhysicsManager::requires_physics(Universe &universe, CraftId id, bool previ
 
 void PhysicsManager::select_regime(Universe &universe, bool rails_only) {
   if (rails_only && !rails_only_ && !active_.empty()) {
-    for (const auto &local : active_)
+    for (const auto &local : active_) {
+      if (std::ranges::any_of(local->members, [](const auto &item) { return item.second.managed; }))
+        continue;
       suspended_.push_back(
           {local->anchor_id, local->substeps, local->recenter, local->members, local->waiting}
       );
+    }
     if (!return_to_rails_for_warp(universe)) {
       throw std::logic_error("Local physics is not at committed UT");
     }

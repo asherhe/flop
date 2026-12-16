@@ -582,7 +582,7 @@ TEST_CASE("The first scene assembles bodies, visuals, and the saved craft") {
   CHECK_FALSE(scene.universe->craft(scene.craft.front()).parts().empty());
 }
 
-TEST_CASE("The flight scene admits a craft on demand for thrust") {
+TEST_CASE("The flight scene runs thrust in local physics with installed inertia") {
   const AssetResolver resolver{std::filesystem::path(FLOP_FIXTURES "/flight-v1")};
   auto scene = load_game_scene(resolver, {.enabled = true});
   auto &universe = *scene.universe;
@@ -744,10 +744,14 @@ TEST_CASE("The 20x warp gate uses current physical commands and the rails entry 
     REQUIRE(universe.warp().warp == 20);
     CHECK_FALSE(universe.warp().rails_only);
     CHECK(craft.control().throttle() == 0.0);
-    REQUIRE(UniversePhysicsAccess::neighborhood(universe));
-    CHECK(UniversePhysicsAccess::neighborhood(universe)->snapshot().origin.epoch == rails.ut_sec);
-    CHECK_FALSE(UniversePhysicsAccess::authoritative(universe, id));
+    CHECK_FALSE(UniversePhysicsAccess::neighborhood(universe));
     CHECK(universe.sample_live_craft(id)->state == rails.state);
+    REQUIRE(universe.step().advanced);
+    REQUIRE(UniversePhysicsAccess::neighborhood(universe, id));
+    CHECK(
+        UniversePhysicsAccess::neighborhood(universe, id)->snapshot().origin.epoch ==
+        universe.ut_sec()
+    );
     CHECK(craft.find_auto_steer_command()->auto_steer_target_rad() == Catch::Approx(target));
     submit_craft(universe, id, SetThrottle{0.3});
     REQUIRE_FALSE(universe.step(StepRequest::service).blocked);
@@ -900,4 +904,99 @@ TEST_CASE("Universe reports distant physics boundaries and admits only compatibl
     CHECK_FALSE(UniversePhysicsAccess::neighborhood(universe)->contains(second));
   }
   REQUIRE(universe.step().advanced);
+}
+
+TEST_CASE("Switching between distant craft keeps both burns and the detached shadow simulated") {
+  using namespace flop;
+  using namespace flop::world;
+  auto scene = flop::test::orbital_scene(true);
+  auto &universe = *scene.universe;
+  const auto a = scene.craft.front();
+  auto remote = flop::test::powered_stack("remote-");
+  remote.orbit->state.position.x += 40000;
+  const auto b = universe.add_craft(std::move(remote), flop::test::stack_types());
+  input::PilotController pilot;
+  REQUIRE(pilot.assign(universe, a));
+  const auto session_a = pilot.session();
+  universe.control(session_a)->submit(SetThrottle{1});
+  REQUIRE(universe.step().advanced);
+  const auto *solver_a = UniversePhysicsAccess::neighborhood(universe, a);
+  REQUIRE(solver_a);
+  REQUIRE(pilot.assign(universe, b));
+  universe.control(pilot.session())->hold({1.0, 0, 0});
+  const auto mass = [&](CraftId id) { return universe.craft(id).mass_properties().total_mass_kg; };
+  const auto mass_a = mass(a);
+  const auto mass_b = mass(b);
+  const auto start = universe.ut_sec();
+  const auto both = universe.step();
+  REQUIRE_FALSE(both.blocked);
+  REQUIRE(both.advanced);
+  const auto *solver_b = UniversePhysicsAccess::neighborhood(universe, b);
+  REQUIRE(solver_b);
+  CHECK(solver_a != solver_b);
+  CHECK(UniversePhysicsAccess::neighborhood(universe, a) == solver_a);
+  CHECK(universe.ut_sec() == Catch::Approx(start + NOMINAL_STEP_SEC));
+  CHECK(solver_a->snapshot().origin.epoch == universe.ut_sec());
+  CHECK(solver_b->snapshot().origin.epoch == universe.ut_sec());
+  CHECK(mass(a) < mass_a);
+  CHECK(mass(b) < mass_b);
+  CHECK_FALSE(universe.control(session_a)->attached());
+  CHECK(UniversePhysicsAccess::authoritative(universe, a));
+  CHECK(UniversePhysicsAccess::authoritative(universe, b));
+
+  universe.control(session_a)->submit(SetThrottle{0});
+  const auto wait_until_quiet = [&](CraftId id) {
+    for (int tick = 0; tick < 360 && UniversePhysicsAccess::authoritative(universe, id); ++tick) {
+      REQUIRE(universe.step().advanced);
+    }
+    REQUIRE_FALSE(UniversePhysicsAccess::authoritative(universe, id));
+  };
+  wait_until_quiet(a);
+  CHECK(universe.craft(a).control().throttle() == 0);
+  CHECK(UniversePhysicsAccess::neighborhood(universe, a) == solver_a);
+  universe.close_control(session_a);
+  REQUIRE(universe.step().advanced);
+  CHECK_FALSE(UniversePhysicsAccess::neighborhood(universe, a));
+  CHECK(UniversePhysicsAccess::neighborhood(universe, b) == solver_b);
+}
+
+TEST_CASE("Rails-only warp releases distant controlled shadows and restores them on advance") {
+  using namespace flop::world;
+  auto scene = flop::test::orbital_scene(true);
+  auto &universe = *scene.universe;
+  const auto a = scene.craft.front();
+  auto remote = flop::test::powered_stack("remote-");
+  remote.orbit->state.position.x += 40000;
+  const auto b = universe.add_craft(std::move(remote), flop::test::stack_types());
+  const auto session_a = universe.open_control(a).value();
+  const auto session_b = universe.open_control(b).value();
+  universe.control(session_a)->set_attached(false);
+  REQUIRE(universe.step().advanced);
+  REQUIRE(UniversePhysicsAccess::neighborhood(universe, a));
+  REQUIRE(UniversePhysicsAccess::neighborhood(universe, b));
+  CHECK(
+      UniversePhysicsAccess::neighborhood(universe, a) !=
+      UniversePhysicsAccess::neighborhood(universe, b)
+  );
+
+  universe.submit(StepWarp{5});
+  REQUIRE(universe.step().advanced);
+  REQUIRE(universe.warp().rails_only);
+  CHECK_FALSE(UniversePhysicsAccess::neighborhood(universe));
+  const auto on_rails = universe.ut_sec();
+  universe.submit(StepWarp{-1});
+  CHECK_FALSE(universe.step(StepRequest::service).advanced);
+  CHECK(universe.ut_sec() == on_rails);
+  const auto returned = universe.step();
+  REQUIRE_FALSE(returned.blocked);
+  REQUIRE(returned.advanced);
+  CHECK(universe.warp().warp == 20);
+  CHECK(universe.ut_sec() == Catch::Approx(on_rails + 20 * NOMINAL_STEP_SEC));
+  for (const auto [id, session] : {std::pair{a, session_a}, std::pair{b, session_b}}) {
+    const auto *local = UniversePhysicsAccess::neighborhood(universe, id);
+    REQUIRE(local);
+    CHECK(local->snapshot().origin.epoch == universe.ut_sec());
+    CHECK_FALSE(UniversePhysicsAccess::authoritative(universe, id));
+    CHECK(universe.session_for_craft(id) == session);
+  }
 }

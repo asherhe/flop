@@ -269,7 +269,9 @@ private:
   void discard_held_input();
   CommandRouter::Status apply_held_input(ControlSessionId id);
 
-  TickResult advance_motion(double dt_sec, bool pilot_locked, bool drain_craft_commands = false);
+  TickResult advance_motion(
+      double dt_sec, bool pilot_locked, bool drain_craft_commands, bool apply_held = false
+  );
 
   // drain commands in submission order. zero duration applies commands only.
   // positive duration preflights motion, advances craft, and publishes the new UT.

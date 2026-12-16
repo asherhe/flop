@@ -59,6 +59,7 @@ public:
     std::optional<double> quiet_since_ut{};
     bool automatic{};
     std::optional<CraftId> admission_neighbor{};
+    bool managed{};
   };
 
   struct Active {
@@ -114,7 +115,6 @@ public:
   );
   void solve(Universe &universe, Step &step);
   void finish(Universe &universe, Step &step, double next_ut_sec);
-  void ensure_mandatory_member(Universe &universe);
   void select_regime(Universe &universe, bool rails_only);
   [[nodiscard]] bool requires_controllable_warp(Universe &universe, bool preview_held);
   struct Subdivision {
@@ -139,6 +139,8 @@ public:
 
 private:
   friend struct test::UniversePhysicsAccess;
+  void ensure_members(Universe &universe, CraftId &current);
+  [[nodiscard]] bool controlled(const Universe &universe, CraftId id) const noexcept;
   static bool has_geometry(const craft::Craft &craft);
   [[nodiscard]] bool requires_physics(Universe &universe, CraftId id, bool preview_held) const;
   [[nodiscard]] bool can_admit(Universe &universe, Pair pair, double at_ut_sec) const;
