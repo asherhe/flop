@@ -70,18 +70,18 @@ TickSchedule TickScheduler::advance(double real_dt, SchedulerActions actions, do
   }
   // schedule steps until accumulated time debt is resolved
   // step count is capped to prevent gigalag from evil unexpected frame delays
-  int steps = static_cast<int>(real_time_accumulator_sec_ / REAL_TIME_STEP_SEC);
-  if (steps > MAX_CATCHUP_STEPS) {
+  const double steps_due = real_time_accumulator_sec_ / REAL_TIME_STEP_SEC;
+  if (steps_due >= MAX_CATCHUP_STEPS + 1.0) {
     // drop extra time to avoid accumulating massive time debt
     const double capped_consumption = MAX_CATCHUP_STEPS * REAL_TIME_STEP_SEC;
     const double excess = real_time_accumulator_sec_ - capped_consumption;
     real_time_accumulator_sec_ = 0.0;
     schedule.discarded_real_time_sec = excess;
-    steps = MAX_CATCHUP_STEPS;
+    schedule.fixed_step_count = MAX_CATCHUP_STEPS;
   } else {
-    real_time_accumulator_sec_ -= steps * REAL_TIME_STEP_SEC;
+    schedule.fixed_step_count = static_cast<int>(steps_due);
+    real_time_accumulator_sec_ -= schedule.fixed_step_count * REAL_TIME_STEP_SEC;
   }
-  schedule.fixed_step_count = steps;
   return schedule;
 }
 

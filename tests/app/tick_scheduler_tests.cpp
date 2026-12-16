@@ -80,6 +80,29 @@ TEST_CASE("The catch-up cap bounds steps and reports discarded real time") {
   CHECK(scheduler.advance(STEP, {}, NO_CEILING).fixed_step_count == 1);
 }
 
+TEST_CASE("The catch-up cap preserves fractional debt below the discard threshold") {
+  TickScheduler scheduler;
+  constexpr int cap = TickScheduler::MAX_CATCHUP_STEPS;
+  const auto schedule = scheduler.advance((cap + 0.75) * STEP, {}, NO_CEILING);
+  CHECK(schedule.fixed_step_count == cap);
+  CHECK(schedule.discarded_real_time_sec == 0.0);
+  CHECK(scheduler.advance(0.5 * STEP, {}, NO_CEILING).fixed_step_count == 1);
+}
+
+TEST_CASE("The catch-up cap discards debt at the threshold and for huge frame delays") {
+  TickScheduler scheduler;
+  constexpr int cap = TickScheduler::MAX_CATCHUP_STEPS;
+  const auto threshold = scheduler.advance((cap + 1) * STEP, {}, NO_CEILING);
+  CHECK(threshold.fixed_step_count == cap);
+  CHECK(threshold.discarded_real_time_sec == Approx(STEP));
+
+  constexpr double huge_delay = 1e100;
+  const auto huge = scheduler.advance(huge_delay, {}, NO_CEILING);
+  CHECK(huge.fixed_step_count == cap);
+  CHECK(huge.discarded_real_time_sec == Approx(huge_delay));
+  CHECK(scheduler.advance(0.5 * STEP, {}, NO_CEILING).fixed_step_count == 0);
+}
+
 TEST_CASE("Warp climbs and descends the ladder and cancels to 1x") {
   TickScheduler scheduler;
   SchedulerActions up;
