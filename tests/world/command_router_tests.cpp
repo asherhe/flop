@@ -3,6 +3,7 @@
 // command never follows a controller to another craft and a closed session fails cleanly.
 
 #include <numbers>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -42,6 +43,11 @@ using flop::world::HeldInput;
 using flop::world::PluginRef;
 using flop::world::Universe;
 using Status = flop::world::CommandRouter::Status;
+
+static_assert(!std::is_copy_constructible_v<ControlSession>);
+static_assert(!std::is_copy_assignable_v<ControlSession>);
+static_assert(!std::is_move_constructible_v<ControlSession>);
+static_assert(!std::is_move_assignable_v<ControlSession>);
 
 flop::world::BodyConfig root_body() {
   return {"Hamswell", 3.0e6, 9.8, 86400, {}};
@@ -125,9 +131,16 @@ TEST_CASE("Closing a session shuts the craft's controls down, including guidance
   REQUIRE(command->auto_steer_enabled());
   REQUIRE(universe.craft(only).control().throttle() == 0.5);
 
-  // A later command queued from the session is delivered before shutdown.
+  const PluginId wheel_id("ReactionWheelPlugin");
+  const auto *wheel = universe.craft(only).part("pod").find_plugin(wheel_id);
+  REQUIRE(wheel);
+  REQUIRE(wheel->enabled());
+  // The wheel state survives shutdown, making queued delivery observable.
+  session.submit(flop::world::SetPluginEnabled{{PartId("pod"), wheel_id}, true});
+  session.submit(flop::world::SetPluginEnabled{{PartId("pod"), wheel_id}, false});
   session.submit(flop::world::SetThrottle{1.0});
   universe.close_control(id);
+  CHECK_FALSE(wheel->enabled());
 
   // Throttle and steering drop to zero, autosteer is off, and a fresh session on the same
   // craft starts with no guidance (autosteer off).
@@ -135,10 +148,12 @@ TEST_CASE("Closing a session shuts the craft's controls down, including guidance
   CHECK(universe.craft(only).control().manual_steering() == 0.0);
   CHECK_FALSE(command->auto_steer_enabled());
   auto &next = open(universe, only);
+  CHECK(next.id() != id);
+  CHECK(universe.controls().apply_commands().empty());
+  CHECK(universe.craft(only).control().throttle() == 0.0);
   const auto *reopened = universe.craft(only).find_auto_steer_command();
   REQUIRE(reopened);
   CHECK_FALSE(reopened->auto_steer_enabled());
-  (void)next;
 }
 
 TEST_CASE("SetThrottle clamps values outside [0, 1]") {
@@ -266,13 +281,19 @@ TEST_CASE("Only one session may control a craft and a stale id resolves to nothi
 
   const auto first = universe.open_control(only);
   REQUIRE(first);
-  // a second session for the same craft is refused
+  CHECK(universe.session_for_craft(only) == *first);
   CHECK_FALSE(universe.open_control(only));
+
   universe.close_control(*first);
-  // the closed id no longer resolves to a session
   CHECK(universe.control(*first) == nullptr);
-  // and the craft can be controlled again by a fresh session
-  CHECK(universe.open_control(only));
+  CHECK(std::as_const(universe).control(*first) == nullptr);
+  CHECK(universe.session_for_craft(only) == ControlSessionId::invalid);
+
+  const auto reopened = universe.open_control(only);
+  REQUIRE(reopened);
+  CHECK(*reopened > *first);
+  CHECK(universe.session_for_craft(only) == *reopened);
+  CHECK(universe.control(*first) == nullptr);
 }
 
 TEST_CASE("A craft without a command plugin cannot be controlled") {

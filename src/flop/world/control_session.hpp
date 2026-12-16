@@ -80,9 +80,14 @@ struct HeldInput {
 
 // The only path for craft commands and held input. A session wraps the universe's single ordered
 // command queue and adds lifecycle tracking. The universe owns session lifetimes and outlives
-// every other system.
+// every other system. A borrowed pointer is valid until the session closes.
 class ControlSession {
 public:
+  ControlSession(const ControlSession &) = delete;
+  ControlSession &operator=(const ControlSession &) = delete;
+  ControlSession(ControlSession &&) = delete;
+  ControlSession &operator=(ControlSession &&) = delete;
+
   [[nodiscard]] ControlSessionId id() const noexcept { return id_; }
   [[nodiscard]] CraftId craft() const noexcept { return craft_; }
   [[nodiscard]] bool attached() const noexcept { return attached_; }
