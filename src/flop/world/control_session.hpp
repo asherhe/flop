@@ -95,6 +95,8 @@ public:
   [[nodiscard]] const HeldInput &held() const noexcept { return held_; }
 
   void set_attached(bool attached) noexcept;
+  // Discard pending pilot input and neutralize manual steering.
+  void clear_held_input() noexcept;
   // Queue a command on the universe's command router, tagged with this session.
   void submit(CraftCommand command);
   // Latch the held axes applied on the next advancing step. Overwrites throttle_delta and

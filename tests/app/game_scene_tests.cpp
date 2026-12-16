@@ -239,6 +239,75 @@ TEST_CASE("Active craft reassignment updates the pilot and displays before physi
   }
 }
 
+TEST_CASE("Window focus changes keep the same pilot during autosteer") {
+  using namespace flop;
+  using namespace flop::platform;
+  using namespace flop::world;
+  WarpFixture fixture;
+  auto &game = fixture.game;
+  auto &scene = game.scene;
+  auto &universe = *scene.universe;
+  const auto id = scene.craft.front();
+  input::PilotController pilot;
+  view::ViewState views;
+  view::InputRouter router;
+  REQUIRE(
+      app::switch_active_craft(scene, pilot, views, id).status == app::CraftSwitch::Status::changed
+  );
+  const auto route = [&](std::initializer_list<InputEvent> events) {
+    return router.route(
+        {events.begin(), events.size()},
+        {.logical = {1280, 720},
+         .drawable = {1280, 720},
+         .universe = &universe,
+         .pilot = pilot.craft()}
+    );
+  };
+  const auto session_id = pilot.session();
+  auto *session = universe.control(session_id);
+  REQUIRE(session);
+  const auto &vehicle = universe.craft(id);
+  const double target = vehicle.newtonian().angle_rad() + 0.5;
+  const auto heading_error = [&] {
+    return std::abs(shortest_angle_delta(vehicle.newtonian().angle_rad(), target));
+  };
+  session->submit(SetThrottle{0.25});
+  session->submit(ToggleAutoSteer{});
+  session->submit(AimAutoSteer{target});
+  app::apply_control_input(universe, pilot, route({KeyInput{InputKey::a, true}}), false);
+  REQUIRE(game.advance(fixture.step, false).completed_steps == 1);
+  REQUIRE(vehicle.control().manual_steering() != 0.0);
+
+  // A command-only frame can leave a throttle pulse queued in either latch.
+  pilot.apply(input::SetThrottle{0.75});
+  session->hold({1.0, 0.1, 0.5});
+  const auto focus_lost = route({KeyInput{InputKey::z, true}, WindowInput::focus_lost});
+  REQUIRE(focus_lost.clear_pilot_input);
+  app::apply_control_input(universe, pilot, focus_lost, game.paused);
+  REQUIRE(pilot.session() == session_id);
+  REQUIRE(session->attached());
+  CHECK(vehicle.control().manual_steering() == 0.0);
+  CHECK_FALSE(session->held().throttle_set);
+  CHECK(session->held().throttle_delta == 0.0);
+  CHECK(session->held().steering == 0.0);
+
+  const double initial_error = heading_error();
+  for (int tick = 0; tick < 120; ++tick) {
+    REQUIRE(game.advance(fixture.step, false).completed_steps == 1);
+  }
+  CHECK(heading_error() < initial_error);
+  CHECK(vehicle.control().throttle() == 0.25);
+  REQUIRE(vehicle.find_auto_steer_command());
+  CHECK(vehicle.find_auto_steer_command()->auto_steer_enabled());
+
+  const auto focus_gained = route({WindowInput::focus_gained, KeyInput{InputKey::z, true}});
+  app::apply_control_input(universe, pilot, focus_gained, game.paused);
+  REQUIRE(game.advance(fixture.step, false).completed_steps == 1);
+  CHECK(pilot.session() == session_id);
+  CHECK(session->attached());
+  CHECK(vehicle.control().throttle() == 1.0);
+}
+
 TEST_CASE("Cycling craft drains the old pilot's commands before attempting the switch") {
   using namespace flop;
   using namespace flop::platform;
@@ -275,17 +344,7 @@ TEST_CASE("Cycling craft drains the old pilot's commands before attempting the s
   CHECK_FALSE(route({KeyInput{InputKey::right_bracket, true, true}}).switch_to);
   CHECK_FALSE(route({next, WindowInput::focus_lost, WindowInput::focus_gained}).switch_to);
   const auto advance = [&](view::RoutedInput input) {
-    if (input.release_pilot) pilot.release(universe);
-    for (const auto &action : input.pilot)
-      pilot.apply(action);
-    if (auto *session = universe.control(pilot.session())) {
-      for (const auto &command : input.commands) {
-        if (const auto *craft = std::get_if<world::CraftCommand>(&command)) session->submit(*craft);
-        else universe.submit(std::get<world::WorldCommand>(command));
-      }
-      session->hold(pilot.sample());
-    }
-    const std::array<world::ControlSessionId, 1> pilots{pilot.session()};
+    app::apply_control_input(universe, pilot, input, false);
     REQUIRE_FALSE(game.advance(fixture.step, false).blocked);
     app::handle_craft_switch(scene, pilot, views, input, announcement);
   };

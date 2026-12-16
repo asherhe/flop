@@ -62,7 +62,7 @@ using FieldInput = std::variant<platform::KeyInput, platform::TextInput>;
 struct RoutedInput {
   ViewMode active{ViewMode::flight};
   std::vector<input::PilotAction> pilot;
-  bool release_pilot{};
+  bool clear_pilot_input{};
   bool toggle_pause{};
   std::vector<world::SimulationCommand> commands;
   std::vector<CameraGesture> camera;

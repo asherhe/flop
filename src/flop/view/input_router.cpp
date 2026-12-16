@@ -166,9 +166,13 @@ RoutedInput InputRouter::route(
     context.maneuver_map->clear_hover();
     context.maneuver_map->cancel_editor_input();
   }
-  if (field_focused_ != context.field_focused) {
+  const auto clear_pilot_input = [&] {
     held_ = {};
-    result.release_pilot = true;
+    result.pilot.clear();
+    result.clear_pilot_input = true;
+  };
+  if (field_focused_ != context.field_focused) {
+    clear_pilot_input();
     capture_.reset();
     field_focused_ = context.field_focused;
   }
@@ -362,9 +366,8 @@ RoutedInput InputRouter::route(
       case WindowInput::focus_lost:
         window_focused_ = false;
         result.switch_to.reset();
-        result.release_pilot = true;
+        clear_pilot_input();
         pointer_.reset();
-        held_ = {};
         invalidate_map();
         break;
       case WindowInput::resized: invalidate_map(); break;
@@ -434,10 +437,7 @@ RoutedInput InputRouter::route(
               *context.universe,
               map && result.active == ViewMode::map && map->viewport.covers_drawable()
           )) {
-        if (context.maneuver_map->typing()) {
-          held_ = {};
-          result.release_pilot = true;
-        }
+        if (context.maneuver_map->typing()) clear_pilot_input();
         continue;
       }
     }

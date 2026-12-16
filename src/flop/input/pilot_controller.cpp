@@ -34,6 +34,10 @@ void PilotController::release(world::Universe &universe) {
   if (auto *session = universe.control(session_)) session->set_attached(false);
   session_ = world::ControlSessionId::invalid;
   craft_ = world::CraftId::invalid;
+  clear_input();
+}
+
+void PilotController::clear_input() noexcept {
   throttle_rate_ = 0;
   steering_ = 0;
   pending_throttle_set_.reset();

@@ -29,6 +29,8 @@ public:
   // Detach the current session and clear latched input.
   void release(world::Universe &universe);
 
+  // Clear the controller's axes and pending throttle pulse.
+  void clear_input() noexcept;
   // Latch one resolved pilot action.
   void apply(const PilotAction &action) noexcept;
   // Produce the held input for the next step from the latched intentions.

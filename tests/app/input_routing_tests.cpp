@@ -489,6 +489,7 @@ TEST_CASE("A focused text field owns keys and clears held piloting input") {
        KeyInput{InputKey::z, true}}
   );
   CHECK(editing.active == ViewMode::flight);
+  CHECK(editing.clear_pilot_input);
   CHECK(throttle_rate(editing) == 0);
   CHECK(editing.commands.empty());
   REQUIRE(editing.field.size() == 5);
@@ -503,6 +504,7 @@ TEST_CASE("Window focus loss cancels capture and clears held controls") {
       router,
       flight,
       {KeyInput{InputKey::w, true},
+       KeyInput{InputKey::z, true},
        PointerEdge{PointerButton::left, {15, 20}, true},
        WindowInput::focus_lost,
        KeyInput{InputKey::w, true},
@@ -512,6 +514,8 @@ TEST_CASE("Window focus loss cancels capture and clears held controls") {
   );
   CHECK(actions.active == ViewMode::flight);
   CHECK(actions.invalidate_map);
+  CHECK(actions.clear_pilot_input);
+  CHECK_FALSE(throttle_set(actions));
   CHECK(throttle_rate(actions) == 0);
   CHECK(actions.picks.empty());
 }
@@ -1294,5 +1298,5 @@ TEST_CASE("keyboard actions resolve only while a pilot is bound and never follow
   const auto b = route(router, context, {KeyInput{InputKey::x, true}});
   CHECK(throttle_set(b) == 0.0);
   CHECK(b.commands.empty());
-  CHECK(route(router, context, {WindowInput::focus_lost}).release_pilot);
+  CHECK(route(router, context, {WindowInput::focus_lost}).clear_pilot_input);
 }

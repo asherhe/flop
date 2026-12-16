@@ -361,18 +361,7 @@ bool App::loop_once(AppState &state) {
 
   auto &universe = *state.game.scene.universe;
   const bool will_pause = state.game.paused != input.toggle_pause;
-  if (!will_pause) {
-    if (input.release_pilot) state.pilot.release(universe);
-    for (const auto &action : input.pilot)
-      state.pilot.apply(action);
-    auto *session = universe.control(state.pilot.session());
-    for (const auto &command : input.commands) {
-      if (const auto *world_command = std::get_if<world::WorldCommand>(&command))
-        universe.submit(*world_command);
-      else if (session) session->submit(std::get<world::CraftCommand>(command));
-    }
-    if (session) session->hold(state.pilot.sample());
-  }
+  apply_control_input(universe, state.pilot, input, will_pause);
   const auto result =
       state.game.advance(real_elapsed, input.toggle_pause, std::chrono::milliseconds(8));
   if (result.blocked) {

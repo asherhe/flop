@@ -11,6 +11,29 @@
 
 namespace flop::app {
 
+inline void apply_control_input(
+    world::Universe &universe,
+    input::PilotController &pilot,
+    const view::RoutedInput &input,
+    bool paused
+) {
+  auto *session = universe.control(pilot.session());
+  if (input.clear_pilot_input) {
+    pilot.clear_input();
+    if (session) session->clear_held_input();
+  }
+  if (paused) return;
+
+  for (const auto &action : input.pilot)
+    pilot.apply(action);
+  for (const auto &command : input.commands) {
+    if (const auto *world_command = std::get_if<world::WorldCommand>(&command))
+      universe.submit(*world_command);
+    else if (session) session->submit(std::get<world::CraftCommand>(command));
+  }
+  if (session) session->hold(pilot.sample());
+}
+
 struct CraftSwitch {
   enum class Status { changed, unchanged, unavailable };
   Status status;

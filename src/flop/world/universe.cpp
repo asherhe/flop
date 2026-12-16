@@ -443,11 +443,12 @@ const ControlSession *Universe::control(ControlSessionId id) const noexcept {
 
 void ControlSession::set_attached(bool attached) noexcept {
   attached_ = attached;
-  if (!attached_) {
-    // The craft keeps its persistent controls, but held input is cleared and steering released.
-    held_ = {};
-    universe_->controls_.release_steering(craft_);
-  }
+  if (!attached_) clear_held_input();
+}
+
+void ControlSession::clear_held_input() noexcept {
+  held_ = {};
+  universe_->controls_.release_steering(craft_);
 }
 
 void ControlSession::submit(CraftCommand command) {
