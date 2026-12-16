@@ -98,12 +98,8 @@ struct TrackedManeuverBurn {
   world::CraftId craft;
   ManeuverId node;
   ManeuverBurnWindow window;
-  // Committed state sampled before the step, in the craft's committed primary frame.
-  // record_burns records it as the execution entry and skips a step whose before_ut has
-  // already reached the new UT.
-  double before_ut;
-  orbit::OriginId before_origin_id;
-  orbit::StateVectors before_state;
+  // Committed sample in the craft's primary frame when the pre-step observation succeeds.
+  std::optional<orbit::OrbitState> before;
 };
 
 struct CompletedManeuverBurn {

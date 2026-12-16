@@ -357,7 +357,7 @@ std::optional<TrackedManeuverBurn> ManeuverPlanner::next_burn(
 ) const {
   const auto id = static_cast<world::CraftId>(craft.runtime_id());
   const auto track = [&](ManeuverId node, const ManeuverBurnWindow &window) {
-    return TrackedManeuverBurn{id, node, window, universe.ut_sec(), orbit::OriginId{}, {}};
+    return TrackedManeuverBurn{id, node, window, {}};
   };
   if (const auto *active = executing(id)) return track(active->id, active->execution->window);
   const double now = universe.ut_sec();
@@ -418,12 +418,10 @@ std::vector<TrackedManeuverBurn> ManeuverPlanner::prepare_burns(
     // unrepresentable seed leaves no sample; that craft's burn records nothing this step.
     try {
       if (const auto before = universe.sample_live_craft(burn->craft)) {
-        burn->before_ut = before->ut_sec;
-        burn->before_origin_id = before->output_origin_id;
-        burn->before_state = before->state;
+        burn->before = orbit::OrbitState{before->ut_sec, before->state, before->output_origin_id};
       }
     } catch (const std::exception &) {
-      // leave the default (before_ut == ut_sec), which record_burns skips
+      // leave the observation unavailable
     }
     burns.push_back(*burn);
   }
@@ -437,11 +435,9 @@ void ManeuverPlanner::record_burns(
   const double now = universe.ut_sec();
   const auto &origins = universe.orbital_origins();
   for (const auto &burn : burns) {
-    if (burn.before_ut >= now) continue;
+    if (!burn.before || burn.before->epoch >= now) continue;
     auto *node = mutable_node(burn.node);
     if (!node) continue;
-    const auto after = universe.sample_live_craft(burn.craft);
-    if (!after) continue;
 
     // Measure burn progress as the velocity still needed to reach the planned post-burn
     // orbit, evaluated at the maneuver's scheduled UT. Coast the craft's current committed
@@ -460,10 +456,16 @@ void ManeuverPlanner::record_burns(
         };
 
     orbit::StateVectors current_at_ref;
+    std::optional<orbit::StateVectors> before_reference;
     try {
+      const auto after = universe.sample_live_craft(burn.craft);
+      if (!after) continue;
       const orbit::OrbitState current{now, after->state, after->output_origin_id};
       const auto sample = orbit::sample_conic(origins, current, t_ref);
       current_at_ref = to_reference(sample.state, sample.native_origin_id, t_ref);
+      if (!node->execution)
+        before_reference =
+            to_reference(burn.before->state, burn.before->origin_id, burn.before->epoch);
     } catch (const std::exception &) {
       continue;
     }
@@ -476,29 +478,21 @@ void ManeuverPlanner::record_burns(
     const bool effected =
         (delivered - node->delivered_delta_v).length() >= min_observed_delta_v_m_per_s;
     if (node->execution && effected) node->execution->last_impulse_ut = now;
-    if (!burn.window.covers_time(now)) continue;
-    if (!burn.window.covers_position(current_at_ref.position)) continue;
-
-    if (!node->execution) {
-      if (!effected) continue;
-      // planned_exit is the target post-burn orbit: the reference state plus the full
-      // planned delta-v. It is frozen here and does not depend on progress so far.
-      auto planned_exit = window_reference;
-      planned_exit.state.velocity += node->planned_delta_v;
-      node->site = {window_reference.epoch, window_reference.origin_id, window_reference.state};
-      const auto before_reference =
-          to_reference(burn.before_state, burn.before_origin_id, burn.before_ut);
-      node->execution = ManeuverExecution{
-          burn.window, {burn.before_ut, before_reference, reference_frame}, planned_exit, now
-      };
+    if (burn.window.covers_time(now) && burn.window.covers_position(current_at_ref.position)) {
+      if (!node->execution && effected) {
+        // freeze the planned exit at the first eligible observation.
+        auto planned_exit = window_reference;
+        planned_exit.state.velocity += node->planned_delta_v;
+        node->site = {window_reference.epoch, window_reference.origin_id, window_reference.state};
+        node->execution = ManeuverExecution{
+            burn.window, {burn.before->epoch, *before_reference, reference_frame}, planned_exit, now
+        };
+      }
+      if (node->execution) node->delivered_delta_v = delivered;
     }
-    node->delivered_delta_v = delivered;
-  }
 
-  for (const auto &burn : burns) {
-    const auto *node = find(burn.node);
-    if (node && node->execution && node->burn_satisfied() &&
-        universe.ut_sec() - node->execution->last_impulse_ut >= burn_settle_sec)
+    if (node->execution && node->burn_satisfied() &&
+        now - node->execution->last_impulse_ut >= burn_settle_sec)
       (void)finish_burn(burn.node, universe);
   }
 }

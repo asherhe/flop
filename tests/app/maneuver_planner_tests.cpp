@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <numeric>
 #include <tuple>
@@ -1713,4 +1714,82 @@ TEST_CASE("Game keeps detached guidance until the owned session loses its plan")
   const auto reowned = game.advance(0, false);
   REQUIRE(reowned.commands.size() == 1);
   CHECK(reowned.commands.front().session == reopened);
+}
+
+TEST_CASE("An unavailable pre-step observation cannot become a burn execution entry") {
+  const world::UniverseConfig system{
+      .bodies = {{"Hamswell", 3.0e6, 9.8, 86400, {}}},
+      .resources = aligned_resources(),
+      .initial_ut_sec = 1
+  };
+  world::Universe universe(system);
+  const auto config = aligned_burn_craft();
+  const auto craft = universe.add_craft(config, aligned_part_types());
+  const auto site = ManeuverSite{0, universe.origin_id("Hamswell"), config.orbit->state};
+  ManeuverPlanner planner;
+  const auto id = planner.add(craft, site);
+  REQUIRE(set_components(planner, id, {10, 0}));
+
+  world::Universe unavailable(system);
+  auto invalid = config;
+  const double largest = std::numeric_limits<double>::max();
+  invalid.orbit->state.position = {largest, largest};
+  REQUIRE(unavailable.add_craft(invalid, aligned_part_types()) == craft);
+  REQUIRE_THROWS(unavailable.sample_live_craft(craft));
+  const auto burns = planner.prepare_burns(unavailable);
+  REQUIRE(burns.size() == 1);
+  CHECK_FALSE(burns.front().before);
+
+  submit_command(universe, craft, world::SetThrottle{0.5});
+  const auto step = universe.step();
+  REQUIRE(step.advanced);
+  planner.record_burns(burns, universe, step.blocked.has_value());
+  CHECK_FALSE(planner.find(id)->execution);
+  CHECK(planner.find(id)->delivered_delta_v == Vec2d{});
+  const auto valid = planner.prepare_burns(universe);
+  REQUIRE(valid.size() == 1);
+  REQUIRE(valid.front().before);
+  REQUIRE(universe.step().advanced);
+  planner.record_burns(valid, universe, false);
+  CHECK(planner.find(id)->execution);
+}
+
+TEST_CASE("Failed post-step propagation cannot settle a burn using stale evidence") {
+  world::Universe universe(
+      {.bodies = {{"Hamswell", 3.0e6, 9.8, 86400, {}}}, .resources = aligned_resources()}
+  );
+  const auto craft = universe.add_craft(aligned_burn_craft(), aligned_part_types());
+  ManeuverPlanner planner;
+  const auto id = planner.add(craft, verified_maneuver_site(universe, craft, 0).value());
+  REQUIRE(set_components(planner, id, {10, 0}));
+  submit_command(universe, craft, world::SetThrottle{1});
+  for (int i = 0; i < 400 && !planner.find(id)->burn_satisfied(); ++i) {
+    const auto burns = planner.prepare_burns(universe);
+    const auto tick = UniverseTickAccess::tick(universe, 0.1);
+    REQUIRE_FALSE(tick.blocked);
+    planner.record_burns(burns, universe, false);
+  }
+  const auto *executing = planner.find(id);
+  REQUIRE(executing->execution);
+  REQUIRE(executing->burn_satisfied());
+  const auto delivered = executing->delivered_delta_v;
+  auto burns = planner.prepare_burns(universe);
+  REQUIRE(burns.size() == 1);
+  burns.front().window.reference.epoch = std::numeric_limits<double>::infinity();
+
+  submit_command(universe, craft, world::SetThrottle{0});
+  const auto before = universe.ut_sec();
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 0.3).blocked);
+  const auto committed = universe.sample_live_craft(craft).value();
+  REQUIRE(committed.ut_sec > before);
+  planner.record_burns(burns, universe, false);
+  REQUIRE(planner.find(id));
+  CHECK_FALSE(planner.last_burn(craft));
+  CHECK(planner.find(id)->delivered_delta_v == delivered);
+  CHECK(universe.sample_live_craft(craft)->state == committed.state);
+
+  const auto valid = planner.prepare_burns(universe);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 0.1).blocked);
+  planner.record_burns(valid, universe, false);
+  CHECK(planner.last_burn(craft));
 }
