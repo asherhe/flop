@@ -2,6 +2,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <span>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -51,6 +52,16 @@ constexpr float DT_SEC = 1.0f / 60.0f;
 constexpr int SUBSTEPS = flop::app::ORBITAL_TEST_SUBSTEPS;
 constexpr int STEPS = 180;
 constexpr auto WELD = flop::app::ORBITAL_TEST_BASELINE_WELD;
+
+void enable_self_anchored_physics(
+    Universe &universe,
+    CraftId id,
+    std::span<const PartColliders> colliders,
+    const flop::world::RecenterThresholds &thresholds,
+    LocalPhysicsPolicy policy
+) {
+  universe.enable_local_physics(id, id, colliders, WELD, thresholds, SUBSTEPS, policy);
+}
 
 Universe load_universe(const AssetResolver &resolver) {
   return Universe(
@@ -481,7 +492,7 @@ TEST_CASE("A neighbor can join and leave at committed UT without interrupting a 
   const auto b = static_cast<CraftId>(neighbor.runtime_id());
   const auto colliders = anchor.part_colliders();
   const auto policy = LocalPhysicsPolicy::event_driven;
-  universe.enable_local_physics(a, a, colliders, WELD, {100, 10}, SUBSTEPS, policy);
+  enable_self_anchored_physics(universe, a, colliders, {100, 10}, policy);
   const auto *world = universe.local_physics_world();
   anchor.control().set_throttle(1.0);
   REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
@@ -537,9 +548,7 @@ TEST_CASE("Switching the physics anchor keeps overlapping assemblies and checks 
   auto &anchor = load_craft(resolver, universe);
   const auto a = static_cast<CraftId>(anchor.runtime_id());
   const auto colliders = anchor.part_colliders();
-  universe.enable_local_physics(
-      a, a, colliders, WELD, {100, 10}, SUBSTEPS, LocalPhysicsPolicy::event_driven
-  );
+  enable_self_anchored_physics(universe, a, colliders, {100, 10}, LocalPhysicsPolicy::event_driven);
   const auto track = [&](double offset) {
     auto &craft = load_craft(resolver, universe, {offset, 0});
     const auto id = static_cast<CraftId>(craft.runtime_id());
@@ -626,7 +635,7 @@ TEST_CASE("A shared contact promotes both participants and leaves a third craft 
   const auto coast = universe.craft(c).orbit_state();
   const std::vector<PartColliders> boxes{{.polygons = {{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}}}};
   const auto policy = LocalPhysicsPolicy::event_driven;
-  universe.enable_local_physics(a, a, boxes, WELD, {100, 10}, SUBSTEPS, policy);
+  enable_self_anchored_physics(universe, a, boxes, {100, 10}, policy);
   universe.add_local_physics_craft(b, boxes, WELD, policy);
   universe.add_local_physics_craft(c, boxes, WELD, policy);
   const auto &world = *universe.local_physics_world();
@@ -667,9 +676,9 @@ TEST_CASE("Shared physics advances each engine once and rebases all assemblies t
   const auto b = static_cast<CraftId>(neighbor.runtime_id());
   const auto s = static_cast<CraftId>(solo.runtime_id());
   const auto colliders = anchor.part_colliders();
-  shared.enable_local_physics(a, a, colliders, WELD, {1e6, 0.001}, SUBSTEPS);
+  enable_self_anchored_physics(shared, a, colliders, {1e6, 0.001}, LocalPhysicsPolicy::manual);
   shared.add_local_physics_craft(b, colliders, WELD, LocalPhysicsPolicy::event_driven);
-  reference.enable_local_physics(s, s, colliders, WELD, {1e6, 1e6}, SUBSTEPS);
+  enable_self_anchored_physics(reference, s, colliders, {1e6, 1e6}, LocalPhysicsPolicy::manual);
   const auto &world = *shared.local_physics_world();
   const double initial_mass = world.part_mass_kg(a, 1);
   anchor.control().set_throttle(1);
@@ -781,8 +790,12 @@ TEST_CASE("Universe recenters a self-anchored Box2D craft after solving its load
   auto &loose_craft = load_craft(resolver, loose);
   const auto id = static_cast<CraftId>(tight_craft.runtime_id());
 
-  tight.enable_local_physics(id, id, tight_craft.part_colliders(), WELD, {1e6, 0.001}, SUBSTEPS);
-  loose.enable_local_physics(id, id, loose_craft.part_colliders(), WELD, {1e6, 1e6}, SUBSTEPS);
+  enable_self_anchored_physics(
+      tight, id, tight_craft.part_colliders(), {1e6, 0.001}, LocalPhysicsPolicy::manual
+  );
+  enable_self_anchored_physics(
+      loose, id, loose_craft.part_colliders(), {1e6, 1e6}, LocalPhysicsPolicy::manual
+  );
   const auto &recentered = *tight.local_physics_world();
   const auto &control = *loose.local_physics_world();
   constexpr std::size_t TANK = 1;
@@ -855,10 +868,10 @@ TEST_CASE("A physics event promotes the shadow without burning fuel twice") {
   const auto id = static_cast<CraftId>(craft.runtime_id());
   REQUIRE(id == static_cast<CraftId>(control.runtime_id()));
   const auto colliders = craft.part_colliders();
-  universe.enable_local_physics(
-      id, id, colliders, WELD, {100, 10}, SUBSTEPS, LocalPhysicsPolicy::event_driven
+  enable_self_anchored_physics(
+      universe, id, colliders, {100, 10}, LocalPhysicsPolicy::event_driven
   );
-  reference.enable_local_physics(id, id, colliders, WELD, {100, 10}, SUBSTEPS);
+  enable_self_anchored_physics(reference, id, colliders, {100, 10}, LocalPhysicsPolicy::manual);
 
   const auto *shadow = universe.local_physics_world();
   REQUIRE(shadow);
@@ -914,8 +927,8 @@ TEST_CASE("A drifting physics shadow is reseeded from the authoritative rails st
       {{"box", "Box", 100, false, {}}}
   );
   const std::vector<PartColliders> colliders{{.polygons = {{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}}}};
-  universe.enable_local_physics(
-      id, id, colliders, WELD, {100, 10}, SUBSTEPS, LocalPhysicsPolicy::event_driven
+  enable_self_anchored_physics(
+      universe, id, colliders, {100, 10}, LocalPhysicsPolicy::event_driven
   );
   const auto *shadow = universe.local_physics_world();
   REQUIRE(shadow);
@@ -959,7 +972,7 @@ TEST_CASE("A settled Box2D craft returns to rails at the committed tick on reque
   const auto id = static_cast<CraftId>(craft.runtime_id());
   const auto colliders = craft.part_colliders();
   CHECK_FALSE(universe.return_to_rails(id));
-  universe.enable_local_physics(id, id, colliders, WELD, {1e6, 0.001}, SUBSTEPS);
+  enable_self_anchored_physics(universe, id, colliders, {1e6, 0.001}, LocalPhysicsPolicy::manual);
   CHECK_FALSE(universe.return_to_rails(CraftId::invalid));
   CHECK_FALSE(universe.can_return_to_rails(id));
 
@@ -1018,7 +1031,7 @@ TEST_CASE("A settled Box2D craft returns to rails at the committed tick on reque
       Approx(motion.angular_momentum_kg_m2_per_s)
   );
 
-  universe.enable_local_physics(id, id, colliders, WELD, {1e6, 0.001}, SUBSTEPS);
+  enable_self_anchored_physics(universe, id, colliders, {1e6, 0.001}, LocalPhysicsPolicy::manual);
   const auto &restored = *universe.local_physics_world();
   const auto transform =
       flop::world::CoordTransform::between(universe.orbital_origins(), restored.snapshot(), frame);
@@ -1062,7 +1075,7 @@ TEST_CASE("Flight visibility follows the camera across local physics and rails")
   const auto b = static_cast<CraftId>(load_craft(resolver, universe, {12, 0}).runtime_id());
   const auto c = static_cast<CraftId>(load_craft(resolver, universe, {1000, 0}).runtime_id());
   const auto colliders = anchor.part_colliders();
-  universe.enable_local_physics(a, a, colliders, WELD, {100, 10}, SUBSTEPS);
+  enable_self_anchored_physics(universe, a, colliders, {100, 10}, LocalPhysicsPolicy::manual);
   universe.track_local_physics_craft(b, colliders, WELD);
   universe.track_local_physics_craft(c, colliders, WELD);
   REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
@@ -1108,7 +1121,9 @@ TEST_CASE("Flight sprites and mounted lights follow committed Box2D part poses")
   auto universe = load_universe(resolver);
   auto &craft = load_craft(resolver, universe);
   const auto id = static_cast<CraftId>(craft.runtime_id());
-  universe.enable_local_physics(id, id, craft.part_colliders(), WELD, {1e6, 0.001}, SUBSTEPS);
+  enable_self_anchored_physics(
+      universe, id, craft.part_colliders(), {1e6, 0.001}, LocalPhysicsPolicy::manual
+  );
   const auto &physics = *universe.local_physics_world();
   constexpr std::size_t POD = 0;
   auto *light = craft.mutable_parts()[POD].get_plugin<craft::plugin::LightPlugin>();
@@ -1218,7 +1233,7 @@ TEST_CASE("A touching assembly cannot hand off to rails even when motion is sett
   );
   const PartColliders box{.polygons = {{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}}};
   const std::vector colliders{box, box};
-  universe.enable_local_physics(id, id, colliders, WELD, {100, 10}, SUBSTEPS, policy);
+  enable_self_anchored_physics(universe, id, colliders, {100, 10}, policy);
   if (policy == LocalPhysicsPolicy::event_driven) {
     CHECK_FALSE(universe.local_physics_authoritative(id));
     REQUIRE_FALSE(universe.tick(DT_SEC).blocked);
@@ -1250,7 +1265,9 @@ TEST_CASE("Craft effect frame survives independent physics and rails handoffs") 
   REQUIRE_FALSE(batches[1].particles->particles().empty());
   const auto trail_particle = batches[1].particles->particles().front();
   // Physics recenters under thrust while the effect frame retains its own thresholds.
-  universe.enable_local_physics(id, id, craft.part_colliders(), WELD, {1e6, 0.001}, SUBSTEPS);
+  enable_self_anchored_physics(
+      universe, id, craft.part_colliders(), {1e6, 0.001}, LocalPhysicsPolicy::manual
+  );
   CHECK(frame == universe.effect_frame(id));
   CHECK(
       universe.local_physics_world()->snapshot().origin.epoch ==
