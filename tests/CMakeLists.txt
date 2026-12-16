@@ -62,7 +62,10 @@ target_link_libraries(flop_app_tests PRIVATE flop_core Catch2::Catch2WithMain)
 target_include_directories(flop_app_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 set_source_files_properties(config/save_decode_tests.cpp app/game_scene_tests.cpp PROPERTIES
     COMPILE_DEFINITIONS "FLOP_FIXTURES=\"${CMAKE_CURRENT_SOURCE_DIR}/fixtures\"")
-add_executable(flop_physics_benchmark EXCLUDE_FROM_ALL physics/warp_benchmark.cpp)
+add_executable(flop_physics_benchmark EXCLUDE_FROM_ALL
+    physics/warp_benchmark.cpp
+    support/orbital_scene.cpp
+)
 target_link_libraries(flop_physics_benchmark PRIVATE flop_core)
 target_include_directories(flop_physics_benchmark PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(flop_physics_benchmark PRIVATE

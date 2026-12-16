@@ -35,6 +35,7 @@ block()
       URL_HASH SHA256=ffec747b27a2267016f8d0240d658c82d187fb2271fa0f69fcbe53fbc067180d
   )
   FetchContent_MakeAvailable(box2d)
+  target_compile_definitions(box2d PRIVATE B2_MAX_WORLDS=128)
 endblock()
 
 

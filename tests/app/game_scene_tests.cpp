@@ -954,7 +954,13 @@ TEST_CASE("Switching between distant craft keeps both burns and the detached sha
   wait_until_quiet(a);
   CHECK(universe.craft(a).control().throttle() == 0);
   CHECK(UniversePhysicsAccess::neighborhood(universe, a) == solver_a);
+  universe.control(session_a)->submit(SetThrottle{1});
+  REQUIRE(universe.step().advanced);
+  REQUIRE(UniversePhysicsAccess::authoritative(universe, a));
   universe.close_control(session_a);
+  REQUIRE(universe.step().advanced);
+  CHECK(UniversePhysicsAccess::neighborhood(universe, a) == solver_a);
+  wait_until_quiet(a);
   REQUIRE(universe.step().advanced);
   CHECK_FALSE(UniversePhysicsAccess::neighborhood(universe, a));
   CHECK(UniversePhysicsAccess::neighborhood(universe, b) == solver_b);
@@ -1110,4 +1116,86 @@ TEST_CASE("An approaching craft shares the solver before contact and separates a
   CAPTURE(merge_impulse_change, split_impulse_change);
   CHECK(std::isfinite(merge_impulse_change));
   CHECK(std::isfinite(split_impulse_change));
+}
+
+TEST_CASE("Blocked rails preflight preserves two live neighborhoods and held input") {
+  using namespace flop::world;
+  auto scene = flop::test::orbital_scene(true);
+  auto &universe = *scene.universe;
+  const auto a = scene.craft.front();
+  auto remote = flop::test::powered_stack("remote-");
+  remote.orbit->state.position.x += 40000;
+  const auto b = universe.add_craft(std::move(remote), flop::test::stack_types());
+  const auto session_a = universe.open_control(a).value();
+  const auto session_b = universe.open_control(b).value();
+  REQUIRE(universe.step().advanced);
+
+  const auto *local_a = UniversePhysicsAccess::neighborhood(universe, a);
+  const auto *local_b = UniversePhysicsAccess::neighborhood(universe, b);
+  REQUIRE(local_a);
+  REQUIRE(local_b);
+  REQUIRE(local_a != local_b);
+  const auto parts_a = local_a->part_states(a);
+  const auto parts_b = local_b->part_states(b);
+  const auto mass_a = universe.craft(a).mass_properties().total_mass_kg;
+  const auto mass_b = universe.craft(b).mass_properties().total_mass_kg;
+  auto invalid = flop::test::powered_stack("overflow-");
+  const auto largest = std::numeric_limits<double>::max();
+  invalid.orbit->state.position = {largest, largest};
+  const auto bad = universe.add_craft(std::move(invalid), flop::test::stack_types());
+  universe.control(session_a)->hold({0.5, 0, 0});
+  universe.control(session_b)->hold({0.5, 0, 0});
+  const auto ut = universe.ut_sec();
+
+  const auto result = universe.step();
+  REQUIRE(result.blocked);
+  CHECK(result.blocked->craft_id == bad);
+  CHECK_FALSE(result.advanced);
+  CHECK(universe.ut_sec() == ut);
+  CHECK(UniversePhysicsAccess::neighborhood(universe, a) == local_a);
+  CHECK(UniversePhysicsAccess::neighborhood(universe, b) == local_b);
+  CHECK(local_a->snapshot().origin.epoch == ut);
+  CHECK(local_b->snapshot().origin.epoch == ut);
+  CHECK(local_a->part_state(a, 0).pose.position_meters == parts_a.front().pose.position_meters);
+  CHECK(local_a->part_state(a, 0).velocity_m_per_s == parts_a.front().velocity_m_per_s);
+  CHECK(local_b->part_state(b, 0).pose.position_meters == parts_b.front().pose.position_meters);
+  CHECK(local_b->part_state(b, 0).velocity_m_per_s == parts_b.front().velocity_m_per_s);
+  CHECK(universe.craft(a).mass_properties().total_mass_kg == mass_a);
+  CHECK(universe.craft(b).mass_properties().total_mass_kg == mass_b);
+  CHECK(universe.craft(a).control().throttle() == 0);
+  CHECK(universe.craft(b).control().throttle() == 0);
+  CHECK(universe.control(session_a)->held().throttle_set == 0.5);
+  CHECK(universe.control(session_b)->held().throttle_set == 0.5);
+}
+
+TEST_CASE("A controlled encounter is enforced while an unrelated craft keeps burning") {
+  using namespace flop::world;
+  WarpFixture fixture;
+  auto &universe = *fixture.game.scene.universe;
+  const auto burning = fixture.game.scene.craft.front();
+  const auto [first, second] = fixture.distant_pair(0.5);
+  submit_craft(universe, burning, SetThrottle{0.5});
+  REQUIRE(universe.open_control(first));
+  universe.submit(StepWarp{4});
+  const auto result = universe.step();
+  REQUIRE_FALSE(result.blocked);
+  REQUIRE(result.advanced);
+  CHECK(universe.warp().warp == 20);
+  const auto stop = std::ranges::find_if(result.facts, [](const TickFact &fact) {
+    return std::holds_alternative<PhysicsStop>(fact);
+  });
+  REQUIRE(stop != result.facts.end());
+  const auto &physics = std::get<PhysicsStop>(*stop);
+  CHECK(physics.first == first);
+  CHECK(physics.second == second);
+  CHECK(physics.enforced);
+  CHECK(physics.reason == PhysicsStopReason::interaction);
+  const auto *burn_solver = UniversePhysicsAccess::neighborhood(universe, burning);
+  const auto *encounter = UniversePhysicsAccess::neighborhood(universe, first);
+  REQUIRE(burn_solver);
+  REQUIRE(encounter);
+  CHECK(burn_solver != encounter);
+  CHECK(UniversePhysicsAccess::neighborhood(universe, second) == encounter);
+  CHECK(UniversePhysicsAccess::authoritative(universe, burning));
+  CHECK(universe.craft(burning).control().throttle() == 0.5);
 }

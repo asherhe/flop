@@ -373,6 +373,7 @@ void PhysicsManager::add_craft(
     LocalPhysicsPolicy policy
 ) {
   if (!primary()) throw std::logic_error("Start a local physics world before adding craft");
+  if (find(craft_id)) throw std::invalid_argument("Craft is already in local physics");
   auto &entry = universe.craft_.at(craft_id);
   const auto center = universe.sample_live_craft(craft_id).value();
   radius_cache_.erase(craft_id);
@@ -392,7 +393,7 @@ void PhysicsManager::track_craft(
   auto &local = *primary();
   auto &entry = universe.craft_.at(craft_id);
   auto &registered = *entry.craft;
-  if (local.members.contains(craft_id) || local.waiting.contains(craft_id))
+  if (find(craft_id) || local.waiting.contains(craft_id))
     throw std::invalid_argument("Craft is already tracked or in local physics");
 
   physics::validate_assembly_setup(registered, colliders, weld);
@@ -807,9 +808,9 @@ void PhysicsManager::commit_transfers(
   }
   for (const auto &local : active_) {
     if (local->members.empty()) continue;
-    if (!local->members.contains(local->anchor_id) ||
-        std::ranges::any_of(transfers, [&](const Transfer &move) {
-          return move.destination == local.get();
+    if (std::ranges::any_of(transfers, [&](const Transfer &move) {
+          return move.destination == local.get() ||
+                 (move.source == local.get() && move.id == local->anchor_id);
         }))
       choose_anchor(universe, *local);
   }

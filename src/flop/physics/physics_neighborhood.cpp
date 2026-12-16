@@ -439,7 +439,7 @@ struct PhysicsNeighborhood::Solver {
     definition.workerCount = 0;
     world = b2CreateWorld(&definition);
     if (!b2World_IsValid(world)) {
-      throw std::runtime_error("Could not create a Box2D world");
+      throw std::runtime_error("Box2D world capacity exhausted");
     }
   }
 

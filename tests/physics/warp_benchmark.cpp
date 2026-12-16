@@ -9,6 +9,7 @@
 #include <memory>
 #include <numbers>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -27,6 +28,7 @@
 #include "flop/world/comoving_frame.hpp"
 #include "flop/world/control_session.hpp"
 
+#include "support/orbital_scene.hpp"
 #include "support/universe_physics_access.hpp"
 #include "support/universe_tick_access.hpp"
 
@@ -296,11 +298,70 @@ Measurement measure(const Scenario &scenario, const WeldProfile &profile, StepMo
   std::ranges::sort(result.frame_ms);
   return result;
 }
+void measure_idle_neighborhoods() {
+  using namespace flop::world;
+  constexpr int warmup_steps = 100;
+  constexpr int samples = 4000;
+  std::cout << "neighborhoods,warp,steps,mean_step_us,median_step_us,p95_step_us\n";
+  for (const int count : {1, 2, 4}) {
+    for (const int warp_steps : {0, 4}) {
+      auto scene = flop::test::orbital_scene(true);
+      auto &world = *scene.universe;
+      (void)world.open_control(scene.craft.front()).value();
+      for (int index = 1; index < count; ++index) {
+        auto config = flop::test::powered_stack("idle-" + std::to_string(index) + "-");
+        config.orbit->state.position.x += 40000.0 * index;
+        const auto id = world.add_craft(std::move(config), flop::test::stack_types());
+        (void)world.open_control(id).value();
+      }
+      world.submit(StepWarp{warp_steps});
+      const auto step = [&] {
+        const auto result = world.step();
+        if (result.blocked) throw std::runtime_error(result.blocked->detail);
+        if (!result.advanced) throw std::runtime_error("Idle benchmark did not advance");
+        if (std::ranges::any_of(result.facts, [](const TickFact &fact) {
+              return std::holds_alternative<PhysicsStop>(fact);
+            })) {
+          throw std::runtime_error("Idle benchmark craft encountered one another");
+        }
+      };
+      for (int sample = 0; sample < warmup_steps; ++sample)
+        step();
+      const auto verify_neighborhoods = [&] {
+        std::set<const physics::PhysicsNeighborhood *> distinct;
+        for (const auto id : world.craft_ids())
+          distinct.insert(UniversePhysicsAccess::neighborhood(world, id));
+        if (distinct.contains(nullptr) || distinct.size() != static_cast<std::size_t>(count))
+          throw std::runtime_error("Idle benchmark did not retain the requested neighborhoods");
+      };
+      verify_neighborhoods();
+
+      std::vector<double> elapsed;
+      elapsed.reserve(samples);
+      double total{};
+      for (int sample = 0; sample < samples; ++sample) {
+        const auto start = Clock::now();
+        step();
+        const auto micros = std::chrono::duration<double, std::micro>(Clock::now() - start).count();
+        elapsed.push_back(micros);
+        total += micros;
+      }
+      verify_neighborhoods();
+      std::ranges::sort(elapsed);
+      std::cout << count << ',' << world.warp().warp << ',' << samples << ',' << total / samples
+                << ',' << elapsed[samples / 2] << ',' << elapsed[samples * 95 / 100 - 1] << '\n';
+    }
+  }
+}
 } // namespace
 
 int main(int argc, char **argv) try {
+  if (argc == 2 && std::string_view(argv[1]) == "--idle-neighborhoods") {
+    measure_idle_neighborhoods();
+    return 0;
+  }
   if (argc > 2 || (argc == 2 && std::string_view(argv[1]) == "--help")) {
-    std::cerr << "Usage: flop_physics_benchmark [scenario.yaml]\n";
+    std::cerr << "Usage: flop_physics_benchmark [scenario.yaml | --idle-neighborhoods]\n";
     return argc > 2 ? 2 : 0;
   }
   auto scenario = load_scenario(FLOP_BENCHMARK_SCENARIO);

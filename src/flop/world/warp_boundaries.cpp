@@ -140,7 +140,8 @@ PhysicsManager::Active *PhysicsManager::compatible_world(
 }
 
 bool PhysicsManager::can_admit(Universe &universe, Pair pair, double at_ut_sec) const {
-  if (controlled(universe, pair.first) || controlled(universe, pair.second)) return true;
+  if (settings_.enabled && (controlled(universe, pair.first) || controlled(universe, pair.second)))
+    return true;
   const auto *first = find(pair.first);
   const auto *second = find(pair.second);
   if (first && second && first != second) return false;
