@@ -1,4 +1,4 @@
-// TickScheduler: pause, single-step, the warp ladder and ceiling, the 60 Hz
+// TickScheduler: pause, the warp ladder and ceiling, the 60 Hz
 // fixed-step accumulator, and the eight-step catch-up cap. The scheduler has no
 // SDL or Universe dependency; these drive it with plain real time, actions, and
 // a warp ceiling.
@@ -52,22 +52,6 @@ TEST_CASE("Pause halts stepping and clears the accumulator") {
   unpause.toggle_pause = true;
   // resuming does not replay the real time spent paused
   CHECK(scheduler.advance(0.0, unpause, NO_CEILING).fixed_step_count == 0);
-}
-
-TEST_CASE("Single-step runs exactly one step while paused") {
-  TickScheduler scheduler;
-  SchedulerActions pause;
-  pause.toggle_pause = true;
-  (void)scheduler.advance(0.0, pause, NO_CEILING);
-
-  SchedulerActions step;
-  step.single_steps = 1;
-  const auto schedule = scheduler.advance(0.0, step, NO_CEILING);
-  CHECK(schedule.paused);
-  CHECK(schedule.fixed_step_count == 1);
-
-  // single-step does not consume or depend on real time
-  CHECK(scheduler.advance(0.0, {}, NO_CEILING).fixed_step_count == 0);
 }
 
 TEST_CASE("The catch-up cap bounds steps and reports discarded real time") {

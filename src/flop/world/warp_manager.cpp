@@ -168,30 +168,19 @@ void WarpManager::step(Universe &universe, StepRequest request, StepResult &resu
         }
         entry.warp =
             CommandRouter::Result::WarpSelection{WARP_LADDER[requested], WARP_LADDER[index]};
-      } else if (std::holds_alternative<CancelWarp>(*command)) {
+      } else {
         index = 0;
         entry.warp = CommandRouter::Result::WarpSelection{1.0, 1.0};
-      } else if (std::holds_alternative<TogglePause>(*command)) {
-        status_.paused = !status_.paused;
-        result.facts.emplace_back(PauseChanged{universe.ut_sec(), status_.paused});
-        if (!status_.paused) pending_single_steps_ = 0;
-      } else if (status_.paused) {
-        ++pending_single_steps_;
-      } else {
-        entry.status = CommandRouter::Status::unsupported;
       }
     }
   }
   select(universe, index, result);
 
-  const bool offered_motion =
-      status_.paused ? pending_single_steps_ > 0 : request == StepRequest::due;
-  if (!offered_motion) {
+  if (request == StepRequest::service) {
     const auto due = boundaries(universe, universe.ut_sec());
-    if (report_boundaries(universe, due, result)) pending_single_steps_ = 0;
+    (void)report_boundaries(universe, due, result);
     return;
   }
-  if (status_.paused) --pending_single_steps_;
 
   bool apply_held = !locked_at_entry && !status_.rails_only;
   const double start_ut_sec = universe.ut_sec();
@@ -218,7 +207,6 @@ void WarpManager::step(Universe &universe, StepRequest request, StepResult &resu
       if (tick.blocked) {
         result.facts.resize(boundary_fact_count);
         result.blocked = std::move(tick.blocked);
-        pending_single_steps_ = 0;
         return;
       }
       result.facts.insert(
@@ -236,10 +224,7 @@ void WarpManager::step(Universe &universe, StepRequest request, StepResult &resu
                  std::visit([](const auto &fact) { return fact.ut_sec; }, second);
         }
     );
-    if (stopped) {
-      pending_single_steps_ = 0;
-      break;
-    }
+    if (stopped) break;
   }
   result.advanced = universe.ut_sec() > start_ut_sec;
 }

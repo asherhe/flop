@@ -44,7 +44,6 @@ private:
   void admit(Universe &universe, Pair pair) const;
 
   WarpStatus status_;
-  std::size_t pending_single_steps_{};
   std::optional<PhysicsSetup> physics_setup_;
   std::map<Pair, double> warned_entries_;
   std::map<Pair, bool> reported_physics_;

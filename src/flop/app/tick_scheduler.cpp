@@ -60,7 +60,6 @@ TickSchedule TickScheduler::advance(double real_dt, SchedulerActions actions, do
   if (paused_) {
     clear_debt();
     discarded_real_time_sec_ = 0.0;
-    schedule.fixed_step_count = actions.single_steps;
   } else {
     schedule.fixed_step_count = due_steps(real_dt);
     schedule.discarded_real_time_sec = discarded_real_time_sec();

@@ -21,7 +21,6 @@ enum class Action {
   warp_up,
   cancel_warp,
   pause,
-  single_step,
   maneuver
 };
 
@@ -44,7 +43,6 @@ inline constexpr auto maneuver_shortcut = platform::InputKey::n;
   case InputKey::period: return Action::warp_up;
   case InputKey::slash: return Action::cancel_warp;
   case InputKey::escape: return Action::pause;
-  case InputKey::o: return Action::single_step;
   case maneuver_shortcut: return Action::maneuver;
   default: return Action::none;
   }

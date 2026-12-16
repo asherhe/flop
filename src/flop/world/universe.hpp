@@ -44,7 +44,6 @@ class WarpManager;
 struct WarpStatus {
   std::size_t index{};
   double warp{1.0};
-  bool paused{};
   bool rails_only{};
 };
 
@@ -75,12 +74,6 @@ struct AppliedSOICrossing {
   orbit::OriginId to;
 };
 
-// A fact produced during a tick, reported chronologically in TickResult.
-struct PauseChanged {
-  double ut_sec;
-  bool paused;
-};
-
 struct CollisionWarning {
   CraftId first;
   CraftId second;
@@ -99,8 +92,7 @@ struct PhysicsStop {
   bool enforced;
 };
 
-using TickFact =
-    std::variant<AppliedSOICrossing, WarpChanged, PauseChanged, CollisionWarning, PhysicsStop>;
+using TickFact = std::variant<AppliedSOICrossing, WarpChanged, CollisionWarning, PhysicsStop>;
 
 // manual assemblies keep authority until handoff. event-driven assemblies start on rails
 enum class LocalPhysicsPolicy : std::uint8_t { manual, event_driven };
@@ -258,9 +250,10 @@ public:
   CommandRouter::Status apply_held_input(ControlSessionId id);
 
   [[nodiscard]] const WarpStatus &warp() const noexcept;
+  // service resolves queued commands and boundaries at committed UT without offering motion.
   StepResult step(StepRequest request = StepRequest::due);
 
-  // submit warp and pause commands. craft commands enter only through sessions.
+  // submit warp commands. craft commands enter only through sessions.
   [[nodiscard]] CommandRouter &controls() noexcept { return controls_; }
   [[nodiscard]] const CommandRouter &controls() const noexcept { return controls_; }
 

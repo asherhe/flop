@@ -22,9 +22,7 @@ struct StepWarp {
   int steps;
 };
 struct CancelWarp {};
-struct TogglePause {};
-struct SingleStep {};
-using WorldCommand = std::variant<StepWarp, CancelWarp, TogglePause, SingleStep>;
+using WorldCommand = std::variant<StepWarp, CancelWarp>;
 
 // routes craft commands and held pilot input through narrow craft access. commands enter only
 // through a ControlSession, which tags each with its session id; the router resolves the
@@ -62,7 +60,7 @@ public:
 
   [[nodiscard]] bool has_pending() const noexcept { return !pending_.empty(); }
 
-  // drain commands in submission order, including while the simulation is paused
+  // drain legacy craft commands in submission order
   std::vector<Result> apply_commands();
   // apply one session's latched held input to its craft. returns the outcome for the throttle
   // and steering write. no-op result when the session's craft is gone or input is locked.

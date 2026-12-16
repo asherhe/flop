@@ -127,7 +127,6 @@ void InputRouter::game_key(const platform::KeyInput &key, RoutedInput &result) {
   case Action::warp_up: ++result.scheduler.warp_steps; break;
   case Action::cancel_warp: result.scheduler.warp_cancel = true; break;
   case Action::pause: result.scheduler.toggle_pause = true; break;
-  case Action::single_step: ++result.scheduler.single_steps; break;
   default: break;
   }
 }

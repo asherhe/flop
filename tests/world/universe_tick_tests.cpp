@@ -1159,44 +1159,46 @@ TEST_CASE(
   CHECK(preview.commands.empty());
   CHECK(preview.schedule.limiting_craft == b);
   CHECK(world.craft(b).control().throttle() == 0);
-  const auto single = game.advance(0, {.single_steps = 1}, pilots);
-  CHECK(single.completed_ticks == 20);
+  CHECK(preview.completed_ticks == 0);
+  CHECK(world.ut_sec() == 0);
+  const auto resumed =
+      game.advance(app::TickScheduler::REAL_TIME_STEP_SEC, {.toggle_pause = true}, pilots);
+  CHECK(resumed.completed_ticks == 20);
   CHECK(world.craft(b).control().throttle() == Approx(0.005));
   CHECK(world.ut_sec() == Approx(20 * app::TickScheduler::REAL_TIME_STEP_SEC));
-  const auto catchup =
-      game.advance(2 * app::TickScheduler::REAL_TIME_STEP_SEC, {.toggle_pause = true}, pilots);
+  const auto catchup = game.advance(2 * app::TickScheduler::REAL_TIME_STEP_SEC, {}, pilots);
   CHECK(catchup.completed_ticks == 40);
   CHECK(world.craft(b).control().throttle() == Approx(0.015));
 }
 
-TEST_CASE("Universe services commands without motion and spends paused grants at nominal warp") {
+TEST_CASE("Universe services ordered commands without advancing or consuming held input") {
   using namespace flop::world;
   Universe universe({.bodies = {root_body()}, .resources = resource_types()});
   const auto id = universe.add_craft(burn_craft(), craft_types());
   const auto session = universe.open_control(id).value();
   universe.control(session)->hold({std::nullopt, 0.005, 0});
-  universe.controls().submit(SingleStep{});
+  const auto fuel = tank_fuel(universe.craft(id));
   universe.control(session)->submit(SetThrottle{0.25});
-  universe.controls().submit(TogglePause{});
   universe.controls().submit(StepWarp{4});
   const auto service = universe.step(StepRequest::service);
-  REQUIRE(service.commands.size() == 4);
-  CHECK(service.commands[0].status == CommandRouter::Status::unsupported);
-  CHECK(service.commands[1].session == session);
-  CHECK(service.commands[2].status == CommandRouter::Status::applied);
+  REQUIRE(service.commands.size() == 2);
+  CHECK(service.commands[0].session == session);
+  CHECK(service.commands[0].status == CommandRouter::Status::applied);
+  REQUIRE(service.commands[1].warp);
+  CHECK(service.commands[1].warp->effective == 20);
+  CHECK(universe.warp().warp == 20);
   CHECK_FALSE(service.advanced);
-  CHECK(universe.warp().paused);
+
+  const auto repeated = universe.step(StepRequest::service);
+  CHECK_FALSE(repeated.advanced);
+  CHECK(repeated.commands.empty());
   CHECK(universe.ut_sec() == 0);
   CHECK(universe.craft(id).control().throttle() == 0.25);
+  CHECK(tank_fuel(universe.craft(id)) == fuel);
 
-  universe.controls().submit(SingleStep{});
-  universe.controls().submit(SingleStep{});
-  REQUIRE(universe.step(StepRequest::service).advanced);
+  REQUIRE(universe.step().advanced);
   CHECK(universe.ut_sec() == Approx(20 * NOMINAL_STEP_SEC));
   CHECK(universe.craft(id).control().throttle() == Approx(0.255));
-  universe.controls().submit(TogglePause{});
-  CHECK_FALSE(universe.step(StepRequest::service).advanced);
-  CHECK_FALSE(universe.warp().paused);
   REQUIRE(universe.step().advanced);
   CHECK(universe.craft(id).control().throttle() == Approx(0.260));
 }

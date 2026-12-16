@@ -13,8 +13,6 @@ namespace flop::app {
 struct SchedulerActions {
   // toggle pause state in this frame?
   bool toggle_pause{false};
-  // advance exactly one fixed step while paused
-  std::uint8_t single_steps{0};
   // requested changes in the warp ladder
   std::int8_t warp_steps{0};
   // return to 1x warp
