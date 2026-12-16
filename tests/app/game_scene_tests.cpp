@@ -66,6 +66,23 @@ struct WarpFixture {
     return id;
   }
 
+  std::pair<flop::world::CraftId, flop::world::CraftId> distant_pair(double encounter_ut_sec) {
+    auto &universe = *game.scene.universe;
+    auto first_config = flop::test::powered_stack("distant-first-");
+    first_config.orbit->state.position.y += 10000;
+    const auto first = universe.add_craft(std::move(first_config), flop::test::stack_types());
+    const auto &reference = universe.craft(first);
+    const auto origin = reference.origin_id();
+    const auto mu = universe.orbital_origins().origin(origin).gravitational_parameter;
+    auto target = reference.state_at(encounter_ut_sec);
+    target.velocity.x -= 60;
+    auto second_config = flop::test::powered_stack("distant-second-");
+    second_config.orbit->state =
+        flop::orbit::UniversalPropagator(mu, {encounter_ut_sec, target, origin}).state_at(0);
+    const auto second = universe.add_craft(std::move(second_config), flop::test::stack_types());
+    return {first, second};
+  }
+
   double combined_radius(flop::world::CraftId neighbor) const {
     const auto &craft = game.scene.universe->craft(neighbor);
     return 2 * flop::world::interaction_radius_meters(craft, craft.part_colliders());
@@ -619,4 +636,87 @@ TEST_CASE("Fixed-tick autosteer follows the same trajectory at 1x and 20x") {
       warped_attitude.angular_velocity_rad_per_s() == fixed_attitude.angular_velocity_rad_per_s()
   );
   CHECK(std::abs(warped_attitude.angle_rad() - requested_heading) < 0.15);
+}
+
+TEST_CASE("Universe warns once and stops before an unpiloted encounter on rails") {
+  using namespace flop::world;
+  WarpFixture fixture;
+  auto &universe = *fixture.game.scene.universe;
+  const auto [first, second] = fixture.distant_pair(90);
+  universe.controls().submit(StepWarp{10});
+  const auto first_step = universe.step();
+  REQUIRE_FALSE(first_step.blocked);
+  REQUIRE(first_step.advanced);
+  const auto warning = std::ranges::find_if(first_step.facts, [](const TickFact &fact) {
+    return std::holds_alternative<CollisionWarning>(fact);
+  });
+  REQUIRE(warning != first_step.facts.end());
+  const auto &pair = std::get<CollisionWarning>(*warning);
+  CHECK(pair.first == first);
+  CHECK(pair.second == second);
+  CHECK(pair.enforced);
+  CHECK(universe.ut_sec() == Catch::Approx(pair.entry_ut_sec - 60));
+  CHECK(universe.warp().warp == 1);
+
+  universe.controls().submit(StepWarp{10});
+  const auto second_step = universe.step();
+  REQUIRE_FALSE(second_step.blocked);
+  CHECK(std::ranges::none_of(second_step.facts, [](const TickFact &fact) {
+    return std::holds_alternative<CollisionWarning>(fact);
+  }));
+  const auto stop = std::ranges::find_if(second_step.facts, [](const TickFact &fact) {
+    return std::holds_alternative<PhysicsStop>(fact);
+  });
+  REQUIRE(stop != second_step.facts.end());
+  const auto &physics = std::get<PhysicsStop>(*stop);
+  CHECK(physics.first == first);
+  CHECK(physics.second == second);
+  CHECK(physics.enforced);
+  CHECK(physics.reason == PhysicsStopReason::interaction);
+  CHECK(universe.ut_sec() == Catch::Approx(pair.entry_ut_sec - ADMISSION_LEAD_SEC).margin(0.001));
+  CHECK(universe.warp().warp == 1);
+  REQUIRE(universe.local_physics_world());
+  CHECK(universe.local_physics_world()->contains(first));
+  CHECK(universe.local_physics_world()->contains(second));
+}
+
+TEST_CASE("Universe reports distant physics boundaries and admits only compatible pairs") {
+  using namespace flop::world;
+  WarpFixture fixture;
+  auto &universe = *fixture.game.scene.universe;
+  const auto anchor = fixture.game.scene.craft.front();
+  const auto [first, second] = fixture.distant_pair(0.5);
+  bool can_admit = true;
+  SECTION("the existing world has no mandatory member") {}
+  SECTION("the existing world must keep a burning member") {
+    submit_craft(universe, anchor, SetThrottle{0.5});
+    can_admit = false;
+  }
+
+  universe.controls().submit(StepWarp{4});
+  const auto result = universe.step();
+  REQUIRE_FALSE(result.blocked);
+  REQUIRE(result.advanced);
+  const auto stop = std::ranges::find_if(result.facts, [](const TickFact &fact) {
+    return std::holds_alternative<PhysicsStop>(fact);
+  });
+  REQUIRE(stop != result.facts.end());
+  const auto &physics = std::get<PhysicsStop>(*stop);
+  CHECK(physics.first == first);
+  CHECK(physics.second == second);
+  CHECK(physics.reason == PhysicsStopReason::interaction);
+  CHECK(physics.enforced == can_admit);
+  CHECK(universe.warp().warp == 20);
+  REQUIRE(universe.local_physics_world());
+  if (can_admit) {
+    CHECK(universe.ut_sec() == Catch::Approx(physics.ut_sec));
+    CHECK(universe.local_physics_world()->contains(first));
+    CHECK(universe.local_physics_world()->contains(second));
+  } else {
+    CHECK(universe.ut_sec() == Catch::Approx(20 * NOMINAL_STEP_SEC));
+    CHECK(universe.local_physics_anchor() == anchor);
+    CHECK_FALSE(universe.local_physics_world()->contains(first));
+    CHECK_FALSE(universe.local_physics_world()->contains(second));
+  }
+  REQUIRE(universe.step().advanced);
 }

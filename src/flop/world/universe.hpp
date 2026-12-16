@@ -81,7 +81,26 @@ struct PauseChanged {
   bool paused;
 };
 
-using TickFact = std::variant<AppliedSOICrossing, WarpChanged, PauseChanged>;
+struct CollisionWarning {
+  CraftId first;
+  CraftId second;
+  double ut_sec;
+  double entry_ut_sec;
+  bool enforced;
+};
+
+enum class PhysicsStopReason { interaction, incomplete_forecast };
+
+struct PhysicsStop {
+  CraftId first;
+  CraftId second;
+  double ut_sec;
+  PhysicsStopReason reason;
+  bool enforced;
+};
+
+using TickFact =
+    std::variant<AppliedSOICrossing, WarpChanged, PauseChanged, CollisionWarning, PhysicsStop>;
 
 // manual assemblies keep authority until handoff. event-driven assemblies start on rails
 enum class LocalPhysicsPolicy : std::uint8_t { manual, event_driven };

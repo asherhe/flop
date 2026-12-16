@@ -1313,3 +1313,25 @@ TEST_CASE("Universe limits warp for realizable steering and restores the single 
     CHECK(universe.ut_sec() == 0);
   }
 }
+
+TEST_CASE("Universe reports a blocked preflight without advancing simulation time") {
+  using namespace flop::world;
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
+  const auto healthy = universe.add_craft(burn_craft(), craft_types());
+  auto overflowing = burn_craft();
+  const double largest = std::numeric_limits<double>::max();
+  overflowing.orbit->state.position = {largest, largest};
+  const auto invalid = universe.add_craft(overflowing, craft_types());
+  const auto before = universe.craft(healthy).orbit_state();
+  submit_throttle(universe, healthy, 0.5);
+
+  const auto result = universe.step();
+  REQUIRE(result.blocked);
+  CHECK(result.blocked->craft_id == invalid);
+  CHECK(result.blocked->reason == TickBlockReason::invalid_trajectory);
+  CHECK_FALSE(result.advanced);
+  CHECK(universe.ut_sec() == 0);
+  CHECK(universe.craft(healthy).orbit_state() == before);
+  REQUIRE(result.commands.size() == 1);
+  CHECK(result.commands.front().status == CommandRouter::Status::applied);
+}

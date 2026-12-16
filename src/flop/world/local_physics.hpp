@@ -42,6 +42,7 @@ struct Universe::LocalPhysics {
     bool authoritative;
     std::optional<double> quiet_since_ut{};
     bool automatic{};
+    std::optional<CraftId> admission_neighbor{};
   };
 
   CraftId anchor_id;

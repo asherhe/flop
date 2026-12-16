@@ -12,6 +12,16 @@ public:
   void step(Universe &universe, StepRequest request, StepResult &result);
 
 private:
+  using Pair = std::pair<CraftId, CraftId>;
+  enum class BoundaryKind { physics, incomplete, warning };
+
+  struct Boundary {
+    Pair pair;
+    double ut_sec;
+    BoundaryKind kind;
+    double entry_ut_sec{};
+  };
+
   struct PhysicsSetup {
     CraftId anchor;
     int substeps;
@@ -24,9 +34,20 @@ private:
   void select(Universe &universe, std::size_t index, StepResult &result);
   void discard_held_input(Universe &universe) const;
 
+  [[nodiscard]] std::vector<Boundary> boundaries(Universe &universe, double end_ut_sec);
+  [[nodiscard]] bool can_admit(Universe &universe, Pair pair, double at_ut_sec) const;
+  [[nodiscard]] bool uses_current_world(Universe &universe, Pair pair, double at_ut_sec) const;
+  [[nodiscard]] bool boundary_stops(Universe &universe, const Boundary &boundary) const;
+  [[nodiscard]] bool report_boundaries(
+      Universe &universe, std::span<const Boundary> boundaries, StepResult &result
+  );
+  void admit(Universe &universe, Pair pair) const;
+
   WarpStatus status_;
   std::size_t pending_single_steps_{};
   std::optional<PhysicsSetup> physics_setup_;
+  std::map<Pair, double> warned_entries_;
+  std::map<Pair, bool> reported_physics_;
 };
 
 } // namespace flop::world

@@ -132,7 +132,17 @@ std::optional<BlockedTick> Universe::LocalPhysics::prepare(
   std::optional<double> anchor_radius;
   const auto needed = [&](CraftId id) {
     if (!anchor_radius) anchor_radius = universe.craft_interaction_radius_meters(anchor_id).value();
-    return needs_assembly(universe, anchor_id, *anchor_radius, id, world.contains(id), horizon);
+    const bool resident = world.contains(id);
+    if (needs_assembly(universe, anchor_id, *anchor_radius, id, resident, horizon)) return true;
+    // keep a boundary admission while its existing neighbor still needs the same solver
+    return resident && std::ranges::any_of(members, [&](const auto &item) {
+             const auto &[other_id, member] = item;
+             if (other_id == id) return false;
+             if (member.admission_neighbor != id && members.at(id).admission_neighbor != other_id)
+               return false;
+             const double radius = universe.craft_interaction_radius_meters(other_id).value();
+             return needs_assembly(universe, other_id, radius, id, true, horizon);
+           });
   };
 
   std::vector<CraftId> entering;

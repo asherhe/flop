@@ -148,12 +148,19 @@ void WarpManager::step(Universe &universe, StepRequest request, StepResult &resu
             std::int64_t{0},
             static_cast<std::int64_t>(WARP_LADDER.size() - 1)
         ));
-        index = std::min(index, requested);
         if (requested > CONTROLLABLE_INDEX && index <= CONTROLLABLE_INDEX) {
           if (!physics_required) {
             physics_required = std::ranges::any_of(universe.craft_ids(), [&](CraftId id) {
               return requires_physics(universe, id, !locked_at_entry);
             });
+            if (!*physics_required) {
+              physics_required = std::ranges::any_of(
+                  boundaries(universe, universe.ut_sec()), [&](const Boundary &boundary) {
+                    return boundary.kind != BoundaryKind::warning &&
+                           can_admit(universe, boundary.pair, boundary.ut_sec);
+                  }
+              );
+            }
           }
           index = *physics_required ? CONTROLLABLE_INDEX : requested;
         } else {
@@ -177,37 +184,64 @@ void WarpManager::step(Universe &universe, StepRequest request, StepResult &resu
   }
   select(universe, index, result);
 
-  if (status_.paused) {
-    if (pending_single_steps_ == 0) return;
-    --pending_single_steps_;
-  } else if (request == StepRequest::service) {
+  const bool offered_motion =
+      status_.paused ? pending_single_steps_ > 0 : request == StepRequest::due;
+  if (!offered_motion) {
+    const auto due = boundaries(universe, universe.ut_sec());
+    if (report_boundaries(universe, due, result)) pending_single_steps_ = 0;
     return;
   }
+  if (status_.paused) --pending_single_steps_;
 
-  if (!locked_at_entry && !status_.rails_only) {
-    for (const auto id : universe.craft_ids()) {
-      const auto *session = universe.control(universe.session_for_craft(id));
-      if (session && session->attached()) (void)universe.apply_held_input(session->id());
-    }
-  }
+  bool apply_held = !locked_at_entry && !status_.rails_only;
+  const double start_ut_sec = universe.ut_sec();
   const int intervals = status_.rails_only ? 1 : static_cast<int>(status_.warp);
   const double dt_sec = status_.rails_only ? status_.warp * NOMINAL_STEP_SEC : NOMINAL_STEP_SEC;
   const auto boundary_fact_count = result.facts.size();
   for (int interval = 0; interval < intervals; ++interval) {
-    auto tick = universe.advance_motion(dt_sec, status_.rails_only);
-    if (tick.blocked) {
-      result.facts.resize(boundary_fact_count);
-      result.blocked = std::move(tick.blocked);
-      pending_single_steps_ = 0;
-      return;
+    const double now = universe.ut_sec();
+    const auto due = boundaries(universe, now + dt_sec);
+    const auto stop = std::ranges::find_if(due, [&](const Boundary &boundary) {
+      return boundary_stops(universe, boundary);
+    });
+    const double duration = stop == due.end() ? dt_sec : stop->ut_sec - now;
+    const auto first_fact = result.facts.size();
+    if (duration > 0) {
+      if (apply_held) {
+        for (const auto id : universe.craft_ids()) {
+          const auto *session = universe.control(universe.session_for_craft(id));
+          if (session && session->attached()) (void)universe.apply_held_input(session->id());
+        }
+        apply_held = false;
+      }
+      auto tick = universe.advance_motion(duration, status_.rails_only);
+      if (tick.blocked) {
+        result.facts.resize(boundary_fact_count);
+        result.blocked = std::move(tick.blocked);
+        pending_single_steps_ = 0;
+        return;
+      }
+      result.facts.insert(
+          result.facts.end(),
+          std::make_move_iterator(tick.facts.begin()),
+          std::make_move_iterator(tick.facts.end())
+      );
     }
-    result.facts.insert(
+    const bool stopped = report_boundaries(universe, due, result);
+    std::stable_sort(
+        result.facts.begin() + first_fact,
         result.facts.end(),
-        std::make_move_iterator(tick.facts.begin()),
-        std::make_move_iterator(tick.facts.end())
+        [](const TickFact &first, const TickFact &second) {
+          return std::visit([](const auto &fact) { return fact.ut_sec; }, first) <
+                 std::visit([](const auto &fact) { return fact.ut_sec; }, second);
+        }
     );
+    if (stopped) {
+      pending_single_steps_ = 0;
+      break;
+    }
   }
-  result.advanced = true;
+  result.advanced = universe.ut_sec() > start_ut_sec;
 }
 
 } // namespace flop::world
