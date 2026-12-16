@@ -61,3 +61,35 @@ report mean and p95, and verify both craft and solver counts. The lifecycle fixt
 pairs per operation. To estimate break-even idle time, add neighborhood and assembly lifecycle
 means, divide by the difference between the one-craft and zero-craft step means, and multiply
 by 1/60 second of real time or warp/60 second of simulation time.
+
+## Box2D speed-limit investigation archive
+
+This archive branch is not intended for merging into main. Its exact base is
+`3aef19869f3dcf10969fea9686c7697b88191168` with the original physics-performance
+history and pinned single-precision Box2D 3.2.0. Production remained at
+400 m/s. The 2,000 m/s candidate requires neighborhood range checks first.
+Only the instrumented experiment executables select the higher caps.
+
+The standalone fixtures measure frame dependence, boost and weld behavior,
+contact misses and response, clamp containment, and broadphase cost. The
+Universe probe measures committed trajectories and solver lifecycle. The
+suite runner relinks copies of the existing tests and benchmark to compare
+solver traces across caps. Fixture definitions are in the probe sources and
+the base revision's existing tests and benchmark.
+
+From the repository root, with MinGW UCRT64 GCC, Ninja, CMake, Python 3 and
+PowerShell 7 on PATH:
+
+```powershell
+cmake --preset tests
+cmake --build --preset tests
+cmake --build --preset tests --target flop_physics_benchmark
+pwsh -File tests/physics/box2d-speed-limit/reproduce.ps1
+```
+
+Add `-Smoke` to compile the probes and run only the frame sweep. Full runs
+write fresh output under `build/tests/box2d-speed-limit`. Timing depends on
+the host. The recorded results are in
+[the compact results archive](box2d-speed-limit/box2d-speed-limit-results.zip),
+with a [field guide](box2d-speed-limit/results-guide.md) and the
+[investigation report](box2d-speed-limit.md).
