@@ -26,7 +26,6 @@ struct Game {
   GameScene scene;
   TickScheduler scheduler;
   ManeuverPlanner maneuvers;
-  bool physics_blocked{};
   bool paused{};
 
   // Offer whole nominal steps and observe the committed endpoint of each advancing step.

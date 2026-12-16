@@ -47,7 +47,7 @@ GameUpdate Game::advance(
     scheduler.clear_debt();
   }
   maneuvers.update_plans(universe);
-  if (paused || physics_blocked) return result;
+  if (paused) return result;
 
   result.due_steps = scheduler.due_steps(real_elapsed);
   result.discarded_real_time_sec = scheduler.discarded_real_time_sec();
@@ -70,12 +70,9 @@ GameUpdate Game::advance(
         std::make_move_iterator(step.facts.begin()),
         std::make_move_iterator(step.facts.end())
     );
-    if (step.blocked) {
-      physics_blocked = true;
-      result.blocked = std::move(step.blocked);
-    }
-    if (stopped || physics_blocked) scheduler.clear_debt();
-    return stopped || physics_blocked;
+    if (step.blocked) result.blocked = std::move(step.blocked);
+    if (stopped || result.blocked) scheduler.clear_debt();
+    return stopped || result.blocked;
   };
 
   if (result.due_steps == 0) {
@@ -96,7 +93,7 @@ GameUpdate Game::advance(
     auto step = universe.step();
     if (step.advanced) {
       ++result.completed_steps;
-      maneuvers.record_burns(burns, universe, step.blocked.has_value());
+      maneuvers.record_burns(burns, universe, false);
     }
     if (collect(step)) break;
   }

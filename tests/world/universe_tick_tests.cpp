@@ -1016,8 +1016,10 @@ TEST_CASE("Game accounts for a burn only after every craft passes preflight") {
     CHECK(result.commands.front().status == CommandRouter::Status::applied);
     CHECK(world.craft(id).control().throttle() == 0.5);
     CHECK(result.completed_steps == 0);
-    CHECK(game.physics_blocked);
     const auto next = game.advance(step, false);
+    REQUIRE(next.blocked);
+    CHECK(next.blocked->craft_id == other);
+    CHECK(next.due_steps == 1);
     CHECK(next.commands.empty());
     CHECK(next.completed_steps == 0);
     CHECK(world.ut_sec() == 0);
@@ -1026,6 +1028,43 @@ TEST_CASE("Game accounts for a burn only after every craft passes preflight") {
     CHECK_FALSE(game.maneuvers.find(node)->execution);
     CHECK(game.maneuvers.find(node)->delivered_delta_v == Vec2d{});
   }
+}
+
+TEST_CASE("A blocked subdivision reports the committed prefix and its facts") {
+  using namespace flop::world;
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
+  const auto id = universe.add_craft(burn_craft(), craft_types());
+  universe.submit(StepWarp{1});
+  const auto result = UniverseTickAccess::step(
+      universe, +[](Universe &world, double dt, bool locked, bool held) -> TickResult {
+        const auto id = world.craft_ids().front();
+        if (world.ut_sec() > 0) {
+          return {
+              {},
+              BlockedTick{
+                  id,
+                  world.ut_sec() + dt,
+                  {},
+                  TickBlockReason::incomplete_coverage,
+                  "test interval exhausted its search"
+              }
+          };
+        }
+        auto tick = UniverseTickAccess::interval(world, dt, locked, held);
+        if (!tick.blocked) {
+          tick.facts.emplace_back(AppliedSOICrossing{id, world.ut_sec(), {}, {}});
+        }
+        return tick;
+      }
+  );
+  REQUIRE(result.blocked);
+  CHECK(result.blocked->craft_id == id);
+  CHECK(result.advanced);
+  CHECK(universe.ut_sec() == Approx(NOMINAL_STEP_SEC));
+  CHECK(result.blocked->requested_ut_sec == Approx(2 * NOMINAL_STEP_SEC));
+  const auto &crossing = std::get<AppliedSOICrossing>(result.facts.back());
+  CHECK(crossing.craft_id == id);
+  CHECK(crossing.ut_sec == universe.ut_sec());
 }
 
 TEST_CASE("Detaching a pilot releases only its steering before scheduling") {

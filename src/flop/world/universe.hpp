@@ -265,6 +265,8 @@ private:
   friend struct test::UniversePhysicsAccess;
   friend class ControlSession;
 
+  using AdvanceInterval = TickResult (*)(Universe &, double, bool, bool);
+  StepResult step(StepRequest request, AdvanceInterval advance_interval);
   void select_warp(std::size_t index, StepResult &result);
   void discard_held_input();
   CommandRouter::Status apply_held_input(ControlSessionId id);

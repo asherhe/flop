@@ -523,6 +523,12 @@ void Universe::select_warp(std::size_t index, StepResult &result) {
 }
 
 StepResult Universe::step(StepRequest request) {
+  return step(request, [](Universe &universe, double duration, bool locked, bool held) {
+    return universe.advance_motion(duration, locked, false, held);
+  });
+}
+
+StepResult Universe::step(StepRequest request, AdvanceInterval advance_interval) {
   controls_.set_pilot_locked(warp().rails_only);
   StepResult result;
   result.commands.swap(close_results_);
@@ -548,7 +554,6 @@ StepResult Universe::step(StepRequest request) {
   bool apply_held = !locked_at_entry && !warp().rails_only;
   const double start_ut_sec = ut_sec();
   const auto [intervals, dt_sec] = physics_manager_->subdivision(warp());
-  const auto boundary_fact_count = result.facts.size();
   for (int interval = 0; interval < intervals; ++interval) {
     const double now = ut_sec();
     const auto due = physics_manager_->boundaries(*this, now + dt_sec);
@@ -558,10 +563,10 @@ StepResult Universe::step(StepRequest request) {
     const double duration = stop == due.end() ? dt_sec : stop->ut_sec - now;
     const auto first_fact = result.facts.size();
     if (duration > 0) {
-      auto tick = advance_motion(duration, warp().rails_only, false, apply_held);
+      auto tick = advance_interval(*this, duration, warp().rails_only, apply_held);
       apply_held = false;
       if (tick.blocked) {
-        result.facts.resize(boundary_fact_count);
+        result.advanced = ut_sec() > start_ut_sec;
         result.blocked = std::move(tick.blocked);
         return result;
       }

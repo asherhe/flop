@@ -10,6 +10,16 @@ namespace flop::world::test {
 
 struct UniverseTickAccess {
   static TickResult tick(Universe &universe, double dt_sec) { return universe.tick_exact(dt_sec); }
+
+  static StepResult step(
+      Universe &universe, TickResult (*interval)(Universe &, double, bool, bool)
+  ) {
+    return universe.step(StepRequest::due, interval);
+  }
+
+  static TickResult interval(Universe &universe, double dt_sec, bool locked, bool held) {
+    return universe.advance_motion(dt_sec, locked, false, held);
+  }
 };
 
 } // namespace flop::world::test
