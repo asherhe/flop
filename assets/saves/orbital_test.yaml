@@ -7,7 +7,7 @@
 # whose bodies, resources, and part types are fixed by the game build.
 
 craft:
-  - name: Orbital Test Craft
+  - name: Craft 1
 
     # Cartesian orbit seed in Hamswell's frame. Derived from the original
     # authored elements (h=1.73e10, e=0.08, omega=1, M0=1) at t0=0.
@@ -107,4 +107,106 @@ craft:
           - id: core-cd8693b4-2f24-46a9-b93e-8fa993607ef9
             definition: core
           - id: trail-7c40f6fe-7940-4835-bce2-4c200afe61f8
+            definition: trail
+
+  - name: Craft 2
+
+    # Cartesian orbit seed in Hamswell's frame. Derived from the original
+    # authored elements (h=1.73e10, e=0.08, omega=1, M0=1) at t0=0.
+    orbit:
+      parent: Hamswell
+      pos: { x: -1775008.142566629, y: 2763005.5625398336 }
+      vel: { x: -4632.602307965213, y: -2535.239056863811 }
+      t0: 0
+
+    rotation:
+      angle: 0.0 # rad
+      momentum: 0 # kg m^2 s^-1
+
+    parts:
+      - type: TestingCommandPod
+        id: TestingCommandPod-eb99ffde-76bb-43f9-82cc-34b0cf8314ee
+        name: Testing Command Pod
+
+        transform:
+          pos: { x: 0.0, y: 0.0 }
+          rot: 0
+
+        attachments:
+          - mode: Node
+            node: bottom
+            attach_part: TestingTank-972eefa1-7ca4-4af0-aa6d-6a1d88e17f15
+            attach_node: top
+
+        plugins:
+          - id: sprite-fe9e3ea3-6480-4682-8575-7ada1cb662d6
+            definition: sprite
+            enabled: true
+          - id: command-f9c5b126-105e-477d-8fc3-9ad60059368c
+            definition: command
+            enabled: true
+          - id: reaction_wheel-ec6aba85-0ebe-4109-a560-16c2f2cbe7bc
+            definition: reaction_wheel
+            enabled: true
+
+          - id: light-325b1344-7b84-4f07-9cc8-8d974efac3c0
+            definition: light
+      - type: TestingTank
+        id: TestingTank-972eefa1-7ca4-4af0-aa6d-6a1d88e17f15
+        name: Testing Tank
+
+        transform:
+          pos: { x: 0.0, y: -2.0 }
+          rot: 0
+
+        attachments:
+          - mode: Node
+            node: top
+            attach_part: TestingCommandPod-eb99ffde-76bb-43f9-82cc-34b0cf8314ee
+            attach_node: bottom
+          - mode: Node
+            node: bottom
+            attach_part: TestingEngine-2f76f65a-e47c-46f3-bbcb-5668d0c33c1f
+            attach_node: top
+
+        plugins:
+          - id: sprite-5e1e680e-d21e-473d-afbc-7f506d9b3f80
+            definition: sprite
+            enabled: true
+          - id: resources-658d8fbb-92e2-4ec9-95c9-5c78f3eb3535
+            definition: resources
+            enabled: true
+            amount:
+              NTO: 1800
+              Hydrazine: 1200
+            priority:
+              NTO: 0
+              Hydrazine: 0
+
+      - type: TestingEngine
+        id: TestingEngine-2f76f65a-e47c-46f3-bbcb-5668d0c33c1f
+        name: Testing Engine
+
+        transform:
+          pos: { x: 0.0, y: -3.75 }
+          rot: 0
+
+        attachments:
+          - mode: Node
+            node: top
+            attach_part: TestingTank-972eefa1-7ca4-4af0-aa6d-6a1d88e17f15
+            attach_node: bottom
+
+        plugins:
+          - id: sprite-6ccb0822-0b9f-49f5-8bec-adfc74564309
+            definition: sprite
+            enabled: true
+          - id: engine-6ecc25ee-9fef-4e1d-99e0-ac0365568931
+            definition: engine
+            enabled: true
+          - id: light-4372d1e4-a283-48c9-ae39-24dcd5e138b8
+            definition: light
+          - id: core-363a2e81-c5e7-4fed-9f27-073e2da3f493
+            definition: core
+          - id: trail-dc46603f-889b-4403-ac71-f5d1b79662d8
             definition: trail
