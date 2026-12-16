@@ -188,7 +188,7 @@ std::optional<BlockedTick> PhysicsManager::Active::prepare(
     throw;
   }
   for (const auto id : leaving) {
-    world.remove_craft(id);
+    universe.physics_manager_->transfer_to_rails(universe, id);
     waiting.insert(members.extract(id));
   }
   for (const auto id : entering)
@@ -455,9 +455,13 @@ void PhysicsManager::transfer_assembly(
   if (&source != &destination) source.remove_craft(id);
 }
 
-void PhysicsManager::release_craft(Universe &universe, CraftId craft_id) {
+void PhysicsManager::transfer_to_rails(Universe &universe, CraftId craft_id) {
   publish_rails_motion(universe, craft_id);
   active_->world.remove_craft(craft_id);
+}
+
+void PhysicsManager::release_craft(Universe &universe, CraftId craft_id) {
+  transfer_to_rails(universe, craft_id);
   active_->members.erase(craft_id);
   if (craft_id == active_->anchor_id) {
     active_->waiting.clear();

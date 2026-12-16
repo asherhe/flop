@@ -161,6 +161,7 @@ private:
       physics::PhysicsNeighborhood &destination
   );
   void release_craft(Universe &universe, CraftId id);
+  void transfer_to_rails(Universe &universe, CraftId id);
   void publish_rails_motion(Universe &universe, CraftId id);
   struct PhysicsSetup {
     CraftId anchor;

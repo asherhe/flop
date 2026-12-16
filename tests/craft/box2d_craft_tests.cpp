@@ -1023,13 +1023,137 @@ TEST_CASE("Reimport preserves a burning flexed assembly at committed UT") {
   CHECK(std::isfinite(substep_impulse_delta));
 }
 
+TEST_CASE("Whole-craft transfer keeps the attached session and its controls") {
+  using namespace flop::world;
+  Universe universe{flop::test::orbital_system()};
+  auto &craft = add_stack(universe);
+  const auto id = static_cast<CraftId>(craft.runtime_id());
+  const auto session_id = universe.open_control(id).value();
+  auto *const session = universe.control(session_id);
+  REQUIRE(session);
+  const auto *const pod = craft.find_auto_steer_command();
+  REQUIRE(pod);
+  constexpr auto maneuver = flop::craft::AutoSteerMode::maneuver;
+  session->submit(ToggleAutoSteer{});
+  session->submit(SelectAutoSteerHold{maneuver, 0});
+  session->submit(SetManeuverGuidance{Vec2d{1, 0}});
+  session->submit(SetThrottle{0.4});
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 0).blocked);
+  const auto target = pod->auto_steer_target_rad();
+  REQUIRE(std::abs(target) > 1);
+  session->hold({.throttle_delta = 0.05, .steering = 0.25});
+  const auto check_identity = [&](double throttle) {
+    CHECK(universe.craft_count() == 1);
+    CHECK(&universe.craft(id) == &craft);
+    CHECK(craft.find_auto_steer_command() == pod);
+    CHECK(universe.session_for_craft(id) == session_id);
+    REQUIRE(universe.control(session_id) == session);
+    CHECK(session->craft() == id);
+    CHECK(session->attached());
+    CHECK(session->held().throttle_delta == 0.05);
+    CHECK(session->held().steering == 0.25);
+    CHECK(craft.control().throttle() == throttle);
+    CHECK(pod->auto_steer_enabled());
+    CHECK(pod->auto_steer_mode() == maneuver);
+    CHECK(pod->auto_steer_target_rad() == target);
+  };
+
+  const auto epoch = universe.ut_sec();
+  enable_self_anchored_physics(
+      universe, id, craft.part_colliders(), {100, 10}, LocalPhysicsPolicy::manual
+  );
+  REQUIRE(UniversePhysicsAccess::authoritative(universe, id));
+  REQUIRE(UniversePhysicsAccess::neighborhood(universe)->contains(id));
+  check_identity(0.4);
+  UniversePhysicsAccess::reimport_assembly(universe, id);
+  check_identity(0.4);
+
+  // The regime handoff can be exercised without changing gameplay warp admission policy.
+  REQUIRE(UniversePhysicsAccess::return_to_rails_for_warp(universe));
+  CHECK_FALSE(UniversePhysicsAccess::neighborhood(universe));
+  CHECK_FALSE(UniversePhysicsAccess::authoritative(universe, id));
+  CHECK(universe.ut_sec() == epoch);
+  check_identity(0.4);
+
+  // The same attached session still delivers commands and applies its held input on rails.
+  session->submit(SetThrottle{0.2});
+  const auto step = universe.step();
+  REQUIRE_FALSE(step.blocked);
+  CHECK(universe.ut_sec() > epoch);
+  check_identity(0.25);
+  CHECK(craft.control().manual_steering() == 0.25);
+}
+
 TEST_CASE("A settled Box2D craft returns to rails at the committed tick on request") {
   Universe universe{flop::test::orbital_system()};
   auto &craft = add_stack(universe);
   const auto id = static_cast<CraftId>(craft.runtime_id());
   const auto colliders = craft.part_colliders();
   CHECK_FALSE(UniversePhysicsAccess::return_to_rails(universe, id));
+  const auto &origins = universe.orbital_origins();
+  const auto admission_frame = flop::physics::coasting_frame(origins, craft.orbit_state());
+  const auto initial_parts = universe.sample_craft_parts(id, admission_frame);
   enable_self_anchored_physics(universe, id, colliders, {1e6, 0.001}, LocalPhysicsPolicy::manual);
+  const auto &admitted = *UniversePhysicsAccess::neighborhood(universe);
+  const auto check_continuity = [&](std::span<const flop::world::CoordState> expected,
+                                    std::span<const flop::world::CoordState> actual,
+                                    double position_tol,
+                                    double angle_tol,
+                                    double velocity_tol,
+                                    double spin_tol,
+                                    double momentum_tol,
+                                    double angular_tol) {
+    REQUIRE(actual.size() == expected.size());
+    const auto mass = craft.mass_properties();
+    // Sample both representations in the same frame, with the same installed part masses.
+    double position_delta{}, angle_delta{}, velocity_delta{}, spin_delta{};
+    Vec2d expected_center, actual_center, linear_delta;
+    double expected_angular{}, actual_angular{};
+    const auto inertias = craft.part_specific_inertias_m2();
+    for (std::size_t index = 0; index < actual.size(); ++index) {
+      const auto &old = expected[index];
+      const auto &now = actual[index];
+      const double part_mass = craft.resources().part_mass_kg(craft.parts()[index]);
+      const auto position = now.pose.position_meters - old.pose.position_meters;
+      const auto velocity = now.velocity_m_per_s - old.velocity_m_per_s;
+      const auto spin = now.angular_velocity_rad_per_s - old.angular_velocity_rad_per_s;
+      position_delta = std::max(position_delta, position.length());
+      velocity_delta = std::max(velocity_delta, velocity.length());
+      spin_delta = std::max(spin_delta, std::abs(spin));
+      angle_delta = std::max(
+          angle_delta, std::abs(flop::shortest_angle_delta(old.pose.angle_rad, now.pose.angle_rad))
+      );
+      linear_delta += part_mass * velocity;
+      expected_center += part_mass * old.pose.position_meters;
+      actual_center += part_mass * now.pose.position_meters;
+    }
+    expected_center = expected_center / mass.total_mass_kg;
+    actual_center = actual_center / mass.total_mass_kg;
+    for (std::size_t index = 0; index < actual.size(); ++index) {
+      const auto &old = expected[index];
+      const auto &now = actual[index];
+      const double part_mass = craft.resources().part_mass_kg(craft.parts()[index]);
+      expected_angular +=
+          part_mass * ((old.pose.position_meters - expected_center).cross(old.velocity_m_per_s) +
+                       inertias[index] * old.angular_velocity_rad_per_s);
+      actual_angular +=
+          part_mass * ((now.pose.position_meters - actual_center).cross(now.velocity_m_per_s) +
+                       inertias[index] * now.angular_velocity_rad_per_s);
+    }
+    const double momentum_delta = linear_delta.length();
+    const double angular_delta = std::abs(actual_angular - expected_angular);
+    CAPTURE(position_delta, angle_delta, velocity_delta, spin_delta, momentum_delta, angular_delta);
+    CHECK(position_delta < position_tol);
+    CHECK(angle_delta < angle_tol);
+    CHECK(velocity_delta < velocity_tol);
+    CHECK(spin_delta < spin_tol);
+    CHECK(momentum_delta < momentum_tol);
+    CHECK(angular_delta < angular_tol);
+  };
+  {
+    INFO("rails admission");
+    check_continuity(initial_parts, admitted.part_states(id), 2e-6, 5e-7, 2e-6, 2e-6, 1e-3, 1e-3);
+  }
   CHECK_FALSE(UniversePhysicsAccess::return_to_rails(universe, CraftId::invalid));
   CHECK_FALSE(UniversePhysicsAccess::can_return_to_rails(universe, id));
 
@@ -1088,6 +1212,12 @@ TEST_CASE("A settled Box2D craft returns to rails at the committed tick on reque
       Approx(motion.angular_momentum_kg_m2_per_s)
   );
 
+  const auto released_parts = universe.sample_craft_parts(id, frame);
+  {
+    INFO("release projection onto rigid rails motion");
+    check_continuity(solved_parts, released_parts, 2e-4, 2e-4, 0.002, 0.002, 1e-3, 1e-2);
+  }
+
   enable_self_anchored_physics(universe, id, colliders, {1e6, 0.001}, LocalPhysicsPolicy::manual);
   const auto &restored = *UniversePhysicsAccess::neighborhood(universe);
   const auto transform =
@@ -1096,6 +1226,10 @@ TEST_CASE("A settled Box2D craft returns to rails at the committed tick on reque
   for (auto &part : round_trip)
     part = transform.transform_state(part);
   check_parts(round_trip);
+  {
+    INFO("same-UT re-entry from released rails motion");
+    check_continuity(released_parts, round_trip, 2e-6, 5e-7, 2e-6, 2e-6, 1e-3, 1e-3);
+  }
 
   CHECK_FALSE(UniversePhysicsAccess::can_return_to_rails(universe, id));
   for (int index = 0; index < 20; ++index) {
