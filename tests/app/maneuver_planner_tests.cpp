@@ -469,6 +469,70 @@ TEST_CASE("A satisfied burn hands off only after applied delta-v goes quiet") {
   CHECK(planner.last_burn(craft)->actual_exit.epoch == universe.ut_sec());
 }
 
+TEST_CASE("A burn completes after thrust goes quiet at controllable warp") {
+  Game game;
+  game.scene.universe = std::make_unique<world::Universe>(world::UniverseConfig{
+      .bodies = {{"Hamswell", 3.0e6, 9.8, 86400, {}}}, .resources = aligned_resources()
+  });
+  auto &universe = *game.scene.universe;
+  auto config = aligned_burn_craft();
+  auto &plugins = config.parts.front().plugins;
+  auto &engine_plugins = config.parts.back().plugins;
+  plugins.insert(
+      plugins.end(),
+      std::make_move_iterator(engine_plugins.begin()),
+      std::make_move_iterator(engine_plugins.end())
+  );
+  config.parts.pop_back();
+  const auto craft = universe.add_craft(std::move(config), aligned_part_types());
+  const std::vector<physics::PartColliders> colliders{
+      {.polygons = {{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}}}
+  };
+  universe.enable_local_physics(craft, craft, colliders, {8, 6, 1, 1}, {100, 10}, 4);
+  const auto site = verified_maneuver_site(universe, craft, universe.ut_sec());
+  REQUIRE(site);
+  const auto node = game.maneuvers.add(craft, *site);
+  REQUIRE(set_components(game.maneuvers, node, {1, 0}));
+  const auto session = universe.open_control(craft).value();
+  universe.submit(world::StepWarp{4});
+  universe.control(session)->submit(world::SetThrottle{0.5});
+
+  // Adjust manual throttle based on the previous committed progress, as a pilot can do.
+  double throttle = 0.5;
+  for (int step = 0;
+       step < 100 && game.maneuvers.find(node) && !game.maneuvers.find(node)->burn_satisfied();
+       ++step) {
+    const auto before = game.maneuvers.find(node)->delivered_delta_v;
+    const auto update = game.advance(world::NOMINAL_STEP_SEC, false);
+    REQUIRE_FALSE(update.blocked);
+    REQUIRE(update.completed_steps == 1);
+    REQUIRE(universe.warp().warp == 20);
+    REQUIRE_FALSE(universe.warp().rails_only);
+    REQUIRE(game.maneuvers.find(node));
+    const auto *burn = game.maneuvers.find(node);
+    const double delivered = (burn->delivered_delta_v - before).length();
+    if (delivered > 1e-6 && !burn->burn_satisfied()) {
+      throttle = std::clamp(throttle * burn->remaining_delta_v().length() / delivered, 0.0, 1.0);
+      universe.control(session)->submit(world::SetThrottle{throttle});
+    }
+  }
+  REQUIRE(game.maneuvers.find(node));
+  REQUIRE(game.maneuvers.find(node)->execution);
+  REQUIRE(game.maneuvers.find(node)->burn_satisfied());
+  CHECK_FALSE(game.maneuvers.last_burn(craft));
+  CHECK(universe.craft(craft).control().throttle() > 0);
+  const double cutoff_ut = universe.ut_sec();
+  universe.control(session)->submit(world::SetThrottle{0});
+  const auto update = game.advance(world::NOMINAL_STEP_SEC, false);
+  REQUIRE_FALSE(update.blocked);
+  REQUIRE(update.completed_steps == 1);
+  CHECK(universe.ut_sec() - cutoff_ut == Catch::Approx(20 * world::NOMINAL_STEP_SEC));
+  CHECK_FALSE(game.maneuvers.find(node));
+  CHECK(universe.craft(craft).control().throttle() == 0);
+  REQUIRE(game.maneuvers.last_burn(craft));
+  CHECK(game.maneuvers.last_burn(craft)->actual_exit.epoch == universe.ut_sec());
+}
+
 TEST_CASE("Map maneuver hold follows the remaining burn vector while throttle stays manual") {
   using craft::AutoSteerMode;
   auto scene = flop::test::orbital_scene();
