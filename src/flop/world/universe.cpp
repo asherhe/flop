@@ -484,9 +484,13 @@ void Universe::publish_tick(double ut_sec) noexcept {
 }
 
 CoordFrameHandle Universe::effect_frame(CraftId id) {
+  return effect_frame(id, true);
+}
+
+CoordFrameHandle Universe::effect_frame(CraftId id, bool create) {
   auto *craft = mutable_craft(id);
   if (!craft) return {};
-  if (!craft->effect_frame_) {
+  if (create && !craft->effect_frame_) {
     const auto sample = sample_live_craft(id);
     if (!sample) return {};
     const orbit::OrbitState state{sample->ut_sec, sample->state, sample->output_origin_id};
@@ -496,28 +500,32 @@ CoordFrameHandle Universe::effect_frame(CraftId id) {
 }
 
 void Universe::update_nozzle_frames() {
+  // TODO: design visibility culling around all frame consumers, including screen shake.
   for (auto &craft : crafts()) {
     const auto id = static_cast<CraftId>(craft.runtime_id());
     if (craft_is_frozen(id)) continue;
-    const auto sample = sample_live_craft(id);
-    if (!sample) continue;
-    const orbit::OrbitState center{sample->ut_sec, sample->state, sample->output_origin_id};
-    const CoordFrameSnapshot center_frame{center};
-    const auto states = sample_craft_parts(id, center_frame);
+    std::optional<orbit::OrbitState> center;
+    std::vector<CoordState> states;
     const auto parts = craft.parts();
     for (std::size_t i = 0; i < parts.size(); ++i) {
-      const auto &part = parts[i];
-      const auto &state = states[i];
-      const CoordFrameSnapshot part_frame{
-          center,
-          state.pose.angle_rad,
-          state.angular_velocity_rad_per_s,
-          state.pose.position_meters,
-          state.velocity_m_per_s
-      };
-      for (const auto &plugin : part.installed_plugins())
-        if (auto *engine = dynamic_cast<craft::plugin::EnginePlugin *>(plugin.get()))
-          engine->update_nozzle_frame(part_frame);
+      for (const auto &plugin : parts[i].installed_plugins()) {
+        auto *engine = dynamic_cast<craft::plugin::EnginePlugin *>(plugin.get());
+        if (!engine || !engine->needs_nozzle_frame()) continue;
+        if (!center) {
+          const auto sample = sample_live_craft(id);
+          if (!sample) break;
+          center.emplace(sample->ut_sec, sample->state, sample->output_origin_id);
+          states = sample_craft_parts(id, CoordFrameSnapshot{*center});
+        }
+        const auto &state = states[i];
+        engine->update_nozzle_frame({
+            *center,
+            state.pose.angle_rad,
+            state.angular_velocity_rad_per_s,
+            state.pose.position_meters,
+            state.velocity_m_per_s
+        });
+      }
     }
   }
 }

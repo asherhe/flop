@@ -302,9 +302,10 @@ Measurement measure(const Scenario &scenario, const WeldProfile &profile, StepMo
 struct IdleScene {
   std::unique_ptr<world::Universe> universe;
   int count;
+  bool controlled;
 };
 
-IdleScene idle_scene(int count, bool distributed) {
+IdleScene idle_scene(int count, bool distributed, bool controlled = true) {
   using namespace flop::world;
   auto config = flop::test::orbital_system();
   config.physics.enabled = true;
@@ -345,7 +346,7 @@ IdleScene idle_scene(int count, bool distributed) {
         0,
     };
     const auto id = universe->add_craft(std::move(craft), flop::test::stack_types());
-    (void)universe->open_control(id).value();
+    if (controlled) (void)universe->open_control(id).value();
   };
   if (distributed) {
     int index = 0;
@@ -356,7 +357,7 @@ IdleScene idle_scene(int count, bool distributed) {
     for (int i = 0; i < count; ++i)
       add_idle("Hamswell", 3.3e6 + 40000.0 * i, .37 * i, i);
   }
-  return {std::move(universe), count};
+  return {std::move(universe), count, controlled};
 }
 
 struct Timing {
@@ -395,10 +396,13 @@ Timing measure_idle(IdleScene scene, int warp_steps, int samples) {
     step(warmup);
   const auto timing = time_samples(samples, step);
   std::set<const physics::PhysicsNeighborhood *> distinct;
-  for (const auto id : world.craft_ids())
-    distinct.insert(UniversePhysicsAccess::neighborhood(world, id));
-  if (distinct.contains(nullptr) || distinct.size() != static_cast<std::size_t>(scene.count))
-    throw std::runtime_error("Idle benchmark did not retain the requested neighborhoods");
+  for (const auto id : world.craft_ids()) {
+    if (const auto *local = UniversePhysicsAccess::neighborhood(world, id)) distinct.insert(local);
+  }
+  const int expected_worlds = scene.controlled ? scene.count : 0;
+  if (world.craft_ids().size() != static_cast<std::size_t>(scene.count) ||
+      distinct.size() != static_cast<std::size_t>(expected_worlds))
+    throw std::runtime_error("Idle benchmark did not retain the requested craft and neighborhoods");
   std::cout << scene.count << ',' << distinct.size() << ',' << world.warp().warp << ',' << samples
             << ',' << timing.mean_us << ',' << timing.p95_us << '\n';
   return timing;
@@ -412,10 +416,10 @@ void measure_idle_neighborhoods() {
   }
 }
 
-void measure_distributed_neighborhoods() {
+void measure_distributed_neighborhoods(bool controlled) {
   std::cout << "craft,worlds,warp,steps,mean_step_us,p95_step_us\n";
   for (const int warp_steps : {0, 4})
-    (void)measure_idle(idle_scene(64, true), warp_steps, 120);
+    (void)measure_idle(idle_scene(64, true, controlled), warp_steps, 120);
 }
 
 void measure_world_lifecycle() {
@@ -456,7 +460,11 @@ int main(int argc, char **argv) try {
     return 0;
   }
   if (argc == 2 && std::string_view(argv[1]) == "--distributed-neighborhoods") {
-    measure_distributed_neighborhoods();
+    measure_distributed_neighborhoods(true);
+    return 0;
+  }
+  if (argc == 2 && std::string_view(argv[1]) == "--distributed-rails") {
+    measure_distributed_neighborhoods(false);
     return 0;
   }
   if (argc == 2 && std::string_view(argv[1]) == "--world-lifecycle") {
@@ -465,7 +473,7 @@ int main(int argc, char **argv) try {
   }
   if (argc > 2 || (argc == 2 && std::string_view(argv[1]) == "--help")) {
     std::cerr << "Usage: flop_physics_benchmark [scenario.yaml | --idle-neighborhoods | "
-                 "--distributed-neighborhoods | --world-lifecycle]\n";
+                 "--distributed-neighborhoods | --distributed-rails | --world-lifecycle]\n";
     return argc > 2 ? 2 : 0;
   }
   auto scenario = load_scenario(FLOP_BENCHMARK_SCENARIO);

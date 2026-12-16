@@ -53,6 +53,7 @@ Run `build/tests/tests/flop_physics_benchmark.exe` with one of these options.
 
 - `--idle-neighborhoods` measures 0, 1, 2, 4, 8 and 16 independent controlled craft at 1x and 20x. The zero-craft case measures fixed Universe step overhead.
 - `--distributed-neighborhoods` measures 64 controlled craft at both rates. The frozen orbital fixture has 23 craft at Hamswell, 17 at Mozza, 16 at Yerf, four at Discus, three at Cratos and one at Yerb. Radius and orbital phase vary with index.
+- `--distributed-rails` runs the same 64 craft at both rates without opening control sessions and checks that there are zero solver worlds.
 - `--world-lifecycle` measures create/destroy pairs for a raw Box2D world, a neighborhood with no craft, and a craft assembly in an existing neighborhood.
 
 The timing output is CSV in wall-clock microseconds. Step modes discard 40 warm-up steps,

@@ -66,14 +66,15 @@ void ParticleManager::step(world::Universe &universe, double dt_sec) {
         const auto &config = particle->config();
         const bool trail =
             engine->particle_role(plugin->id()) == craft::plugin::ParticleEmitterRole::trail;
-        const auto frame = trail ? universe.effect_frame(id) : nozzle_handle;
+        const bool emitting = particle->enabled() && particle->emission_strength() > 0.0;
+        const auto frame = trail ? universe.effect_frame(id, emitting) : nozzle_handle;
         const auto motion_frame = frame.lock();
         if (!motion_frame) continue;
         auto group = std::ranges::find_if(groups_, [&](const auto &candidate) {
           return candidate.frame == frame && candidate.behaviour == config.behaviour;
         });
         if (group == groups_.end()) {
-          if (!particle->enabled() || !(particle->emission_strength() > 0.0)) continue;
+          if (!emitting) continue;
           groups_.push_back(
               {frame, config.behaviour, {}, ParticleSystem(static_cast<unsigned>(groups_.size()))}
           );

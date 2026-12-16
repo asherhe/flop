@@ -39,7 +39,8 @@ public:
   [[nodiscard]] double output_fraction() const noexcept { return output_fraction_; }
   [[nodiscard]] bool drives_particle(const PluginId &id) const noexcept;
   [[nodiscard]] std::optional<ParticleEmitterRole> particle_role(const PluginId &id) const noexcept;
-  // called after a successful world tick, including when the engine is not firing
+  [[nodiscard]] bool needs_nozzle_frame() const;
+  // Called after a successful world tick when a consumer needs the frame.
   void update_nozzle_frame(const world::CoordFrameSnapshot &part_frame);
   [[nodiscard]] world::CoordFrameHandle nozzle_frame() const noexcept {
     return world::CoordFrameHandle(nozzle_frame_);

@@ -44,6 +44,16 @@ std::optional<ParticleEmitterRole> EnginePlugin::particle_role(const PluginId &i
   return std::nullopt;
 }
 
+bool EnginePlugin::needs_nozzle_frame() const {
+  // An initialized frame can still be held by particles or callers during coast.
+  if (nozzle_frame_ || (enabled() && output_fraction_ > 0.0)) return true;
+  if (!has_part()) return false;
+  return std::ranges::any_of(particle_emitters_, [&](const auto &id) {
+    const auto *emitter = dynamic_cast<const ParticlePlugin *>(part().find_plugin(id));
+    return emitter && emitter->enabled() && emitter->emission_strength() > 0.0;
+  });
+}
+
 void EnginePlugin::update_nozzle_frame(const world::CoordFrameSnapshot &part_frame) {
   const auto nozzle = world::FixedFrame{nozzle_pose()}.snapshot(part_frame);
   if (!nozzle_frame_) nozzle_frame_ = std::make_shared<world::FixedCoordFrame>(nozzle);

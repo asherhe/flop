@@ -714,6 +714,55 @@ TEST_CASE("Effect frames track their own craft") {
   CHECK(second_frame.lock());
 }
 
+TEST_CASE("Idle exhaust defers frame preparation until ignition") {
+  Universe universe({.bodies = {crossing_root(), crossing_moon()}, .resources = resource_types()});
+  auto ready = burn_craft();
+  ready.orbit->state = {{2000, 0}, {0, std::sqrt(1e8 / 2000)}};
+  auto &engine = std::get<EngineConfig>(ready.parts[1].plugins[0].values);
+  engine.particle_emitters = {"Core", "Trail"};
+  flop::craft::plugin::ParticleConfig plume;
+  plume.lifetime_sec = {10, 10};
+  plume.rate_per_sec = {100, 100};
+  ready.parts[1].plugins.push_back({"Core", true, plume});
+  ready.parts[1].plugins.push_back({"Trail", true, plume});
+  const auto id = universe.add_craft(ready, craft_types());
+  const auto &motor =
+      *universe.craft(id).part("engine").get_plugin<flop::craft::plugin::EnginePlugin>();
+
+  for (int step = 0; step < 3; ++step) {
+    REQUIRE_FALSE(UniverseTickAccess::tick(universe, 0.1).blocked);
+    CHECK_FALSE(motor.nozzle_frame().lock());
+    CHECK(universe.particles().batches().empty());
+  }
+  const auto held = universe.effect_frame(id);
+  REQUIRE(held.lock());
+  CHECK_FALSE(held.lock()->last_step());
+  CHECK(held.lock()->snapshot().origin.epoch == universe.ut_sec());
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 0.1).blocked);
+  REQUIRE(held.lock()->last_step());
+  CHECK(held.lock()->snapshot().origin.epoch == universe.ut_sec());
+
+  submit_throttle(universe, id, 1.0);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 0.1).blocked);
+  const auto nozzle = motor.nozzle_frame();
+  REQUIRE(nozzle.lock());
+  CHECK(nozzle.lock()->snapshot().origin.epoch == universe.ut_sec());
+  const auto batches = universe.particles().batches();
+  REQUIRE(batches.size() == 2);
+  for (const auto &batch : batches) {
+    CHECK(batch.frame.origin.epoch == universe.ut_sec());
+    CHECK(batch.particles->particles().size() == 10);
+  }
+
+  submit_throttle(universe, id, 0.0);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 0.1).blocked);
+  CHECK(nozzle == motor.nozzle_frame());
+  CHECK(nozzle.lock()->snapshot().origin.epoch == universe.ut_sec());
+  CHECK(held == universe.effect_frame(id));
+  CHECK(held.lock()->snapshot().origin.epoch == universe.ut_sec());
+  CHECK(universe.particles().particle_count() == 20);
+}
+
 TEST_CASE("Nozzle core and comoving trails run together independently") {
   Universe universe({.bodies = {crossing_root(), crossing_moon()}, .resources = resource_types()});
   auto ready = burn_craft();

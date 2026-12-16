@@ -305,6 +305,7 @@ public:
 private:
   friend struct test::UniverseTickAccess;
   friend class PhysicsManager;
+  friend class ParticleManager;
   friend struct test::UniversePhysicsAccess;
   friend class ControlSession;
 
@@ -350,6 +351,7 @@ private:
       const CraftEntry &entry, orbit::OriginId output_origin_id
   ) const;
   void publish_tick(double ut_sec) noexcept;
+  [[nodiscard]] CoordFrameHandle effect_frame(CraftId craft, bool create);
   void update_nozzle_frames();
 
   std::span<const CraftId> craft_order() const noexcept override { return craft_order_; }
