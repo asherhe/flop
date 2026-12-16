@@ -92,20 +92,6 @@ TEST_CASE("Malformed collider geometry reports the part configuration field") {
   }
 }
 
-TEST_CASE("Shipped parts supply local colliders and attachment nodes") {
-  const AssetResolver resolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT));
-  const auto pod = load_part_type(resolver, "TestingCommandPod");
-  const auto tank = load_part_type(resolver, "TestingTank");
-  const auto engine = load_part_type(resolver, "TestingEngine");
-  CHECK(pod.type_id == "TestingCommandPod");
-  CHECK(pod.colliders.polygons.size() == 1);
-  CHECK(tank.colliders.polygons.size() == 1);
-  REQUIRE(engine.colliders.polygons.size() == 2);
-  CHECK(engine.colliders.polygons[1].front() == flop::Vec2d{-1, -0.75});
-  REQUIRE(engine.attachment_nodes.size() == 2);
-  CHECK(engine.attachment_nodes[0].position_meters.y == 0.75);
-}
-
 TEST_CASE("Engine nozzle mount decodes and supports partial overrides") {
   auto engine = flop::config::decode_part_plugin(
       "EnginePlugin",

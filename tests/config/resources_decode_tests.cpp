@@ -28,17 +28,6 @@ std::vector<ResourceTypeConfig> decode(std::string source) {
 
 } // namespace
 
-TEST_CASE("Shipped resources decode a positive density and stage flow") {
-  const AssetResolver resolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT));
-  const auto resources =
-      load_config<std::vector<ResourceTypeConfig>>(resolver, AssetPath("assets/resources.yaml"));
-  REQUIRE_FALSE(resources.empty());
-  CHECK(resources.front().kg_per_unit > 0);
-  CHECK_FALSE(resources.front().id.empty());
-  CHECK_FALSE(resources.front().name.empty());
-  CHECK(resources[0].flow == ResourceFlow::stage);
-}
-
 TEST_CASE("Resource decoder identifies invalid fields at their YAML locations") {
   CHECK_THROWS_WITH(
       decode("- {type: Fuel, name: Fuel, density: 0, flow: Stage}\n"),

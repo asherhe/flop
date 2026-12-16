@@ -67,7 +67,11 @@ target_link_libraries(flop_physics_benchmark PRIVATE flop_core)
 target_compile_definitions(flop_physics_benchmark PRIVATE
     FLOP_BENCHMARK_ASSET_ROOT="${FLOP_ASSETS_DIR}")
 
-set(test_executables flop_core_tests flop_app_tests flop_physics_benchmark)
+add_executable(flop_content_tests content_tests.cpp)
+target_link_libraries(flop_content_tests PRIVATE flop_core Catch2::Catch2WithMain)
+target_compile_definitions(flop_content_tests PRIVATE FLOP_CONTENT_ROOT="${FLOP_ASSETS_DIR}")
+
+set(test_executables flop_content_tests flop_core_tests flop_app_tests flop_physics_benchmark)
 if(WIN32)
     add_executable(flop_orbit_performance EXCLUDE_FROM_ALL ../tools/orbit_performance.cpp)
     target_link_libraries(flop_orbit_performance PRIVATE flop_core)
@@ -75,6 +79,7 @@ if(WIN32)
 endif()
 
 flop_add_gcc_runtime(flop_test_gcc_runtime ${test_executables})
+catch_discover_tests(flop_content_tests PROPERTIES LABELS content)
 catch_discover_tests(flop_core_tests PROPERTIES LABELS core)
 catch_discover_tests(flop_app_tests PROPERTIES LABELS app)
 

@@ -100,12 +100,3 @@ TEST_CASE("Body config errors identify invalid authored fields") {
     );
   }
 }
-
-TEST_CASE("A shipped moon decodes a tidal lock and parent") {
-  const AssetResolver resolver(std::filesystem::path(FLOP_TEST_ASSET_ROOT));
-  const auto mozza =
-      load_config<BodyConfig>(resolver, AssetPath("assets/celestialbodies/Mozza/Mozza.yaml"));
-  CHECK(mozza.tidal_locked);
-  REQUIRE(mozza.orbit.has_value());
-  CHECK(mozza.orbit->parent_name == "Hamswell");
-}
