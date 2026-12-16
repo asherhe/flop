@@ -490,7 +490,8 @@ AssemblySnapshot PhysicsNeighborhood::export_assembly(world::CraftId id) const {
 void PhysicsNeighborhood::import_assembly(
     const craft::Craft &craft,
     const AssemblySnapshot &assembly,
-    const world::CoordTransform &into_this_frame
+    const world::CoordTransform &into_this_frame,
+    std::span<const PartColliders> geometry
 ) {
   assert(!awaiting_frame_finish_);
   assert(assembly.craft == static_cast<world::CraftId>(craft.runtime_id()));
@@ -501,9 +502,10 @@ void PhysicsNeighborhood::import_assembly(
 
   // Installed parts supply the same colliders, attachment frames and specific inertias.
   // The replacement uses current resource masses and the original weld rest frames.
-  const auto colliders = craft.part_colliders();
+  const auto installed = geometry.empty() ? craft.part_colliders() : std::vector<PartColliders>{};
+  if (geometry.empty()) geometry = installed;
   solver_->assemblies.insert_or_assign(
-      assembly.craft, make_assembly(solver_->world, craft, states, colliders, assembly.weld)
+      assembly.craft, make_assembly(solver_->world, craft, states, geometry, assembly.weld)
   );
 }
 
@@ -530,6 +532,26 @@ AssemblyMotion PhysicsNeighborhood::assembly_motion(world::CraftId id) const {
 
 bool PhysicsNeighborhood::has_touching_contacts(world::CraftId id) const {
   return solver_->assembly(id).has_touching_contacts();
+}
+
+bool PhysicsNeighborhood::has_touching_contacts(world::CraftId a, world::CraftId b) const {
+  const auto &other = solver_->assembly(b).bodies;
+  for (const auto body : solver_->assembly(a).bodies) {
+    const int capacity = b2Body_GetContactCapacity(body);
+    if (capacity == 0) continue;
+    std::vector<b2ContactData> contacts(capacity);
+    const auto count = b2Body_GetContactData(body, contacts.data(), capacity);
+    for (int i = 0; i < count; ++i) {
+      const auto &contact = contacts[i];
+      const auto first = b2Shape_GetBody(contact.shapeIdA);
+      const auto second = b2Shape_GetBody(contact.shapeIdB);
+      if (std::ranges::any_of(other, [&](b2BodyId id) {
+            return id.index1 == first.index1 || id.index1 == second.index1;
+          }))
+        return true;
+    }
+  }
+  return false;
 }
 
 bool PhysicsNeighborhood::had_contact_impulse(world::CraftId id) const {
@@ -651,6 +673,36 @@ void PhysicsNeighborhood::finish_frame_step(const world::CoordFrameStep &step) {
   }
   frame_ = end;
   awaiting_frame_finish_ = false;
+}
+
+void PhysicsNeighborhood::align_shadow(
+    const craft::Craft &craft, const orbit::OrbitState &center_of_mass
+) {
+  const auto id = static_cast<world::CraftId>(craft.runtime_id());
+  const auto states = craft.sample_parts(center_of_mass, frame_);
+  const auto &bodies = solver_->assembly(id).bodies;
+  struct Target {
+    b2Pos position;
+    b2Rot rotation;
+    b2Vec2 velocity;
+    float spin;
+  };
+  std::vector<Target> targets;
+  targets.reserve(states.size());
+  for (const auto &state : states) {
+    targets.push_back({
+        b2ToPos(solver_vector(state.pose.position_meters)),
+        solver_rotation(state.pose.angle_rad),
+        solver_vector(state.velocity_m_per_s),
+        solver_scalar(state.angular_velocity_rad_per_s),
+    });
+  }
+  for (std::size_t index = 0; index < bodies.size(); ++index) {
+    const auto &target = targets[index];
+    b2Body_SetTransform(bodies[index], target.position, target.rotation);
+    b2Body_SetLinearVelocity(bodies[index], target.velocity);
+    b2Body_SetAngularVelocity(bodies[index], target.spin);
+  }
 }
 
 void PhysicsNeighborhood::reseed(

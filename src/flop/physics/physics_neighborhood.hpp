@@ -76,7 +76,8 @@ public:
   void import_assembly(
       const craft::Craft &craft,
       const AssemblySnapshot &assembly,
-      const world::CoordTransform &into_this_frame
+      const world::CoordTransform &into_this_frame,
+      std::span<const PartColliders> geometry = {}
   );
   void remove_craft(world::CraftId id);
   [[nodiscard]] bool contains(world::CraftId id) const noexcept;
@@ -86,6 +87,7 @@ public:
   [[nodiscard]] std::vector<world::CoordState> part_states(world::CraftId id) const;
   [[nodiscard]] AssemblyMotion assembly_motion(world::CraftId id) const;
   [[nodiscard]] bool has_touching_contacts(world::CraftId id) const;
+  [[nodiscard]] bool has_touching_contacts(world::CraftId a, world::CraftId b) const;
   [[nodiscard]] bool had_contact_impulse(world::CraftId id) const;
   [[nodiscard]] double part_mass_kg(world::CraftId id, std::size_t part_index) const;
   [[nodiscard]] double part_inertia_kg_m2(world::CraftId id, std::size_t part_index) const;
@@ -109,6 +111,9 @@ public:
       const AssemblySteps &inputs, const world::CoordFrameSnapshot &end_before_rebase, int substeps
   );
   void finish_frame_step(const world::CoordFrameStep &step);
+
+  // Align a drifting shadow in-place, retaining its bodies, shapes and joints.
+  void align_shadow(const craft::Craft &craft, const orbit::OrbitState &center_of_mass);
 
   // replace only this craft's shadow at the committed solver snapshot
   void reseed(

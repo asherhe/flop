@@ -334,6 +334,7 @@ TEST_CASE("collision warning truncates high warp once, then full physics handles
   auto &universe = *game.scene.universe;
   const auto id = fixture.approach(90, 20);
   const auto anchor = game.scene.craft.front();
+  REQUIRE(universe.open_control(anchor));
   const auto original = universe.craft(id).orbit_state();
   const auto warned = fixture.advance(fixture.step, 10);
   REQUIRE_FALSE(warned.blocked);
@@ -377,6 +378,7 @@ TEST_CASE("collision warning truncates high warp once, then full physics handles
 TEST_CASE("warning search covers a minute beyond the tick and cancels outstanding catch-up steps") {
   WarpFixture fixture;
   auto &game = fixture.game;
+  REQUIRE(game.scene.universe->open_control(game.scene.craft.front()));
   fixture.approach(62, 20);
   const auto id = fixture.approach(61, 20);
   const auto result = fixture.advance(3 * fixture.step, 5);
@@ -396,6 +398,7 @@ TEST_CASE("warning search covers a minute beyond the tick and cancels outstandin
 TEST_CASE("an imminent encounter warns immediately on entering rails and allows manual override") {
   WarpFixture fixture;
   auto &game = fixture.game;
+  REQUIRE(game.scene.universe->open_control(game.scene.craft.front()));
   const auto id = fixture.approach(30, 20);
   const auto first = fixture.advance(fixture.step, 5);
   const auto *warning = find_fact<CollisionWarning>(first);
@@ -812,76 +815,18 @@ TEST_CASE("Autosteer remains stable at controllable warp") {
   }
 }
 
-TEST_CASE("Universe warns once and stops before an unpiloted encounter on rails") {
+TEST_CASE("An unpiloted encounter stops rails warp at the mandatory boundary") {
   using namespace flop::world;
   WarpFixture fixture;
   auto &universe = *fixture.game.scene.universe;
   const auto [first, second] = fixture.distant_pair(90);
   universe.submit(StepWarp{10});
-  const auto first_step = universe.step();
-  REQUIRE_FALSE(first_step.blocked);
-  REQUIRE(first_step.advanced);
-  const auto warning = std::ranges::find_if(first_step.facts, [](const TickFact &fact) {
-    return std::holds_alternative<CollisionWarning>(fact);
-  });
-  REQUIRE(warning != first_step.facts.end());
-  const auto &pair = std::get<CollisionWarning>(*warning);
-  CHECK(pair.first == first);
-  CHECK(pair.second == second);
-  CHECK(pair.enforced);
-  CHECK(universe.ut_sec() == Catch::Approx(pair.entry_ut_sec - 60));
-  CHECK(universe.warp().warp == 1);
-
-  universe.submit(StepWarp{10});
-  const auto second_step = universe.step();
-  REQUIRE_FALSE(second_step.blocked);
-  CHECK(std::ranges::none_of(second_step.facts, [](const TickFact &fact) {
-    return std::holds_alternative<CollisionWarning>(fact);
-  }));
-  const auto stop = std::ranges::find_if(second_step.facts, [](const TickFact &fact) {
-    return std::holds_alternative<PhysicsStop>(fact);
-  });
-  REQUIRE(stop != second_step.facts.end());
-  const auto &physics = std::get<PhysicsStop>(*stop);
-  CHECK(physics.first == first);
-  CHECK(physics.second == second);
-  CHECK(physics.enforced);
-  CHECK(physics.reason == PhysicsStopReason::interaction);
-  CHECK(universe.ut_sec() == Catch::Approx(pair.entry_ut_sec - ADMISSION_LEAD_SEC).margin(0.001));
-  CHECK(universe.warp().warp == 1);
-  REQUIRE(UniversePhysicsAccess::neighborhood(universe));
-  CHECK(UniversePhysicsAccess::neighborhood(universe)->contains(first));
-  CHECK(UniversePhysicsAccess::neighborhood(universe)->contains(second));
-}
-
-TEST_CASE("Universe reports distant physics boundaries and admits only compatible pairs") {
-  using namespace flop::world;
-  WarpFixture fixture;
-  auto &universe = *fixture.game.scene.universe;
-  const auto anchor = fixture.game.scene.craft.front();
-  const auto [first, second] = fixture.distant_pair(0.5);
-  bool can_admit = true;
-  SECTION("the existing world has no mandatory member") {
-    UniversePhysicsAccess::enable(
-        universe,
-        anchor,
-        anchor,
-        universe.craft(anchor).part_colliders(),
-        {8, 6, 1, 1},
-        {100, 10},
-        4,
-        flop::world::LocalPhysicsPolicy::event_driven
-    );
-  }
-  SECTION("the existing world must keep a burning member") {
-    submit_craft(universe, anchor, SetThrottle{0.5});
-    can_admit = false;
-  }
-
-  universe.submit(StepWarp{4});
   const auto result = universe.step();
   REQUIRE_FALSE(result.blocked);
   REQUIRE(result.advanced);
+  CHECK(std::ranges::none_of(result.facts, [](const TickFact &fact) {
+    return std::holds_alternative<CollisionWarning>(fact);
+  }));
   const auto stop = std::ranges::find_if(result.facts, [](const TickFact &fact) {
     return std::holds_alternative<PhysicsStop>(fact);
   });
@@ -889,21 +834,16 @@ TEST_CASE("Universe reports distant physics boundaries and admits only compatibl
   const auto &physics = std::get<PhysicsStop>(*stop);
   CHECK(physics.first == first);
   CHECK(physics.second == second);
+  CHECK(physics.enforced);
   CHECK(physics.reason == PhysicsStopReason::interaction);
-  CHECK(physics.enforced == can_admit);
-  CHECK(universe.warp().warp == 20);
-  REQUIRE(UniversePhysicsAccess::neighborhood(universe));
-  if (can_admit) {
-    CHECK(universe.ut_sec() == Catch::Approx(physics.ut_sec));
-    CHECK(UniversePhysicsAccess::neighborhood(universe)->contains(first));
-    CHECK(UniversePhysicsAccess::neighborhood(universe)->contains(second));
-  } else {
-    CHECK(universe.ut_sec() == Catch::Approx(20 * NOMINAL_STEP_SEC));
-    CHECK(UniversePhysicsAccess::neighborhood(universe)->contains(anchor));
-    CHECK_FALSE(UniversePhysicsAccess::neighborhood(universe)->contains(first));
-    CHECK_FALSE(UniversePhysicsAccess::neighborhood(universe)->contains(second));
-  }
-  REQUIRE(universe.step().advanced);
+  CHECK(
+      universe.ut_sec() ==
+      Catch::Approx(90 - fixture.combined_radius(second) / 60 - ADMISSION_LEAD_SEC).margin(0.001)
+  );
+  CHECK(universe.warp().warp == 1);
+  const auto *local = UniversePhysicsAccess::neighborhood(universe, first);
+  REQUIRE(local);
+  CHECK(local->contains(second));
 }
 
 TEST_CASE("Switching between distant craft keeps both burns and the detached shadow simulated") {
@@ -1217,8 +1157,8 @@ TEST_CASE("A blocked neighborhood frame rolls back another solver's staged admis
 
   const auto neighbor = fixture.approach(0, 0, 3);
   const PhysicsSettings settings;
-  UniversePhysicsAccess::track(
-      universe, neighbor, universe.craft(neighbor).part_colliders(), settings.weld
+  UniversePhysicsAccess::install_geometry(
+      universe, neighbor, universe.craft(neighbor).part_colliders()
   );
   const auto ut = universe.ut_sec();
   auto invalid_seed = local_b->snapshot().origin;
@@ -1348,14 +1288,13 @@ TEST_CASE("Game retries after a blocked frame without carrying the previous batc
   CHECK(universe.ut_sec() == Catch::Approx(ut + NOMINAL_STEP_SEC));
 }
 
-TEST_CASE("A controlled encounter is enforced while an unrelated craft keeps burning") {
+TEST_CASE("An unpiloted encounter is enforced while an unrelated craft keeps burning") {
   using namespace flop::world;
   WarpFixture fixture;
   auto &universe = *fixture.game.scene.universe;
   const auto burning = fixture.game.scene.craft.front();
   const auto [first, second] = fixture.distant_pair(0.5);
   submit_craft(universe, burning, SetThrottle{0.5});
-  REQUIRE(universe.open_control(first));
   universe.submit(StepWarp{4});
   const auto result = universe.step();
   REQUIRE_FALSE(result.blocked);

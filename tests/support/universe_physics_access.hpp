@@ -36,13 +36,10 @@ struct UniversePhysicsAccess {
     universe.physics_manager_->add_craft(universe, id, colliders, weld, policy);
   }
 
-  static void track(
-      Universe &universe,
-      CraftId id,
-      std::vector<physics::PartColliders> colliders,
-      const physics::WeldSettings &weld
+  static void install_geometry(
+      Universe &universe, CraftId id, std::vector<physics::PartColliders> colliders
   ) {
-    universe.physics_manager_->track_craft(universe, id, std::move(colliders), weld);
+    universe.physics_manager_->install_geometry(universe, id, std::move(colliders));
   }
 
   [[nodiscard]] static bool can_return_to_rails(const Universe &universe, CraftId id) {

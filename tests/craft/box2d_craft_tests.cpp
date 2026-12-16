@@ -543,7 +543,7 @@ TEST_CASE("A distant encounter preserves a neighborhood with mandatory physics")
   REQUIRE_FALSE(check.blocked);
   CHECK(std::ranges::any_of(check.facts, [&](const auto &fact) {
     const auto *stop = std::get_if<flop::world::PhysicsStop>(&fact);
-    return stop && stop->first == distant && stop->second == companion && !stop->enforced;
+    return stop && stop->first == distant && stop->second == companion && stop->enforced;
   }));
   CHECK(universe.ut_sec() == now);
   REQUIRE(UniversePhysicsAccess::neighborhood(universe) == original);
@@ -551,6 +551,9 @@ TEST_CASE("A distant encounter preserves a neighborhood with mandatory physics")
   CHECK(original->contains(b));
   CHECK_FALSE(original->contains(distant));
   CHECK_FALSE(original->contains(companion));
+  const auto *encounter = UniversePhysicsAccess::neighborhood(universe, distant);
+  REQUIRE(encounter);
+  CHECK(encounter->contains(companion));
   CHECK(original->part_state(a, 1).pose.position_meters == before.pose.position_meters);
   CHECK(original->part_state(a, 1).velocity_m_per_s == before.velocity_m_per_s);
 }
@@ -1266,8 +1269,8 @@ TEST_CASE("Flight visibility follows the camera across local physics and rails")
   const auto c = static_cast<CraftId>(add_stack(universe, {1000, 0}).runtime_id());
   const auto colliders = anchor.part_colliders();
   enable_self_anchored_physics(universe, a, colliders, {100, 10}, LocalPhysicsPolicy::manual);
-  UniversePhysicsAccess::track(universe, b, colliders, WELD);
-  UniversePhysicsAccess::track(universe, c, colliders, WELD);
+  UniversePhysicsAccess::install_geometry(universe, b, colliders);
+  UniversePhysicsAccess::install_geometry(universe, c, colliders);
   REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   REQUIRE(UniversePhysicsAccess::authoritative(universe, a));
   REQUIRE_FALSE(UniversePhysicsAccess::neighborhood(universe)->contains(b));

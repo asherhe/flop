@@ -60,7 +60,7 @@ struct Pair {
     return universe.predict_craft_interaction(first, second, radius, end_ut_sec);
   }
 
-  const flop::physics::PhysicsNeighborhood &track() {
+  const flop::physics::PhysicsNeighborhood &enable_anchor() {
     UniversePhysicsAccess::enable(
         universe,
         first,
@@ -71,7 +71,7 @@ struct Pair {
         4,
         flop::world::LocalPhysicsPolicy::event_driven
     );
-    UniversePhysicsAccess::track(universe, second, BOX, WELD);
+    UniversePhysicsAccess::install_geometry(universe, second, BOX);
     return *UniversePhysicsAccess::neighborhood(universe);
   }
 };
@@ -189,8 +189,8 @@ TEST_CASE("an approaching neighbor joins as a shadow and promotes only on contac
   Pair pair({6, 0}, {-16, 0});
   auto &universe = pair.universe;
   const auto other = add(universe, pod({3e6 + 30, 0}, {0, 5000}));
-  const auto &world = pair.track();
-  UniversePhysicsAccess::track(universe, other, BOX, WELD);
+  const auto &world = pair.enable_anchor();
+  UniversePhysicsAccess::install_geometry(universe, other, BOX);
   REQUIRE_FALSE(UniverseTickAccess::tick(universe, 0).blocked);
   CHECK_FALSE(world.contains(pair.second));
   const auto seed = universe.craft(pair.second).orbit_state();
@@ -210,7 +210,7 @@ TEST_CASE("an approaching neighbor joins as a shadow and promotes only on contac
 
 TEST_CASE("coasting neighbors reuse forecast coverage without entering the solver early") {
   Pair pair({10, 0}, {-20, 0});
-  const auto &world = pair.track();
+  const auto &world = pair.enable_anchor();
   auto &universe = pair.universe;
   REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
@@ -226,7 +226,7 @@ TEST_CASE("coasting neighbors reuse forecast coverage without entering the solve
   CHECK_FALSE(UniversePhysicsAccess::authoritative(universe, pair.second));
 }
 
-TEST_CASE("tracked neighbors retain spin while crossing the release margin and rejoining") {
+TEST_CASE("neighbors retain spin while crossing the release margin and rejoining") {
   Pair pair({4.8, 0}, {10, 0});
   auto &universe = pair.universe;
   auto crafts = universe.crafts();
@@ -236,7 +236,7 @@ TEST_CASE("tracked neighbors retain spin while crossing the release margin and r
   neighbor.newtonian().set_solved_attitude(0, 2 / inertia, 2);
   const double spin = neighbor.newtonian().angular_velocity_rad_per_s();
   REQUIRE(spin > 0);
-  const auto &world = pair.track();
+  const auto &world = pair.enable_anchor();
   CHECK(neighbor.newtonian().angular_velocity_rad_per_s() == spin);
   const auto seed = neighbor.orbit_state();
   for (int tick = 0; tick < 6; ++tick) {
@@ -262,7 +262,7 @@ TEST_CASE("tracked neighbors retain spin while crossing the release margin and r
 TEST_CASE("a departing neighbor remains in physics until its loads and quiet period end") {
   Pair pair({4, 0}, {20, 0});
   auto &universe = pair.universe;
-  const auto &world = pair.track();
+  const auto &world = pair.enable_anchor();
   auto crafts = universe.crafts();
   auto &neighbor = *std::next(crafts.begin());
   neighbor.newtonian().apply_force_at_part(0, {}, {60, 0});
@@ -278,25 +278,24 @@ TEST_CASE("a departing neighbor remains in physics until its loads and quiet per
   CHECK_FALSE(UniversePhysicsAccess::authoritative(universe, pair.second));
 }
 
-TEST_CASE("a fast miss stays on rails and only valid, distinct craft can be tracked") {
+TEST_CASE("a fast miss stays on rails and explicit geometry is validated") {
   Pair pair({100, 4}, {-500, 0});
   auto &universe = pair.universe;
-  CHECK_THROWS_AS(UniversePhysicsAccess::track(universe, pair.second, BOX, WELD), std::logic_error);
-  const auto &world = pair.track();
+  const auto &world = pair.enable_anchor();
   CHECK_THROWS_AS(
-      UniversePhysicsAccess::track(universe, pair.first, BOX, WELD), std::invalid_argument
+      UniversePhysicsAccess::install_geometry(universe, pair.first, BOX), std::invalid_argument
   );
   CHECK_THROWS_AS(
-      UniversePhysicsAccess::track(universe, pair.second, BOX, WELD), std::invalid_argument
-  );
-  CHECK_THROWS_AS(
-      UniversePhysicsAccess::add(universe, pair.second, BOX, WELD), std::invalid_argument
+      UniversePhysicsAccess::install_geometry(universe, pair.second, BOX), std::invalid_argument
   );
   const auto third = add(universe, pod({3e6, 40}, {0, 5000}));
-  CHECK_THROWS_AS(UniversePhysicsAccess::track(universe, third, {}, WELD), std::invalid_argument);
+  CHECK_THROWS_AS(
+      UniversePhysicsAccess::install_geometry(universe, third, {}), std::invalid_argument
+  );
   UniversePhysicsAccess::add(
       universe, third, BOX, WELD, flop::world::LocalPhysicsPolicy::event_driven
   );
+  CHECK_THROWS_AS(UniversePhysicsAccess::add(universe, third, BOX, WELD), std::invalid_argument);
   REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   CHECK_FALSE(world.contains(pair.second));
   CHECK(world.contains(third));
@@ -348,23 +347,62 @@ TEST_CASE("the baseline boundary is the combined radius plus two meters") {
   CHECK_FALSE(just_outside.query(0, radius).within_baseline);
 }
 
-// The following scenarios need multiple neighborhoods, which the current single-anchor local
-// physics cannot represent. They are written as specifications and will be enabled when
-// neighborhood regrouping lands. The [.] tag hides them from the default run.
+TEST_CASE("A newcomer linked to two active groups joins them in one transaction") {
+  Universe universe({.bodies = {{"Root", 3e6, 9.8, 86400, {}}}, .physics = {.enabled = true}});
+  const auto first = add(universe, pod({3e6, 0}, {0, 5000}));
+  const auto second = add(universe, pod({3e6 + 4, 0}, {0, 5000}));
+  const auto third = add(universe, pod({3e6 + 12, 0}, {0, 5000}));
+  const auto fourth = add(universe, pod({3e6 + 16, 0}, {0, 5000}));
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
+  const auto *left = UniversePhysicsAccess::neighborhood(universe, first);
+  const auto *right = UniversePhysicsAccess::neighborhood(universe, third);
+  REQUIRE(left);
+  REQUIRE(right);
+  REQUIRE(left != right);
+  CHECK(left->contains(second));
+  CHECK(right->contains(fourth));
 
-TEST_CASE("a third craft linked to two neighborhoods merges them", "[.multi_neighborhood]") {
-  SKIP("Neighborhood merging is not implemented: current code has one anchor only.");
+  const auto bridge = add(universe, pod({3e6 + 8, 0}, {0, 5000}));
+  const auto *identity = &universe.craft(third);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
+  CHECK(UniversePhysicsAccess::neighborhood(universe, first) == left);
+  for (const auto id : {second, third, fourth, bridge}) {
+    CHECK(UniversePhysicsAccess::neighborhood(universe, id) == left);
+  }
+  CHECK(&universe.craft(third) == identity);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
+  CHECK(UniversePhysicsAccess::neighborhood(universe, bridge) == left);
 }
 
-TEST_CASE(
-    "two linked pairs drifting apart separate into two neighborhoods", "[.multi_neighborhood]"
-) {
-  SKIP("Cluster departure into a separate neighborhood is not implemented.");
+TEST_CASE("Two internally linked pairs drifting apart keep separate solvers") {
+  Universe universe({.bodies = {{"Root", 3e6, 9.8, 86400, {}}}, .physics = {.enabled = true}});
+  const auto first = add(universe, pod({3e6, 0}, {0, 5000}));
+  const auto second = add(universe, pod({3e6 + 4, 0}, {0, 5000}));
+  const auto third = add(universe, pod({3e6 + 8, 0}, {20, 5000}));
+  const auto fourth = add(universe, pod({3e6 + 12, 0}, {20, 5000}));
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
+  const auto *initial = UniversePhysicsAccess::neighborhood(universe, first);
+  REQUIRE(initial);
+  CHECK(initial->contains(fourth));
+  for (int i = 0; i < 60 && initial->contains(third); ++i)
+    REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
+  REQUIRE(UniversePhysicsAccess::neighborhood(universe, first) == initial);
+  CHECK(initial->contains(second));
+  CHECK_FALSE(initial->contains(third));
+  const auto *right = UniversePhysicsAccess::neighborhood(universe, third);
+  REQUIRE(right);
+  CHECK(right->contains(fourth));
 }
 
-TEST_CASE(
-    "an uncontrolled quiet cluster that leaves its neighborhood returns to rails",
-    "[.multi_neighborhood]"
-) {
-  SKIP("Uncontrolled neighborhoods forming and releasing on their own is not implemented.");
+TEST_CASE("An uncontrolled separated pair releases its last neighborhood") {
+  Universe universe({.bodies = {{"Root", 3e6, 9.8, 86400, {}}}, .physics = {.enabled = true}});
+  const auto first = add(universe, pod({3e6, 0}, {0, 5000}));
+  const auto second = add(universe, pod({3e6 + 4, 0}, {20, 5000}));
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
+  REQUIRE(UniversePhysicsAccess::neighborhood(universe, first));
+  REQUIRE(UniversePhysicsAccess::neighborhood(universe, first)->contains(second));
+  for (int i = 0; i < 60 && UniversePhysicsAccess::neighborhood(universe, first); ++i)
+    REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
+  CHECK_FALSE(UniversePhysicsAccess::neighborhood(universe, first));
+  CHECK_FALSE(UniversePhysicsAccess::neighborhood(universe, second));
 }

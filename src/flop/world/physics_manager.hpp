@@ -40,10 +40,6 @@ public:
     std::optional<ComovingFrame::PreparedStep> frame_step;
     physics::AssemblySteps inputs;
     std::map<CraftId, Outcome> outcomes;
-
-    std::vector<CraftId> entering;
-    std::vector<CraftId> leaving;
-    bool excludes_member{};
   };
 
   struct Step {
@@ -58,8 +54,6 @@ public:
     LocalPhysicsPolicy policy;
     bool authoritative;
     std::optional<double> quiet_since_ut{};
-    bool automatic{};
-    std::optional<CraftId> admission_neighbor{};
     bool managed{};
   };
 
@@ -70,7 +64,6 @@ public:
     ComovingFrame frame;
     physics::PhysicsNeighborhood world;
     std::map<CraftId, Member> members;
-    std::map<CraftId, Member> waiting;
 
     Active(
         CraftId anchor,
@@ -95,8 +88,6 @@ public:
         bool retry,
         std::span<const CraftId> excluded
     );
-    void rollback_preparation(const NeighborhoodStep &step);
-    void apply_membership(Universe &universe, const NeighborhoodStep &step);
     void collect_inputs(
         Universe &universe, NeighborhoodStep &step, double dt_sec, bool pilot_locked
     );
@@ -121,7 +112,8 @@ public:
       double next_ut_sec,
       bool retry,
       std::span<const CraftId> excluded,
-      const std::map<CraftId, orbit::OrbitState> &waking
+      const std::map<CraftId, orbit::OrbitState> &waking,
+      std::span<const std::pair<CraftId, CraftId>> forced_links = {}
   );
   void solve(Universe &universe, Step &step);
   void finish(Universe &universe, Step &step, double next_ut_sec, std::vector<TickFact> &facts);
@@ -153,6 +145,7 @@ private:
     CraftId id;
     Active *source;
     Active *destination;
+    std::vector<physics::PartColliders> geometry{};
   };
   void ensure_members(
       Universe &universe,
@@ -166,9 +159,12 @@ private:
       double next_ut_sec,
       std::vector<Transfer> &transfers,
       CraftId &current,
-      bool retry
+      bool retry,
+      std::span<const CraftId> excluded,
+      const std::map<CraftId, orbit::OrbitState> &waking,
+      std::span<const Pair> forced_links
   );
-  void commit_transfers(Universe &universe, Step &step, std::span<const Transfer> transfers);
+  void commit_transfers(Universe &universe, Step &step, std::span<Transfer> transfers);
   void choose_anchor(const Universe &universe, Active &local) const;
   static void copy_assembly(
       const Universe &universe,
@@ -179,9 +175,6 @@ private:
   [[nodiscard]] bool controlled(const Universe &universe, CraftId id) const noexcept;
   static bool has_geometry(const craft::Craft &craft);
   [[nodiscard]] bool requires_physics(Universe &universe, CraftId id, bool preview_held) const;
-  [[nodiscard]] bool can_admit(Universe &universe, Pair pair, double at_ut_sec) const;
-  [[nodiscard]] Active *compatible_world(Universe &universe, Pair pair, double at_ut_sec) const;
-  void admit(Universe &universe, Pair pair);
   void start(
       Universe &universe,
       CraftId id,
@@ -199,11 +192,8 @@ private:
       const physics::WeldSettings &weld,
       LocalPhysicsPolicy policy
   );
-  void track_craft(
-      Universe &universe,
-      CraftId id,
-      std::vector<physics::PartColliders> colliders,
-      const physics::WeldSettings &weld
+  void install_geometry(
+      Universe &universe, CraftId id, std::vector<physics::PartColliders> colliders
   );
   [[nodiscard]] bool can_return_to_rails(const Universe &universe, CraftId id) const;
   bool return_to_rails(Universe &universe, CraftId id);
@@ -222,7 +212,6 @@ private:
     int substeps;
     RecenterThresholds recenter;
     std::map<CraftId, Member> members;
-    std::map<CraftId, Member> waiting;
   };
   PhysicsSettings settings_;
   [[nodiscard]] Active *primary() const noexcept;
