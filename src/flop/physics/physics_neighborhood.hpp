@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -140,6 +141,22 @@ public:
       const AssemblySteps &inputs, const world::CoordFrameSnapshot &end_before_rebase, int substeps
   );
   void finish_frame_step(const world::CoordFrameStep &step);
+  using FrameSample = std::function<std::optional<world::CoordFrameSnapshot>(double)>;
+  void step_compound(
+      const AssemblySteps &inputs,
+      const world::CoordFrameStep &motion,
+      const world::GravityField &gravity,
+      const orbit::OriginHierarchy &origins,
+      const FrameSample &sample,
+      int substeps
+  );
+
+  // States describe the center of mass and attitude at the certified endpoint.
+  void synchronize_compound(
+      const AssemblySteps &inputs,
+      const world::CoordFrameSnapshot &end,
+      const std::map<world::CraftId, world::CoordState> &states
+  );
 
   // Align a drifting shadow in-place, retaining its bodies, shapes and joints.
   void align_shadow(const craft::Craft &craft, const orbit::OrbitState &center_of_mass);

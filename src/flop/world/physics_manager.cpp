@@ -58,10 +58,19 @@ PhysicsManager::Active::Active(
     int count,
     const orbit::OriginHierarchy &origins,
     const orbit::OrbitState &state,
-    const RecenterThresholds &thresholds
+    const RecenterThresholds &thresholds,
+    CollisionRepresentation representation
 ) :
     anchor_id(anchor), substeps(count), recenter(thresholds), frame(state, thresholds),
-    world(origins, frame.snapshot()) {}
+    world(origins, frame.snapshot(), representation) {}
+
+PhysicsManager::Active::Active(
+    const Active &source,
+    const orbit::OriginHierarchy &origins,
+    CollisionRepresentation representation
+) :
+    anchor_id(source.anchor_id), substeps(source.substeps), recenter(source.recenter),
+    frame(source.frame), world(origins, frame.snapshot(), representation) {}
 
 void PhysicsManager::Active::add(
     Universe::CraftEntry &entry,
@@ -180,7 +189,34 @@ void PhysicsManager::Active::collect_inputs(
 
 void PhysicsManager::Active::solve(Universe &universe, NeighborhoodStep &step) {
   const auto &candidate = step.frame_step->motion().end();
-  world.step_in_frame(step.inputs, candidate, substeps);
+  if (!compound()) {
+    world.step_in_frame(step.inputs, candidate, substeps);
+  } else if (step.certified_coast.empty()) {
+    world.step_compound(
+        step.inputs,
+        step.frame_step->motion(),
+        universe,
+        universe.origins_,
+        [&](double ut) { return step.frame_step->snapshot_at(ut); },
+        substeps
+    );
+  } else {
+    std::map<CraftId, CoordState> states;
+    for (const auto &[id, endpoint] : step.certified_coast) {
+      const auto &craft = universe.craft(id);
+      const auto motion = candidate.to_local(universe.origins_, endpoint);
+      const auto inertia = craft.mass_properties().moment_of_inertia_kg_m2;
+      const auto spin = craft.newtonian().angular_momentum_kg_m2_per_s() / inertia;
+      const auto dt = endpoint.epoch - universe.ut_sec();
+      states.emplace(
+          id,
+          CoordState{
+              {motion.position, craft.newtonian().angle_rad() + dt * spin}, motion.velocity, spin
+          }
+      );
+    }
+    world.synchronize_compound(step.inputs, candidate, states);
+  }
   step.contacts = world.take_contact_samples();
   for (auto &sample : step.contacts) {
     if (sample.impulses.empty()) continue;
@@ -376,10 +412,12 @@ bool PhysicsManager::return_to_rails_for_warp(Universe &universe) {
         return local->world.snapshot().origin.epoch != universe.ut_sec_;
       }))
     return false;
-  for (const auto &local : active_)
+  for (const auto &local : active_) {
+    if (local->compound()) continue;
     for (const auto &[id, member] : local->members)
       publish_rails_motion(universe, id);
-  active_.clear();
+  }
+  std::erase_if(active_, [](const auto &local) { return !local->compound(); });
   return true;
 }
 
@@ -592,7 +630,7 @@ std::optional<BlockedTick> PhysicsManager::prepare(
         }
       }
     }
-    if (!rails_only_) {
+    {
       if (auto blocked = stage_regrouping(
               universe,
               step,
@@ -608,6 +646,10 @@ std::optional<BlockedTick> PhysicsManager::prepare(
         rollback();
         return blocked;
       }
+    }
+    if (advances) {
+      for (auto &[local, entry] : step.neighborhoods)
+        if (local->compound()) certify_coast(universe, *local, entry, next_ut_sec);
     }
   } catch (const std::domain_error &error) {
     rollback();
@@ -711,11 +753,12 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
               radii[a] + radii[b] + (resident ? RELEASE_MARGIN_METERS : 0),
               forecast_end
           );
-          linked =
-              pair_state.within_baseline ||
-              (pair_state.encounter && pair_state.encounter->ut_sec <= horizon) ||
-              (pair_state.time_to_impact_sec && *pair_state.time_to_impact_sec <= ADMISSION_LEAD_SEC);
-          const bool unclear = !pair_state.complete && pair_state.searched_through_ut_sec <= horizon;
+          linked = pair_state.within_baseline ||
+                   (pair_state.encounter && pair_state.encounter->ut_sec <= horizon) ||
+                   (pair_state.time_to_impact_sec &&
+                    *pair_state.time_to_impact_sec <= ADMISSION_LEAD_SEC);
+          const bool unclear =
+              !pair_state.complete && pair_state.searched_through_ut_sec <= horizon;
           if (resident && unclear) linked = true;
           if (!resident && !linked && unclear && advances &&
               pair_state.searched_through_ut_sec <= next_ut_sec && !waking.contains(ids[a]) &&
@@ -807,7 +850,31 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
         continue;
       }
     }
-    if (!cluster.destination) {
+    const bool detailed = std::ranges::any_of(cluster.members, [&](std::size_t index) {
+      return (owners[index] && !owners[index]->members.at(ids[index]).managed) ||
+             needs_detail(universe, ids[index]);
+    });
+    if (rails_only_ && detailed) {
+      return BlockedTick{
+          ids[cluster.members.front()],
+          next_ut_sec,
+          now,
+          TickBlockReason::unresolved_endpoint,
+          "Encounter requires detailed physics before advancing warp"
+      };
+    }
+    const auto representation =
+        detailed ? CollisionRepresentation::detailed : CollisionRepresentation::compound;
+    if (!cluster.destination || cluster.destination->world.representation() != representation) {
+      if (physics::PhysicsNeighborhood::at_world_capacity()) {
+        return BlockedTick{
+            ids[cluster.members.front()],
+            next_ut_sec,
+            now,
+            TickBlockReason::world_capacity,
+            "Box2D world capacity exhausted"
+        };
+      }
       const auto controlled_member = std::ranges::find_if(cluster.members, [&](std::size_t index) {
         return controlled(universe, ids[index]);
       });
@@ -815,13 +882,17 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
           ids[controlled_member == cluster.members.end() ? cluster.members.front()
                                                          : *controlled_member];
       const auto *source = find(current);
-      auto local = std::make_unique<Active>(
-          current,
-          source ? source->substeps : settings_.substeps,
-          universe.origins_,
-          sample(current),
-          source ? source->recenter : settings_.recenter
-      );
+      auto local =
+          cluster.destination
+              ? std::make_unique<Active>(*cluster.destination, universe.origins_, representation)
+              : std::make_unique<Active>(
+                    current,
+                    source ? source->substeps : settings_.substeps,
+                    universe.origins_,
+                    sample(current),
+                    source ? source->recenter : settings_.recenter,
+                    representation
+                );
       cluster.destination = local.get();
       active_.push_back(std::move(local));
       auto &entry = step.neighborhoods.emplace_back(cluster.destination, NeighborhoodStep{}).second;
@@ -860,6 +931,33 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
   return {};
 }
 
+void PhysicsManager::certify_coast(
+    Universe &universe, const Active &local, NeighborhoodStep &step, double end_ut
+) {
+  if (!local.world.contact_timing().pairs.empty()) return;
+  for (auto a = step.inputs.begin(); a != step.inputs.end(); ++a) {
+    if (local.world.has_touching_contacts(a->first)) return;
+    const auto first_radius = interaction_radius(universe, a->first);
+    if (!first_radius) return;
+    for (auto b = std::next(a); b != step.inputs.end(); ++b) {
+      const auto second_radius = interaction_radius(universe, b->first);
+      if (!second_radius) return;
+      const double radius = *first_radius + *second_radius;
+      const auto forecast = universe.predict_craft_interaction(a->first, b->first, radius, end_ut);
+      if (!forecast.complete || forecast.distance_meters <= radius || forecast.encounter) return;
+    }
+  }
+  std::map<CraftId, orbit::OrbitState> endpoints;
+  for (const auto &[id, input] : step.inputs) {
+    auto &registered = *universe.craft_.at(id).craft;
+    const auto &patches = registered.predict_patches(universe.ut_sec(), end_ut).segments;
+    const auto state = patches.sample_at(end_ut, universe.origins_);
+    if (!state) return;
+    endpoints.emplace(id, orbit::OrbitState{end_ut, state->state, state->native_origin_id});
+  }
+  step.certified_coast = std::move(endpoints);
+}
+
 void PhysicsManager::commit_transfers(
     Universe &universe, Step &step, std::span<Transfer> transfers
 ) {
@@ -867,7 +965,9 @@ void PhysicsManager::commit_transfers(
   std::map<std::pair<Active *, Active *>, physics::ContactTiming> contact_timing;
   for (const auto &move : transfers) {
     if (move.source && move.destination && !move.source->world.contact_timing().pairs.empty())
-      contact_timing.try_emplace({move.source, move.destination}, move.source->world.contact_timing());
+      contact_timing.try_emplace(
+          {move.source, move.destination}, move.source->world.contact_timing()
+      );
   }
   for (auto &[id, source, destination, geometry, incoming] : transfers) {
     if (!source) {
@@ -933,9 +1033,15 @@ void PhysicsManager::publish_collisions(NeighborhoodStep &step, std::vector<Tick
       if (episode == collision_episodes_.end() ||
           impulse.ut_sec - episode->second.last_contact_ut_sec > CONTACT_EPISODE_RELEASE_SEC) {
         impulse.contact_phase = ContactPhase::first_impact;
-        episode = collision_episodes_.insert_or_assign(
-            pair, CollisionEpisode{static_cast<CollisionEpisodeId>(next_collision_episode_++), impulse.ut_sec}
-        ).first;
+        episode =
+            collision_episodes_
+                .insert_or_assign(
+                    pair,
+                    CollisionEpisode{
+                        static_cast<CollisionEpisodeId>(next_collision_episode_++), impulse.ut_sec
+                    }
+                )
+                .first;
       }
       impulse.episode = episode->second.id;
       episode->second.last_contact_ut_sec = sample.end_ut_sec;
@@ -946,8 +1052,7 @@ void PhysicsManager::publish_collisions(NeighborhoodStep &step, std::vector<Tick
       if (episode == collision_episodes_.end()) continue;
       if (sample.start_ut_sec - episode->second.last_contact_ut_sec > CONTACT_EPISODE_RELEASE_SEC)
         collision_episodes_.erase(episode);
-      else
-        episode->second.last_contact_ut_sec = sample.end_ut_sec;
+      else episode->second.last_contact_ut_sec = sample.end_ut_sec;
     }
   }
 }
@@ -961,11 +1066,18 @@ PhysicsManager::Subdivision PhysicsManager::subdivision(const WarpStatus &warp) 
 std::vector<WarpLimit> PhysicsManager::warp_limits(Universe &universe, bool preview_held) {
   std::vector<WarpLimit> limits;
   for (const auto id : universe.craft_ids()) {
-    if (const auto reason = mandatory_reason(universe, id, preview_held))
-      limits.push_back({id, {}, CONTROLLABLE_WARP_LIMIT, CONTROLLABLE_WARP_INDEX, *reason});
+    const auto reason = mandatory_reason(universe, id, preview_held);
+    if (!reason) continue;
+    const auto *local = find(id);
+    if (local && local->compound() &&
+        (*reason == WarpLimitReason::contact || *reason == WarpLimitReason::settling))
+      continue;
+    limits.push_back({id, {}, CONTROLLABLE_WARP_LIMIT, CONTROLLABLE_WARP_INDEX, *reason});
   }
   for (const auto &boundary : boundaries(universe, universe.ut_sec())) {
-    if (boundary.kind == BoundaryKind::warning) continue;
+    if (boundary.kind == BoundaryKind::warning ||
+        (boundary.kind == BoundaryKind::physics && !pair_needs_detail(universe, boundary.pair)))
+      continue;
     limits.push_back(
         {boundary.pair.first,
          boundary.pair.second,
@@ -980,6 +1092,27 @@ std::vector<WarpLimit> PhysicsManager::warp_limits(Universe &universe, bool prev
 
 bool PhysicsManager::controlled(const Universe &universe, CraftId id) const noexcept {
   return universe.session_for_craft(id) != ControlSessionId::invalid;
+}
+
+bool PhysicsManager::needs_detail(Universe &universe, CraftId id) const {
+  if (controlled(universe, id)) return true;
+  const auto reason = mandatory_reason(universe, id, true);
+  if (!reason) return false;
+  const auto *local = find(id);
+  return !local || !local->compound() ||
+         (*reason != WarpLimitReason::contact && *reason != WarpLimitReason::settling);
+}
+
+bool PhysicsManager::pair_needs_detail(Universe &universe, const Pair &pair) const {
+  for (const auto id : {pair.first, pair.second}) {
+    if (needs_detail(universe, id)) return true;
+    const auto *local = find(id);
+    if (local && std::ranges::any_of(local->members, [&](const auto &entry) {
+          return !entry.second.managed || needs_detail(universe, entry.first);
+        }))
+      return true;
+  }
+  return false;
 }
 
 void PhysicsManager::ensure_members(
@@ -1164,11 +1297,11 @@ std::optional<WarpLimitReason> PhysicsManager::mandatory_reason(
 void PhysicsManager::select_regime(Universe &universe, bool rails_only) {
   if (rails_only && !rails_only_) {
     dormant_.clear();
-    linked_until_.clear();
   }
   if (rails_only && !rails_only_ && !active_.empty()) {
     for (const auto &local : active_) {
-      if (std::ranges::all_of(local->members, [](const auto &item) { return item.second.managed; }))
+      if (local->compound() ||
+          std::ranges::all_of(local->members, [](const auto &item) { return item.second.managed; }))
         continue;
       suspended_.push_back({local->anchor_id, local->substeps, local->recenter, local->members});
     }

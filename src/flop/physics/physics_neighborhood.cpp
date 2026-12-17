@@ -14,6 +14,8 @@
 
 #include "flop/craft/craft.hpp"
 #include "flop/math/utils.hpp"
+#include "flop/orbit/prediction/encounter.hpp"
+#include "flop/orbit/prediction/patched_conics.hpp"
 #include "flop/physics/contact_refinement.hpp"
 
 namespace flop::physics {
@@ -589,7 +591,52 @@ world::CoordFrameSnapshot coasting_frame(
 }
 
 namespace {
+constexpr double MAX_QUIET_COMPOUND_STEP_SEC = 0.5;
+constexpr double MAX_QUIET_COMPOUND_TURN_RAD = 0.004;
 std::atomic<int> neighborhood_worlds{};
+
+struct CompoundInterval {
+  const AssemblySteps &inputs;
+  const world::CoordFrameStep &motion;
+  const world::GravityField &gravity;
+  const orbit::OriginHierarchy &origins;
+  const PhysicsNeighborhood::FrameSample &sample;
+};
+
+bool arc_pair_clear(
+    const orbit::OriginHierarchy &origins,
+    const orbit::OrbitPatchSegments &a,
+    const orbit::OrbitPatchSegments &b,
+    double cursor,
+    double end,
+    double radius
+) {
+  const auto separated = [&](double ut) {
+    const auto first = a.sample_at(ut, origins);
+    const auto second = b.sample_at(ut, origins);
+    if (!first || !second) return false;
+    const auto shift = origins.offset(second->native_origin_id, first->native_origin_id, ut);
+    return (second->state.position + shift.position - first->state.position).length() > radius;
+  };
+  if (!separated(cursor)) return false;
+  while (cursor < end) {
+    const auto *first = a.patch_at(cursor);
+    const auto *second = b.patch_at(cursor);
+    if (!first || !second) return false;
+    const auto next = std::min({end, first->end_ut, second->end_ut});
+    if (next <= cursor || !separated(next)) return false;
+    const auto result = orbit::closest_approaches_in_first_origin(
+        origins, first->orbit, second->orbit, cursor, next
+    );
+    if (result.searched_through != next ||
+        std::ranges::any_of(result.encounters, [radius](const auto &encounter) {
+          return (encounter.first.position - encounter.second.position).length() <= radius;
+        }))
+      return false;
+    cursor = next;
+  }
+  return true;
+}
 } // namespace
 
 struct PhysicsNeighborhood::Solver {
@@ -622,19 +669,119 @@ struct PhysicsNeighborhood::Solver {
   int world_steps{};
   world::ContactRefinementStats contact_stats;
 
-  void advance(double begin_ut, double duration, int substeps, const SolverInputs *inputs);
+  void advance(
+      double begin_ut,
+      double duration,
+      int substeps,
+      const SolverInputs *inputs,
+      const CompoundInterval *compound_interval = nullptr
+  );
+  [[nodiscard]] bool coast(const CompoundInterval &interval, double begin, double end) const;
+  [[nodiscard]] SolverInputs sample_gravity(const CompoundInterval &interval, double ut) const;
 
   const CraftAssembly &assembly(world::CraftId id) const { return *assemblies.at(id); }
 };
 
+SolverInputs PhysicsNeighborhood::Solver::sample_gravity(
+    const CompoundInterval &interval, double ut
+) const {
+  SolverInputs batch;
+  for (const auto &[id, assembly] : assemblies) {
+    AssemblyStep input = interval.inputs.at(id);
+    for (std::size_t i = 0; i < input.accelerations_m_per_s2.size(); ++i) {
+      const auto part = assembly->part_state(i);
+      input.accelerations_m_per_s2[i] = interval.motion.effective_acceleration_m_per_s2(
+          ut, {part.pose.position_meters, part.velocity_m_per_s}, interval.gravity
+      );
+    }
+    batch.append(*assembly, input);
+  }
+  return batch;
+}
+
+bool PhysicsNeighborhood::Solver::coast(
+    const CompoundInterval &interval, double begin, double end
+) const try {
+  if (!refinement.timing().pairs.empty()) return false;
+  const auto start_frame = interval.sample(begin);
+  if (!start_frame) return false;
+  const auto end_frame = interval.motion.end();
+  struct Arc {
+    b2BodyId body;
+    double radius;
+    orbit::OrbitPatchSegments patches;
+    b2Pos position;
+    b2Vec2 velocity;
+    b2Rot rotation;
+  };
+  std::vector<Arc> arcs;
+  arcs.reserve(assemblies.size());
+  for (const auto &[id, assembly] : assemblies) {
+    if (assembly->has_touching_contacts()) return false;
+    const auto body = assembly->bodies.front();
+    const auto center = b2Body_GetLocalCenter(body);
+    double radius = 0;
+    for (const auto &shape : assembly->contact_shapes.front()) {
+      for (int i = 0; i < shape.polygon.count; ++i)
+        radius = std::max(
+            radius,
+            static_cast<double>(
+                shape.polygon.radius + b2Length(b2Sub(shape.polygon.vertices[i], center))
+            )
+        );
+    }
+    const auto motion = assembly->motion().center_of_mass;
+    auto start = start_frame->from_local(interval.origins, motion, start_frame->origin.origin_id);
+    auto patches = orbit::build_patches(interval.origins, start, begin, end);
+    const auto destination = patches.sample_at(end, interval.origins);
+    if (!destination) return false;
+    const auto local = end_frame.to_local(
+        interval.origins, {end, destination->state, destination->native_origin_id}
+    );
+    const auto angle =
+        b2Rot_GetAngle(b2Body_GetRotation(body)) + (end - begin) * b2Body_GetAngularVelocity(body);
+    const auto rotation = solver_rotation(angle);
+    const auto position = b2Sub(solver_vector(local.position), b2RotateVector(rotation, center));
+    for (const auto &other : arcs)
+      if (!arc_pair_clear(
+              interval.origins, other.patches, patches, begin, end, other.radius + radius
+          ))
+        return false;
+    arcs.push_back(
+        {body,
+         radius,
+         std::move(patches),
+         b2ToPos(position),
+         solver_vector(local.velocity),
+         rotation}
+    );
+  }
+  for (const auto &arc : arcs) {
+    b2Body_SetTransform(arc.body, arc.position, arc.rotation);
+    b2Body_SetLinearVelocity(arc.body, arc.velocity);
+  }
+  return true;
+} catch (const std::domain_error &) {
+  return false;
+} catch (const std::runtime_error &) {
+  return false;
+} catch (const std::invalid_argument &) {
+  return false;
+}
+
 void PhysicsNeighborhood::Solver::advance(
-    double begin_ut, double duration, int substeps, const SolverInputs *inputs
+    double begin_ut,
+    double duration,
+    int substeps,
+    const SolverInputs *inputs,
+    const CompoundInterval *compound_interval
 ) {
   world_steps = 0;
   contact_stats = {};
   contact_samples.clear();
   impacted_craft.clear();
-  if (assemblies.size() < 2) {
+  const bool compound = representation == world::CollisionRepresentation::compound;
+  if (!compound && assemblies.size() < 2) {
     refinement = {};
     b2World_Step(world, static_cast<float>(duration), substeps);
     world_steps = 1;
@@ -657,16 +804,43 @@ void PhysicsNeighborhood::Solver::advance(
   }
   refinement.begin(bodies);
   double elapsed = 0;
+  double window_end = compound ? 0 : duration;
+  int window_calls = 0;
+  SolverInputs refreshed;
   while (elapsed < duration) {
-    const double remaining = duration - elapsed;
+    if (elapsed == window_end) {
+      if (compound_interval && elapsed > 0) {
+        if (coast(*compound_interval, begin_ut + elapsed, begin_ut + duration)) break;
+        refreshed = sample_gravity(*compound_interval, begin_ut + elapsed);
+        inputs = &refreshed;
+        for (std::size_t i = 0; i < bodies.size(); ++i) {
+          bodies[i].acceleration = inputs->bodies[i].acceleration;
+          bodies[i].angular_acceleration = inputs->bodies[i].angular_acceleration;
+        }
+      }
+      double bound = MAX_QUIET_COMPOUND_STEP_SEC;
+      for (const auto &body : bodies) {
+        const double angular_speed = std::abs(b2Body_GetAngularVelocity(body.body)) +
+                                     bound * std::abs(body.angular_acceleration);
+        if (angular_speed > 0) bound = std::min(bound, MAX_QUIET_COMPOUND_TURN_RAD / angular_speed);
+      }
+      window_end = std::min(duration, elapsed + bound);
+      window_calls = 0;
+    }
+    const double remaining = window_end - elapsed;
     const double step = refinement.plan(
-        bodies, remaining, substeps, ContactRefinement::MAX_WORLD_STEPS - world_steps, contact_stats
+        bodies,
+        remaining,
+        substeps,
+        ContactRefinement::MAX_WORLD_STEPS - window_calls,
+        contact_stats
     );
     if (inputs && world_steps > 0) inputs->apply(false);
     b2World_Step(world, static_cast<float>(step), substeps);
     ++world_steps;
+    ++window_calls;
     const double start_ut = begin_ut + elapsed;
-    elapsed = step == remaining ? duration : elapsed + step;
+    elapsed = step == remaining ? window_end : elapsed + step;
     auto sample = refinement.observe(bodies, start_ut, begin_ut + elapsed, step);
     for (const auto &impulse : sample.impulses) {
       impacted_craft.insert(impulse.first.craft);
@@ -912,6 +1086,77 @@ void PhysicsNeighborhood::step_in_frame(
     throw std::invalid_argument("Frame step requires parallel axes");
   }
   solve(inputs, end.origin.epoch - frame_.origin.epoch, substeps);
+  frame_ = end;
+  awaiting_frame_finish_ = true;
+}
+
+void PhysicsNeighborhood::step_compound(
+    const AssemblySteps &inputs,
+    const world::CoordFrameStep &motion,
+    const world::GravityField &gravity,
+    const orbit::OriginHierarchy &origins,
+    const FrameSample &sample,
+    int substeps
+) {
+  assert(representation() == world::CollisionRepresentation::compound && !awaiting_frame_finish_);
+  const auto end = motion.end();
+  const auto duration = end.origin.epoch - frame_.origin.epoch;
+  checked_step_duration(duration, substeps);
+  const CompoundInterval interval{inputs, motion, gravity, origins, sample};
+  auto batch = solver_->sample_gravity(interval, frame_.origin.epoch);
+  for (auto &[id, assembly] : solver_->assemblies)
+    assembly->part_masses_kg = inputs.at(id).part_masses_kg;
+  batch.apply();
+  solver_->advance(frame_.origin.epoch, duration, substeps, &batch, &interval);
+  frame_ = end;
+  awaiting_frame_finish_ = true;
+}
+
+void PhysicsNeighborhood::synchronize_compound(
+    const AssemblySteps &inputs,
+    const world::CoordFrameSnapshot &end,
+    const std::map<world::CraftId, world::CoordState> &states
+) {
+  assert(representation() == world::CollisionRepresentation::compound && !awaiting_frame_finish_);
+  struct Target {
+    CraftAssembly *assembly;
+    b2MassData mass;
+    b2Pos position;
+    b2Rot rotation;
+    b2Vec2 velocity;
+    float spin;
+  };
+  std::vector<Target> targets;
+  targets.reserve(inputs.size());
+  for (auto &[id, assembly] : solver_->assemblies) {
+    const auto mass = assembly->compound_mass(inputs.at(id).part_masses_kg);
+    const auto &state = states.at(id);
+    const auto rotation = solver_rotation(state.pose.angle_rad);
+    const auto offset = b2RotateVector(rotation, mass.center);
+    targets.push_back(
+        {assembly.get(),
+         mass,
+         b2ToPos(b2Sub(solver_vector(state.pose.position_meters), offset)),
+         rotation,
+         solver_vector(state.velocity_m_per_s),
+         solver_scalar(state.angular_velocity_rad_per_s)}
+    );
+  }
+  std::size_t index = 0;
+  for (const auto &[id, input] : inputs) {
+    const auto &target = targets.at(index++);
+    auto &assembly = *target.assembly;
+    const auto body = assembly.bodies.front();
+    assembly.part_masses_kg = input.part_masses_kg;
+    b2Body_SetMassData(body, target.mass);
+    b2Body_SetTransform(body, target.position, target.rotation);
+    b2Body_SetLinearVelocity(body, target.velocity);
+    b2Body_SetAngularVelocity(body, target.spin);
+  }
+  solver_->world_steps = 0;
+  solver_->contact_stats = {};
+  solver_->contact_samples.clear();
+  solver_->impacted_craft.clear();
   frame_ = end;
   awaiting_frame_finish_ = true;
 }

@@ -70,7 +70,7 @@ struct CollisionFixture {
     double max_energy{};
   };
 
-  CollisionFixture(Kind kind, int warp, double recenter_speed = 10) :
+  CollisionFixture(Kind kind, int warp, double recenter_speed = 10, bool controlled = true) :
       universe(
           {.bodies = {{"Root", 3e6, 9.8, 86400, {}}},
            .physics = {.enabled = true, .recenter = {100, recenter_speed}}}
@@ -107,6 +107,7 @@ struct CollisionFixture {
       auto &striker = *std::ranges::next(universe.crafts().begin());
       striker.newtonian().apply_force_at_part(0, {}, {mass * 2304.0, 0});
     }
+    if (controlled) (void)universe.open_control(ids.front()).value();
     if (warp == 20) universe.submit(StepWarp{4});
     initial_energy = internal_energy();
   }

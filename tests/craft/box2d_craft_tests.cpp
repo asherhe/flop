@@ -510,7 +510,7 @@ TEST_CASE("A neighbor can join and leave at committed UT without interrupting a 
   }
 }
 
-TEST_CASE("Returning from high warp discovers newly added craft on demand") {
+TEST_CASE("New passive neighbors remain in the same world when returning from rails warp") {
   auto scene = flop::test::orbital_scene(true);
   auto &universe = *scene.universe;
   universe.submit(flop::world::StepWarp{5});
@@ -520,17 +520,18 @@ TEST_CASE("Returning from high warp discovers newly added craft on demand") {
   const auto near_id = static_cast<CraftId>(add_stack(universe, {5, 0}).runtime_id());
   const auto far_id = static_cast<CraftId>(add_stack(universe, {500, 0}).runtime_id());
   REQUIRE_FALSE(UniverseTickAccess::tick(universe, 1).blocked);
+  const auto *before = UniversePhysicsAccess::neighborhood(universe, near_id);
+  REQUIRE(before);
   universe.submit(flop::world::CancelWarp{});
   const auto restored = universe.step(flop::world::StepRequest::service);
   CHECK_FALSE(restored.blocked);
   CHECK_FALSE(restored.advanced);
-  CHECK(std::ranges::any_of(restored.facts, [&](const auto &fact) {
-    const auto *stop = std::get_if<flop::world::PhysicsStop>(&fact);
-    return stop && stop->second == near_id && stop->enforced;
+  CHECK(std::ranges::none_of(restored.facts, [](const auto &fact) {
+    return std::holds_alternative<flop::world::PhysicsStop>(fact);
   }));
   REQUIRE(universe.warp().warp == 1);
   const auto *world = UniversePhysicsAccess::neighborhood(universe);
-  REQUIRE(world);
+  REQUIRE(world == before);
   CHECK(world->contains(near_id));
   REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   CHECK(world->contains(scene.craft.front()));
@@ -545,11 +546,11 @@ TEST_CASE("A distant encounter preserves a neighborhood with mandatory physics")
   auto &anchor = add_stack(universe);
   const auto a = static_cast<CraftId>(anchor.runtime_id());
   const auto b = static_cast<CraftId>(add_stack(universe, {6, 0}).runtime_id());
+  anchor.control().set_throttle(1);
   REQUIRE_FALSE(universe.step(flop::world::StepRequest::service).blocked);
   const auto *original = UniversePhysicsAccess::neighborhood(universe);
   REQUIRE(original);
   REQUIRE(original->contains(b));
-  anchor.control().set_throttle(1);
   REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
   REQUIRE(UniversePhysicsAccess::authoritative(universe, a));
 
@@ -559,9 +560,8 @@ TEST_CASE("A distant encounter preserves a neighborhood with mandatory physics")
   const auto now = universe.ut_sec();
   const auto check = universe.step(flop::world::StepRequest::service);
   REQUIRE_FALSE(check.blocked);
-  CHECK(std::ranges::any_of(check.facts, [&](const auto &fact) {
-    const auto *stop = std::get_if<flop::world::PhysicsStop>(&fact);
-    return stop && stop->first == distant && stop->second == companion && stop->enforced;
+  CHECK(std::ranges::none_of(check.facts, [](const auto &fact) {
+    return std::holds_alternative<flop::world::PhysicsStop>(fact);
   }));
   CHECK(universe.ut_sec() == now);
   REQUIRE(UniversePhysicsAccess::neighborhood(universe) == original);

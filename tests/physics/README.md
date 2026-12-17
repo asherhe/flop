@@ -85,3 +85,22 @@ all-pairs reference on 128 isolated pairs. The CSV reports 4,000 timed searches 
 The fixture freezes 2 m boxes, 3 m row spacing, a 20x interval, a 300 m/s translation and a 2 cm
 search margin. Both searches must emit the same pairs. Timings cover indexing and pair emission,
 excluding shape casts and the solver.
+
+
+## Passive encounter representations
+
+Run `flop_physics_benchmark --compare-encounter-representations` to compare the same
+centered, offset and welded approaches at 20×. A parked control session on the target
+selects detailed physics. The passive replay uses compound physics. Neither replay
+applies pilot loads. The CSV reports first impulse time, summed normal impulse,
+relative COM velocity and spin at the end of the run, and peak penetration and energy
+sampled at committed outer endpoints. Timings cover the eight Universe intervals,
+including solver and encounter queries. The distributed case uses the uneven 64-craft
+fixture above and gives its first pair a 20 m separation and 100 m/s closing speed.
+Each timing uses 24 fresh replays.
+
+Run `flop_physics_benchmark --compare-quiet-contacts` for two touching craft under a
+weak inward acceleration. After settling, the retained compound pair is compared with
+a compound rebuild and a transfer to detailed physics from the same snapshot. The
+CSV reports COM and velocity differences after one interval, residual relative kinetic
+energy, and time to reach 0.1 mm clearance after reversing the acceleration.

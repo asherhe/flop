@@ -185,6 +185,10 @@ std::vector<PhysicsManager::Boundary> PhysicsManager::boundaries(
       // A shorter forecast can miss an entry that already admitted this pair.
       // Only losing shared residency makes a reported admission eligible again.
       if (!both_live) reported_physics_.erase(pair);
+      if (both_live && resident->compound() && rails_only_ && pair_needs_detail(universe, pair)) {
+        due.push_back({pair, now, BoundaryKind::physics});
+        continue;
+      }
       if (admission_clear && !may_warn) continue;
 
       double physics_ut_sec = std::numeric_limits<double>::infinity();
@@ -247,10 +251,13 @@ std::vector<PhysicsManager::Boundary> PhysicsManager::boundaries(
 
 bool PhysicsManager::boundary_stops(Universe &universe, const Boundary &boundary) const {
   if (boundary.kind == BoundaryKind::physics) {
+    if (!rails_only_ && !pair_needs_detail(universe, boundary.pair)) return false;
     if (reported_physics_.contains(boundary.pair)) {
       const auto &[first, second] = boundary.pair;
       const auto *local = find(first);
-      if (local && local == find(second)) return false;
+      if (local && local == find(second)) {
+        return rails_only_ && local->compound() && pair_needs_detail(universe, boundary.pair);
+      }
     }
   } else if (!rails_only_) {
     return false;
@@ -264,6 +271,7 @@ bool PhysicsManager::report_boundaries(
   const bool was_on_rails = rails_only_;
   StepResult reset;
   bool stopped = false;
+  bool reset_warp = false;
   std::vector<Pair> due_links;
   for (const auto &boundary : due) {
     const auto &[first, second] = boundary.pair;
@@ -277,6 +285,7 @@ bool PhysicsManager::report_boundaries(
       result.facts.emplace_back(
           CollisionWarning{first, second, boundary.ut_sec, boundary.entry_ut_sec, enforced}
       );
+      reset_warp |= enforced;
       stopped |= enforced;
     } else if (boundary.kind == BoundaryKind::incomplete) {
       if (!was_on_rails) continue;
@@ -286,21 +295,29 @@ bool PhysicsManager::report_boundaries(
               first, second, boundary.ut_sec, PhysicsStopReason::incomplete_forecast, enforced
           }
       );
+      reset_warp |= enforced;
       stopped |= enforced;
     } else {
-      // Advancing to the predicted boundary may have regrouped the craft.
-      if (!boundary_stops(universe, boundary)) continue;
+      const bool detailed = pair_needs_detail(universe, boundary.pair);
+      const auto *resident = find(first);
+      if (!detailed && resident && resident == find(second)) {
+        reported_physics_[boundary.pair] = true;
+        continue;
+      }
+      if (detailed && !boundary_stops(universe, boundary)) continue;
       due_links.push_back(boundary.pair);
-      stopped = true;
+      reset_warp |= detailed;
+      stopped |= detailed || was_on_rails;
     }
   }
-  if (stopped && rails_only_) universe.select_warp(0, reset);
+  if (reset_warp && rails_only_) universe.select_warp(0, reset);
   if (!due_links.empty()) {
     Step membership;
     result.blocked = prepare(universe, membership, universe.ut_sec(), true, {}, {}, due_links);
     if (!result.blocked) {
       for (const auto &[first, second] : due_links) {
         reported_physics_[{first, second}] = true;
+        if (!pair_needs_detail(universe, {first, second})) continue;
         result.facts.emplace_back(
             PhysicsStop{first, second, universe.ut_sec(), PhysicsStopReason::interaction, true}
         );

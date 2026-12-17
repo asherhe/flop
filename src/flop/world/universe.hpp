@@ -124,6 +124,7 @@ enum class TickBlockReason : std::uint8_t {
   incomplete_coverage,
   unresolved_endpoint,
   invalid_trajectory,
+  world_capacity,
 };
 
 struct BlockedTick {

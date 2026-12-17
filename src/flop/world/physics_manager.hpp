@@ -39,6 +39,7 @@ public:
   struct NeighborhoodStep {
     std::optional<ComovingFrame::PreparedStep> frame_step;
     physics::AssemblySteps inputs;
+    std::map<CraftId, orbit::OrbitState> certified_coast;
     std::map<CraftId, Outcome> outcomes;
     std::vector<physics::NeighborhoodContactSample> contacts;
   };
@@ -71,8 +72,18 @@ public:
         int count,
         const orbit::OriginHierarchy &origins,
         const orbit::OrbitState &state,
-        const RecenterThresholds &thresholds
+        const RecenterThresholds &thresholds,
+        CollisionRepresentation representation = CollisionRepresentation::detailed
     );
+
+    Active(
+        const Active &source,
+        const orbit::OriginHierarchy &origins,
+        CollisionRepresentation representation
+    );
+    [[nodiscard]] bool compound() const noexcept {
+      return world.representation() == CollisionRepresentation::compound;
+    }
 
     void add(
         Universe::CraftEntry &entry,
@@ -173,6 +184,9 @@ private:
       std::map<Pair, double> &linked_until
   );
   void commit_transfers(Universe &universe, Step &step, std::span<Transfer> transfers);
+  void certify_coast(
+      Universe &universe, const Active &local, NeighborhoodStep &step, double end_ut
+  );
   void choose_anchor(const Universe &universe, Active &local) const;
   static void copy_assembly(
       const Universe &universe,
@@ -181,6 +195,8 @@ private:
       physics::PhysicsNeighborhood &destination
   );
   [[nodiscard]] bool controlled(const Universe &universe, CraftId id) const noexcept;
+  [[nodiscard]] bool needs_detail(Universe &universe, CraftId id) const;
+  [[nodiscard]] bool pair_needs_detail(Universe &universe, const Pair &pair) const;
   static bool has_geometry(const craft::Craft &craft);
   [[nodiscard]] std::optional<WarpLimitReason> mandatory_reason(
       Universe &universe, CraftId id, bool preview_held

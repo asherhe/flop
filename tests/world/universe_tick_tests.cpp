@@ -6,8 +6,8 @@
 #include <iterator>
 #include <limits>
 #include <numbers>
-#include <tuple>
 #include <stdexcept>
+#include <tuple>
 #include <vector>
 
 #include <catch2/catch_approx.hpp>
@@ -1131,7 +1131,8 @@ TEST_CASE("A blocked subdivision preserves a committed contact episode through r
   auto &universe = scene.universe;
   const auto target = scene.ids[0];
   const auto striker = scene.ids[1];
-  for (int i = 0; i < 3; ++i) scene.add("remote", {100.0, 3.5 * i}, {}, 10, 1);
+  for (int i = 0; i < 3; ++i)
+    scene.add("remote", {100.0, 3.5 * i}, {}, 10, 1);
   const auto remote = scene.ids[2];
   REQUIRE_FALSE(UniversePhysicsAccess::admit_encounter(universe, remote, scene.ids[3]).blocked);
   REQUIRE_FALSE(UniversePhysicsAccess::admit_encounter(universe, remote, scene.ids[4]).blocked);
@@ -1144,8 +1145,16 @@ TEST_CASE("A blocked subdivision preserves a committed contact episode through r
   const auto prefix = UniverseTickAccess::step(
       universe, +[](Universe &world, double dt, bool locked, bool held) -> TickResult {
         if (world.ut_sec() > 0)
-          return {{}, BlockedTick{world.craft_ids().front(), world.ut_sec() + dt, {},
-                                  TickBlockReason::incomplete_coverage, "test interval exhausted its search"}};
+          return {
+              {},
+              BlockedTick{
+                  world.craft_ids().front(),
+                  world.ut_sec() + dt,
+                  {},
+                  TickBlockReason::incomplete_coverage,
+                  "test interval exhausted its search"
+              }
+          };
         return UniverseTickAccess::interval(world, dt, locked, held);
       }
   );
@@ -1159,10 +1168,14 @@ TEST_CASE("A blocked subdivision preserves a committed contact episode through r
     return part && part->contact_phase == ContactPhase::first_impact;
   };
   REQUIRE(std::ranges::count_if(prefix.facts, first_impact) == 1);
-  const auto episode = std::get<PartCollision>(*std::ranges::find_if(prefix.facts, first_impact)).episode;
+  const auto episode =
+      std::get<PartCollision>(*std::ranges::find_if(prefix.facts, first_impact)).episode;
   REQUIRE_FALSE(UniversePhysicsAccess::admit_encounter(universe, target, remote).blocked);
-  REQUIRE(UniversePhysicsAccess::neighborhood(universe, target) == destination);
-  REQUIRE(UniversePhysicsAccess::neighborhood(universe, striker) == destination);
+  const auto *merged = UniversePhysicsAccess::neighborhood(universe, target);
+  REQUIRE(merged);
+  CHECK(merged->representation() == CollisionRepresentation::detailed);
+  CHECK(merged->contains(remote));
+  REQUIRE(UniversePhysicsAccess::neighborhood(universe, striker) == merged);
 
   for (auto &craft : universe.crafts())
     if (static_cast<CraftId>(craft.runtime_id()) == striker)
@@ -1626,7 +1639,8 @@ TEST_CASE("Contact refinement preserves held input and fuel through a control ha
       return part && part->contact_phase == ContactPhase::first_impact;
     });
     REQUIRE((impact != approach.facts.end()) == contact);
-    const auto first_episode = contact ? std::get<PartCollision>(*impact).episode : CollisionEpisodeId{};
+    const auto first_episode =
+        contact ? std::get<PartCollision>(*impact).episode : CollisionEpisodeId{};
     const auto session = universe.open_control(receiver).value();
     auto &control = *universe.control(session);
     control.submit(SetThrottle{0.3});
@@ -1663,14 +1677,22 @@ TEST_CASE("Contact refinement preserves held input and fuel through a control ha
             const auto &craft = world.craft(id);
             const auto native = world.sample_live_craft(id).value();
             const auto gravity = world.acceleration_m_per_s2(
-                {OrbitState{native.ut_sec, native.state, native.output_origin_id}, {}, craft.origin_id()}
+                {OrbitState{native.ut_sec, native.state, native.output_origin_id},
+                 {},
+                 craft.origin_id()}
             );
             const auto states = world.sample_craft_parts(id, start);
             for (std::size_t index = 0; index < states.size(); ++index)
-              parts.push_back({id, index, craft.resources().part_mass_kg(craft.parts()[index]),
-                               states[index], gravity});
+              parts.push_back(
+                  {id,
+                   index,
+                   craft.resources().part_mass_kg(craft.parts()[index]),
+                   states[index],
+                   gravity}
+              );
             for (const auto &load : craft.newtonian().pending_part_loads())
-              known_impulse += dt * load.force_in_part_newtons.rotate(states[load.part_index].pose.angle_rad);
+              known_impulse +=
+                  dt * load.force_in_part_newtons.rotate(states[load.part_index].pose.angle_rad);
           }
 
           ++outer_intervals;
@@ -1688,11 +1710,12 @@ TEST_CASE("Contact refinement preserves held input and fuel through a control ha
             const auto mass_after = craft.resources().part_mass_kg(craft.parts()[index]);
             const auto velocity = world.sample_craft_parts(id, end)[index].velocity_m_per_s;
             momentum_change += mass_after * velocity - mass * state.velocity_m_per_s;
-            known_impulse += dt * mass_after * gravity + (mass_after - mass) * state.velocity_m_per_s;
+            known_impulse +=
+                dt * mass_after * gravity + (mass_after - mass) * state.velocity_m_per_s;
             // The fixture's engine uses a 100 s specific impulse and a +x nozzle.
             if (id == receiver_id && index == 1)
-              known_impulse += (mass - mass_after) * (100 * 9.8) *
-                               Vec2d{1, 0}.rotate(state.pose.angle_rad);
+              known_impulse +=
+                  (mass - mass_after) * (100 * 9.8) * Vec2d{1, 0}.rotate(state.pose.angle_rad);
           }
           CHECK((momentum_change - known_impulse).length() < 0.5);
           return result;
@@ -1711,11 +1734,14 @@ TEST_CASE("Contact refinement preserves held input and fuel through a control ha
     CHECK(craft.control().throttle() == Approx(0.5));
     CHECK(craft.control().manual_steering() == Approx(0.5));
     REQUIRE(craft.find_auto_steer_command());
-    CHECK(craft.find_auto_steer_command()->auto_steer_mode() == flop::craft::AutoSteerMode::maneuver);
+    CHECK(
+        craft.find_auto_steer_command()->auto_steer_mode() == flop::craft::AutoSteerMode::maneuver
+    );
     if (contact) {
       CHECK(std::ranges::any_of(committed.facts, [&](const auto &fact) {
         const auto *part = std::get_if<PartCollision>(&fact);
-        return part && part->episode == first_episode && part->contact_phase == ContactPhase::continued;
+        return part && part->episode == first_episode &&
+               part->contact_phase == ContactPhase::continued;
       }));
     }
     return tank_fuel(craft);
@@ -1728,18 +1754,20 @@ TEST_CASE("Contact refinement preserves held input and fuel through a control ha
 TEST_CASE("An independent 20x burn follows the same cadence while another world refines contact") {
   using namespace flop::world;
   const auto run = [&](bool encounter) {
-    Universe universe({.bodies = {root_body()}, .resources = resource_types(), .physics = {.enabled = true}});
+    Universe universe(
+        {.bodies = {root_body()}, .resources = resource_types(), .physics = {.enabled = true}}
+    );
     auto types = craft_types();
-    const flop::physics::PartColliders square{
-        .polygons = {{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}}
-    };
+    const flop::physics::PartColliders square{.polygons = {{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}}};
     types[0].colliders = types[1].colliders = square;
     const auto burner = universe.add_craft(steering_burn_craft(), types);
     if (encounter) {
       for (int i = 0; i < 2; ++i) {
         CraftConfig pod{
-            "Encounter pod", CraftOrbitState{"Hamswell", {{3.04e6 + i * 6.0, 0}, {-300.0 * i, 5000}}, 0},
-            {}, {{"Pod", "pod", "Pod", {}, 0, {}, {}}}
+            "Encounter pod",
+            CraftOrbitState{"Hamswell", {{3.04e6 + i * 6.0, 0}, {-300.0 * i, 5000}}, 0},
+            {},
+            {{"Pod", "pod", "Pod", {}, 0, {}, {}}}
         };
         universe.add_craft(std::move(pod), types);
       }
@@ -1753,8 +1781,8 @@ TEST_CASE("An independent 20x burn follows the same cadence while another world 
     REQUIRE(result.advanced);
     CHECK(universe.ut_sec() == Approx(NOMINAL_STEP_SEC * 20));
     CHECK(std::ranges::any_of(result.facts, [](const auto &fact) {
-      return std::holds_alternative<PartCollision>(fact);
-    }) == encounter);
+            return std::holds_alternative<PartCollision>(fact);
+          }) == encounter);
     const auto &craft = universe.craft(burner);
     return std::tuple{craft.orbit_state(), tank_fuel(craft), craft.newtonian().angle_rad()};
   };
@@ -1774,9 +1802,9 @@ TEST_CASE("Pilot announcements retain both first impacts alongside a warp stop")
   flop::app::GameUpdate update;
   update.facts = std::move(step.facts);
   const auto pilot = fixture.ids[0];
-  update.facts.emplace_back(PhysicsStop{
-      pilot, fixture.ids[1], universe.ut_sec(), PhysicsStopReason::interaction, true
-  });
+  update.facts.emplace_back(
+      PhysicsStop{pilot, fixture.ids[1], universe.ut_sec(), PhysicsStopReason::interaction, true}
+  );
   auto announced = update.impact_neighbors(pilot);
   std::ranges::sort(announced);
   CHECK(announced == std::vector{fixture.ids[1], fixture.ids[2]});

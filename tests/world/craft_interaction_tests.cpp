@@ -1,7 +1,7 @@
 #include <cmath>
-#include <map>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <numbers>
 #include <stdexcept>
 #include <utility>
@@ -555,10 +555,12 @@ TEST_CASE("Detailed encounters deliver committed part impulses across controllab
           }
         }
       }
-      auto expected = kind == Kind::clear ? decltype(scene.expected_contacts()){} : scene.expected_contacts();
+      auto expected =
+          kind == Kind::clear ? decltype(scene.expected_contacts()){} : scene.expected_contacts();
       CHECK(impacts == expected.size());
       CHECK(episodes.size() == expected.size());
-      for (const auto &pair : expected) CHECK(episodes.contains(pair));
+      for (const auto &pair : expected)
+        CHECK(episodes.contains(pair));
 
       CollisionFixture replay(kind, warp);
       REQUIRE_FALSE(replay.universe.step(StepRequest::service).blocked);
@@ -570,15 +572,23 @@ TEST_CASE("Detailed encounters deliver committed part impulses across controllab
         if (kind == Kind::braking && outer == 0)
           CHECK(measured.contacts == replay.expected_contacts());
       }
-      INFO("peak committed penetration = " << measured.max_depth << ", peak kinetic energy = " << measured.max_energy);
-      CHECK(measured.contacts == (kind == Kind::clear ? decltype(measured.contacts){} : replay.expected_contacts()));
+      INFO(
+          "peak committed penetration = " << measured.max_depth
+                                          << ", peak kinetic energy = " << measured.max_energy
+      );
+      CHECK(
+          measured.contacts ==
+          (kind == Kind::clear ? decltype(measured.contacts){} : replay.expected_contacts())
+      );
       CHECK(measured.max_depth < 0.06);
       CHECK(measured.max_energy <= replay.initial_energy * 1.01);
     }
   }
 }
 
-TEST_CASE("Simultaneous 100:1 impacts stress the ordinary penetration target", "[.collision-stress]") {
+TEST_CASE(
+    "Simultaneous 100:1 impacts stress the ordinary penetration target", "[.collision-stress]"
+) {
   using namespace flop::world;
   using Kind = test::CollisionFixture::Kind;
   for (const int warp : {1, 20}) {
@@ -609,7 +619,9 @@ TEST_CASE("Contact budget pressure advances the whole neighborhood and reports r
   const auto rail = scene.ids[2];
   const auto slider = scene.ids[3];
   const auto witness = scene.ids[4];
-  UniversePhysicsAccess::enable(universe, rail, rail, universe.craft(rail).part_colliders(), WELD, {100, 10}, 4);
+  UniversePhysicsAccess::enable(
+      universe, rail, rail, universe.craft(rail).part_colliders(), WELD, {100, 10}, 4
+  );
   for (const auto id : {slider, witness})
     UniversePhysicsAccess::add(universe, id, universe.craft(id).part_colliders(), WELD);
   const auto initial_x = universe.sample_live_craft(witness)->state.position.x;
@@ -643,7 +655,9 @@ TEST_CASE("Contact budget pressure advances the whole neighborhood and reports r
   CHECK(budget_bound);
 }
 
-TEST_CASE("An oblique contact publishes the observed normal transfer with explicit unavailable totals") {
+TEST_CASE(
+    "An oblique contact publishes the observed normal transfer with explicit unavailable totals"
+) {
   using namespace flop::world;
   test::CollisionFixture scene(test::CollisionFixture::Kind::edge, 1);
   auto &universe = scene.universe;
@@ -669,4 +683,151 @@ TEST_CASE("An oblique contact publishes the observed normal transfer with explic
   // The initial normal is horizontal. The small rotation during the interval
   // allows a limited projection of the unavailable friction onto that axis.
   CHECK(actual == Approx(normal_impulse.x).epsilon(0.08).margin(0.5));
+}
+
+TEST_CASE("A passive encounter preserves warp until a pilot opens a control session") {
+  using namespace flop::world;
+  using test::CollisionFixture;
+  CollisionFixture scene(CollisionFixture::Kind::welded, 1, 10, false);
+  auto &universe = scene.universe;
+  int warp_steps = 4;
+  double passive_warp = 20;
+  double controlled_warp = 20;
+  SECTION("controllable warp") {}
+  SECTION("rails warp") {
+    warp_steps = 5;
+    passive_warp = 50;
+    controlled_warp = 1;
+  }
+  universe.submit(StepWarp{warp_steps});
+  REQUIRE_FALSE(universe.step(StepRequest::service).blocked);
+  REQUIRE(universe.warp().warp == passive_warp);
+
+  const auto id = scene.ids.back();
+  const auto *local = UniversePhysicsAccess::neighborhood(universe, id);
+  REQUIRE(local);
+  REQUIRE(local->representation() == CollisionRepresentation::compound);
+  const auto episode = [&]() -> std::optional<CollisionEpisodeId> {
+    const auto tick = universe.step();
+    REQUIRE_FALSE(tick.blocked);
+    for (const auto &fact : tick.facts) {
+      const auto *impact = std::get_if<PartCollision>(&fact);
+      if (!impact || impact->contact_phase != ContactPhase::first_impact) continue;
+      CHECK(impact->first_representation == CollisionRepresentation::compound);
+      CHECK(impact->second_representation == CollisionRepresentation::compound);
+      return impact->episode;
+    }
+    return {};
+  }();
+  REQUIRE(episode);
+  CHECK(universe.warp().warp == passive_warp);
+
+  const auto session = universe.open_control(id);
+  REQUIRE(session);
+  const auto promoted = universe.step();
+  REQUIRE_FALSE(promoted.blocked);
+  REQUIRE(universe.control(*session));
+  CHECK(universe.control(*session)->craft() == id);
+  CHECK(universe.warp().warp == controlled_warp);
+  local = UniversePhysicsAccess::neighborhood(universe, id);
+  REQUIRE(local);
+  CHECK(local->representation() == CollisionRepresentation::detailed);
+  for (const auto &fact : promoted.facts) {
+    if (const auto *impact = std::get_if<PartCollision>(&fact)) {
+      CHECK(impact->episode == *episode);
+      CHECK(impact->contact_phase == ContactPhase::continued);
+    }
+  }
+}
+
+TEST_CASE("A retained encounter coasts analytically through certified clearance") {
+  using namespace flop::world;
+  Universe universe({.bodies = {{"Root", 3e6, 9.8, 86400, {}}}, .physics = {.enabled = true}});
+  const auto a = add(universe, pod({3e6, 0}, {0, 5000}));
+  const auto b = add(universe, pod({3e6 + 4, 0}, {0, 5000}));
+  const auto seed = universe.craft(b).orbit_state();
+  constexpr double end = 30;
+  const auto expected = universe.craft(b).state_at(end);
+  const auto tick = UniverseTickAccess::tick(universe, end);
+  REQUIRE_FALSE(tick.blocked);
+  CHECK(universe.ut_sec() == end);
+  const auto *local = UniversePhysicsAccess::neighborhood(universe, a);
+  REQUIRE(local);
+  REQUIRE(local->contains(b));
+  CHECK(local->last_world_steps() == 0);
+  CHECK(universe.craft(b).orbit_state() == seed);
+  CHECK((universe.sample_live_craft(b)->state.position - expected.position).length() < 0.001);
+  CHECK_FALSE(std::ranges::any_of(tick.facts, [](const TickFact &fact) {
+    return std::holds_alternative<PartCollision>(fact);
+  }));
+}
+
+TEST_CASE("A failed promotion keeps the compound encounter at its committed epoch") {
+  using namespace flop::world;
+  using flop::physics::PhysicsNeighborhood;
+  test::CollisionFixture scene(test::CollisionFixture::Kind::centered, 1, 10, false);
+  auto &universe = scene.universe;
+  REQUIRE_FALSE(universe.step(StepRequest::service).blocked);
+  const auto a = scene.ids.front();
+  const auto b = scene.ids.back();
+  const auto *active = UniversePhysicsAccess::neighborhood(universe, a);
+  REQUIRE(active);
+  REQUIRE(active->representation() == CollisionRepresentation::compound);
+  const auto before = universe.sample_live_craft(b).value();
+  std::vector<std::unique_ptr<PhysicsNeighborhood>> occupied;
+  while (!PhysicsNeighborhood::at_world_capacity()) {
+    occupied.push_back(
+        std::make_unique<PhysicsNeighborhood>(universe.orbital_origins(), active->snapshot())
+    );
+  }
+  const auto session = universe.open_control(a);
+  REQUIRE(session);
+  const auto blocked = universe.step();
+  REQUIRE(blocked.blocked);
+  CHECK(blocked.blocked->reason == TickBlockReason::world_capacity);
+  CHECK_FALSE(blocked.advanced);
+  CHECK(universe.ut_sec() == before.ut_sec);
+  CHECK(universe.sample_live_craft(b)->state.position == before.state.position);
+  CHECK(UniversePhysicsAccess::neighborhood(universe, a) == active);
+  CHECK(UniversePhysicsAccess::neighborhood(universe, b) == active);
+  CHECK(universe.control(*session));
+  CHECK(std::ranges::none_of(blocked.facts, [](const TickFact &fact) {
+    return std::holds_alternative<PartCollision>(fact);
+  }));
+
+  REQUIRE_FALSE(occupied.empty());
+  occupied.pop_back();
+  const auto retry = universe.step();
+  REQUIRE_FALSE(retry.blocked);
+  REQUIRE(retry.advanced);
+  CHECK(
+      UniversePhysicsAccess::neighborhood(universe, a)->representation() ==
+      CollisionRepresentation::detailed
+  );
+  CHECK(universe.control(*session));
+}
+
+TEST_CASE("A pending force promotes the passive component before the force is integrated") {
+  using namespace flop::world;
+  test::CollisionFixture scene(test::CollisionFixture::Kind::welded, 20, 10, false);
+  auto &universe = scene.universe;
+  REQUIRE_FALSE(universe.step(StepRequest::service).blocked);
+  const auto a = scene.ids.front();
+  const auto b = scene.ids.back();
+  REQUIRE(
+      UniversePhysicsAccess::neighborhood(universe, b)->representation() ==
+      CollisionRepresentation::compound
+  );
+  auto &craft = *static_cast<CraftAccess &>(universe).mutable_craft(b);
+  craft.newtonian().apply_force_at_part(1, {}, {0, 1000});
+  const auto step = universe.step();
+  REQUIRE_FALSE(step.blocked);
+  REQUIRE(step.advanced);
+  CHECK(universe.warp().warp == 20);
+  CHECK(craft.newtonian().pending_part_loads().empty());
+  CHECK(std::abs(craft.newtonian().angular_momentum_kg_m2_per_s()) > 0.1);
+  const auto *detailed = UniversePhysicsAccess::neighborhood(universe, b);
+  REQUIRE(detailed);
+  CHECK(detailed->contains(a));
+  CHECK(detailed->representation() == CollisionRepresentation::detailed);
 }

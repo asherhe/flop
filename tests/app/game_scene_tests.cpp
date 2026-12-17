@@ -38,7 +38,7 @@ using flop::world::PhysicsStopReason;
 using flop::world::StepRequest;
 using flop::world::StepWarp;
 
-template <class Fact> const Fact *find_fact(const flop::app::GameUpdate &update) {
+template <class Fact, class Update> const Fact *find_fact(const Update &update) {
   for (const auto &fact : update.facts) {
     if (const auto *match = std::get_if<Fact>(&fact)) return match;
   }
@@ -531,6 +531,7 @@ TEST_CASE("a slow approach reaches the two-meter physics margin before the warni
   WarpFixture fixture;
   auto &game = fixture.game;
   const auto id = fixture.approach(500, 0.02);
+  REQUIRE(game.scene.universe->open_control(game.scene.craft.front()));
   const auto stopped = fixture.advance(fixture.step, 11);
   const auto *stop = find_fact<PhysicsStop>(stopped);
   REQUIRE(stop);
@@ -570,6 +571,7 @@ TEST_CASE("A current physics requirement caps an increase without leaving contro
     REQUIRE(pair.time_to_impact_sec);
     REQUIRE(*pair.time_to_impact_sec < flop::world::ADMISSION_LEAD_SEC);
   }
+  REQUIRE(universe.open_control(game.scene.craft.front()));
   const auto first = fixture.advance(0, 3);
   REQUIRE(universe.warp().warp == 10);
   const auto *admission = find_fact<PhysicsStop>(first);
@@ -599,6 +601,7 @@ TEST_CASE("Increasing warp on rails still stops at a future physics boundary") {
   WarpFixture fixture;
   auto &game = fixture.game;
   const auto id = fixture.approach(500, 0.02);
+  REQUIRE(game.scene.universe->open_control(game.scene.craft.front()));
   CHECK_FALSE(fixture.advance(0, 5).blocked);
   REQUIRE(game.scene.universe->warp().warp == 50);
   REQUIRE_FALSE(UniversePhysicsAccess::neighborhood(*game.scene.universe));
@@ -906,7 +909,7 @@ TEST_CASE("Autosteer remains stable at controllable warp") {
   }
 }
 
-TEST_CASE("An unpiloted encounter stops rails warp at the mandatory boundary") {
+TEST_CASE("An unpiloted encounter admits compound physics at rails warp") {
   using namespace flop::world;
   WarpFixture fixture;
   auto &universe = *fixture.game.scene.universe;
@@ -918,22 +921,16 @@ TEST_CASE("An unpiloted encounter stops rails warp at the mandatory boundary") {
   CHECK(std::ranges::none_of(result.facts, [](const TickFact &fact) {
     return std::holds_alternative<CollisionWarning>(fact);
   }));
-  const auto stop = std::ranges::find_if(result.facts, [](const TickFact &fact) {
-    return std::holds_alternative<PhysicsStop>(fact);
-  });
-  REQUIRE(stop != result.facts.end());
-  const auto &physics = std::get<PhysicsStop>(*stop);
-  CHECK(physics.first == first);
-  CHECK(physics.second == second);
-  CHECK(physics.enforced);
-  CHECK(physics.reason == PhysicsStopReason::interaction);
+  CHECK_FALSE(find_fact<PhysicsStop>(result));
   CHECK(
       universe.ut_sec() ==
       Catch::Approx(90 - fixture.combined_radius(second) / 60 - ADMISSION_LEAD_SEC).margin(0.001)
   );
-  CHECK(universe.warp().warp == 1);
+  CHECK(universe.warp().warp == 10000);
+  CHECK(universe.warp().limits.empty());
   const auto *local = UniversePhysicsAccess::neighborhood(universe, first);
   REQUIRE(local);
+  CHECK(local->representation() == CollisionRepresentation::compound);
   CHECK(local->contains(second));
 }
 
@@ -1480,6 +1477,7 @@ TEST_CASE("Warp publishes every limiting craft and pair in subject order") {
   remote.orbit->state.position.y += 40000;
   const auto b = universe.add_craft(std::move(remote), flop::test::stack_types());
   const auto [first, second] = fixture.distant_pair(0);
+  REQUIRE(universe.open_control(first));
   submit_craft(universe, a, SetThrottle{0.5});
   submit_craft(universe, b, SetThrottle{0.5});
   universe.submit(StepWarp{5});
@@ -1510,7 +1508,7 @@ TEST_CASE("Warp publishes every limiting craft and pair in subject order") {
   CHECK(universe.warp().limits[0].reason == WarpLimitReason::pending_part_load);
 }
 
-TEST_CASE("An unpiloted encounter is enforced while an unrelated craft keeps burning") {
+TEST_CASE("An unrelated burn keeps its cadence through a passive encounter") {
   using namespace flop::world;
   WarpFixture fixture;
   auto &universe = *fixture.game.scene.universe;
@@ -1522,15 +1520,22 @@ TEST_CASE("An unpiloted encounter is enforced while an unrelated craft keeps bur
   REQUIRE_FALSE(result.blocked);
   REQUIRE(result.advanced);
   CHECK(universe.warp().warp == 20);
-  const auto stop = std::ranges::find_if(result.facts, [](const TickFact &fact) {
-    return std::holds_alternative<PhysicsStop>(fact);
-  });
-  REQUIRE(stop != result.facts.end());
-  const auto &physics = std::get<PhysicsStop>(*stop);
-  CHECK(physics.first == first);
-  CHECK(physics.second == second);
-  CHECK(physics.enforced);
-  CHECK(physics.reason == PhysicsStopReason::interaction);
+  CHECK_FALSE(find_fact<PhysicsStop>(result));
+  WarpFixture reference;
+  auto &reference_world = *reference.game.scene.universe;
+  const auto reference_burn = reference.game.scene.craft.front();
+  submit_craft(reference_world, reference_burn, SetThrottle{0.5});
+  reference_world.submit(StepWarp{4});
+  REQUIRE_FALSE(reference_world.step().blocked);
+  CHECK(universe.ut_sec() == reference_world.ut_sec());
+  CHECK(
+      universe.craft(burning).mass_properties().total_mass_kg ==
+      reference_world.craft(reference_burn).mass_properties().total_mass_kg
+  );
+  CHECK(
+      universe.sample_live_craft(burning)->state.velocity ==
+      reference_world.sample_live_craft(reference_burn)->state.velocity
+  );
   const auto *burn_solver = UniversePhysicsAccess::neighborhood(universe, burning);
   const auto *encounter = UniversePhysicsAccess::neighborhood(universe, first);
   REQUIRE(burn_solver);
