@@ -184,6 +184,24 @@ TEST_CASE("The three-part craft coasts in Box2D without startup preload") {
   ));
 }
 
+TEST_CASE("A neighborhood preserves 550 m/s coasting motion") {
+  // by default, Box2D imposes a 400 m/s linear velocity cap on bodies
+  // PhysicsNeighborhood ups this cap to 2000 m/s
+  Universe universe{flop::test::orbital_system()};
+  auto &craft = add_stack(universe);
+  const auto id = static_cast<CraftId>(craft.runtime_id());
+  auto seed = craft.orbit_state();
+  const auto frame = flop::physics::coasting_frame(universe.orbital_origins(), seed);
+  seed.state.velocity += Vec2d{550, 0};
+  PhysicsNeighborhood physics{universe.orbital_origins(), frame};
+  physics.add_craft(craft, seed, craft.part_colliders(), WELD);
+
+  physics.step(DT_SEC, SUBSTEPS);
+  const auto motion = physics.assembly_motion(id).center_of_mass;
+  CHECK(motion.velocity.approx({550, 0}, 0, 0.001));
+  CHECK(motion.position.approx({550 * DT_SEC, 0}, 0, 0.001));
+}
+
 TEST_CASE("A failed reseed preserves the live assembly until a valid replacement is ready") {
   OrbitalCraftFixture fixture;
   auto &physics = fixture.physics;

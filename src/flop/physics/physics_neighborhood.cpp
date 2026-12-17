@@ -438,7 +438,9 @@ std::atomic<int> neighborhood_worlds{};
 
 struct PhysicsNeighborhood::Solver {
   Solver() {
+    constexpr float MAXIMUM_LINEAR_SPEED_M_PER_S = 2000.0f;
     auto definition = b2DefaultWorldDef();
+    definition.maximumLinearSpeed = MAXIMUM_LINEAR_SPEED_M_PER_S;
     definition.gravity = {};
     definition.enableSleep = false;
     definition.workerCount = 0;
