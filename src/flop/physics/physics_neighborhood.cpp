@@ -96,6 +96,9 @@ b2BodyId create_body(b2WorldId world, const world::CoordState &state) {
   body_def.rotation = solver_rotation(state.pose.angle_rad);
   body_def.linearVelocity = solver_vector(state.velocity_m_per_s);
   body_def.angularVelocity = solver_scalar(state.angular_velocity_rad_per_s);
+  // Box2D otherwise caps angular speed at a quarter turn per world-step
+  // duration, silently destroying spin the analytic paths preserve.
+  body_def.allowFastRotation = true;
   const auto body = b2CreateBody(world, &body_def);
   if (!b2Body_IsValid(body)) {
     throw std::runtime_error("Could not create a Box2D part body");
