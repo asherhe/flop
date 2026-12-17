@@ -47,3 +47,6 @@ if(WIN32)
     add_custom_command(TARGET flop_orbit_lighting_capture POST_BUILD
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:SDL3::SDL3-shared>" "$<TARGET_FILE_DIR:flop_orbit_lighting_capture>" VERBATIM)
 endif()
+
+flop_add_gcc_runtime(flop_probe_gcc_runtime
+    flop_input_probe flop_renderer_probe flop_scene_lighting_probe flop_orbit_lighting_capture)

@@ -1,13 +1,27 @@
 # Ninja may reuse a configured compiler from a shell without MinGW on PATH.
-# GCC locates cc1plus itself, but Windows must also find its math and runtime
-# DLLs when compiling the tests and their dependencies.
-if(BUILD_TESTING AND MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+# Each compile and link command inherits the runtime DLL directory of its driver.
+if(CMAKE_HOST_WIN32 AND MINGW)
     foreach(lang IN ITEMS C CXX)
-        get_filename_component(compiler_bin "${CMAKE_${lang}_COMPILER}" DIRECTORY)
+        if(NOT CMAKE_${lang}_COMPILER_ID STREQUAL "GNU")
+            continue()
+        endif()
+        list(GET CMAKE_${lang}_COMPILER 0 compiler)
+        get_filename_component(compiler_bin "${compiler}" DIRECTORY)
         foreach(step IN ITEMS COMPILER LINKER)
             list(PREPEND CMAKE_${lang}_${step}_LAUNCHER
                 "${CMAKE_COMMAND}" -E env --modify "PATH=path_list_prepend:${compiler_bin}" --)
         endforeach()
+
+        # Ninja's GNU dependency scan and windres rules bypass the launchers.
+        if(lang STREQUAL "CXX")
+            set(driver_rule CMAKE_CXX_SCANDEP_SOURCE)
+        else()
+            set(driver_rule CMAKE_RC_COMPILE_OBJECT)
+        endif()
+        if(${driver_rule})
+            string(PREPEND ${driver_rule}
+                "\"${CMAKE_COMMAND}\" -E env --modify \"PATH=path_list_prepend:${compiler_bin}\" -- ")
+        endif()
     endforeach()
 endif()
 

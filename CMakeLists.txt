@@ -1,4 +1,8 @@
 cmake_minimum_required(VERSION 3.26)
+if(CMAKE_HOST_WIN32)
+    list(APPEND CMAKE_PROJECT_TOP_LEVEL_INCLUDES
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/mingw_compiler_path.cmake")
+endif()
 project(flop LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)

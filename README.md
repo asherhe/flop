@@ -28,6 +28,11 @@ Configure the test build with the `tests` preset. This selects Ninja and enables
 cmake --preset tests
 ```
 
+On Windows, once CMake knows the MinGW compiler paths, it finds their runtime DLLs
+for configuration, compilation and linking even when the MinGW bin directory is
+absent from PATH. For a fresh build from a shell that cannot find MinGW, supply the
+full paths with `-DCMAKE_C_COMPILER=...` and `-DCMAKE_CXX_COMPILER=...` when configuring.
+
 Build the library and both test executables:
 
 ```sh
