@@ -822,10 +822,20 @@ void PhysicsNeighborhood::Solver::advance(
         }
       }
       double bound = MAX_QUIET_COMPOUND_STEP_SEC;
-      for (const auto &body : bodies) {
-        const double angular_speed = std::abs(b2Body_GetAngularVelocity(body.body)) +
-                                     bound * std::abs(body.angular_acceleration);
-        if (angular_speed > 0) bound = std::min(bound, MAX_QUIET_COMPOUND_TURN_RAD / angular_speed);
+
+      // The turn bound guards quiet contact; separated craft coast analytically and dynamic contact
+      // is bounded by fine stepping. Applying it unconditionally splits every interval into windows
+      // that each retry orbital coast certification.
+      const bool touching = std::ranges::any_of(assemblies, [](const auto &entry) {
+        return entry.second->has_touching_contacts();
+      });
+      if (touching) {
+        for (const auto &body : bodies) {
+          const double angular_speed = std::abs(b2Body_GetAngularVelocity(body.body)) +
+                                       bound * std::abs(body.angular_acceleration);
+          if (angular_speed > 0)
+            bound = std::min(bound, MAX_QUIET_COMPOUND_TURN_RAD / angular_speed);
+        }
       }
       window_end = std::min(duration, elapsed + bound);
       window_calls = 0;
