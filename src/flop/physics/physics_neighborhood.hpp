@@ -76,6 +76,17 @@ struct NeighborhoodContactSample {
 // one solver and one frame for all participating craft
 class PhysicsNeighborhood {
 public:
+  class Rollback {
+  public:
+    Rollback(Rollback &&) noexcept;
+    ~Rollback();
+
+  private:
+    friend class PhysicsNeighborhood;
+    struct State;
+    explicit Rollback(std::unique_ptr<State> state);
+    std::unique_ptr<State> state_;
+  };
   PhysicsNeighborhood(
       const orbit::OriginHierarchy &origins,
       const world::CoordFrameSnapshot &frame,
@@ -141,14 +152,18 @@ public:
       const AssemblySteps &inputs, const world::CoordFrameSnapshot &end_before_rebase, int substeps
   );
   void finish_frame_step(const world::CoordFrameStep &step);
+  [[nodiscard]] Rollback save_for_rollback() const;
+  void restore(const Rollback &state);
+
   using FrameSample = std::function<std::optional<world::CoordFrameSnapshot>(double)>;
-  void step_compound(
+  [[nodiscard]] std::set<world::CraftId> step_compound(
       const AssemblySteps &inputs,
       const world::CoordFrameStep &motion,
       const world::GravityField &gravity,
       const orbit::OriginHierarchy &origins,
       const FrameSample &sample,
-      int substeps
+      int substeps,
+      bool stop_at_impulse = false
   );
 
   // States describe the center of mass and attitude at the certified endpoint.

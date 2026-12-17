@@ -141,6 +141,13 @@ struct FrozenCraft {
   std::optional<double> last_valid_ut_sec;
 };
 
+struct EncounterReforecast {
+  double ut_sec;
+  std::size_t changed_craft;
+  std::size_t candidate_pairs;
+  std::size_t searched_pairs;
+};
+
 struct RecoveredCraft {
   CraftId craft_id;
   double ut_sec;
@@ -161,6 +168,7 @@ using TickFact = std::variant<
     PhysicsStop,
     NumericalFallback,
     FrozenCraft,
+    EncounterReforecast,
     RecoveredCraft,
     ActuationCeased,
     PartCollision,
@@ -416,6 +424,7 @@ private:
   // and the recorded inertia is restored into the retry's outcomes instead
   // of being recaptured after settlement drained propellant.
   std::optional<double> last_evaluated_interval_start_ut_sec_;
+  std::optional<double> last_evaluated_rails_interval_start_ut_sec_;
   std::map<CraftId, double> evaluated_rails_start_inertia_;
   std::unique_ptr<WarpManager> warp_manager_;
   ParticleManager particles_;

@@ -596,6 +596,8 @@ world::CoordFrameSnapshot coasting_frame(
 namespace {
 constexpr double MAX_QUIET_COMPOUND_STEP_SEC = 0.5;
 constexpr double MAX_QUIET_COMPOUND_TURN_RAD = 0.004;
+// Normal momentum transfer large enough to warrant a new encounter forecast.
+constexpr double REFORECAST_SPEED_CHANGE_M_PER_S = 0.05;
 std::atomic<int> neighborhood_worlds{};
 
 struct CompoundInterval {
@@ -604,6 +606,8 @@ struct CompoundInterval {
   const world::GravityField &gravity;
   const orbit::OriginHierarchy &origins;
   const PhysicsNeighborhood::FrameSample &sample;
+  std::set<world::CraftId> *reforecast;
+  double *stopped_ut;
 };
 
 bool arc_pair_clear(
@@ -859,8 +863,27 @@ void PhysicsNeighborhood::Solver::advance(
       impacted_craft.insert(impulse.first.craft);
       impacted_craft.insert(impulse.second.craft);
     }
+    if (compound_interval && compound_interval->reforecast && !sample.impulses.empty()) {
+      std::map<ContactPair, double> impulses;
+      for (const auto &impulse : sample.impulses)
+        impulses[{impulse.first.craft, impulse.second.craft}] += impulse.normal_impulse_newton_sec;
+      for (const auto &[pair, impulse] : impulses) {
+        const auto first = assemblies.at(pair.first)->bodies.front();
+        const auto second = assemblies.at(pair.second)->bodies.front();
+        const auto mass = std::min(b2Body_GetMass(first), b2Body_GetMass(second));
+        if (impulse >= mass * REFORECAST_SPEED_CHANGE_M_PER_S) {
+          compound_interval->reforecast->insert(pair.first);
+          compound_interval->reforecast->insert(pair.second);
+        }
+      }
+    }
     if (!sample.nearby.empty() || !sample.impulses.empty())
       contact_samples.push_back(std::move(sample));
+    if (compound_interval && compound_interval->reforecast &&
+        !compound_interval->reforecast->empty()) {
+      *compound_interval->stopped_ut = begin_ut + elapsed;
+      break;
+    }
   }
 }
 
@@ -1103,26 +1126,80 @@ void PhysicsNeighborhood::step_in_frame(
   awaiting_frame_finish_ = true;
 }
 
-void PhysicsNeighborhood::step_compound(
+struct PhysicsNeighborhood::Rollback::State {
+  world::CoordFrameSnapshot frame;
+  std::vector<std::uint8_t> image;
+  std::vector<std::pair<b2ShapeId, void *>> shape_data;
+  ContactRefinement refinement;
+};
+
+PhysicsNeighborhood::Rollback::Rollback(std::unique_ptr<State> state) : state_(std::move(state)) {}
+PhysicsNeighborhood::Rollback::Rollback(Rollback &&) noexcept = default;
+PhysicsNeighborhood::Rollback::~Rollback() = default;
+
+PhysicsNeighborhood::Rollback PhysicsNeighborhood::save_for_rollback() const {
+  assert(!awaiting_frame_finish_);
+  auto state = std::make_unique<Rollback::State>();
+  state->frame = frame_;
+  state->refinement = solver_->refinement;
+  const int needed = b2World_GetSnapshot(solver_->world, nullptr, 0);
+  if (needed <= 0) throw std::runtime_error("Could not snapshot a physics world between steps");
+  state->image.resize(needed);
+  if (b2World_GetSnapshot(solver_->world, state->image.data(), needed) != needed)
+    throw std::runtime_error("Physics world changed while saving its state");
+  std::vector<b2ShapeId> shapes;
+  for (const auto &[id, assembly] : solver_->assemblies) {
+    for (const auto body : assembly->bodies) {
+      shapes.resize(b2Body_GetShapeCount(body));
+      const auto count = b2Body_GetShapes(body, shapes.data(), static_cast<int>(shapes.size()));
+      for (const auto shape : std::span(shapes).first(count))
+        state->shape_data.emplace_back(shape, b2Shape_GetUserData(shape));
+    }
+  }
+  return Rollback(std::move(state));
+}
+
+void PhysicsNeighborhood::restore(const Rollback &saved) {
+  auto &state = *saved.state_;
+  if (!b2World_RestoreFromSnapshot(solver_->world, state.image.data(), static_cast<int>(state.image.size())))
+    throw std::runtime_error("Could not restore a physics world snapshot");
+  // Box2D snapshots retain contact caches and shape IDs but clear host pointers.
+  for (const auto &[shape, data] : state.shape_data) b2Shape_SetUserData(shape, data);
+  solver_->refinement = state.refinement;
+  solver_->contact_samples.clear();
+  solver_->impacted_craft.clear();
+  solver_->contact_stats = {};
+  solver_->world_steps = 0;
+  frame_ = state.frame;
+  awaiting_frame_finish_ = false;
+}
+
+std::set<world::CraftId> PhysicsNeighborhood::step_compound(
     const AssemblySteps &inputs,
     const world::CoordFrameStep &motion,
     const world::GravityField &gravity,
     const orbit::OriginHierarchy &origins,
     const FrameSample &sample,
-    int substeps
+    int substeps,
+    bool stop_at_impulse
 ) {
   assert(representation() == world::CollisionRepresentation::compound && !awaiting_frame_finish_);
   const auto end = motion.end();
   const auto duration = end.origin.epoch - frame_.origin.epoch;
   checked_step_duration(duration, substeps);
-  const CompoundInterval interval{inputs, motion, gravity, origins, sample};
+  std::set<world::CraftId> reforecast;
+  double stopped_ut = end.origin.epoch;
+  const CompoundInterval interval{
+      inputs, motion, gravity, origins, sample, stop_at_impulse ? &reforecast : nullptr, &stopped_ut
+  };
   auto batch = solver_->sample_gravity(interval, frame_.origin.epoch);
   for (auto &[id, assembly] : solver_->assemblies)
     assembly->part_masses_kg = inputs.at(id).part_masses_kg;
   batch.apply();
   solver_->advance(frame_.origin.epoch, duration, substeps, &batch, &interval);
-  frame_ = end;
+  frame_ = stopped_ut == end.origin.epoch ? end : sample(stopped_ut).value();
   awaiting_frame_finish_ = true;
+  return reforecast;
 }
 
 void PhysicsNeighborhood::synchronize_compound(
