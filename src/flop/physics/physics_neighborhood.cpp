@@ -648,9 +648,11 @@ bool arc_pair_clear(
 
 struct PhysicsNeighborhood::Solver {
   explicit Solver(world::CollisionRepresentation assembly_type) : representation(assembly_type) {
-    constexpr float MAXIMUM_LINEAR_SPEED_M_PER_S = 2000.0f;
+    if (assembly_type == world::CollisionRepresentation::rails)
+      throw std::invalid_argument("A physics neighborhood cannot use the rails representation");
     auto definition = b2DefaultWorldDef();
-    definition.maximumLinearSpeed = MAXIMUM_LINEAR_SPEED_M_PER_S;
+    definition.maximumLinearSpeed =
+        static_cast<float>(NEIGHBORHOOD_MAXIMUM_LINEAR_SPEED_M_PER_S);
     definition.gravity = {};
     definition.enableSleep = false;
     definition.workerCount = 0;
@@ -1097,6 +1099,67 @@ void PhysicsNeighborhood::apply_impulse_at_part_center(
       b2Body_GetWorldPoint(body, solver_vector(point)),
       true
   );
+}
+
+bool PhysicsNeighborhood::rigid_increment_within_cap(
+    world::CraftId id, Vec2d delta_velocity_m_per_s, double delta_spin_rad_per_s
+) const {
+  if (!is_finite(delta_velocity_m_per_s) || !std::isfinite(delta_spin_rad_per_s))
+    return false;
+  const auto &assembly = solver_->assembly(id);
+  const auto center = assembly.motion().center_of_mass.position;
+  for (const auto body : assembly.bodies) {
+    const auto body_center = from_solver(b2ToVec2(b2Body_GetWorldCenter(body)));
+    const auto predicted = from_solver(b2Body_GetLinearVelocity(body)) +
+                           delta_velocity_m_per_s +
+                           delta_spin_rad_per_s * (body_center - center).perpendicular();
+    const double spin = b2Body_GetAngularVelocity(body) + delta_spin_rad_per_s;
+    if (!is_finite(predicted) || !std::isfinite(spin) ||
+        std::abs(spin) > std::numeric_limits<float>::max() ||
+        predicted.length() > NEIGHBORHOOD_MAXIMUM_LINEAR_SPEED_M_PER_S)
+      return false;
+    const auto rounded = solver_vector(predicted);
+    const double cap = NEIGHBORHOOD_MAXIMUM_LINEAR_SPEED_M_PER_S;
+    if (from_solver(rounded).length() > cap || b2LengthSquared(rounded) > cap * cap)
+      return false;
+  }
+  return true;
+}
+
+void PhysicsNeighborhood::apply_rigid_increment(
+    world::CraftId id, Vec2d delta_velocity_m_per_s, double delta_spin_rad_per_s
+) {
+  if (awaiting_frame_finish_) throw std::logic_error("Finish the preceding physics frame step");
+  if (delta_velocity_m_per_s == Vec2d{} && delta_spin_rad_per_s == 0) return;
+  if (!rigid_increment_within_cap(id, delta_velocity_m_per_s, delta_spin_rad_per_s))
+    throw std::domain_error("Rigid increment exceeds the neighborhood velocity range");
+  const auto &assembly = solver_->assembly(id);
+  const auto center = assembly.motion().center_of_mass.position;
+  struct Target {
+    b2BodyId body;
+    b2Vec2 velocity;
+    float spin;
+  };
+  std::vector<Target> targets;
+  targets.reserve(assembly.bodies.size());
+  // Convert every target before mutating any body, so a non-finite
+  // increment cannot leave the assembly partially updated.
+  for (const auto body : assembly.bodies) {
+    const auto body_center = from_solver(b2ToVec2(b2Body_GetWorldCenter(body)));
+    targets.push_back(
+        {body,
+         solver_vector(
+             from_solver(b2Body_GetLinearVelocity(body)) + delta_velocity_m_per_s +
+             delta_spin_rad_per_s * (body_center - center).perpendicular()
+         ),
+         solver_scalar(b2Body_GetAngularVelocity(body) + delta_spin_rad_per_s)}
+    );
+  }
+  solver_->impacted_craft.insert(id);
+  for (const auto &target : targets) {
+    b2Body_SetLinearVelocity(target.body, target.velocity);
+    b2Body_SetAngularVelocity(target.body, target.spin);
+  }
 }
 
 void PhysicsNeighborhood::step(double dt_sec, int substeps) {

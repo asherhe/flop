@@ -11,8 +11,8 @@ namespace flop::world {
 
 enum class CollisionEpisodeId : std::uint64_t {};
 enum class ContactPhase { first_impact, continued };
-enum class CollisionRepresentation { detailed, compound };
-enum class CollisionResponse { ordinary };
+enum class CollisionRepresentation { detailed, compound, rails };
+enum class CollisionResponse { ordinary, instant };
 
 struct CollisionPart {
   CraftId craft;
@@ -57,6 +57,23 @@ struct ContactRefinementDiagnostic {
   CraftId craft_id;
   double ut_sec;
   ContactRefinementStats stats;
+};
+
+// A rapid pass that could not be resolved safely. Trajectories are left
+// intact and the limitation is recorded instead of silently tunneling,
+// clipping, or deleting the impact.
+enum class InstantDiagnosticReason {
+  velocity_cap,
+  rotating_clearance,
+  inconclusive_localization,
+};
+
+struct InstantCollisionDiagnostic {
+  CraftId first;
+  CraftId second;
+  double ut_sec;
+  InstantDiagnosticReason reason;
+  double relative_speed_m_per_s{};
 };
 
 } // namespace flop::world

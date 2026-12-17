@@ -23,6 +23,7 @@ add_executable(flop_core_tests
     orbit/patched_conics_tests.cpp
     orbit/propagation_tests.cpp
     orbit/state_tests.cpp
+    physics/instant_response_tests.cpp
     world/celestial_body_tests.cpp
     world/comoving_frame_tests.cpp
     world/command_router_tests.cpp

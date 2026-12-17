@@ -173,7 +173,8 @@ using TickFact = std::variant<
     RecoveredCraft,
     ActuationCeased,
     PartCollision,
-    ContactRefinementDiagnostic>;
+    ContactRefinementDiagnostic,
+    InstantCollisionDiagnostic>;
 
 struct TickResult {
   std::vector<TickFact> facts; // Chronological facts from the committed tick.

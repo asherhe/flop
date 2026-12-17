@@ -22,6 +22,11 @@ struct PartLoad;
 
 namespace flop::physics {
 
+// Solver representability limit for individual body velocities in neighborhood
+// axes. Box2D clips silently at this cap, so predicted post-impulse body
+// velocities are checked against it before an impulse is applied.
+inline constexpr double NEIGHBORHOOD_MAXIMUM_LINEAR_SPEED_M_PER_S = 2000.0;
+
 void validate_assembly_setup(
     const craft::Craft &craft, std::span<const PartColliders> colliders, const WeldSettings &weld
 );
@@ -141,6 +146,18 @@ public:
   // a one-shot disturbance in solver axes
   void apply_impulse_at_part_center(
       world::CraftId id, std::size_t part_index, Vec2d impulse_newton_sec
+  );
+
+  // Whether a rigid velocity increment keeps every body of this assembly
+  // within the neighborhood speed cap in solver axes.
+  [[nodiscard]] bool rigid_increment_within_cap(
+      world::CraftId id, Vec2d delta_velocity_m_per_s, double delta_spin_rad_per_s
+  ) const;
+  // Distribute a rigid translational/angular velocity increment across all
+  // part bodies, retaining internal motion. Rejects increments outside the
+  // neighborhood velocity range before changing any body.
+  void apply_rigid_increment(
+      world::CraftId id, Vec2d delta_velocity_m_per_s, double delta_spin_rad_per_s
   );
   void step(double dt_sec, int substeps);
 
