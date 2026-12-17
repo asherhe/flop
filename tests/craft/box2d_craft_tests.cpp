@@ -1656,3 +1656,31 @@ TEST_CASE("Compound contact identifies the part struck away from its craft origi
   }
   CHECK(struck);
 }
+
+TEST_CASE("Rigid increments enforce the rounded solver speed cap in each representation") {
+  using flop::physics::NEIGHBORHOOD_MAXIMUM_LINEAR_SPEED_M_PER_S;
+  using flop::world::CollisionRepresentation;
+  OrbitalCraftFixture fixture;
+  const double cap = NEIGHBORHOOD_MAXIMUM_LINEAR_SPEED_M_PER_S;
+  const double component = std::nextafter(cap, 0.0) / std::sqrt(2.0);
+  const Vec2d rounding_overflow{component, component};
+  REQUIRE(rounding_overflow.length() <= cap);
+  REQUIRE(Vec2d(static_cast<float>(component), static_cast<float>(component)).length() > cap);
+
+  for (const auto representation : {CollisionRepresentation::detailed, CollisionRepresentation::compound}) {
+    PhysicsNeighborhood physics(fixture.universe.orbital_origins(), fixture.physics.snapshot(),
+                                representation);
+    physics.add_craft(fixture.craft, fixture.craft.orbit_state(), fixture.colliders, WELD);
+    const auto before = physics.assembly_motion(fixture.id).center_of_mass.velocity;
+    physics.apply_rigid_increment(fixture.id, {}, 0);
+    CHECK_FALSE(physics.had_contact_impulse(fixture.id));
+    CHECK_FALSE(physics.rigid_increment_within_cap(fixture.id, rounding_overflow, 0));
+    CHECK_THROWS_AS(physics.apply_rigid_increment(fixture.id, rounding_overflow, 0), std::domain_error);
+    CHECK(physics.assembly_motion(fixture.id).center_of_mass.velocity == before);
+
+    REQUIRE(physics.rigid_increment_within_cap(fixture.id, {cap, 0}, 0));
+    physics.apply_rigid_increment(fixture.id, {cap, 0}, 0);
+    CHECK(physics.had_contact_impulse(fixture.id));
+    CHECK(physics.assembly_motion(fixture.id).center_of_mass.velocity.x == Approx(cap));
+  }
+}

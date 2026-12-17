@@ -1,5 +1,8 @@
 #include <algorithm>
+#include <format>
 #include <cmath>
+#include <limits>
+#include <optional>
 #include <ranges>
 #include <string_view>
 #include <vector>
@@ -7,6 +10,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "flop/config/decode/craft.hpp"
 #include "flop/world/universe.hpp"
 
 #include "support/universe_physics_access.hpp"
@@ -17,6 +21,7 @@ namespace {
 using Catch::Approx;
 using flop::Vec2d;
 using namespace flop::world;
+using flop::world::test::UniversePhysicsAccess;
 using flop::world::test::UniverseTickAccess;
 
 struct Scene {
@@ -89,6 +94,45 @@ Outcome run_steps(Scene &scene, int steps) {
   return outcome;
 }
 
+double penetration(Scene &scene, CraftId first, CraftId second) {
+  const auto anchor = scene.universe.sample_live_craft(first).value();
+  const CoordFrameSnapshot frame{{anchor.ut_sec, anchor.state, anchor.output_origin_id}};
+  std::vector<std::vector<Vec2d>> polygons;
+  for (const auto id : {first, second}) {
+    const auto parts = scene.universe.craft(id).parts();
+    const auto states = scene.universe.sample_craft_parts(id, frame);
+    for (std::size_t part = 0; part < parts.size(); ++part) {
+      for (const auto &polygon : parts[part].colliders.polygons) {
+        auto &points = polygons.emplace_back();
+        for (const auto point : polygon)
+          points.push_back(
+              states[part].pose.position_meters + point.rotate(states[part].pose.angle_rad)
+          );
+      }
+    }
+  }
+  double result = 0;
+  for (std::size_t a = 0; a < polygons.size(); ++a) {
+    for (std::size_t b = a + 1; b < polygons.size(); ++b) {
+      double overlap = std::numeric_limits<double>::infinity();
+      for (const auto *polygon : {&polygons[a], &polygons[b]}) {
+        for (std::size_t i = 0; i < polygon->size(); ++i) {
+          const auto edge = (*polygon)[(i + 1) % polygon->size()] - (*polygon)[i];
+          const Vec2d axis = Vec2d{-edge.y, edge.x} / edge.length();
+          const auto project = [&](Vec2d point) { return axis.dot(point); };
+          const auto [amin, amax] =
+              std::ranges::minmax(polygons[a] | std::views::transform(project));
+          const auto [bmin, bmax] =
+              std::ranges::minmax(polygons[b] | std::views::transform(project));
+          overlap = std::min({overlap, amax - bmin, bmax - amin});
+        }
+      }
+      result = std::max(result, overlap);
+    }
+  }
+  return result;
+}
+
 std::vector<PartCollision> instant_facts(const Outcome &outcome) {
   std::vector<PartCollision> result;
   for (const auto &collision : outcome.collisions)
@@ -149,5 +193,307 @@ TEST_CASE("A velocity change invalidates a clear instant plan") {
   REQUIRE(instant_facts(outcome).size() == 1);
   CHECK(outcome.diagnostics.empty());
   const auto relative_velocity = scene.velocity(striker) - scene.velocity(target);
+  CHECK(relative_velocity.x > 0);
+}
+
+TEST_CASE("Rapid passes resolve once at controllable and rails warp without interrupting warp") {
+  struct Variant {
+    std::string_view name;
+    Vec2d offset;
+    Vec2d velocity;
+    double half_width;
+  };
+  const std::vector<Variant> variants{
+      {"head-on", {8, 0}, {-600, 0}, 1},
+      {"oblique", {8, -2.4}, {-600, 200}, 1},
+      {"off-center", {8, 1.4}, {-600, 0}, 1},
+      {"thin", {8, 0}, {-1000, 0}, 0.075},
+  };
+  for (const auto &variant : variants) {
+    for (const int warp_steps : {0, 4, 5}) {
+      CAPTURE(variant.name, warp_steps);
+      Scene scene;
+      const auto target = scene.add("target", {}, {}, 10, variant.half_width);
+      const auto striker =
+          scene.add("striker", variant.offset, variant.velocity, 10, variant.half_width);
+      std::optional<ControlSessionId> session;
+      if (warp_steps < 5) session = scene.universe.open_control(target);
+      scene.universe.submit(StepWarp{warp_steps});
+      REQUIRE_FALSE(scene.universe.step(StepRequest::service).blocked);
+      const double warp = warp_steps == 0 ? 1 : warp_steps == 4 ? 20 : 50;
+      REQUIRE(scene.universe.warp().warp == Approx(warp));
+      CHECK(scene.universe.warp().rails_only == (warp_steps == 5));
+      const auto momentum_y_before =
+          10 * (scene.velocity(target).y + scene.velocity(striker).y);
+      Outcome outcome;
+      double max_penetration = 0;
+      for (int step = 0; step < (warp_steps == 5 ? 3 : 6); ++step) {
+        const auto result = scene.universe.step();
+        REQUIRE_FALSE(result.blocked);
+        outcome = collect(result.facts, std::move(outcome));
+        max_penetration = std::max(max_penetration, penetration(scene, target, striker));
+      }
+      INFO("max committed penetration " << max_penetration);
+      // Instant contact keeps committed overlap at centimetre scale.
+      CHECK(max_penetration < 0.1);
+      CHECK(scene.universe.warp().warp == warp);
+      if (session) {
+        REQUIRE(scene.universe.control(*session));
+        CHECK(scene.universe.control(*session)->craft() == target);
+      }
+      const auto instant = instant_facts(outcome);
+      REQUIRE(instant.size() == 1);
+      CHECK(instant.front().contact_phase == ContactPhase::first_impact);
+      CHECK(instant.front().normal_impulse_newton_sec > 0);
+      CHECK(instant.front().incoming_normal_m_per_s < 0);
+      CHECK(outcome.diagnostics.empty());
+      const auto relative_position = scene.position(striker) - scene.position(target);
+      const auto relative_velocity = scene.velocity(striker) - scene.velocity(target);
+      CHECK(relative_position.dot(instant.front().normal) > 0);
+      CHECK(relative_velocity.dot(instant.front().normal) > 0);
+      const auto momentum_y_after =
+          10 * (scene.velocity(target).y + scene.velocity(striker).y);
+      CHECK(momentum_y_after == Approx(momentum_y_before).margin(0.5));
+      if (variant.name == "off-center") {
+        CHECK(std::abs(scene.universe.craft(target).newtonian().angular_momentum_kg_m2_per_s()) > 1);
+        CHECK(std::abs(scene.universe.craft(striker).newtonian().angular_momentum_kg_m2_per_s()) > 1);
+      }
+    }
+  }
+}
+
+TEST_CASE("Ordinary response owns passes below the instant speed and instant owns at and above it") {
+  for (const double speed : {100.0, 250.0, 499.0, 500.0, 1000.0}) {
+    CAPTURE(speed);
+    Scene scene;
+    const auto target = scene.add("target", {}, {});
+    const auto striker = scene.add("striker", {2 + speed * 0.02, 0}, {-speed, 0});
+    const auto outcome = run_steps(scene, 12);
+    REQUIRE_FALSE(outcome.collisions.empty());
+    const auto &first = outcome.collisions.front();
+    CHECK(first.contact_phase == ContactPhase::first_impact);
+    if (speed < 500) {
+      CHECK(first.response == CollisionResponse::ordinary);
+      CHECK(instant_facts(outcome).empty());
+    } else {
+      CHECK(first.response == CollisionResponse::instant);
+      CHECK(instant_facts(outcome).size() == 1);
+    }
+    CHECK(outcome.diagnostics.empty());
+    const auto relative_velocity = scene.velocity(striker) - scene.velocity(target);
+    CHECK(relative_velocity.x > 0);
+  }
+}
+
+TEST_CASE("Every authority pairing applies the instant impulse exactly once") {
+  enum class Authority { rails, compound, detailed };
+  const std::vector<std::pair<Authority, Authority>> pairings{
+      {Authority::rails, Authority::rails},
+      {Authority::rails, Authority::compound},
+      {Authority::rails, Authority::detailed},
+      {Authority::compound, Authority::compound},
+      {Authority::compound, Authority::detailed},
+      {Authority::detailed, Authority::detailed},
+  };
+  const auto representation = [](Authority authority) {
+    switch (authority) {
+    case Authority::rails: return CollisionRepresentation::rails;
+    case Authority::compound: return CollisionRepresentation::compound;
+    case Authority::detailed: return CollisionRepresentation::detailed;
+    }
+    return CollisionRepresentation::rails;
+  };
+  for (const auto [first_authority, second_authority] : pairings) {
+    CAPTURE(static_cast<int>(first_authority), static_cast<int>(second_authority));
+    Scene scene;
+    const auto first = scene.add("first", {}, {});
+    const auto second = scene.add("second", {30, 0}, {-600, 0});
+    // A nearby companion keeps a passive craft in a compound neighborhood;
+    // a control session keeps its craft detailed.
+    if (first_authority == Authority::compound) scene.add("first companion", {-4, 0}, {});
+    if (second_authority == Authority::compound)
+      scene.add("second companion", {34, 0}, {-600, 0});
+    std::optional<ControlSessionId> first_session;
+    std::optional<ControlSessionId> second_session;
+    if (first_authority == Authority::detailed)
+      first_session = scene.universe.open_control(first);
+    if (second_authority == Authority::detailed)
+      second_session = scene.universe.open_control(second);
+    REQUIRE_FALSE(UniverseTickAccess::tick(scene.universe, 1.0 / 60).blocked);
+    if (first_authority == Authority::compound) {
+      const auto *local = UniversePhysicsAccess::neighborhood(scene.universe, first);
+      REQUIRE(local);
+      CHECK(local->representation() == CollisionRepresentation::compound);
+    }
+    if (second_authority == Authority::compound) {
+      const auto *local = UniversePhysicsAccess::neighborhood(scene.universe, second);
+      REQUIRE(local);
+      CHECK(local->representation() == CollisionRepresentation::compound);
+    }
+    const auto outcome = run_steps(scene, 8);
+    std::vector<PartCollision> instant;
+    for (const auto &collision : instant_facts(outcome)) {
+      if (collision.first.craft == first && collision.second.craft == second)
+        instant.push_back(collision);
+    }
+    REQUIRE(instant.size() == 1);
+    CHECK(instant_facts(outcome).size() == 1);
+    CHECK(instant.front().first.craft == first);
+    CHECK(instant.front().second.craft == second);
+    CHECK(instant.front().first_representation == representation(first_authority));
+    CHECK(instant.front().second_representation == representation(second_authority));
+    CHECK(outcome.diagnostics.empty());
+    if (first_session) CHECK(scene.universe.control(*first_session));
+    if (second_session) CHECK(scene.universe.control(*second_session));
+    const auto relative_velocity = scene.velocity(second) - scene.velocity(first);
+    CHECK(relative_velocity.x > 0);
+  }
+}
+
+TEST_CASE("Unsafe rapid passes record a diagnostic and leave trajectories intact") {
+  SECTION("predicted velocity beyond the neighborhood cap") {
+    Scene scene;
+    const auto target = scene.add("target", {}, {});
+    const auto striker = scene.add("striker", {30, 0}, {-3000, 0}, 1000);
+    const auto session = scene.universe.open_control(target);
+    REQUIRE(session);
+    const auto outcome = run_steps(scene, 4);
+    REQUIRE(outcome.diagnostics.size() == 1);
+    CHECK(outcome.diagnostics.front().reason == InstantDiagnosticReason::velocity_cap);
+    CHECK(outcome.collisions.empty());
+    CHECK(scene.universe.control(*session));
+    // The striker passes through; neither trajectory receives an impulse.
+    CHECK(scene.position(striker).x < scene.position(target).x);
+    CHECK(scene.velocity(target).x == Approx(0).margin(1));
+  }
+  SECTION("an already-overlapping closing pass resolves at once") {
+    Scene scene;
+    const auto target = scene.add("target", {}, {});
+    const auto striker = scene.add("striker", {1, 0}, {-600, 0});
+    const auto outcome = run_steps(scene, 1);
+    CHECK(outcome.diagnostics.empty());
+    REQUIRE(instant_facts(outcome).size() == 1);
+    const auto fact = instant_facts(outcome).front();
+    CHECK(fact.ut_sec == Approx(0).margin(1e-9));
+    CHECK(fact.contact_phase == ContactPhase::first_impact);
+    CHECK(fact.normal.x == Approx(1).margin(0.01));
+    CHECK(fact.incoming_normal_m_per_s == Approx(-600).margin(1));
+    CHECK(fact.normal_impulse_newton_sec == Approx(3030).margin(30));
+    const auto relative_velocity = scene.velocity(striker) - scene.velocity(target);
+    CHECK(relative_velocity.x > 0);
+  }
+}
+
+TEST_CASE("An unreachable instant separation floor leaves the trajectories intact") {
+  Scene scene;
+  const auto target = scene.add("target", {}, {});
+  const auto speed = 1.2 * flop::physics::INSTANT_FULL_SPEED_M_PER_S;
+  const auto striker = scene.add("striker", {10, 1.99}, {-speed, 0});
+  const auto session = scene.universe.open_control(target);
+  REQUIRE(session);
+  const auto outcome = run_steps(scene, 10);
+  CHECK(outcome.collisions.empty());
+  REQUIRE(outcome.diagnostics.size() == 1);
+  CHECK(outcome.diagnostics.front().reason == InstantDiagnosticReason::unreachable_separation);
+  CHECK(scene.position(striker).x < scene.position(target).x);
+  CHECK(scene.velocity(target).x == Approx(0).margin(2));
+}
+
+TEST_CASE("An instant event splits one interval without changing outer cadence") {
+  Scene scene;
+  const auto target = scene.add("target", {}, {});
+  const auto striker = scene.add("striker", {8, 0}, {-600, 0});
+  scene.universe.submit(StepWarp{4});
+  REQUIRE_FALSE(scene.universe.step(StepRequest::service).blocked);
+  REQUIRE(scene.universe.warp().warp == Approx(20));
+  const Vec2d momentum_before =
+      10 * (scene.velocity(target) + scene.velocity(striker));
+  const double start = scene.universe.ut_sec();
+  Outcome outcome;
+  double previous = start;
+  for (int step = 0; step < 6 && instant_facts(outcome).empty(); ++step) {
+    // Count outer intervals: the instant split happens inside one interval
+    // and must not change how many intervals a step is subdivided into.
+    static int intervals = 0;
+    intervals = 0;
+    const auto result = UniverseTickAccess::step(
+        scene.universe,
+        +[](Universe &world, double dt, bool locked, bool held) -> TickResult {
+          ++intervals;
+          return UniverseTickAccess::interval(world, dt, locked, held);
+        }
+    );
+    REQUIRE_FALSE(result.blocked);
+    CHECK(intervals == 8);
+    outcome = collect(result.facts, std::move(outcome));
+    CHECK(scene.universe.ut_sec() - previous == Approx(20 * NOMINAL_STEP_SEC));
+    previous = scene.universe.ut_sec();
+  }
+  REQUIRE(instant_facts(outcome).size() == 1);
+  CHECK(scene.universe.warp().warp == Approx(20));
+  CHECK(instant_facts(outcome).front().ut_sec == Approx(start + 0.01).margin(1e-3));
+  const auto relative_velocity = scene.velocity(striker) - scene.velocity(target);
+  CHECK(relative_velocity.x > 0);
+  const Vec2d momentum_after = 10 * (scene.velocity(target) + scene.velocity(striker));
+  // Gravity acts over the warp steps; the impulse itself conserves momentum.
+  CHECK(momentum_after.x == Approx(momentum_before.x).margin(100));
+  CHECK(momentum_after.y == Approx(momentum_before.y).margin(1));
+}
+
+TEST_CASE("Instant plans are derived again after a save is loaded") {
+  // Plans are never persisted. Encode the committed craft states as a save
+  // document, decode them through the save craft decoder, and load them
+  // into a fresh universe before the pass resolves.
+  Scene scene;
+  const auto target = scene.add("target", {}, {});
+  const auto striker = scene.add("striker", {30, 0}, {-600, 0});
+  const auto planned = run_steps(scene, 1);
+  CHECK(planned.collisions.empty());
+
+  const auto saved_craft = [&](std::string_view name, CraftId id) {
+    const auto sample = scene.universe.sample_live_craft(id).value();
+    const auto document = std::format(
+        "name: {}\n"
+        "orbit: {{parent: Root, pos: {{x: {:.17g}, y: {:.17g}}}, "
+        "vel: {{x: {:.17g}, y: {:.17g}}}, t0: {:.17g}}}\n"
+        "rotation: {{angle: 0, momentum: 0}}\n"
+        "parts:\n"
+        "  - type: Pod\n"
+        "    id: pod-{}\n"
+        "    name: Pod\n"
+        "    transform: {{pos: {{x: 0, y: 0}}, rot: 0}}\n"
+        "    attachments: []\n"
+        "    plugins: []\n",
+        name,
+        sample.state.position.x,
+        sample.state.position.y,
+        sample.state.velocity.x,
+        sample.state.velocity.y,
+        scene.universe.ut_sec(),
+        name
+    );
+    auto config = flop::config::ConfigDecoder<flop::craft::CraftConfig>::decode(
+        flop::config::ConfigView(YAML::Load(document), "save.yaml")
+    );
+    config.plugins_resolved = true;
+    config.persistent_instance = true;
+    return config;
+  };
+  Scene loaded;
+  const flop::physics::PartColliders box{
+      .polygons = {{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}}
+  };
+  const flop::craft::PartTypeConfig type{
+      "Pod", "Pod", 10, true, {{"left", {-1.1, 0}}, {"right", {1.1, 0}}}, {}, box
+  };
+  const auto loaded_target =
+      loaded.universe.add_craft(saved_craft("target", target), {type});
+  const auto loaded_striker =
+      loaded.universe.add_craft(saved_craft("striker", striker), {type});
+  const auto outcome = run_steps(loaded, 6);
+  REQUIRE(instant_facts(outcome).size() == 1);
+  CHECK(outcome.diagnostics.empty());
+  const auto relative_velocity =
+      loaded.velocity(loaded_striker) - loaded.velocity(loaded_target);
   CHECK(relative_velocity.x > 0);
 }

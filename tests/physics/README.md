@@ -104,3 +104,13 @@ weak inward acceleration. After settling, the retained compound pair is compared
 a compound rebuild and a transfer to detailed physics from the same snapshot. The
 CSV reports COM and velocity differences after one interval, residual relative kinetic
 energy, and time to reach 0.1 mm clearance after reversing the acceleration.
+
+## Instant rapid passes
+
+Run `flop_physics_benchmark --instant-rapid-passes` to replay the uneven
+64-craft orbital fixture with an injected rapid pass at 100, 250, 500 and
+1,000 m/s relative speed at 1x, 20x and 50x warp. The CSV reports the
+response owner, first normal impulse, post-impact relative velocity,
+unsafe-path diagnostics, and encounter wall time. The speeds span the
+provisional instant threshold for discontinuity and cost comparison; they
+do not establish a correct threshold.

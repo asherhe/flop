@@ -308,7 +308,10 @@ struct IdleScene {
   bool controlled;
 };
 
-IdleScene idle_scene(int count, bool distributed, bool controlled = true, bool encounter = false) {
+IdleScene idle_scene(
+    int count, bool distributed, bool controlled = true, bool encounter = false,
+    double encounter_speed = 100
+) {
   using namespace flop::world;
   auto config = flop::test::orbital_system();
   config.physics.enabled = true;
@@ -353,7 +356,7 @@ IdleScene idle_scene(int count, bool distributed, bool controlled = true, bool e
     if (encounter && index == 1) {
       craft.orbit = encounter_seed;
       craft.orbit->state.position += Vec2d{20, 0};
-      craft.orbit->state.velocity += Vec2d{-100, 0};
+      craft.orbit->state.velocity += Vec2d{-encounter_speed, 0};
     }
     const auto id = universe->add_craft(std::move(craft), flop::test::stack_types());
     if (controlled && (!encounter || index == 0)) (void)universe->open_control(id).value();
@@ -622,6 +625,59 @@ void compare_encounter_representations() {
   }
 }
 
+
+void measure_instant_rapid_passes() {
+  using namespace flop::world;
+  constexpr int samples = 24;
+  std::cout << "speed_mps,warp,response,normal_impulse_ns,relative_vx_mps,diagnostics,"
+               "mean_encounter_us,p95_encounter_us\n";
+  for (const double speed : {100.0, 250.0, 500.0, 1000.0}) {
+    for (const int warp_steps : {0, 4, 5}) {
+      std::vector<double> wall;
+      std::string response = "none";
+      double impulse = 0;
+      double relative_vx = 0;
+      int diagnostics = 0;
+      for (int run = 0; run < samples; ++run) {
+        auto scene = idle_scene(64, true, false, true, speed);
+        auto &universe = *scene.universe;
+        universe.submit(StepWarp{warp_steps});
+        if (const auto result = universe.step(StepRequest::service); result.blocked)
+          throw std::runtime_error(result.blocked->detail);
+        double time_us = 0;
+        bool impact = false;
+        for (int i = 0; i < 40 && !impact; ++i) {
+          const auto begin = Clock::now();
+          const auto result = universe.step();
+          time_us += std::chrono::duration<double, std::micro>(Clock::now() - begin).count();
+          if (result.blocked) throw std::runtime_error(result.blocked->detail);
+          for (const auto &fact : result.facts) {
+            if (const auto *contact = std::get_if<PartCollision>(&fact)) {
+              if (!impact) {
+                response = contact->response == CollisionResponse::instant ? "instant" : "ordinary";
+                impulse += contact->normal_impulse_newton_sec;
+              }
+              impact = true;
+            }
+            if (std::holds_alternative<InstantCollisionDiagnostic>(fact)) ++diagnostics;
+          }
+        }
+        if (!impact) throw std::runtime_error("The rapid pass missed contact");
+        const auto ids = universe.craft_ids();
+        relative_vx = universe.sample_live_craft(ids[1])->state.velocity.x -
+                      universe.sample_live_craft(ids[0])->state.velocity.x;
+        wall.push_back(time_us);
+      }
+      std::ranges::sort(wall);
+      const auto mean = std::accumulate(wall.begin(), wall.end(), 0.0) / samples;
+      std::cout << speed << ',' << (warp_steps == 0 ? 1 : warp_steps == 4 ? 20 : 50) << ','
+                << response << ',' << impulse / samples << ',' << relative_vx << ','
+                << static_cast<double>(diagnostics) / samples << ',' << mean << ','
+                << wall[(95 * samples + 99) / 100 - 1] << '\n';
+    }
+  }
+}
+
 void measure_detailed_collisions() {
   using world::test::CollisionFixture;
   constexpr int repeats = 24;
@@ -776,6 +832,10 @@ int main(int argc, char **argv) try {
     compare_encounter_representations();
     return 0;
   }
+  if (argc == 2 && std::string_view(argv[1]) == "--instant-rapid-passes") {
+    measure_instant_rapid_passes();
+    return 0;
+  }
   if (argc == 2 && std::string_view(argv[1]) == "--detailed-collisions") {
     measure_detailed_collisions();
     return 0;
@@ -792,7 +852,7 @@ int main(int argc, char **argv) try {
     std::cerr << "Usage: flop_physics_benchmark [scenario.yaml | --idle-neighborhoods | "
                  "--distributed-neighborhoods | --distributed-rails | --world-lifecycle |\n"
                  "--detailed-collisions | --compare-encounter-representations | "
-                 "--compare-quiet-contacts | --collision-index]\n";
+                 "--compare-quiet-contacts | --collision-index | --instant-rapid-passes]\n";
     return argc > 2 ? 2 : 0;
   }
   auto scenario = load_scenario(FLOP_BENCHMARK_SCENARIO);
