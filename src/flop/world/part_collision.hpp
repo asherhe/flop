@@ -11,7 +11,7 @@ namespace flop::world {
 
 enum class CollisionEpisodeId : std::uint64_t {};
 enum class ContactPhase { first_impact, continued };
-enum class CollisionRepresentation { detailed };
+enum class CollisionRepresentation { detailed, compound };
 enum class CollisionResponse { ordinary };
 
 struct CollisionPart {

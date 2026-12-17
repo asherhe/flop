@@ -3,8 +3,8 @@
 #include <cstddef>
 #include <map>
 #include <memory>
-#include <span>
 #include <set>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -76,7 +76,9 @@ struct NeighborhoodContactSample {
 class PhysicsNeighborhood {
 public:
   PhysicsNeighborhood(
-      const orbit::OriginHierarchy &origins, const world::CoordFrameSnapshot &frame
+      const orbit::OriginHierarchy &origins,
+      const world::CoordFrameSnapshot &frame,
+      world::CollisionRepresentation representation = world::CollisionRepresentation::detailed
   );
   ~PhysicsNeighborhood();
 
@@ -85,6 +87,7 @@ public:
   PhysicsNeighborhood(const PhysicsNeighborhood &) = delete;
   PhysicsNeighborhood &operator=(const PhysicsNeighborhood &) = delete;
 
+  [[nodiscard]] world::CollisionRepresentation representation() const noexcept;
   [[nodiscard]] const world::CoordFrameSnapshot &snapshot() const noexcept { return frame_; }
 
   void add_craft(

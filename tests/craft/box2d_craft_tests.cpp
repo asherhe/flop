@@ -1584,3 +1584,72 @@ TEST_CASE("Installed geometry determines rails inertia before and after solver m
   CHECK(after.pose.angle_rad == before.pose.angle_rad);
   CHECK(after.angular_velocity_rad_per_s == before.angular_velocity_rad_per_s);
 }
+
+TEST_CASE("A compound craft preserves assembly momentum through transfer") {
+  OrbitalCraftFixture fixture;
+  using flop::world::CollisionRepresentation;
+  PhysicsNeighborhood compound{
+      fixture.universe.orbital_origins(),
+      fixture.physics.snapshot(),
+      CollisionRepresentation::compound
+  };
+  fixture.physics.apply_impulse_at_part_center(fixture.id, 0, {25.0, 100.0});
+  const auto before = fixture.physics.assembly_motion(fixture.id);
+  const auto detailed = fixture.physics.export_assembly(fixture.id);
+  const auto identity = flop::world::CoordTransform::between(
+      fixture.universe.orbital_origins(), detailed.frame, compound.snapshot()
+  );
+  compound.import_assembly(fixture.craft, detailed, identity);
+  const auto rigid = compound.assembly_motion(fixture.id);
+  CHECK((before.center_of_mass.position - rigid.center_of_mass.position).length() < 1e-5);
+  CHECK((before.center_of_mass.velocity - rigid.center_of_mass.velocity).length() < 1e-5);
+  CHECK(rigid.angular_momentum_kg_m2_per_s == Approx(before.angular_momentum_kg_m2_per_s));
+  const auto spin = compound.part_state(fixture.id, 0).angular_velocity_rad_per_s;
+  CHECK(
+      spin == Approx(
+                  rigid.angular_momentum_kg_m2_per_s /
+                  fixture.craft.mass_properties().moment_of_inertia_kg_m2
+              )
+  );
+
+  fixture.physics.import_assembly(fixture.craft, compound.export_assembly(fixture.id), identity);
+  const auto after = fixture.physics.assembly_motion(fixture.id);
+  CHECK((before.center_of_mass.position - after.center_of_mass.position).length() < 1e-5);
+  CHECK((before.center_of_mass.velocity - after.center_of_mass.velocity).length() < 1e-5);
+  CHECK(after.angular_momentum_kg_m2_per_s == Approx(before.angular_momentum_kg_m2_per_s));
+}
+
+TEST_CASE("Compound contact identifies the part struck away from its craft origin") {
+  OrbitalCraftFixture fixture;
+  const auto visitor = add_stack(fixture.universe).orbit_state();
+  auto ids = fixture.universe.craft_ids();
+  const auto other_id = *std::ranges::find_if(ids, [&](CraftId id) { return id != fixture.id; });
+  const auto &other = fixture.universe.craft(other_id);
+  const auto &origins = fixture.universe.orbital_origins();
+  using flop::world::CollisionRepresentation;
+  PhysicsNeighborhood compound{
+      origins, fixture.physics.snapshot(), CollisionRepresentation::compound
+  };
+  compound.add_craft(fixture.craft, fixture.craft.orbit_state(), fixture.colliders, WELD);
+  auto arrival = visitor;
+  arrival.state.position += Vec2d{5, 0};
+  arrival.state.velocity += Vec2d{-100, 0};
+  compound.add_craft(other, arrival, other.part_colliders(), WELD);
+  bool struck = false;
+  const auto authored = fixture.craft.parts();
+  for (int interval = 0; interval < 6; ++interval) {
+    compound.step(DT_SEC, SUBSTEPS);
+    for (const auto &sample : compound.take_contact_samples()) {
+      for (const auto &impact : sample.impulses) {
+        struck = true;
+        CHECK(impact.first_representation == CollisionRepresentation::compound);
+        CHECK(impact.second_representation == CollisionRepresentation::compound);
+        CHECK(std::ranges::any_of(authored, [&](const auto &part) {
+          return part.part_id() == impact.first.part;
+        }));
+        CHECK_FALSE(impact.second.part.empty());
+      }
+    }
+  }
+  CHECK(struck);
+}

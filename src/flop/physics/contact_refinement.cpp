@@ -174,7 +174,8 @@ double ContactRefinement::plan(
     }
     for (const auto &shape : body.shapes) {
       const auto aabb = polygon_bounds(shape.polygon, start);
-      const double turn = std::min(2.0, rotation_bound) * shape.radius_meters;
+      const double turn =
+          std::min(2.0, rotation_bound) * (shape.radius_meters + b2Length(local_center));
       const auto margin = Vec2d{turn, turn} + acceleration +
                           Vec2d{CONTACT_SAMPLE_DISTANCE_METERS, CONTACT_SAMPLE_DISTANCE_METERS};
       const auto lower = to_vector(aabb.lowerBound) + margin * -1 +
@@ -205,15 +206,15 @@ double ContactRefinement::plan(
   visit_swept_overlaps(std::span(shapes_), [&](const SweptShape &a, const SweptShape &b) {
     const auto &ba = bodies[a.body];
     const auto &bb = bodies[b.body];
-    if (ba.part.craft == bb.part.craft) return;
-    const ContactPair pair = std::minmax(ba.part.craft, bb.part.craft);
+    if (ba.craft == bb.craft) return;
+    const ContactPair pair = std::minmax(ba.craft, bb.craft);
     const auto &ma = motion_[a.body];
     const auto &mb = motion_[b.body];
     const Vec2d relative_velocity = to_vector(mb.velocity) - to_vector(ma.velocity);
     const Vec2d acceleration = to_vector(bb.acceleration) - to_vector(ba.acceleration);
     const Vec2d relative_center = to_vector(mb.center) - to_vector(ma.center);
-    const double radius_a = a.shape->radius_meters;
-    const double radius_b = b.shape->radius_meters;
+    const double radius_a = a.shape->radius_meters + b2Length(a.local_center);
+    const double radius_b = b.shape->radius_meters + b2Length(b.local_center);
     const double surface_acceleration = acceleration.length() +
                                         std::abs(ba.angular_acceleration) * radius_a +
                                         std::abs(bb.angular_acceleration) * radius_b;
@@ -424,9 +425,15 @@ NeighborhoodContactSample ContactRefinement::observe(
       const auto body_a = b2Shape_GetBody(contact.shapeIdA);
       if (!B2_ID_EQUALS(body_a, bodies[i].body)) continue;
       const auto j = body_index_.at(b2StoreBodyId(b2Shape_GetBody(contact.shapeIdB)));
-      const auto &part_a = bodies[i].part;
-      const auto &part_b = bodies[j].part;
-      if (part_a.craft == part_b.craft) continue;
+      if (bodies[i].craft == bodies[j].craft) continue;
+      const world::CollisionPart part_a{
+          bodies[i].craft,
+          *static_cast<const craft::PartId *>(b2Shape_GetUserData(contact.shapeIdA))
+      };
+      const world::CollisionPart part_b{
+          bodies[j].craft,
+          *static_cast<const craft::PartId *>(b2Shape_GetUserData(contact.shapeIdB))
+      };
       const bool reverse = part_b.craft < part_a.craft;
       const auto normal = contact.manifold.normal;
       const auto tangent = b2RightPerp(normal);
@@ -457,7 +464,9 @@ NeighborhoodContactSample ContactRefinement::observe(
              .first_angular_impulse_kg_m2_per_s = {},
              .second_angular_impulse_kg_m2_per_s = {},
              .severity_joules = PRESENTATION_SEVERITY_WORK_FRACTION * point.totalNormalImpulse *
-                                std::max(0.0, -normal_speed)}
+                                std::max(0.0, -normal_speed),
+             .first_representation = bodies[reverse ? j : i].representation,
+             .second_representation = bodies[reverse ? i : j].representation}
         );
       }
       if (contact_force >= QUIET_CONTACT_FORCE_NEWTONS) {

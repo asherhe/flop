@@ -87,12 +87,7 @@ b2MassData part_mass_data(float mass_kg, double inertia_per_mass_m2) {
   return {mass_kg, {}, inertia};
 }
 
-b2BodyId create_body(
-    b2WorldId world,
-    const world::CoordState &state,
-    std::span<const b2Polygon> polygons,
-    const b2MassData &mass
-) {
+b2BodyId create_body(b2WorldId world, const world::CoordState &state) {
   auto body_def = b2DefaultBodyDef();
   body_def.type = b2_dynamicBody;
   body_def.position = b2ToPos(solver_vector(state.pose.position_meters));
@@ -104,18 +99,30 @@ b2BodyId create_body(
     throw std::runtime_error("Could not create a Box2D part body");
   }
 
+  return body;
+}
+
+void install_shapes(
+    b2BodyId body,
+    craft::PartId &part_id,
+    std::span<const b2Polygon> polygons,
+    std::vector<ContactShape> &shapes
+) {
   auto shape_def = b2DefaultShapeDef();
   shape_def.updateBodyMass = false;
-
+  shape_def.userData = &part_id;
   for (const auto &polygon : polygons) {
-    if (!b2Shape_IsValid(b2CreatePolygonShape(body, &shape_def, &polygon))) {
-      b2DestroyBody(body);
+    if (!b2Shape_IsValid(b2CreatePolygonShape(body, &shape_def, &polygon)))
       throw std::runtime_error("Could not create a Box2D part collider");
-    }
+    float radius = 0;
+    for (int vertex = 0; vertex < polygon.count; ++vertex)
+      radius = std::max(radius, b2Length(polygon.vertices[vertex]));
+    shapes.push_back(
+        {polygon,
+         b2MakeProxy(polygon.vertices, polygon.count, polygon.radius),
+         radius + polygon.radius}
+    );
   }
-
-  b2Body_SetMassData(body, mass);
-  return body;
 }
 
 Vec2d node_position(const craft::Part &part, std::string_view name) {
@@ -139,11 +146,15 @@ struct CraftAssembly {
 
   std::vector<b2BodyId> bodies;
   std::vector<craft::PartId> part_ids;
+  std::vector<world::CoordPose> rigid_parts;
+  std::vector<double> part_masses_kg;
   std::vector<std::vector<ContactShape>> contact_shapes;
   std::vector<double> part_inertia_per_mass_m2;
   std::vector<b2JointId> welds;
   WeldSettings weld;
 
+  [[nodiscard]] bool compound() const noexcept { return !rigid_parts.empty(); }
+  [[nodiscard]] b2MassData compound_mass(std::span<const double> masses) const;
   [[nodiscard]] world::CoordState part_state(std::size_t part_index) const;
   [[nodiscard]] std::vector<world::CoordState> part_states() const;
   [[nodiscard]] AssemblyMotion motion() const;
@@ -164,39 +175,103 @@ std::vector<std::vector<b2Polygon>> prepare_colliders(std::span<const PartCollid
   return part_polygons;
 }
 
+b2MassData CraftAssembly::compound_mass(std::span<const double> masses) const {
+  double total{};
+  Vec2d center;
+  for (std::size_t i = 0; i < masses.size(); ++i) {
+    total += masses[i];
+    center += masses[i] * rigid_parts[i].position_meters;
+  }
+  if (!positive_finite(total)) throw std::invalid_argument("A compound craft needs positive mass");
+  center = center / total;
+  double inertia{};
+  for (std::size_t i = 0; i < masses.size(); ++i) {
+    const auto offset = rigid_parts[i].position_meters - center;
+    inertia += masses[i] * (part_inertia_per_mass_m2[i] + offset.dot(offset));
+  }
+  if (!positive_finite(inertia))
+    throw std::invalid_argument("A compound craft needs positive inertia");
+  return {solver_scalar(total), solver_vector(center), solver_scalar(inertia)};
+}
+
 std::unique_ptr<CraftAssembly> make_assembly(
     b2WorldId world_id,
     const craft::Craft &craft,
     std::span<const world::CoordState> states,
     std::span<const PartColliders> colliders,
-    const WeldSettings &weld
+    const WeldSettings &weld,
+    world::CollisionRepresentation representation
 ) {
   auto assembly = std::make_unique<CraftAssembly>();
   assembly->weld = weld;
   const auto parts = craft.parts();
   assert(states.size() == parts.size());
-  const auto part_polygons = prepare_colliders(colliders);
+  auto part_polygons = prepare_colliders(colliders);
   const auto inertias = craft.part_specific_inertias_m2();
   assembly->part_inertia_per_mass_m2.assign(inertias.begin(), inertias.end());
+  assembly->part_ids.reserve(parts.size());
+  assembly->part_masses_kg.reserve(parts.size());
+  for (const auto &part : parts) {
+    assembly->part_ids.push_back(part.part_id());
+    assembly->part_masses_kg.push_back(craft.resources().part_mass_kg(part));
+  }
+
+  if (representation == world::CollisionRepresentation::compound) {
+    for (const auto &part : parts)
+      assembly->rigid_parts.push_back({part.position_meters, part.angle_rad});
+    const auto mass = assembly->compound_mass(assembly->part_masses_kg);
+    Vec2d center;
+    Vec2d velocity;
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+      center += assembly->part_masses_kg[i] * states[i].pose.position_meters;
+      velocity += assembly->part_masses_kg[i] * states[i].velocity_m_per_s;
+    }
+    center = center / mass.mass;
+    velocity = velocity / mass.mass;
+    double momentum{};
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+      momentum +=
+          assembly->part_masses_kg[i] *
+          ((states[i].pose.position_meters - center).cross(states[i].velocity_m_per_s - velocity) +
+           inertias[i] * states[i].angular_velocity_rad_per_s);
+    }
+    const double angle = states.front().pose.angle_rad - parts.front().angle_rad;
+    const auto body = create_body(
+        world_id,
+        {{center - from_solver(mass.center).rotate(angle), angle},
+         velocity,
+         momentum / mass.rotationalInertia}
+    );
+    assembly->bodies.push_back(body);
+    auto &shapes = assembly->contact_shapes.emplace_back();
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+      const b2Transform offset{
+          solver_vector(parts[i].position_meters), solver_rotation(parts[i].angle_rad)
+      };
+      for (auto &polygon : part_polygons[i])
+        polygon = b2TransformPolygon(offset, &polygon);
+      install_shapes(body, assembly->part_ids[i], part_polygons[i], shapes);
+    }
+    b2Body_SetMassData(body, mass);
+    b2Body_SetLinearVelocity(body, solver_vector(velocity));
+    return assembly;
+  }
+
   assembly->bodies.reserve(parts.size());
   for (std::size_t index = 0; index < parts.size(); ++index) {
     const auto body_mass = part_mass_data(
         solver_scalar(craft.resources().part_mass_kg(parts[index])),
         assembly->part_inertia_per_mass_m2[index]
     );
-    assembly->bodies.push_back(
-        create_body(world_id, states[index], part_polygons[index], body_mass)
+    const auto body = create_body(world_id, states[index]);
+    assembly->bodies.push_back(body);
+    install_shapes(
+        body,
+        assembly->part_ids[index],
+        part_polygons[index],
+        assembly->contact_shapes.emplace_back()
     );
-    assembly->part_ids.push_back(parts[index].part_id());
-    auto &shapes = assembly->contact_shapes.emplace_back();
-    for (const auto &polygon : part_polygons[index]) {
-      float radius = 0;
-      for (int vertex = 0; vertex < polygon.count; ++vertex)
-        radius = std::max(radius, b2Length(b2Sub(polygon.vertices[vertex], body_mass.center)));
-      shapes.push_back({
-          polygon, b2MakeProxy(polygon.vertices, polygon.count, polygon.radius), radius + polygon.radius
-      });
-    }
+    b2Body_SetMassData(body, body_mass);
   }
 
   for (std::size_t index = 0; index < parts.size(); ++index) {
@@ -241,29 +316,35 @@ std::unique_ptr<CraftAssembly> make_rails_assembly(
     const orbit::OrbitState &center,
     const world::CoordFrameSnapshot &frame,
     std::span<const PartColliders> colliders,
-    const WeldSettings &weld
+    const WeldSettings &weld,
+    world::CollisionRepresentation representation
 ) {
   if (center.epoch != frame.origin.epoch) {
     throw std::invalid_argument("Assembly and physics frame must have the same epoch");
   }
   validate_assembly_setup(craft, colliders, weld);
-  return make_assembly(world, craft, craft.sample_parts(center, frame), colliders, weld);
+  return make_assembly(
+      world, craft, craft.sample_parts(center, frame), colliders, weld, representation
+  );
 }
 
 world::CoordState CraftAssembly::part_state(std::size_t part_index) const {
-  const auto body = bodies.at(part_index);
+  const auto body = compound() ? bodies.front() : bodies.at(part_index);
+  const auto local = compound() ? rigid_parts.at(part_index) : world::CoordPose{};
+  const auto point = solver_vector(local.position_meters);
   const auto rotation = b2Body_GetRotation(body);
   return {
-      {from_solver(b2ToVec2(b2Body_GetPosition(body))), std::atan2(rotation.s, rotation.c)},
-      from_solver(b2Body_GetLocalPointVelocity(body, {})),
+      {from_solver(b2ToVec2(b2Body_GetWorldPoint(body, point))),
+       std::atan2(rotation.s, rotation.c) + local.angle_rad},
+      from_solver(b2Body_GetLocalPointVelocity(body, point)),
       b2Body_GetAngularVelocity(body),
   };
 }
 
 std::vector<world::CoordState> CraftAssembly::part_states() const {
   std::vector<world::CoordState> states;
-  states.reserve(bodies.size());
-  for (std::size_t index = 0; index < bodies.size(); ++index) {
+  states.reserve(part_ids.size());
+  for (std::size_t index = 0; index < part_ids.size(); ++index) {
     states.push_back(part_state(index));
   }
   return states;
@@ -343,6 +424,7 @@ struct SolverInputs {
     double torque_newton_meters{};
     b2Vec2 acceleration{};
     float angular_acceleration{};
+    float gravity_torque_newton_meters{};
   };
   struct SolverLoad {
     b2BodyId body;
@@ -355,9 +437,35 @@ struct SolverInputs {
   std::vector<SolverLoad> loads;
 
   void append(const CraftAssembly &assembly, const AssemblyStep &input) {
-    const auto count = assembly.bodies.size();
+    const auto count = assembly.part_ids.size();
     if (input.part_masses_kg.size() != count || input.accelerations_m_per_s2.size() != count) {
       throw std::invalid_argument("Each part needs a mass and an acceleration");
+    }
+    if (assembly.compound()) {
+      if (!input.loads.empty()) throw std::logic_error("Loaded craft needs detailed physics");
+      const auto body = assembly.bodies.front();
+      const auto mass = assembly.compound_mass(input.part_masses_kg);
+      const auto center = from_solver(mass.center);
+      const double angle = b2Rot_GetAngle(b2Body_GetRotation(body));
+      Vec2d force;
+      double torque{};
+      for (std::size_t i = 0; i < count; ++i) {
+        const auto part_force = input.part_masses_kg[i] * input.accelerations_m_per_s2[i];
+        force += part_force;
+        torque +=
+            (assembly.rigid_parts[i].position_meters - center).rotate(angle).cross(part_force);
+      }
+      bodies.push_back(
+          {body,
+           mass,
+           solver_vector(force),
+           {},
+           {},
+           solver_vector(force / mass.mass),
+           solver_scalar(torque / mass.rotationalInertia),
+           solver_scalar(torque)}
+      );
+      return;
     }
     const auto first_body = bodies.size();
     for (std::size_t i = 0; i < count; ++i) {
@@ -374,7 +482,8 @@ struct SolverInputs {
       const auto point = b2Body_GetWorldPoint(body, solver_vector(load.point_in_part_meters));
       auto &update = bodies[first_body + load.part_index];
       const float torque = solver_scalar(load.torque_newton_meters);
-      const float moment = solver_scalar(b2Cross(b2SubPos(point, b2Body_GetWorldCenter(body)), force));
+      const float moment =
+          solver_scalar(b2Cross(b2SubPos(point, b2Body_GetWorldCenter(body)), force));
       (void)solver_vector(from_solver(b2ToVec2(point)));
       update.force_newtons += from_solver(force);
       update.torque_newton_meters += moment;
@@ -396,7 +505,10 @@ struct SolverInputs {
 
   void apply(bool first_step = true) const {
     for (const auto &update : bodies) {
-      if (update.mass.mass != b2Body_GetMass(update.body)) {
+      const auto center = b2Body_GetLocalCenter(update.body);
+      if (update.mass.mass != b2Body_GetMass(update.body) ||
+          update.mass.rotationalInertia != b2Body_GetRotationalInertia(update.body) ||
+          update.mass.center.x != center.x || update.mass.center.y != center.y) {
         b2Body_SetMassData(update.body, update.mass);
       }
     }
@@ -417,6 +529,8 @@ struct SolverInputs {
     }
     for (const auto &update : bodies) {
       b2Body_ApplyForceToCenter(update.body, update.gravity_force_newtons, true);
+      if (update.gravity_torque_newton_meters != 0)
+        b2Body_ApplyTorque(update.body, update.gravity_torque_newton_meters, true);
     }
   }
 };
@@ -479,7 +593,7 @@ std::atomic<int> neighborhood_worlds{};
 } // namespace
 
 struct PhysicsNeighborhood::Solver {
-  Solver() {
+  explicit Solver(world::CollisionRepresentation assembly_type) : representation(assembly_type) {
     constexpr float MAXIMUM_LINEAR_SPEED_M_PER_S = 2000.0f;
     auto definition = b2DefaultWorldDef();
     definition.maximumLinearSpeed = MAXIMUM_LINEAR_SPEED_M_PER_S;
@@ -499,6 +613,7 @@ struct PhysicsNeighborhood::Solver {
     --neighborhood_worlds;
   }
 
+  world::CollisionRepresentation representation;
   b2WorldId world;
   std::map<world::CraftId, std::unique_ptr<CraftAssembly>> assemblies;
   ContactRefinement refinement;
@@ -530,11 +645,14 @@ void PhysicsNeighborhood::Solver::advance(
   for (const auto &[craft, assembly] : assemblies) {
     for (std::size_t part = 0; part < assembly->bodies.size(); ++part) {
       const auto *input = inputs ? &inputs->bodies[bodies.size()] : nullptr;
-      bodies.push_back({
-          assembly->bodies[part], {craft, assembly->part_ids[part]},
-          assembly->contact_shapes[part], input ? input->acceleration : b2Vec2_zero,
-          input ? input->angular_acceleration : 0
-      });
+      bodies.push_back(
+          {assembly->bodies[part],
+           craft,
+           representation,
+           assembly->contact_shapes[part],
+           input ? input->acceleration : b2Vec2_zero,
+           input ? input->angular_acceleration : 0}
+      );
     }
   }
   refinement.begin(bodies);
@@ -560,8 +678,10 @@ void PhysicsNeighborhood::Solver::advance(
 }
 
 PhysicsNeighborhood::PhysicsNeighborhood(
-    const orbit::OriginHierarchy &origins, const world::CoordFrameSnapshot &frame
-) : frame_(frame), solver_(std::make_unique<Solver>()) {
+    const orbit::OriginHierarchy &origins,
+    const world::CoordFrameSnapshot &frame,
+    world::CollisionRepresentation representation
+) : frame_(frame), solver_(std::make_unique<Solver>(representation)) {
   (void)origins.origin(frame_.origin.origin_id);
   if (frame_.orientation_rad != 0 || frame_.angular_velocity_rad_per_s != 0) {
     throw std::invalid_argument("A local physics world needs parallel nonrotating axes");
@@ -569,6 +689,10 @@ PhysicsNeighborhood::PhysicsNeighborhood(
 }
 
 PhysicsNeighborhood::~PhysicsNeighborhood() = default;
+
+world::CollisionRepresentation PhysicsNeighborhood::representation() const noexcept {
+  return solver_->representation;
+}
 
 bool PhysicsNeighborhood::at_world_capacity() noexcept {
   return neighborhood_worlds >= B2_MAX_WORLDS;
@@ -586,7 +710,10 @@ void PhysicsNeighborhood::add_craft(
     throw std::invalid_argument("Local physics requires a distinct assigned craft ID");
   }
   solver_->assemblies.emplace(
-      id, make_rails_assembly(solver_->world, craft, center_of_mass, frame_, colliders, weld)
+      id,
+      make_rails_assembly(
+          solver_->world, craft, center_of_mass, frame_, colliders, weld, representation()
+      )
   );
 }
 
@@ -614,7 +741,8 @@ void PhysicsNeighborhood::import_assembly(
   const auto installed = geometry.empty() ? craft.part_colliders() : std::vector<PartColliders>{};
   if (geometry.empty()) geometry = installed;
   solver_->assemblies.insert_or_assign(
-      assembly.craft, make_assembly(solver_->world, craft, states, geometry, assembly.weld)
+      assembly.craft,
+      make_assembly(solver_->world, craft, states, geometry, assembly.weld, representation())
   );
 }
 
@@ -696,11 +824,16 @@ world::ContactRefinementStats PhysicsNeighborhood::contact_refinement_stats() co
 }
 
 double PhysicsNeighborhood::part_mass_kg(world::CraftId id, std::size_t part_index) const {
-  return b2Body_GetMass(solver_->assembly(id).bodies.at(part_index));
+  const auto &assembly = solver_->assembly(id);
+  return assembly.compound() ? assembly.part_masses_kg.at(part_index)
+                             : b2Body_GetMass(assembly.bodies.at(part_index));
 }
 
 double PhysicsNeighborhood::part_inertia_kg_m2(world::CraftId id, std::size_t part_index) const {
-  return b2Body_GetRotationalInertia(solver_->assembly(id).bodies.at(part_index));
+  const auto &assembly = solver_->assembly(id);
+  return assembly.compound()
+             ? part_mass_kg(id, part_index) * assembly.part_inertia_per_mass_m2.at(part_index)
+             : b2Body_GetRotationalInertia(assembly.bodies.at(part_index));
 }
 
 std::vector<WeldSeparation> PhysicsNeighborhood::weld_separations(world::CraftId id) const {
@@ -719,8 +852,15 @@ std::vector<Vec2d> PhysicsNeighborhood::weld_constraint_forces(world::CraftId id
 void PhysicsNeighborhood::apply_impulse_at_part_center(
     world::CraftId id, std::size_t part_index, Vec2d impulse_newton_sec
 ) {
-  b2Body_ApplyLinearImpulseToCenter(
-      solver_->assembly(id).bodies.at(part_index), solver_vector(impulse_newton_sec), true
+  const auto &assembly = solver_->assembly(id);
+  const auto body = assembly.compound() ? assembly.bodies.front() : assembly.bodies.at(part_index);
+  const auto point =
+      assembly.compound() ? assembly.rigid_parts.at(part_index).position_meters : Vec2d{};
+  b2Body_ApplyLinearImpulse(
+      body,
+      solver_vector(impulse_newton_sec),
+      b2Body_GetWorldPoint(body, solver_vector(point)),
+      true
   );
 }
 
@@ -752,14 +892,12 @@ std::vector<Vec2d> PhysicsNeighborhood::effective_accelerations(
       begin.origin_offset_velocity_m_per_s != frame_.origin_offset_velocity_m_per_s) {
     throw std::invalid_argument("Frame motion must start at the solver snapshot");
   }
-  const auto &bodies = solver_->assembly(id).bodies;
+  const auto &assembly = solver_->assembly(id);
   std::vector<Vec2d> accelerations;
-  accelerations.reserve(bodies.size());
-  for (const auto body : bodies) {
-    const orbit::StateVectors state{
-        from_solver(b2ToVec2(b2Body_GetWorldCenter(body))),
-        from_solver(b2Body_GetLinearVelocity(body)),
-    };
+  accelerations.reserve(assembly.part_ids.size());
+  for (std::size_t i = 0; i < assembly.part_ids.size(); ++i) {
+    const auto part = assembly.part_state(i);
+    const orbit::StateVectors state{part.pose.position_meters, part.velocity_m_per_s};
     accelerations.push_back(
         motion.effective_acceleration_m_per_s2(begin.origin.epoch, state, gravity)
     );
@@ -816,8 +954,29 @@ void PhysicsNeighborhood::align_shadow(
     const craft::Craft &craft, const orbit::OrbitState &center_of_mass
 ) {
   const auto id = static_cast<world::CraftId>(craft.runtime_id());
+  const auto &assembly = solver_->assembly(id);
+  const auto &bodies = assembly.bodies;
+  if (assembly.compound()) {
+    const auto body = bodies.front();
+    const auto state = craft.sample_parts(center_of_mass, frame_).front();
+    const auto angle = state.pose.angle_rad - assembly.rigid_parts.front().angle_rad;
+    const auto rotation = solver_rotation(angle);
+    const auto offset = assembly.rigid_parts.front().position_meters.rotate(angle);
+    const auto center_offset = from_solver(b2Body_GetLocalCenter(body)).rotate(angle) - offset;
+    b2Body_SetTransform(
+        body, b2ToPos(solver_vector(state.pose.position_meters - offset)), rotation
+    );
+    b2Body_SetLinearVelocity(
+        body,
+        solver_vector(
+            state.velocity_m_per_s +
+            state.angular_velocity_rad_per_s * center_offset.perpendicular()
+        )
+    );
+    b2Body_SetAngularVelocity(body, solver_scalar(state.angular_velocity_rad_per_s));
+    return;
+  }
   const auto states = craft.sample_parts(center_of_mass, frame_);
-  const auto &bodies = solver_->assembly(id).bodies;
   struct Target {
     b2Pos position;
     b2Rot rotation;
@@ -850,7 +1009,9 @@ void PhysicsNeighborhood::reseed(
 ) {
   if (awaiting_frame_finish_) throw std::logic_error("Finish the preceding physics frame step");
   auto &slot = solver_->assemblies.at(static_cast<world::CraftId>(craft.runtime_id()));
-  slot = make_rails_assembly(solver_->world, craft, center_of_mass, frame_, colliders, weld);
+  slot = make_rails_assembly(
+      solver_->world, craft, center_of_mass, frame_, colliders, weld, representation()
+  );
 }
 
 void PhysicsNeighborhood::solve(const AssemblySteps &inputs, double dt_sec, int substeps) {
@@ -865,6 +1026,9 @@ void PhysicsNeighborhood::solve(const AssemblySteps &inputs, double dt_sec, int 
     const auto input = inputs.find(id);
     if (input == inputs.end()) throw std::invalid_argument("Missing physics assembly input");
     batch.append(*assembly, input->second);
+  }
+  for (auto &[id, assembly] : solver_->assemblies) {
+    if (assembly->compound()) assembly->part_masses_kg = inputs.at(id).part_masses_kg;
   }
   batch.apply();
   solver_->advance(frame_.origin.epoch, dt_sec, substeps, &batch);

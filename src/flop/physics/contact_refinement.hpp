@@ -18,7 +18,8 @@ struct ContactShape {
 
 struct ContactBody {
   b2BodyId body;
-  world::CollisionPart part;
+  world::CraftId craft;
+  world::CollisionRepresentation representation;
   std::span<const ContactShape> shapes;
   b2Vec2 acceleration;
   float angular_acceleration;
