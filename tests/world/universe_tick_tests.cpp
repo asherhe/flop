@@ -1177,10 +1177,13 @@ TEST_CASE("A blocked subdivision preserves a committed contact episode through r
   CHECK(merged->contains(remote));
   REQUIRE(UniversePhysicsAccess::neighborhood(universe, striker) == merged);
 
+  // The rapid thin impact separates the pair; a sustained load brings the
+  // striker back into ordinary contact under the same episode.
   for (auto &craft : universe.crafts())
     if (static_cast<CraftId>(craft.runtime_id()) == striker)
-      craft.newtonian().apply_force_at_part(0, {}, {-1000, 0});
-  const auto retry = universe.step();
+      craft.newtonian().apply_force_at_part(0, {}, {-200000, 0});
+  auto retry = universe.step();
+  if (!retry.advanced) retry = universe.step();
   REQUIRE_FALSE(retry.blocked);
   CHECK(retry.advanced);
   CHECK(std::ranges::none_of(retry.facts, first_impact));

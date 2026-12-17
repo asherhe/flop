@@ -5,6 +5,7 @@
 #include <span>
 #include <vector>
 
+#include "flop/physics/instant_response.hpp"
 #include "flop/physics/physics_neighborhood.hpp"
 #include "flop/world/comoving_frame.hpp"
 #include "flop/world/universe.hpp"
@@ -157,6 +158,22 @@ public:
   [[nodiscard]] Subdivision subdivision(const WarpStatus &warp) const;
 
   using Pair = std::pair<CraftId, CraftId>;
+
+  // A rapid pass whose contact falls inside the requested interval. The
+  // caller advances to the contact epoch, resolves it against the committed
+  // authorities, then advances the remainder.
+  struct InstantEvent {
+    Pair pair;
+    double ut_sec;
+  };
+  [[nodiscard]] std::optional<InstantEvent> next_instant_event(
+      Universe &universe, double end_ut_sec, const Pair *exclude = nullptr
+  );
+  void prepare_instant_event(Universe &universe, const InstantEvent &event);
+  void resolve_instant_event(
+      Universe &universe, const InstantEvent &event, std::vector<TickFact> &facts
+  );
+
   enum class BoundaryKind { physics, incomplete, warning };
   struct Boundary {
     Pair pair;
@@ -307,6 +324,34 @@ private:
   std::uint64_t next_collision_episode_{1};
   std::map<Pair, CollisionEpisode> collision_episodes_;
   void publish_collisions(NeighborhoodStep &step, std::vector<TickFact> &facts);
+
+  // Derived rapid-pass state, never persisted. A plan suppresses ordinary
+  // admission for its pair so each participant keeps its own authority until
+  // the pass resolves, passes clear, or is recorded as unsafe.
+  struct InstantPlan {
+    enum class Kind { impact, clear_pass, unsafe_pass, resolved, ordinary_handoff };
+    Kind kind{Kind::clear_pass};
+    double approach_ut_sec{};
+    double contact_ut_sec{};
+    double relative_speed_m_per_s{};
+    physics::InstantContact contact;
+    InstantDiagnosticReason reason{InstantDiagnosticReason::inconclusive_localization};
+    bool diagnostic_published{};
+    std::uint64_t first_revision{};
+    std::uint64_t second_revision{};
+    double first_angular_momentum{};
+    double second_angular_momentum{};
+    double first_mass_kg{};
+    double second_mass_kg{};
+  };
+  std::map<Pair, InstantPlan> instant_plans_;
+  void scan_instant_encounters(Universe &universe, double horizon_ut_sec);
+  [[nodiscard]] bool instant_suppressed(const Pair &pair) const;
+  [[nodiscard]] bool instant_participant(CraftId id, double now_ut_sec) const;
+  void split_instant_pair(Universe &universe, const Pair &pair);
+  [[nodiscard]] physics::InstantCraftState instant_state(
+      Universe &universe, CraftId id, double approach_ut_sec, orbit::OriginId origin_id
+  );
   mutable std::map<CraftId, std::pair<Vec2d, double>> radius_cache_;
   bool rails_only_{};
 };

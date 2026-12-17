@@ -764,7 +764,12 @@ TickResult Universe::tick_exact(double dt_sec) {
 }
 
 TickResult Universe::advance_motion(
-    double dt_sec, bool pilot_locked, bool drain_craft_commands, bool apply_held, bool recover
+    double dt_sec,
+    bool pilot_locked,
+    bool drain_craft_commands,
+    bool apply_held,
+    bool recover,
+    const std::pair<CraftId, CraftId> *instant_prefix_pair
 ) {
   if (!std::isfinite(dt_sec) || dt_sec < 0) {
     throw std::invalid_argument("Universe tick must be finite and nonnegative");
@@ -779,6 +784,50 @@ TickResult Universe::advance_motion(
     TickResult result;
     reconcile_actuation(result.facts);
     expire_detached_controls();
+    return result;
+  }
+
+  // A rapid pass resolves at its localized contact epoch inside encounter
+  // advancement: advance the prefix, apply the response to the committed
+  // authorities, then advance the remainder. Outer interval cadence, warp,
+  // and control sessions are unchanged.
+  const double start_ut_sec = ut_sec_;
+  if (const auto event =
+          physics_manager_->next_instant_event(*this, next_ut_sec, instant_prefix_pair)) {
+    TickResult result;
+    physics_manager_->prepare_instant_event(*this, *event);
+    if (event->ut_sec > ut_sec_) {
+      auto prefix = advance_motion(
+          event->ut_sec - ut_sec_, pilot_locked, false, apply_held, recover, &event->pair
+      );
+      result.facts.insert(
+          result.facts.end(),
+          std::make_move_iterator(prefix.facts.begin()),
+          std::make_move_iterator(prefix.facts.end())
+      );
+      if (prefix.blocked) {
+        result.blocked = std::move(prefix.blocked);
+        return result;
+      }
+    }
+    physics_manager_->resolve_instant_event(*this, *event, result.facts);
+    const double remaining = next_ut_sec - ut_sec_;
+    if (remaining > 0) {
+      // Held input applies in the prefix when one ran; when the event is at
+      // the interval start, the remainder is where it applies.
+      auto rest = advance_motion(
+          remaining, pilot_locked, false, event->ut_sec <= start_ut_sec && apply_held, recover
+      );
+      result.facts.insert(
+          result.facts.end(),
+          std::make_move_iterator(rest.facts.begin()),
+          std::make_move_iterator(rest.facts.end())
+      );
+      result.blocked = std::move(rest.blocked);
+    }
+    std::ranges::stable_sort(result.facts, {}, [](const TickFact &fact) {
+      return std::visit([](const auto &item) { return item.ut_sec; }, fact);
+    });
     return result;
   }
 

@@ -64,7 +64,7 @@ struct ContactRefinementDiagnostic {
 // clipping, or deleting the impact.
 enum class InstantDiagnosticReason {
   velocity_cap,
-  rotating_clearance,
+  unreachable_separation,
   inconclusive_localization,
 };
 

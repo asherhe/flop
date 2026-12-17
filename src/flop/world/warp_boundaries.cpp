@@ -150,6 +150,9 @@ bool PhysicsManager::clearly_separated(
 std::vector<PhysicsManager::Boundary> PhysicsManager::boundaries(
     Universe &universe, double end_ut_sec
 ) {
+  // Rapid passes resolve in encounter advancement without interrupting warp
+  // or imposing a ceiling; plan them before admission boundaries are read.
+  scan_instant_encounters(universe, end_ut_sec);
   struct Candidate {
     CraftId id;
     std::size_t index;
@@ -178,14 +181,17 @@ std::vector<PhysicsManager::Boundary> PhysicsManager::boundaries(
       const bool may_warn =
           rails_only_ && (controlled(universe, pair.first) || controlled(universe, pair.second));
       const double margin_radius = combined_radius + BASELINE_MARGIN_METERS;
+      const bool suppressed = instant_suppressed(pair);
       const bool admission_clear =
+          suppressed ||
           clearly_separated(admission[first->index], admission[second->index], margin_radius);
       const auto *resident = find(pair.first);
       const bool both_live = resident && resident == find(pair.second);
       // A shorter forecast can miss an entry that already admitted this pair.
       // Only losing shared residency makes a reported admission eligible again.
       if (!both_live) reported_physics_.erase(pair);
-      if (both_live && resident->compound() && rails_only_ && pair_needs_detail(universe, pair)) {
+      if (!suppressed && both_live && resident->compound() && rails_only_ &&
+          pair_needs_detail(universe, pair)) {
         due.push_back({pair, now, BoundaryKind::physics});
         continue;
       }
@@ -286,6 +292,7 @@ std::optional<BlockedTick> PhysicsManager::rebound_links(
 }
 
 bool PhysicsManager::boundary_stops(Universe &universe, const Boundary &boundary) const {
+  if (boundary.kind == BoundaryKind::physics && instant_suppressed(boundary.pair)) return false;
   if (boundary.kind == BoundaryKind::physics) {
     if (!rails_only_ && !pair_needs_detail(universe, boundary.pair)) return false;
     if (reported_physics_.contains(boundary.pair)) {
@@ -334,6 +341,7 @@ bool PhysicsManager::report_boundaries(
       reset_warp |= enforced;
       stopped |= enforced;
     } else {
+      if (instant_suppressed(boundary.pair)) continue;
       const bool detailed = pair_needs_detail(universe, boundary.pair);
       const auto *resident = find(first);
       if (!detailed && resident && resident == find(second)) {

@@ -350,7 +350,8 @@ private:
       bool pilot_locked,
       bool drain_craft_commands,
       bool apply_held = false,
-      bool recover = false
+      bool recover = false,
+      const std::pair<CraftId, CraftId> *instant_prefix_pair = nullptr
   );
 
   // drain commands in submission order. zero duration applies commands only.

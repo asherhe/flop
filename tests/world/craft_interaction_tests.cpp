@@ -535,9 +535,16 @@ TEST_CASE("Detailed encounters deliver committed part impulses across controllab
           CHECK(impact->frame.origin.epoch == impact->ut_sec);
           CHECK(impact->normal.length() == Approx(1).margin(1e-5));
           CHECK(impact->normal_impulse_newton_sec > 0);
-          CHECK_FALSE(impact->tangential_impulse_newton_sec);
-          CHECK_FALSE(impact->first_angular_impulse_kg_m2_per_s);
-          CHECK_FALSE(impact->second_angular_impulse_kg_m2_per_s);
+          if (impact->response == CollisionResponse::instant) {
+            // The thin fixture closes above the provisional instant speed.
+            CHECK(impact->tangential_impulse_newton_sec == Approx(0));
+            CHECK(impact->first_angular_impulse_kg_m2_per_s);
+            CHECK(impact->second_angular_impulse_kg_m2_per_s);
+          } else {
+            CHECK_FALSE(impact->tangential_impulse_newton_sec);
+            CHECK_FALSE(impact->first_angular_impulse_kg_m2_per_s);
+            CHECK_FALSE(impact->second_angular_impulse_kg_m2_per_s);
+          }
           CHECK(universe.craft(impact->first.craft).find_part(impact->first.part) != nullptr);
           CHECK(universe.craft(impact->second.craft).find_part(impact->second.part) != nullptr);
           const auto [entry, inserted] =
