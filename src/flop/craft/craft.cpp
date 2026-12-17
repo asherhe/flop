@@ -170,13 +170,18 @@ bool Craft::has_command_plugin() const {
   return false;
 }
 
-bool Craft::requires_controllable_warp(const CraftControl &command) const {
+ActuationCapability Craft::actuation_capability() const {
+  ActuationCapability capability;
   for (const auto &part : parts_) {
     for (const auto &plugin : part.installed_plugins()) {
-      if (plugin->enabled() && plugin->requires_controllable_warp(*this, command)) return true;
+      if (!plugin->enabled()) continue;
+      const auto available = plugin->available_actuation(*this);
+      capability.can_actuate_throttle |= available.can_actuate_throttle;
+      capability.can_actuate_steering |= available.can_actuate_steering;
+      if (capability.can_actuate_throttle && capability.can_actuate_steering) return capability;
     }
   }
-  return false;
+  return capability;
 }
 
 const orbit::UniversalPropagator &Craft::propagator() const {

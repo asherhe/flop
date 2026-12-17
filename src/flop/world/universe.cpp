@@ -412,13 +412,11 @@ void Universe::close_control(ControlSessionId id) {
       std::make_move_iterator(prefix.begin()),
       std::make_move_iterator(prefix.end())
   );
-  // Shut down the craft's controls: throttle and steering to zero, autosteer off, and clear
-  // any maneuver guidance. Guidance belongs to the session; a new session starts with none.
+  // Shut down the craft's throttle, steering, and autosteer.
   if (auto *vehicle = mutable_craft(craft)) {
     vehicle->control().set_throttle(0);
     vehicle->control().set_steering(0);
     if (auto *pod = vehicle->find_auto_steer_command()) {
-      pod->clear_maneuver_guidance();
       pod->set_auto_steer_enabled(false, 0);
     }
   }
@@ -469,6 +467,53 @@ CommandRouter::Status Universe::apply_held_input(ControlSessionId id) {
   // The absolute set applies for one step only; the rate then resumes from the result.
   if (status == CommandRouter::Status::applied) session->held_.throttle_set.reset();
   return status;
+}
+
+void Universe::reconcile_actuation(std::vector<TickFact> &facts) {
+  for (const auto id : craft_order_) {
+    if (craft_is_frozen(id)) continue;
+    auto &vehicle = *mutable_craft(id);
+    auto &control = vehicle.control();
+    const auto capability = vehicle.actuation_capability();
+    const bool throttle_requested = control.throttle() > 0.0;
+    ActuationCeased ceased{id, ut_sec()};
+    if (!capability.can_actuate_throttle && throttle_requested) {
+      control.set_throttle(0);
+      ceased.throttle = true;
+    }
+    if (!capability.can_actuate_steering &&
+        (control.steering() != 0.0 || control.manual_steering() != 0.0)) {
+      control.set_steering(0);
+      ceased.steering = true;
+    }
+    auto *session = this->control(session_for_craft(id));
+    if (session && session->attached()) {
+      if (!capability.can_actuate_throttle) {
+        session->held_.throttle_set.reset();
+        session->held_.throttle_delta = 0;
+      }
+      if (!capability.can_actuate_steering) session->held_.steering = 0;
+    }
+    bool autosteer_enabled = false;
+    for (const auto &part : vehicle.parts()) {
+      for (const auto &plugin : part.installed_plugins()) {
+        if (throttle_requested) {
+          if (auto *engine = dynamic_cast<craft::plugin::EnginePlugin *>(plugin.get()))
+            engine->shutdown_if_starved(vehicle);
+        }
+        auto *pod = dynamic_cast<craft::plugin::CommandPlugin *>(plugin.get());
+        if (!pod) continue;
+        if (pod->enabled() && capability.can_actuate_steering) {
+          autosteer_enabled |= pod->auto_steer_enabled();
+          continue;
+        }
+        ceased.autosteer |= pod->auto_steer_enabled();
+        pod->set_auto_steer_enabled(false, 0);
+      }
+    }
+    if (!autosteer_enabled) control.reset_steering();
+    if (ceased.throttle || ceased.steering || ceased.autosteer) facts.emplace_back(ceased);
+  }
 }
 
 void Universe::publish_tick(double ut_sec) noexcept {
@@ -570,6 +615,7 @@ StepResult Universe::step(StepRequest request, AdvanceInterval advance_interval)
       std::make_move_iterator(pending.begin()),
       std::make_move_iterator(pending.end())
   );
+  reconcile_actuation(result.facts);
   const bool locked_at_entry = warp().rails_only;
   warp_manager_->publish_limits(physics_manager_->warp_limits(*this, !locked_at_entry));
   const auto index = warp_manager_->resolve(result.commands);
@@ -666,7 +712,9 @@ TickResult Universe::advance_motion(
 
   if (drain_craft_commands) (void)controls_.apply_commands();
   if (dt_sec == 0) {
-    return {};
+    TickResult result;
+    reconcile_actuation(result.facts);
+    return result;
   }
 
   std::vector<PreparedCraftStep> steps;
@@ -833,6 +881,7 @@ TickResult Universe::advance_motion(
         (void)apply_held_input(session->id());
     }
   }
+  reconcile_actuation(result.facts);
   physics_manager_->collect_inputs(*this, physics_step, dt_sec, pilot_locked);
   for (const auto &step : steps) {
     if (!physics_step.contains(step.id))
@@ -872,7 +921,6 @@ TickResult Universe::advance_motion(
   }
   physics_manager_->finish(*this, physics_step, next_ut_sec, result.facts);
   publish_tick(next_ut_sec);
-  physics_manager_->relieve_world_pressure(*this);
   for (const auto id : craft_order_) {
     auto &frame = craft_.at(id).craft->effect_frame_;
     if (!frame) continue;
@@ -890,6 +938,9 @@ TickResult Universe::advance_motion(
   }
   update_nozzle_frames();
   particles_.step(*this, dt_sec);
+  // Publish effects from the last firing interval before a dry engine shuts down.
+  reconcile_actuation(result.facts);
+  physics_manager_->relieve_world_pressure(*this);
   std::ranges::stable_sort(result.facts, {}, [](const TickFact &fact) {
     return std::visit([](const auto &item) { return item.ut_sec; }, fact);
   });

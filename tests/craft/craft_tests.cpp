@@ -1,4 +1,5 @@
 #include <limits>
+#include <memory>
 #include <numbers>
 #include <stdexcept>
 #include <variant>
@@ -15,7 +16,25 @@
 
 #include "support/stub_universe_context.hpp"
 
+namespace flop::craft::test {
+struct PartPluginAccess {
+  static void install(Part &part, std::unique_ptr<plugin::PartPlugin> plugin) {
+    part.installed_plugins_.push_back(std::move(plugin));
+  }
+};
+} // namespace flop::craft::test
+
 namespace {
+
+class CombinedActuator final : public flop::craft::plugin::PartPlugin {
+public:
+  CombinedActuator() : PartPlugin(true) {}
+
+  void tick(flop::craft::CraftContext &, const flop::craft::plugin::StepState &) override {}
+  flop::craft::ActuationCapability available_actuation(const flop::craft::CraftContext &) const override {
+    return {.can_actuate_throttle = true, .can_actuate_steering = true};
+  }
+};
 
 flop::orbit::OriginHierarchy origins() {
   return flop::orbit::OriginHierarchy(
@@ -37,6 +56,23 @@ std::vector<flop::craft::PartTypeConfig> basic_types() {
 }
 
 } // namespace
+
+TEST_CASE("A single plugin can provide both craft actuation capabilities") {
+  const flop::testing::StubUniverseContext context(origins());
+  flop::craft::Craft craft(basic_config(), context, basic_types());
+  auto actuator = std::make_unique<CombinedActuator>();
+  auto &installed = *actuator;
+  flop::craft::test::PartPluginAccess::install(craft.part("pod_1"), std::move(actuator));
+
+  const auto available = craft.actuation_capability();
+  CHECK(available.can_actuate_throttle);
+  CHECK(available.can_actuate_steering);
+
+  installed.set_enabled(false);
+  const auto disabled = craft.actuation_capability();
+  CHECK_FALSE(disabled.can_actuate_throttle);
+  CHECK_FALSE(disabled.can_actuate_steering);
+}
 
 TEST_CASE("Craft samples part origins and spin in a moving frame before and after a rebase") {
   using std::numbers::pi;

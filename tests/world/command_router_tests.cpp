@@ -2,6 +2,7 @@
 // command with its session and resolves the session's craft at drain, in submission order, so a
 // command never follows a controller to another craft and a closed session fails cleanly.
 
+#include <algorithm>
 #include <numbers>
 #include <type_traits>
 #include <utility>
@@ -16,6 +17,7 @@
 #include "flop/craft/plugins/config.hpp"
 #include "flop/craft/plugins/part_plugin.hpp"
 #include "flop/craft/plugins/plugins.hpp"
+#include "flop/craft/plugins/resource.hpp"
 #include "flop/craft/resource_type_config.hpp"
 #include "flop/input/pilot_controller.hpp"
 #include "flop/world/command_router.hpp"
@@ -79,7 +81,14 @@ CraftConfig pod_craft(const char *name) {
         0,
         {},
         {{"CommandPlugin", true, CommandConfig{}},
-         {"ReactionWheelPlugin", true, ReactionWheelConfig{40.0}}}}},
+         {"ReactionWheelPlugin", true, ReactionWheelConfig{40.0}},
+         {"ResourcePlugin",
+          true,
+          flop::craft::plugin::ResourceConfig{{{"NTO", 10.0}}, {{"NTO", 10.0}}, {}}},
+         {"EnginePlugin",
+          true,
+          flop::craft::plugin::EngineConfig{100.0, 10.0, {0, 1}, {{"NTO", 1.0}}},
+          "main-engine"}}}},
   };
   config.plugins_resolved = true;
   return config;
@@ -413,11 +422,10 @@ TEST_CASE("A locked pilot cannot apply autosteer torque through the world tick")
   auto *command = craft.part("pod").get_plugin<CommandPlugin>();
   REQUIRE(command);
   auto &session = open(universe, id);
-  session.submit(flop::world::SetThrottle{0.5});
-  (void)universe.step(flop::world::StepRequest::service).commands;
   universe.submit(flop::world::StepWarp{5});
   REQUIRE_FALSE(universe.step(flop::world::StepRequest::service).blocked);
   REQUIRE(universe.warp().rails_only);
+  craft.control().set_throttle(0.5);
   session.submit(flop::world::ToggleAutoSteer{});
   session.submit(flop::world::AimAutoSteer{0.5});
   REQUIRE_FALSE(universe.step(flop::world::StepRequest::service).blocked);
@@ -426,6 +434,7 @@ TEST_CASE("A locked pilot cannot apply autosteer torque through the world tick")
   CHECK(craft.control().throttle() == 0.5);
   CHECK(craft.newtonian().angular_momentum_kg_m2_per_s() == 0.0);
 
+  craft.control().set_throttle(0);
   universe.submit(flop::world::CancelWarp{});
   REQUIRE_FALSE(universe.step(flop::world::StepRequest::service).blocked);
   REQUIRE_FALSE(UniverseTickAccess::tick(universe, 1.0).blocked);
@@ -480,6 +489,85 @@ TEST_CASE("Autosteer configuration remains available with the pilot locked") {
   (void)universe.step(flop::world::StepRequest::service).commands;
   CHECK_FALSE(command->auto_steer_enabled());
   CHECK(universe.craft(id).control().throttle() == 0.0);
+}
+
+
+TEST_CASE("Propellant exhaustion cuts throttle at the committed boundary") {
+  using namespace flop::world;
+  using flop::craft::plugin::ResourcePlugin;
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
+  const auto id = universe.add_craft(pod_craft("Fuel limited"), pod_types());
+  auto &craft = *static_cast<CraftAccess &>(universe).mutable_craft(id);
+  auto *fuel = craft.part("pod").get_plugin<ResourcePlugin>()->find_slot("NTO");
+  const auto *engine = craft.part("pod").get_plugin<flop::craft::plugin::EnginePlugin>();
+  REQUIRE(fuel);
+  REQUIRE(engine);
+  REQUIRE(engine->enabled());
+  fuel->amount_units = 0.001;
+  ControlSessionId attached{};
+  SECTION("with an attached session") {
+    attached = open(universe, id).id();
+  }
+  SECTION("with a detached session") {
+    open(universe, id).set_attached(false);
+  }
+  SECTION("without a session") {}
+  craft.control().set_throttle(1.0);
+
+  const auto result = UniverseTickAccess::tick(universe, 1.0);
+  REQUIRE_FALSE(result.blocked);
+  CHECK(fuel->amount_units == 0.0);
+  CHECK_FALSE(engine->enabled());
+  CHECK(craft.control().throttle() == 0.0);
+  REQUIRE(result.facts.size() == 1);
+  const auto *ceased = std::get_if<ActuationCeased>(&result.facts.front());
+  REQUIRE(ceased);
+  CHECK(ceased->craft_id == id);
+  CHECK(ceased->ut_sec == universe.ut_sec());
+  CHECK(ceased->throttle);
+  if (attached != ControlSessionId::invalid) CHECK(universe.control(attached));
+
+  fuel->amount_units = 1.0;
+  craft.control().set_throttle(1.0);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 1.0).blocked);
+  CHECK_FALSE(engine->enabled());
+  CHECK(craft.control().throttle() == 0.0);
+  CHECK(fuel->amount_units == 1.0);
+}
+
+TEST_CASE("Steering cessation disables autosteer only after the last actuator is lost") {
+  using namespace flop::world;
+  using flop::craft::AutoSteerMode;
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
+  auto config = pod_craft("Two wheels");
+  config.parts.front().plugins.front().values = CommandConfig{true};
+  config.parts.front().plugins.push_back(
+      {"ReactionWheelPlugin", true, ReactionWheelConfig{20.0}, "backup"}
+  );
+  const auto id = universe.add_craft(std::move(config), pod_types());
+  auto &session = open(universe, id);
+  const auto *pod = universe.craft(id).find_auto_steer_command();
+  REQUIRE(pod);
+  session.submit(ToggleAutoSteer{});
+  session.submit(SelectAutoSteerHold{AutoSteerMode::maneuver, 0.0});
+  session.submit(SetManeuverGuidance{flop::Vec2d{1, 0}});
+  session.submit(SetPluginEnabled{{PartId("pod"), PluginId("ReactionWheelPlugin")}, false});
+  CHECK(universe.step(StepRequest::service).facts.empty());
+  REQUIRE(pod->auto_steer_enabled());
+
+  session.submit(SetPluginEnabled{{PartId("pod"), PluginId("backup")}, false});
+  const auto lost = universe.step(StepRequest::service);
+  REQUIRE(lost.facts.size() == 1);
+  const auto *ceased = std::get_if<ActuationCeased>(&lost.facts.front());
+  REQUIRE(ceased);
+  CHECK(ceased->craft_id == id);
+  CHECK(ceased->autosteer);
+  CHECK_FALSE(pod->auto_steer_enabled());
+
+  session.submit(SetPluginEnabled{{PartId("pod"), PluginId("backup")}, true});
+  session.submit(SetManeuverGuidance{flop::Vec2d{0, 1}});
+  CHECK(universe.step(StepRequest::service).facts.empty());
+  CHECK_FALSE(pod->auto_steer_enabled());
 }
 
 TEST_CASE("Closing a session publishes its ordered prefix on the next step") {

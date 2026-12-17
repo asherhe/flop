@@ -144,6 +144,14 @@ struct RecoveredCraft {
   double ut_sec;
 };
 
+struct ActuationCeased {
+  CraftId craft_id;
+  double ut_sec;
+  bool throttle{};
+  bool steering{};
+  bool autosteer{};
+};
+
 using TickFact = std::variant<
     AppliedSOICrossing,
     WarpChanged,
@@ -151,10 +159,11 @@ using TickFact = std::variant<
     PhysicsStop,
     NumericalFallback,
     FrozenCraft,
-    RecoveredCraft>;
+    RecoveredCraft,
+    ActuationCeased>;
 
 struct TickResult {
-  std::vector<TickFact> facts; // Chronological SOI crossings.
+  std::vector<TickFact> facts; // Chronological facts from the committed tick.
   std::optional<BlockedTick> blocked;
 };
 
@@ -314,6 +323,7 @@ private:
   void select_warp(std::size_t index, StepResult &result);
   void discard_held_input();
   CommandRouter::Status apply_held_input(ControlSessionId id);
+  void reconcile_actuation(std::vector<TickFact> &facts);
 
   TickResult advance_motion(
       double dt_sec,

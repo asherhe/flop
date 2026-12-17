@@ -1016,6 +1016,7 @@ std::optional<WarpLimitReason> PhysicsManager::mandatory_reason(
 ) const {
   if (universe.craft_is_frozen(id)) return {};
   const auto &craft = universe.craft(id);
+  const auto capability = craft.actuation_capability();
   auto control = craft.control();
   control.reset_steering();
   if (preview_held) {
@@ -1031,38 +1032,41 @@ std::optional<WarpLimitReason> PhysicsManager::mandatory_reason(
     }
   }
 
-  for (const auto &part : craft.parts()) {
-    for (const auto &plugin : part.installed_plugins()) {
-      const auto *pod = dynamic_cast<const craft::plugin::CommandPlugin *>(plugin.get());
-      if (!pod || !pod->enabled() || !pod->auto_steer_enabled()) continue;
-      // Invalid live trajectories are handled by preflight, before the pilot can actuate.
-      std::optional<LiveOrbitSample> sample;
-      try {
-        sample = universe.sample_live_craft(id);
-      } catch (const std::domain_error &) {
-        continue;
-      } catch (const std::runtime_error &) {
-        continue;
-      } catch (const std::invalid_argument &) {
-        continue;
-      }
-      if (sample) {
-        pod->preview_steering(
-            craft,
-            control,
-            {sample->ut_sec,
-             NOMINAL_STEP_SEC,
-             sample->output_origin_id,
-             sample->state,
-             false,
-             orbit::orbital_orientation(sample->state)}
-        );
+  if (capability.can_actuate_throttle && control.throttle() > 0.0)
+    return WarpLimitReason::actuation;
+
+  if (capability.can_actuate_steering) {
+    for (const auto &part : craft.parts()) {
+      for (const auto &plugin : part.installed_plugins()) {
+        const auto *pod = dynamic_cast<const craft::plugin::CommandPlugin *>(plugin.get());
+        if (!pod || !pod->enabled() || !pod->auto_steer_enabled()) continue;
+        // Invalid live trajectories are handled by preflight, before the pilot can actuate.
+        std::optional<LiveOrbitSample> sample;
+        try {
+          sample = universe.sample_live_craft(id);
+        } catch (const std::domain_error &) {
+          continue;
+        } catch (const std::runtime_error &) {
+          continue;
+        } catch (const std::invalid_argument &) {
+          continue;
+        }
+        if (sample) {
+          pod->preview_steering(
+              craft,
+              control,
+              {sample->ut_sec,
+               NOMINAL_STEP_SEC,
+               sample->output_origin_id,
+               sample->state,
+               false,
+               orbit::orbital_orientation(sample->state)}
+          );
+        }
       }
     }
+    if (control.steering() != 0.0) return WarpLimitReason::actuation;
   }
-  // Actuator eligibility reads manual steering. Supply the realized control response.
-  control.set_steering(control.steering());
-  if (craft.requires_controllable_warp(control)) return WarpLimitReason::actuation;
   if (!craft.newtonian().pending_part_loads().empty()) return WarpLimitReason::pending_part_load;
 
   const auto *local = find(id);

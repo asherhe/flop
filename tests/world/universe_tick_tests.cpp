@@ -99,6 +99,14 @@ CraftConfig burn_craft() {
   return config;
 }
 
+CraftConfig steering_burn_craft() {
+  auto config = burn_craft();
+  config.parts.front().plugins.push_back(
+      {"ReactionWheelPlugin", true, flop::craft::plugin::ReactionWheelConfig{40.0}}
+  );
+  return config;
+}
+
 BodyConfig crossing_root() {
   return {"Hamswell", 1000, 100, 100, {}};
 }
@@ -225,8 +233,8 @@ TEST_CASE("The pilot throttle is written to the craft before the step and burns 
 
 TEST_CASE("Held axes reach only the addressed craft once") {
   Universe universe({.bodies = {root_body()}, .resources = resource_types()});
-  const CraftId first = universe.add_craft(burn_craft(), craft_types());
-  const CraftId second = universe.add_craft(burn_craft(), craft_types());
+  const CraftId first = universe.add_craft(steering_burn_craft(), craft_types());
+  const CraftId second = universe.add_craft(steering_burn_craft(), craft_types());
 
   hold_input(universe, first, 0.5, -0.25);
   REQUIRE(universe.step().advanced);
@@ -1193,8 +1201,8 @@ TEST_CASE("Detaching a pilot releases only its steering before scheduling") {
       UniverseConfig{.bodies = std::vector{root_body()}, .resources = resource_types()}
   );
   auto &world = *game.scene.universe;
-  const auto a = world.add_craft(burn_craft(), craft_types());
-  const auto b = world.add_craft(burn_craft(), craft_types());
+  const auto a = world.add_craft(steering_burn_craft(), craft_types());
+  const auto b = world.add_craft(steering_burn_craft(), craft_types());
   const auto sa = *world.open_control(a);
   const auto sb = *world.open_control(b);
   world.control(sa)->hold({std::nullopt, 0, 0.75});
@@ -1242,8 +1250,8 @@ TEST_CASE("two pilots share one clock and keep throttle on each craft through ta
       UniverseConfig{.bodies = std::vector{root_body()}, .resources = resource_types()}
   );
   auto &world = *game.scene.universe;
-  const auto a = world.add_craft(burn_craft(), craft_types());
-  const auto b = world.add_craft(burn_craft(), craft_types());
+  const auto a = world.add_craft(steering_burn_craft(), craft_types());
+  const auto b = world.add_craft(steering_burn_craft(), craft_types());
   const auto &first = world.craft(a);
   const auto &second = world.craft(b);
   constexpr double step = app::TickScheduler::REAL_TIME_STEP_SEC;

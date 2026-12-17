@@ -73,7 +73,7 @@ public:
   // auto-steerable. a craft with no command plugin cannot be controlled through a session.
   [[nodiscard]] bool has_command_plugin() const;
 
-  [[nodiscard]] bool requires_controllable_warp(const CraftControl &command) const;
+  [[nodiscard]] ActuationCapability actuation_capability() const;
 
   [[nodiscard]] const CraftControl &control() const noexcept override { return control_; }
   [[nodiscard]] CraftControl &control() noexcept override { return control_; }

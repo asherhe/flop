@@ -20,6 +20,10 @@ enum class TickPhase : std::uint8_t;
 class CraftContext;
 class ResourceRegistry;
 
+namespace test {
+struct PartPluginAccess;
+}
+
 // one installed part. the geometry and dry properties are a read-only
 // description fixed at assembly; the part additionally owns the runtime plugin
 // objects built from its authored plugin configuration and drives their
@@ -87,6 +91,7 @@ public:
   }
 
 private:
+  friend struct test::PartPluginAccess;
   PartId runtime_id_;
   std::vector<std::unique_ptr<plugin::PartPlugin>> installed_plugins_;
 };

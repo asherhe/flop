@@ -15,8 +15,13 @@
 
 namespace flop::craft {
 class CraftContext;
-class CraftControl;
 class Part;
+
+// Control channels available from a plugin or from the craft as a whole.
+struct ActuationCapability {
+  bool can_actuate_throttle{};
+  bool can_actuate_steering{};
+};
 } // namespace flop::craft
 
 namespace flop::craft::plugin {
@@ -50,11 +55,8 @@ public:
   // plugins. the plugin reads and mutates craft state through the context.
   virtual void tick(CraftContext &ctx, const StepState &step) = 0;
 
-  // Whether the supplied player command can drive this actuator with its current resources.
-  [[nodiscard]] virtual bool requires_controllable_warp(
-      const CraftContext &, const CraftControl &
-  ) const {
-    return false;
+  [[nodiscard]] virtual ActuationCapability available_actuation(const CraftContext &) const {
+    return {};
   }
 
   // clear per-step outputs even when this plugin is disabled
