@@ -831,3 +831,60 @@ TEST_CASE("A pending force promotes the passive component before the force is in
   CHECK(detailed->contains(a));
   CHECK(detailed->representation() == CollisionRepresentation::detailed);
 }
+
+TEST_CASE("An off-center rebound admits a downstream craft before striking it") {
+  using namespace flop::world;
+  using test::CollisionFixture;
+  constexpr double duration = 0.6;
+  constexpr flop::Vec2d downstream{-69.7933, -28.8144};
+  bool in_other_neighborhood = false;
+  SECTION("downstream craft starts on rails") {}
+  SECTION("downstream craft starts in a separate passive neighborhood") {
+    in_other_neighborhood = true;
+  }
+
+  const auto replay = [&](int intervals) {
+    CollisionFixture scene(CollisionFixture::Kind::edge, 1, 10, false);
+    auto &universe = scene.universe;
+    scene.add("downstream", downstream, {}, 10, 1);
+    if (in_other_neighborhood) scene.add("companion", downstream + flop::Vec2d{0, -3.5}, {}, 10, 1);
+    const auto target = scene.ids.front();
+    const auto downstream_id = scene.ids[2];
+    REQUIRE_FALSE(universe.step(StepRequest::service).blocked);
+    const auto *initial = UniversePhysicsAccess::neighborhood(universe, target);
+    const auto *other = UniversePhysicsAccess::neighborhood(universe, downstream_id);
+    REQUIRE(initial);
+    CHECK((other != nullptr) == in_other_neighborhood);
+    CHECK(initial != other);
+
+    std::optional<double> first_contact;
+    std::optional<double> first_reforecast;
+    std::size_t checkpoints{};
+    for (int i = 0; i < intervals; ++i) {
+      const auto run = UniverseTickAccess::tick(universe, duration / intervals);
+      REQUIRE_FALSE(run.blocked);
+      for (const auto &fact : run.facts) {
+        if (const auto *checkpoint = std::get_if<EncounterReforecast>(&fact)) {
+          if (!first_reforecast) first_reforecast = checkpoint->ut_sec;
+          ++checkpoints;
+        }
+        if (const auto *contact = std::get_if<PartCollision>(&fact);
+            contact && contact->first.craft == target && contact->second.craft == downstream_id &&
+            contact->contact_phase == ContactPhase::first_impact) {
+          REQUIRE_FALSE(first_contact);
+          first_contact = contact->ut_sec;
+        }
+      }
+    }
+    CAPTURE(intervals, checkpoints);
+    CHECK(universe.ut_sec() == Approx(duration));
+    REQUIRE(first_contact);
+    if (intervals == 1) {
+      REQUIRE(first_reforecast);
+      CHECK(*first_reforecast < *first_contact);
+      CHECK(checkpoints < 36);
+    }
+    return *first_contact;
+  };
+  CHECK(replay(1) == Approx(replay(36)).margin(1.0 / 60));
+}

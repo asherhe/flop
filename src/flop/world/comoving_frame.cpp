@@ -95,6 +95,12 @@ std::optional<CoordFrameSnapshot> ComovingFrame::PreparedStep::snapshot_at(doubl
   return {};
 }
 
+void ComovingFrame::PreparedStep::limit_to(double end_ut_sec) {
+  if (!(end_ut_sec > step_->begin_.origin.epoch) || end_ut_sec > step_->end_.origin.epoch)
+    throw std::invalid_argument("Frame checkpoint is outside the prepared step");
+  step_->end_ = snapshot_at(end_ut_sec).value();
+}
+
 bool ComovingFrame::PreparedStep::used_numerical_fallback() const {
   return step_->numerical_;
 }

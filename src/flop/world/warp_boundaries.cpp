@@ -249,6 +249,42 @@ std::vector<PhysicsManager::Boundary> PhysicsManager::boundaries(
   return due;
 }
 
+std::optional<BlockedTick> PhysicsManager::rebound_links(
+    Universe &universe, const std::set<CraftId> &changed, double end_ut,
+    std::vector<Pair> &links, std::vector<TickFact> &facts
+) {
+  const auto &bounds = prepare_envelope_row(universe, end_ut);
+  const auto order = universe.craft_order();
+  EncounterReforecast diagnostic{universe.ut_sec(), changed.size(), 0, 0};
+  for (const auto id : changed) {
+    const auto radius = interaction_radius(universe, id);
+    if (!radius || universe.craft_is_frozen(id)) continue;
+    const auto source = find(id);
+    const auto index = std::ranges::find(order, id) - order.begin();
+    for (std::size_t i = 0; i < order.size(); ++i) {
+      const auto other = order[i];
+      if (id == other || (other < id && changed.contains(other)) ||
+          universe.craft_is_frozen(other) || (source && source == find(other))) continue;
+      const auto other_radius = interaction_radius(universe, other);
+      if (!other_radius) continue;
+      ++diagnostic.candidate_pairs;
+      const double combined = *radius + *other_radius;
+      if (clearly_separated(bounds[index], bounds[i], combined + BASELINE_MARGIN_METERS)) continue;
+      ++diagnostic.searched_pairs;
+      const auto forecast = forecast_pair(universe, id, other, combined, end_ut);
+      if (forecast && (needs_physics_now(*forecast) || forecast->encounter)) {
+        links.emplace_back(std::minmax(id, other));
+      } else if (!forecast || !forecast->complete) {
+        facts.emplace_back(diagnostic);
+        return BlockedTick{id, end_ut, forecast ? std::optional{forecast->searched_through_ut_sec} : std::nullopt,
+                           TickBlockReason::incomplete_coverage, "Could not reforecast the remaining interval after contact"};
+      }
+    }
+  }
+  facts.emplace_back(diagnostic);
+  return {};
+}
+
 bool PhysicsManager::boundary_stops(Universe &universe, const Boundary &boundary) const {
   if (boundary.kind == BoundaryKind::physics) {
     if (!rails_only_ && !pair_needs_detail(universe, boundary.pair)) return false;

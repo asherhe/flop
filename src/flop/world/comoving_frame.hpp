@@ -29,6 +29,7 @@ public:
     [[nodiscard]] const CoordFrameStep &motion() const;
     [[nodiscard]] std::optional<CoordFrameSnapshot> snapshot_at(double ut_sec) const;
     [[nodiscard]] bool used_numerical_fallback() const;
+    void limit_to(double end_ut_sec);
 
   private:
     friend class ComovingFrame;

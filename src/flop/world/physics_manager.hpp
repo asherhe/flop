@@ -28,6 +28,7 @@ public:
 
   struct Outcome {
     double rails_start_inertia{};
+    double coasted_sec{};
     bool physics_event{};
     std::optional<SolvedLocalMotion> motion;
 
@@ -46,6 +47,7 @@ public:
 
   struct Step {
     std::vector<std::pair<Active *, NeighborhoodStep>> neighborhoods;
+    std::set<CraftId> admitted_during_solve;
 
     [[nodiscard]] bool contains(CraftId id) const;
     [[nodiscard]] const Outcome *outcome(CraftId id) const;
@@ -103,12 +105,23 @@ public:
     // harvest prepared loads and settled masses; plugin evaluation is owned
     // by Universe and has already run for this interval
     void collect_inputs(Universe &universe, NeighborhoodStep &step);
-    void solve(Universe &universe, NeighborhoodStep &step);
-    void finish(Universe &universe, NeighborhoodStep &step, double next_ut_sec);
+    [[nodiscard]] std::set<CraftId> solve(
+        Universe &universe, NeighborhoodStep &step, bool checkpoint = false
+    );
+    void finish(
+        Universe &universe,
+        NeighborhoodStep &step,
+        double next_ut_sec,
+        const std::set<CraftId> *changed = nullptr
+    );
 
   private:
     void commit(
-        CraftId id, Universe::CraftEntry &entry, const Outcome &outcome, double next_ut_sec
+        CraftId id,
+        Universe::CraftEntry &entry,
+        const Outcome &outcome,
+        double next_ut_sec,
+        bool publish_motion
     );
   };
 
@@ -125,9 +138,12 @@ public:
       bool retry,
       std::span<const CraftId> excluded,
       const std::map<CraftId, orbit::OrbitState> &waking,
-      std::span<const std::pair<CraftId, CraftId>> forced_links = {}
+      std::span<const std::pair<CraftId, CraftId>> forced_links = {},
+      bool checkpoint = false
   );
-  void solve(Universe &universe, Step &step);
+  [[nodiscard]] std::optional<BlockedTick> solve(
+      Universe &universe, Step &step, double end_ut_sec, std::vector<TickFact> &facts
+  );
   void finish(Universe &universe, Step &step, double next_ut_sec, std::vector<TickFact> &facts);
   void select_regime(Universe &universe, bool rails_only);
   void relieve_world_pressure(Universe &universe);
@@ -181,13 +197,21 @@ private:
       std::span<const CraftId> excluded,
       const std::map<CraftId, orbit::OrbitState> &waking,
       std::span<const Pair> forced_links,
-      std::map<Pair, double> &linked_until
+      std::map<Pair, double> &linked_until,
+      bool checkpoint
   );
   void commit_transfers(Universe &universe, Step &step, std::span<Transfer> transfers);
   void certify_coast(
       Universe &universe, const Active &local, NeighborhoodStep &step, double end_ut
   );
   void choose_anchor(const Universe &universe, Active &local) const;
+  [[nodiscard]] std::optional<BlockedTick> rebound_links(
+      Universe &universe,
+      const std::set<CraftId> &changed,
+      double end_ut_sec,
+      std::vector<Pair> &links,
+      std::vector<TickFact> &facts
+  );
   static void copy_assembly(
       const Universe &universe,
       CraftId id,

@@ -622,13 +622,13 @@ void Universe::update_nozzle_frames() {
           states = sample_craft_parts(id, CoordFrameSnapshot{*center});
         }
         const auto &state = states[i];
-        engine->update_nozzle_frame({
-            *center,
-            state.pose.angle_rad,
-            state.angular_velocity_rad_per_s,
-            state.pose.position_meters,
-            state.velocity_m_per_s
-        });
+        engine->update_nozzle_frame(
+            {*center,
+             state.pose.angle_rad,
+             state.angular_velocity_rad_per_s,
+             state.pose.position_meters,
+             state.velocity_m_per_s}
+        );
       }
     }
   }
@@ -725,6 +725,11 @@ StepResult Universe::step(StepRequest request, AdvanceInterval advance_interval)
     if (duration > 0) {
       auto tick = advance_interval(*this, duration, warp().rails_only, apply_held);
       apply_held = false;
+      result.facts.insert(
+          result.facts.end(),
+          std::make_move_iterator(tick.facts.begin()),
+          std::make_move_iterator(tick.facts.end())
+      );
       if (tick.blocked) {
         result.advanced = ut_sec() > start_ut_sec;
         result.blocked = std::move(tick.blocked);
@@ -735,11 +740,6 @@ StepResult Universe::step(StepRequest request, AdvanceInterval advance_interval)
         discard_held_input();
         discard_locked_held = false;
       }
-      result.facts.insert(
-          result.facts.end(),
-          std::make_move_iterator(tick.facts.begin()),
-          std::make_move_iterator(tick.facts.end())
-      );
     }
     const bool stopped = physics_manager_->report_boundaries(*this, due, result);
     std::stable_sort(
@@ -769,7 +769,7 @@ TickResult Universe::advance_motion(
   if (!std::isfinite(dt_sec) || dt_sec < 0) {
     throw std::invalid_argument("Universe tick must be finite and nonnegative");
   }
-  const double next_ut_sec = ut_sec_ + dt_sec;
+  double next_ut_sec = ut_sec_ + dt_sec;
   if (dt_sec > 0 && (!std::isfinite(next_ut_sec) || next_ut_sec <= ut_sec_)) {
     throw std::invalid_argument("Universe tick must advance to a finite UT");
   }
@@ -947,19 +947,20 @@ TickResult Universe::advance_motion(
     }
   }
   reconcile_actuation(result.facts);
+
   // Universe evaluates every craft's plugins once for this interval, in the
   // order the authorities previously evaluated them: neighborhood members
   // first, then rails craft. PhysicsManager only harvests the prepared
   // loads and settled masses afterwards.
+  const double interval_start_ut_sec = ut_sec_;
   if (!last_evaluated_interval_start_ut_sec_ ||
-      *last_evaluated_interval_start_ut_sec_ != ut_sec_) {
+      *last_evaluated_interval_start_ut_sec_ != interval_start_ut_sec) {
     evaluated_rails_start_inertia_.clear();
     for (const auto &neighborhood : physics_step.neighborhoods) {
       for (const auto &[id, member] : neighborhood.first->members) {
         auto &registered = *craft_.at(id).craft;
         if (!member.authoritative) {
-          evaluated_rails_start_inertia_[id] =
-              registered.mass_properties().moment_of_inertia_kg_m2;
+          evaluated_rails_start_inertia_[id] = registered.mass_properties().moment_of_inertia_kg_m2;
         }
         const auto &start = registered.orbit_state();
         const auto start_state = registered.state_at(ut_sec_);
@@ -972,12 +973,6 @@ TickResult Universe::advance_motion(
             orbit::orbital_orientation(start_state),
         });
       }
-    }
-    for (const auto &step : steps) {
-      if (physics_step.contains(step.id)) continue;
-      auto &craft = *craft_.at(step.id).craft;
-      craft.coast_rails_motion(dt_sec);
-      craft.tick_part_plugins(step.endpoint);
     }
     last_evaluated_interval_start_ut_sec_ = ut_sec_;
   }
@@ -992,7 +987,27 @@ TickResult Universe::advance_motion(
     }
   }
   physics_manager_->collect_inputs(*this, physics_step);
-  physics_manager_->solve(*this, physics_step);
+  std::set<CraftId> initially_local;
+  for (const auto &step : steps) {
+    if (physics_step.contains(step.id)) initially_local.insert(step.id);
+  }
+  result.blocked = physics_manager_->solve(*this, physics_step, next_ut_sec, result.facts);
+  if (result.blocked) {
+    // The reported events belong to a common prefix. Prepared rails endpoints
+    // still describe the requested interval, so leave them for the next call.
+    publish_tick(ut_sec_);
+    return result;
+  }
+  if (!last_evaluated_rails_interval_start_ut_sec_ ||
+      *last_evaluated_rails_interval_start_ut_sec_ != interval_start_ut_sec) {
+    for (const auto &step : steps) {
+      if (initially_local.contains(step.id)) continue;
+      auto &craft = *craft_.at(step.id).craft;
+      craft.coast_rails_motion(dt_sec);
+      craft.tick_part_plugins(step.endpoint);
+    }
+    last_evaluated_rails_interval_start_ut_sec_ = interval_start_ut_sec;
+  }
 
   // Preserve each same-UT chain and insertion order across craft for ties.
   std::ranges::stable_sort(crossings, {}, [](const PreparedCrossing &crossing) {
