@@ -105,6 +105,7 @@ TEST_CASE("engine publishes actual propellant-limited emission") {
       .with_resources(resources)
       .with_newtonian(newtonian);
   engine_of(parts).tick(ctx, {0.0, 1.0});
+  engine_of(parts).settle_prepared(ctx, 1.0);
   CHECK(emitter->emission_strength() == Approx(0.25));
   emitter->reset_step();
   engine_of(parts).tick(ctx, {0.0, 1.0});
@@ -174,6 +175,7 @@ TEST_CASE("engine light follows propellant-limited thrust and simulation time") 
       .with_newtonian(newtonian)
       .with_runtime_id(7);
   engine_of(parts).tick(ctx, {0.0, 1.0});
+  engine_of(parts).settle_prepared(ctx, 1.0);
   CHECK(light->strength() == Approx(0.25 * 1.3));
   CHECK(emitter->emission_strength() == Approx(0.25));
   const auto retained = light->strength();
@@ -319,6 +321,7 @@ TEST_CASE("EnginePlugin at full throttle thrusts and drains its propellant") {
       .with_mass_properties(MassProperties{100.0, {0, 0}, 0.0});
 
   engine_of(parts).tick(ctx, {0.0, 1.0});
+  engine_of(parts).settle_prepared(ctx, 1.0);
 
   // prop_flow = dt * thrust / (isp * g) = 1 * 1000 / (200 * 9.8)
   const double prop_flow = 1000.0 / (200.0 * standard_gravity);
@@ -360,6 +363,7 @@ TEST_CASE("EnginePlugin scales thrust to the limiting propellant") {
       .with_newtonian(newtonian);
 
   engine_of(parts).tick(ctx, {0.0, 1.0});
+  engine_of(parts).settle_prepared(ctx, 1.0);
 
   // the engine draws only what is available (prop_factor < 1), emptying the tank
   CHECK(propellant_units(parts, "NTO") == Approx(0.0).margin(1e-9));
@@ -421,6 +425,7 @@ TEST_CASE("EnginePlugin draws a propellant mixture in its configured ratio") {
       .with_newtonian(newtonian);
 
   engine_of(parts).tick(ctx, {0.0, 1.0});
+  engine_of(parts).settle_prepared(ctx, 1.0);
 
   // one unit of each propellant weighs 3 kg
   const double propellant_mass_kg = 1000.0 / (200.0 * standard_gravity);
@@ -491,4 +496,43 @@ TEST_CASE("two engines cannot own the same emitter") {
   second.id = "second-engine";
   parts[0].plugins.push_back(second);
   CHECK_THROWS_AS(parts[0].install_plugins(universe.resources(), 0), std::invalid_argument);
+}
+
+TEST_CASE("prepared consumption settles exactly once over committed durations") {
+  const auto universe = context();
+  const double prop_flow = 1000.0 / (200.0 * standard_gravity);
+  auto parts = engine_part(
+      universe,
+      EngineConfig{200.0, 1000.0, {0, 1}, {{"NTO", 1.0}}},
+      ResourceConfig{{{"NTO", 1000}}, {{"NTO", 1000}}, {}}
+  );
+  flop::craft::CraftControl control;
+  control.set_throttle(1.0);
+  CraftNewtonian newtonian;
+  CraftResources resources(parts, universe);
+  StubCraftContext ctx;
+  ctx.with_parts(parts)
+      .with_mutable_parts(parts)
+      .with_control(control)
+      .with_resources(resources)
+      .with_newtonian(newtonian);
+
+  // evaluation prepares a rate and drains nothing, so a blocked interval
+  // charges nothing and a retry after reset charges only once
+  engine_of(parts).tick(ctx, {0.0, 1.0});
+  CHECK(propellant_units(parts, "NTO") == Approx(1000.0));
+  engine_of(parts).reset_step();
+  engine_of(parts).tick(ctx, {0.0, 1.0});
+  CHECK(propellant_units(parts, "NTO") == Approx(1000.0));
+
+  // a committed prefix settles proportionally and exposes the per-part rate
+  engine_of(parts).settle_prepared(ctx, 0.25);
+  CHECK(propellant_units(parts, "NTO") == Approx(1000.0 - 0.25 * prop_flow));
+  CHECK(resources.part_mass_rate_kg_per_s(parts[0]) == Approx(-prop_flow));
+  CHECK(resources.part_mass_kg(parts[0]) == Approx(parts[0].dry_mass_kg + 1000.0 - 0.25 * prop_flow));
+
+  // the remainder settles once; further settlement charges nothing
+  engine_of(parts).settle_prepared(ctx, 0.75);
+  engine_of(parts).settle_prepared(ctx, 1.0);
+  CHECK(propellant_units(parts, "NTO") == Approx(1000.0 - prop_flow));
 }

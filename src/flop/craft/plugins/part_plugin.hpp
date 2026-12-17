@@ -62,6 +62,18 @@ public:
   // clear per-step outputs even when this plugin is disabled
   virtual void reset_step() {}
 
+  // mass this plugin contributes to its part, and its current rate of change
+  // under prepared actuation. storage plugins override both; a plugin that
+  // only declares demand (an engine) contributes neither.
+  [[nodiscard]] virtual double mass_kg() const noexcept { return 0.0; }
+  [[nodiscard]] virtual double mass_rate_kg_per_s() const noexcept { return 0.0; }
+
+  // settle prepared consumption for a committed duration. evaluation records
+  // a rate without draining; settlement drains rate * committed duration
+  // exactly once, so a blocked or checkpointed interval never charges for
+  // time that did not advance and a retry never charges twice.
+  virtual void settle_prepared(CraftContext & /*ctx*/, double /*committed_dt_sec*/) {}
+
   // the phase in which this plugin ticks. actuation by default; a plugin that
   // writes control state overrides this to run in the control phase.
   [[nodiscard]] virtual TickPhase tick_phase() const noexcept { return TickPhase::actuation; }

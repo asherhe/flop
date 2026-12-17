@@ -52,6 +52,9 @@ public:
       const CraftContext &ctx, std::span<const double> part_inertia_per_mass_m2 = {}
   ) const;
   [[nodiscard]] double part_mass_kg(const Part &part) const;
+  // per-part aggregate mass rate under prepared actuation, for physics
+  // procedures interpolating mass drain inside a step
+  [[nodiscard]] double part_mass_rate_kg_per_s(const Part &part) const;
 
   // the amount of resource available to a part, summed over every enabled
   // container the part can reach for that resource. the reach mode is taken
@@ -65,11 +68,14 @@ public:
   // container gives up the same fraction of its current contents. returns the
   // actual units delivered, in [0, requested]. amounts stay within
   // [0, capacity] and no division is performed against an empty group.
+  // when duration_sec is positive, each drained container records its
+  // allocated share as a mass rate over that duration
   double drain(
       const CraftContext &ctx,
       std::size_t source_part_index,
       std::string_view resource_id,
-      double requested_units
+      double requested_units,
+      double duration_sec = 0.0
   );
 
 private:

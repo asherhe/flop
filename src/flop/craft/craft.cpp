@@ -276,6 +276,13 @@ void Craft::tick_part_plugins(const plugin::StepState &step) {
   for (auto &part : parts_) {
     part.step_phase(*this, step, plugin::TickPhase::actuation);
   }
+  settle_prepared(step.dt_sec);
+}
+
+void Craft::settle_prepared(double committed_dt_sec) {
+  for (auto &part : parts_)
+    for (const auto &plugin : part.installed_plugins())
+      plugin->settle_prepared(*this, committed_dt_sec);
 }
 
 Vec2d Craft::step(const plugin::StepState &step) {

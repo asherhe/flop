@@ -305,6 +305,9 @@ void step_with_actuators(Craft &craft, PhysicsNeighborhood &physics) {
     }
   }
 
+  for (auto &part : craft.mutable_parts())
+    for (const auto &plugin : part.installed_plugins()) plugin->settle_prepared(craft, DT_SEC);
+
   auto &newtonian = craft.newtonian();
   const auto id = static_cast<CraftId>(craft.runtime_id());
   physics.step({{id, coasting_input(craft)}}, DT_SEC, SUBSTEPS);

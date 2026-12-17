@@ -42,12 +42,14 @@ CraftResources::CraftResources(
 double CraftResources::part_mass_kg(const Part &part) const {
   double mass_kg = part.dry_mass_kg;
   // disabled containers still hold their contents
-  for (const auto *container : containers_on<const Part, const plugin::ResourcePlugin>(part)) {
-    for (const auto &slot : container->slots()) {
-      mass_kg += slot.amount_units * registry_->at(slot.resource_id).kg_per_unit;
-    }
-  }
+  for (const auto &plugin : part.installed_plugins()) mass_kg += plugin->mass_kg();
   return mass_kg;
+}
+
+double CraftResources::part_mass_rate_kg_per_s(const Part &part) const {
+  double rate = 0.0;
+  for (const auto &plugin : part.installed_plugins()) rate += plugin->mass_rate_kg_per_s();
+  return rate;
 }
 
 MassProperties CraftResources::mass_properties(
@@ -164,7 +166,8 @@ double CraftResources::drain(
     const CraftContext &ctx,
     std::size_t source_part_index,
     std::string_view resource_id,
-    double requested_units
+    double requested_units,
+    double duration_sec
 ) {
   if (!(requested_units > 0.0)) {
     return 0.0;
@@ -202,6 +205,8 @@ double CraftResources::drain(
         const double taken = std::min(slot->amount_units, slot->amount_units * fraction);
         slot->amount_units -= taken;
         delivered += taken;
+        if (duration_sec > 0.0)
+          reachable[i]->add_mass_rate_kg_per_s(-taken * slot->kg_per_unit / duration_sec);
       }
       remaining -= drain_amount;
     }

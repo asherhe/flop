@@ -130,6 +130,8 @@ private:
   void prepare_rails_motion(const plugin::StepState &step);
   Vec2d commit_rails_motion(const plugin::StepState &step);
   void tick_part_plugins(const plugin::StepState &step);
+  // settle prepared consumption for a committed duration, exactly once
+  void settle_prepared(double committed_dt_sec);
 
   void publish_forecast(orbit::OrbitPatchSegments segments);
 

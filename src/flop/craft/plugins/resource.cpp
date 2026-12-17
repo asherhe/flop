@@ -28,8 +28,8 @@ ResourcePlugin::ResourcePlugin(
 ) : PartPlugin(enabled) {
   slots_.reserve(config.max_amount_units.size());
   const auto add_slot = [&](const std::string &resource_id, double max_amount) {
-    // throws if the resource id is not registered; the value is unused here
-    static_cast<void>(registry.at(resource_id));
+    // throws if the resource id is not registered
+    const double kg_per_unit = registry.at(resource_id).kg_per_unit;
     if (!std::isfinite(max_amount) || max_amount < 0) {
       throw std::invalid_argument("Resource container capacity must be finite and non-negative");
     }
@@ -39,7 +39,7 @@ ResourcePlugin::ResourcePlugin(
     }
     const double clamped = std::clamp(amount, 0.0, max_amount);
     const int priority = lookup_or_zero(config.priority, resource_id);
-    slots_.push_back({resource_id, clamped, max_amount, priority});
+    slots_.push_back({resource_id, clamped, max_amount, priority, kg_per_unit});
   };
   // The flight resource table follows the capacity mapping's authored order.
   for (const auto &resource_id : config.resource_order) {
@@ -54,6 +54,12 @@ ResourcePlugin::ResourcePlugin(
 }
 
 void ResourcePlugin::tick(CraftContext & /*ctx*/, const StepState & /*step*/) {}
+
+double ResourcePlugin::mass_kg() const noexcept {
+  double mass_kg = 0.0;
+  for (const auto &slot : slots_) mass_kg += slot.amount_units * slot.kg_per_unit;
+  return mass_kg;
+}
 
 const ResourceSlot *ResourcePlugin::find_slot(std::string_view resource_id) const {
   const auto found = std::ranges::find(slots_, resource_id, &ResourceSlot::resource_id);

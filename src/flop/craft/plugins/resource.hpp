@@ -21,6 +21,7 @@ struct ResourceSlot {
   double amount_units;
   double max_amount_units;
   int priority;
+  double kg_per_unit{};
 };
 
 // runtime resource container. owns the tank slots for one installed resource
@@ -32,6 +33,14 @@ public:
   ResourcePlugin(const ResourceConfig &config, const ResourceRegistry &registry, bool enabled);
 
   void tick(CraftContext &ctx, const StepState &step) override;
+  void reset_step() override { mass_rate_kg_per_s_ = 0.0; }
+  [[nodiscard]] double mass_kg() const noexcept override;
+  [[nodiscard]] double mass_rate_kg_per_s() const noexcept override {
+    return mass_rate_kg_per_s_;
+  }
+  // settlement records this container's allocated draw as a mass rate, for
+  // per-part mass-drain interpolation in physics
+  void add_mass_rate_kg_per_s(double rate) noexcept { mass_rate_kg_per_s_ += rate; }
 
   [[nodiscard]] std::span<const ResourceSlot> slots() const noexcept { return slots_; }
 
@@ -42,6 +51,7 @@ public:
 
 private:
   std::vector<ResourceSlot> slots_;
+  double mass_rate_kg_per_s_{};
 };
 
 } // namespace flop::craft::plugin

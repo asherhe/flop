@@ -155,11 +155,22 @@ void EnginePlugin::tick(CraftContext &ctx, const StepState &step) {
     return;
   }
 
+  // record the consumption rate; settlement drains it for the duration that
+  // actually commits
+  prepared_mixture_scale_per_sec_ = step.dt_sec > 0.0 ? mixture_scale / step.dt_sec : 0.0;
+  prepared_duration_sec_ = step.dt_sec;
+  ctx.newtonian().apply_force_at_part(part_index(), {}, thrust_newtons * config_.thrust_direction);
+}
+
+void EnginePlugin::settle_prepared(CraftContext &ctx, double committed_dt_sec) {
+  const double duration = std::clamp(committed_dt_sec, 0.0, prepared_duration_sec_);
+  if (!(duration > 0.0)) return;
+  prepared_duration_sec_ -= duration;
+  const double mixture_scale = prepared_mixture_scale_per_sec_ * duration;
   for (const auto &propellant : propellants_) {
     const double units = mixture_scale * propellant.ratio;
-    ctx.resources().drain(ctx, part_index(), propellant.resource_id, units);
+    ctx.resources().drain(ctx, part_index(), propellant.resource_id, units, duration);
   }
-  ctx.newtonian().apply_force_at_part(part_index(), {}, thrust_newtons * config_.thrust_direction);
 }
 
 } // namespace flop::craft::plugin

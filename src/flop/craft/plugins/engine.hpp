@@ -29,10 +29,15 @@ public:
   EnginePlugin(EngineConfig config, const ResourceRegistry &registry, bool enabled);
 
   void tick(CraftContext &ctx, const StepState &step) override;
+  void settle_prepared(CraftContext &ctx, double committed_dt_sec) override;
   [[nodiscard]] ActuationCapability available_actuation(const CraftContext &ctx) const override;
   // When thrust is demanded, latch a dry engine off at the simulation boundary.
   void shutdown_if_starved(const CraftContext &ctx);
-  void reset_step() override { clear_effect_strengths(); }
+  void reset_step() override {
+    clear_effect_strengths();
+    prepared_mixture_scale_per_sec_ = 0.0;
+    prepared_duration_sec_ = 0.0;
+  }
 
   [[nodiscard]] const EngineConfig &config() const noexcept { return config_; }
   [[nodiscard]] double output_fraction() const noexcept { return output_fraction_; }
@@ -71,6 +76,10 @@ private:
   // total propellant mass consumed if the configured ratios are burned once
   double mixture_mass_kg_{};
   double output_fraction_{};
+  // prepared consumption from the last tick: mixture scale per second and
+  // the not-yet-settled duration it may be charged for
+  double prepared_mixture_scale_per_sec_{};
+  double prepared_duration_sec_{};
 };
 
 } // namespace flop::craft::plugin
