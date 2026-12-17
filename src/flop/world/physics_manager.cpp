@@ -984,6 +984,23 @@ void PhysicsManager::mark_dormant(const Universe &universe, CraftId id) {
     dormant_.insert_or_assign(id, DormantShadow{session_id, session->attached()});
 }
 
+void PhysicsManager::session_expired(Universe &universe, CraftId id) {
+  dormant_.erase(id);
+  const auto *local = find(id);
+  // Linked craft are left to regrouping. A quiet singleton can leave immediately at
+  // committed UT, including a service boundary that does not advance the solver.
+  if (!local || local->members.size() != 1 || !local->members.at(id).managed ||
+      !can_return_to_rails(universe, id) || requires_physics(universe, id, false))
+    return;
+  const auto due = boundaries(universe, universe.ut_sec());
+  if (std::ranges::any_of(due, [id](const Boundary &boundary) {
+        return boundary.kind != BoundaryKind::warning &&
+               (boundary.pair.first == id || boundary.pair.second == id);
+      }))
+    return;
+  release_craft(universe, id);
+}
+
 void PhysicsManager::relieve_world_pressure(Universe &universe) {
   if (!physics::PhysicsNeighborhood::at_world_capacity()) return;
   const auto urgent = boundaries(universe, universe.ut_sec());
@@ -1016,6 +1033,7 @@ std::optional<WarpLimitReason> PhysicsManager::mandatory_reason(
 ) const {
   if (universe.craft_is_frozen(id)) return {};
   const auto &craft = universe.craft(id);
+  const auto capability = craft.actuation_capability();
   auto control = craft.control();
   control.reset_steering();
   if (preview_held) {
@@ -1031,38 +1049,41 @@ std::optional<WarpLimitReason> PhysicsManager::mandatory_reason(
     }
   }
 
-  for (const auto &part : craft.parts()) {
-    for (const auto &plugin : part.installed_plugins()) {
-      const auto *pod = dynamic_cast<const craft::plugin::CommandPlugin *>(plugin.get());
-      if (!pod || !pod->enabled() || !pod->auto_steer_enabled()) continue;
-      // Invalid live trajectories are handled by preflight, before the pilot can actuate.
-      std::optional<LiveOrbitSample> sample;
-      try {
-        sample = universe.sample_live_craft(id);
-      } catch (const std::domain_error &) {
-        continue;
-      } catch (const std::runtime_error &) {
-        continue;
-      } catch (const std::invalid_argument &) {
-        continue;
-      }
-      if (sample) {
-        pod->preview_steering(
-            craft,
-            control,
-            {sample->ut_sec,
-             NOMINAL_STEP_SEC,
-             sample->output_origin_id,
-             sample->state,
-             false,
-             orbit::orbital_orientation(sample->state)}
-        );
+  if (capability.can_actuate_throttle && control.throttle() > 0.0)
+    return WarpLimitReason::actuation;
+
+  if (capability.can_actuate_steering) {
+    for (const auto &part : craft.parts()) {
+      for (const auto &plugin : part.installed_plugins()) {
+        const auto *pod = dynamic_cast<const craft::plugin::CommandPlugin *>(plugin.get());
+        if (!pod || !pod->enabled() || !pod->auto_steer_enabled()) continue;
+        // Invalid live trajectories are handled by preflight, before the pilot can actuate.
+        std::optional<LiveOrbitSample> sample;
+        try {
+          sample = universe.sample_live_craft(id);
+        } catch (const std::domain_error &) {
+          continue;
+        } catch (const std::runtime_error &) {
+          continue;
+        } catch (const std::invalid_argument &) {
+          continue;
+        }
+        if (sample) {
+          pod->preview_steering(
+              craft,
+              control,
+              {sample->ut_sec,
+               NOMINAL_STEP_SEC,
+               sample->output_origin_id,
+               sample->state,
+               false,
+               orbit::orbital_orientation(sample->state)}
+          );
+        }
       }
     }
+    if (control.steering() != 0.0) return WarpLimitReason::actuation;
   }
-  // Actuator eligibility reads manual steering. Supply the realized control response.
-  control.set_steering(control.steering());
-  if (craft.requires_controllable_warp(control)) return WarpLimitReason::actuation;
   if (!craft.newtonian().pending_part_loads().empty()) return WarpLimitReason::pending_part_load;
 
   const auto *local = find(id);

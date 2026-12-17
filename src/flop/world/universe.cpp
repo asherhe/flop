@@ -412,13 +412,11 @@ void Universe::close_control(ControlSessionId id) {
       std::make_move_iterator(prefix.begin()),
       std::make_move_iterator(prefix.end())
   );
-  // Shut down the craft's controls: throttle and steering to zero, autosteer off, and clear
-  // any maneuver guidance. Guidance belongs to the session; a new session starts with none.
+  // Shut down the craft's throttle, steering, and autosteer.
   if (auto *vehicle = mutable_craft(craft)) {
     vehicle->control().set_throttle(0);
     vehicle->control().set_steering(0);
     if (auto *pod = vehicle->find_auto_steer_command()) {
-      pod->clear_maneuver_guidance();
       pod->set_auto_steer_enabled(false, 0);
     }
   }
@@ -452,7 +450,7 @@ void ControlSession::clear_held_input() noexcept {
 }
 
 void ControlSession::submit(CraftCommand command) {
-  universe_->controls_.submit(id_, std::move(command));
+  universe_->submit(id_, std::move(command));
 }
 
 void ControlSession::hold(HeldInput input) noexcept {
@@ -469,6 +467,109 @@ CommandRouter::Status Universe::apply_held_input(ControlSessionId id) {
   // The absolute set applies for one step only; the rate then resumes from the result.
   if (status == CommandRouter::Status::applied) session->held_.throttle_set.reset();
   return status;
+}
+
+void Universe::reconcile_actuation(std::vector<TickFact> &facts) {
+  for (const auto id : craft_order_) {
+    if (craft_is_frozen(id)) continue;
+    auto &vehicle = *mutable_craft(id);
+    auto &control = vehicle.control();
+    const auto capability = vehicle.actuation_capability();
+    const bool throttle_requested = control.throttle() > 0.0;
+    ActuationCeased ceased{id, ut_sec()};
+    if (!capability.can_actuate_throttle && throttle_requested) {
+      control.set_throttle(0);
+      ceased.throttle = true;
+    }
+    if (!capability.can_actuate_steering &&
+        (control.steering() != 0.0 || control.manual_steering() != 0.0)) {
+      control.set_steering(0);
+      ceased.steering = true;
+    }
+    auto *session = this->control(session_for_craft(id));
+    if (session && session->attached()) {
+      if (!capability.can_actuate_throttle) {
+        session->held_.throttle_set.reset();
+        session->held_.throttle_delta = 0;
+      }
+      if (!capability.can_actuate_steering) session->held_.steering = 0;
+    }
+    bool autosteer_enabled = false;
+    for (const auto &part : vehicle.parts()) {
+      for (const auto &plugin : part.installed_plugins()) {
+        if (throttle_requested) {
+          if (auto *engine = dynamic_cast<craft::plugin::EnginePlugin *>(plugin.get()))
+            engine->shutdown_if_starved(vehicle);
+        }
+        auto *pod = dynamic_cast<craft::plugin::CommandPlugin *>(plugin.get());
+        if (!pod) continue;
+        if (pod->enabled() && capability.can_actuate_steering) {
+          autosteer_enabled |= pod->auto_steer_enabled();
+          continue;
+        }
+        ceased.autosteer |= pod->auto_steer_enabled();
+        pod->set_auto_steer_enabled(false, 0);
+      }
+    }
+    if (!autosteer_enabled) control.reset_steering();
+    if (ceased.throttle || ceased.steering || ceased.autosteer) facts.emplace_back(ceased);
+  }
+}
+
+void Universe::expire_detached_controls() {
+  for (const auto id : craft_order_) {
+    auto &entry = craft_.at(id);
+    const auto session_id = session_for_craft(id);
+    const auto *session = control(session_id);
+    if (!session || session->attached() || entry.frozen ||
+        entry.published_seed_revision != entry.craft->seed_revision())
+      continue;
+
+    const auto &held = session->held();
+    const auto &vehicle = *entry.craft;
+    const auto &intent = vehicle.control();
+    if (intent.throttle() != 0.0 || intent.steering() != 0.0 || intent.manual_steering() != 0.0 ||
+        held.throttle_set || held.throttle_delta != 0.0 || held.steering != 0.0 ||
+        controls_.has_pending(session_id) || !vehicle.newtonian().pending_part_loads().empty())
+      continue;
+
+    const bool automatic = std::ranges::any_of(vehicle.parts(), [](const auto &part) {
+      return std::ranges::any_of(part.installed_plugins(), [](const auto &plugin) {
+        const auto *pod = dynamic_cast<const craft::plugin::CommandPlugin *>(plugin.get());
+        return pod && pod->auto_steer_enabled();
+      });
+    });
+    if (automatic) continue;
+
+    try {
+      const auto sample = sample_live_craft(id);
+      if (!sample || !is_finite(sample->state.velocity)) continue;
+      const double radius = sample->state.position.length();
+      if (!(radius > 0.0) || !std::isfinite(radius)) continue;
+    } catch (const std::domain_error &) {
+      continue;
+    } catch (const std::runtime_error &) {
+      continue;
+    } catch (const std::invalid_argument &) {
+      continue;
+    }
+
+    // Drop the previous pilot's hold selection and target along with the session.
+    for (const auto &part : vehicle.parts()) {
+      for (const auto &plugin : part.installed_plugins()) {
+        if (auto *pod = dynamic_cast<craft::plugin::CommandPlugin *>(plugin.get())) {
+          pod->set_auto_steer_mode(craft::AutoSteerMode::manual);
+          pod->set_auto_steer_target(0);
+        }
+      }
+    }
+
+    // Running boundaries drain their commands first. While paused, a queued command
+    // keeps its session alive until the router delivers it.
+    craft_sessions_.erase(id);
+    sessions_.erase(session_id);
+    physics_manager_->session_expired(*this, id);
+  }
 }
 
 void Universe::publish_tick(double ut_sec) noexcept {
@@ -543,7 +644,8 @@ std::optional<double> Universe::craft_interaction_radius_meters(CraftId id) cons
 
 void Universe::discard_held_input() {
   for (const auto id : craft_ids()) {
-    if (auto *session = control(session_for_craft(id))) session->held_ = {};
+    if (auto *session = control(session_for_craft(id)); session && session->attached())
+      session->held_ = {};
   }
 }
 
@@ -561,8 +663,14 @@ StepResult Universe::step(StepRequest request) {
 }
 
 StepResult Universe::step(StepRequest request, AdvanceInterval advance_interval) {
-  controls_.set_pilot_locked(warp().rails_only);
   StepResult result;
+  if (request == StepRequest::paused) {
+    reconcile_actuation(result.facts);
+    expire_detached_controls();
+    warp_manager_->publish_limits(physics_manager_->warp_limits(*this, !warp().rails_only));
+    return result;
+  }
+  controls_.set_pilot_locked(warp().rails_only);
   result.commands.swap(close_results_);
   auto pending = controls_.drain(true);
   result.commands.insert(
@@ -570,6 +678,8 @@ StepResult Universe::step(StepRequest request, AdvanceInterval advance_interval)
       std::make_move_iterator(pending.begin()),
       std::make_move_iterator(pending.end())
   );
+  reconcile_actuation(result.facts);
+  expire_detached_controls();
   const bool locked_at_entry = warp().rails_only;
   warp_manager_->publish_limits(physics_manager_->warp_limits(*this, !locked_at_entry));
   const auto index = warp_manager_->resolve(result.commands);
@@ -666,7 +776,10 @@ TickResult Universe::advance_motion(
 
   if (drain_craft_commands) (void)controls_.apply_commands();
   if (dt_sec == 0) {
-    return {};
+    TickResult result;
+    reconcile_actuation(result.facts);
+    expire_detached_controls();
+    return result;
   }
 
   std::vector<PreparedCraftStep> steps;
@@ -833,6 +946,7 @@ TickResult Universe::advance_motion(
         (void)apply_held_input(session->id());
     }
   }
+  reconcile_actuation(result.facts);
   physics_manager_->collect_inputs(*this, physics_step, dt_sec, pilot_locked);
   for (const auto &step : steps) {
     if (!physics_step.contains(step.id))
@@ -872,7 +986,6 @@ TickResult Universe::advance_motion(
   }
   physics_manager_->finish(*this, physics_step, next_ut_sec, result.facts);
   publish_tick(next_ut_sec);
-  physics_manager_->relieve_world_pressure(*this);
   for (const auto id : craft_order_) {
     auto &frame = craft_.at(id).craft->effect_frame_;
     if (!frame) continue;
@@ -890,6 +1003,10 @@ TickResult Universe::advance_motion(
   }
   update_nozzle_frames();
   particles_.step(*this, dt_sec);
+  // Publish effects from the last firing interval before a dry engine shuts down.
+  reconcile_actuation(result.facts);
+  expire_detached_controls();
+  physics_manager_->relieve_world_pressure(*this);
   std::ranges::stable_sort(result.facts, {}, [](const TickFact &fact) {
     return std::visit([](const auto &item) { return item.ut_sec; }, fact);
   });

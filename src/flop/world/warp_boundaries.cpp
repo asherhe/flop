@@ -269,7 +269,9 @@ bool PhysicsManager::report_boundaries(
     const auto &[first, second] = boundary.pair;
     if (boundary.ut_sec > universe.ut_sec()) break;
     if (boundary.kind == BoundaryKind::warning) {
-      if (!was_on_rails) continue;
+      // The last controlling session may have expired while advancing to this boundary.
+      if (!was_on_rails || (!controlled(universe, first) && !controlled(universe, second)))
+        continue;
       constexpr bool enforced = true;
       warned_entries_[boundary.pair] = boundary.entry_ut_sec;
       result.facts.emplace_back(

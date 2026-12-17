@@ -95,11 +95,19 @@ double EnginePlugin::available_propellant_fraction(
   return std::max(prop_factor, 0.0);
 }
 
-bool EnginePlugin::requires_controllable_warp(
-    const CraftContext &ctx, const CraftControl &command
-) const {
-  return command.throttle() * config_.thrust_newtons > 0.0 && config_.thrust_direction != Vec2d{} &&
-         has_usable_mixture() && available_propellant_fraction(ctx, 1.0) > 0.0;
+bool EnginePlugin::has_usable_propellant(const CraftContext &ctx) const {
+  return has_usable_mixture() && available_propellant_fraction(ctx, 1.0) > 0.0;
+}
+
+ActuationCapability EnginePlugin::available_actuation(const CraftContext &ctx) const {
+  return {
+      .can_actuate_throttle = config_.thrust_newtons > 0.0 && config_.thrust_direction != Vec2d{} &&
+                             has_usable_propellant(ctx)
+  };
+}
+
+void EnginePlugin::shutdown_if_starved(const CraftContext &ctx) {
+  if (enabled() && !has_usable_propellant(ctx)) set_enabled(false);
 }
 
 void EnginePlugin::tick(CraftContext &ctx, const StepState &step) {

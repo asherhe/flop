@@ -71,6 +71,7 @@ private:
   void release_steering(CraftId craft);
 
   std::vector<Result> drain(bool include_world_commands);
+  [[nodiscard]] bool has_pending(ControlSessionId session) const;
   struct PendingCommand {
     ControlSessionId session;
     SimulationCommand command;

@@ -18,12 +18,10 @@ void Game::own_control(world::ControlSessionId id) {
 
 void Game::forward_guidance() {
   auto &universe = *scene.universe;
-  std::erase_if(owned_controls_, [&](const auto &control) {
-    return !universe.control(control.id);
-  });
   const auto guidance = maneuvers.maneuver_guidance(universe);
   for (auto &control : owned_controls_) {
     auto *session = universe.control(control.id);
+    if (!session) continue;
     const auto entry = std::ranges::find(guidance, session->craft(), &ManeuverGuidance::craft);
     if (entry != guidance.end()) {
       session->submit(world::SetManeuverGuidance{entry->direction});
@@ -47,10 +45,11 @@ GameUpdate Game::advance(
     scheduler.clear_debt();
   }
   maneuvers.update_plans(universe);
-  if (paused) return result;
 
-  result.due_steps = scheduler.due_steps(real_elapsed);
-  result.discarded_real_time_sec = scheduler.discarded_real_time_sec();
+  if (!paused) {
+    result.due_steps = scheduler.due_steps(real_elapsed);
+    result.discarded_real_time_sec = scheduler.discarded_real_time_sec();
+  }
   const auto start = std::chrono::steady_clock::now();
 
   const auto collect = [&](world::StepResult &step) {
@@ -70,14 +69,17 @@ GameUpdate Game::advance(
         std::make_move_iterator(step.facts.begin()),
         std::make_move_iterator(step.facts.end())
     );
+    std::erase_if(owned_controls_, [&](const auto &control) {
+      return !universe.control(control.id);
+    });
     if (step.blocked) result.blocked = std::move(step.blocked);
     if (stopped || result.blocked) scheduler.clear_debt();
     return stopped || result.blocked;
   };
 
   if (result.due_steps == 0) {
-    forward_guidance();
-    auto step = universe.step(world::StepRequest::service);
+    if (!paused) forward_guidance();
+    auto step = universe.step(paused ? world::StepRequest::paused : world::StepRequest::service);
     (void)collect(step);
     return result;
   }

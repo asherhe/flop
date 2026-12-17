@@ -23,16 +23,15 @@ enum class ParticleEmitterRole { core, trail };
 // propellant mixture at the rate the rocket equation demands, scales thrust
 // down to whatever propellant it can actually draw, drains that propellant from
 // the parts it can reach, and applies the resulting thrust at its mounting
-// point. running a propellant dry shuts the engine down for the rest of the
-// flight.
+// point. a starved engine shuts down and requires explicit re-enabling.
 class EnginePlugin : public PartPlugin {
 public:
   EnginePlugin(EngineConfig config, const ResourceRegistry &registry, bool enabled);
 
   void tick(CraftContext &ctx, const StepState &step) override;
-  [[nodiscard]] bool requires_controllable_warp(
-      const CraftContext &ctx, const CraftControl &command
-  ) const override;
+  [[nodiscard]] ActuationCapability available_actuation(const CraftContext &ctx) const override;
+  // When thrust is demanded, latch a dry engine off at the simulation boundary.
+  void shutdown_if_starved(const CraftContext &ctx);
   void reset_step() override { clear_effect_strengths(); }
 
   [[nodiscard]] const EngineConfig &config() const noexcept { return config_; }
@@ -55,6 +54,7 @@ private:
   void on_disabled() noexcept override;
   void clear_effect_strengths() noexcept;
   [[nodiscard]] bool has_usable_mixture() const noexcept;
+  [[nodiscard]] bool has_usable_propellant(const CraftContext &ctx) const;
   [[nodiscard]] double available_propellant_fraction(
       const CraftContext &ctx, double mixture_scale
   ) const;

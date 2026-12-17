@@ -78,10 +78,8 @@ public:
     }
   }
 
-  [[nodiscard]] bool requires_controllable_warp(
-      const CraftContext &, const CraftControl &command
-  ) const override {
-    return steering_torque(command.manual_steering()) != 0.0;
+  [[nodiscard]] ActuationCapability available_actuation(const CraftContext &) const override {
+    return {.can_actuate_steering = config_.torque_newton_meters != 0.0};
   }
 
   [[nodiscard]] const ReactionWheelConfig &config() const noexcept { return config_; }

@@ -119,6 +119,7 @@ public:
   void finish(Universe &universe, Step &step, double next_ut_sec, std::vector<TickFact> &facts);
   void select_regime(Universe &universe, bool rails_only);
   void relieve_world_pressure(Universe &universe);
+  void session_expired(Universe &universe, CraftId id);
   [[nodiscard]] std::vector<WarpLimit> warp_limits(Universe &universe, bool preview_held);
   struct Subdivision {
     int intervals;
