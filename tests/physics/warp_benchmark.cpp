@@ -26,9 +26,11 @@
 #include "flop/config/decode/resources.hpp"
 #include "flop/config/decode/save.hpp"
 #include "flop/math/utils.hpp"
+#include "flop/physics/contact_index.hpp"
 #include "flop/world/comoving_frame.hpp"
 #include "flop/world/control_session.hpp"
 
+#include "support/detailed_collision_fixture.hpp"
 #include "support/orbital_scene.hpp"
 #include "support/universe_physics_access.hpp"
 #include "support/universe_tick_access.hpp"
@@ -452,6 +454,121 @@ void measure_world_lifecycle() {
            assembly_world.remove_craft(id);
          }));
 }
+
+void measure_detailed_collisions() {
+  using world::test::CollisionFixture;
+  constexpr int repeats = 24;
+  std::cout << "fixture,warp,expected_pairs,missed_pairs,peak_committed_depth_m,"
+               "peak_gain_j,world_steps,mean_encounter_us,peak_outer_us,inconclusive_casts,"
+               "invalid_motion_queries,unresolved_advances,budget_enlargements,maximum_enlargement\n";
+  for (const int warp : {1, 20}) {
+    for (const auto kind : CollisionFixture::kinds) {
+      double total_time = 0;
+      double peak_outer = 0;
+      double worst_depth = 0;
+      double worst_gain = 0;
+      int most_steps = 0;
+      world::ContactRefinementStats peak_stats;
+      std::size_t misses = 0;
+      using Kind = CollisionFixture::Kind;
+      const int expected = kind == Kind::clear ? 0 :
+                           kind == Kind::three || kind == Kind::stress || kind == Kind::fast_stress ? 2 : 1;
+      for (int run = 0; run < repeats; ++run) {
+        CollisionFixture scene(kind, warp);
+        auto &universe = scene.universe;
+        (void)universe.step(world::StepRequest::service);
+        int steps = 0;
+        CollisionFixture::Measurements measured;
+        world::ContactRefinementStats stats;
+        for (int outer = 0; outer < (warp == 1 ? 20 : 8); ++outer) {
+          const auto start = Clock::now();
+          const auto tick = UniverseTickAccess::tick(universe, scene.outer_duration);
+          const double wall = std::chrono::duration<double, std::micro>(Clock::now() - start).count();
+          if (tick.blocked) throw std::runtime_error(tick.blocked->detail);
+          total_time += wall;
+          peak_outer = std::max(peak_outer, wall);
+          scene.measure_committed(tick.facts, measured);
+          if (const auto *local = UniversePhysicsAccess::neighborhood(universe, scene.ids.front())) {
+            steps += local->last_world_steps();
+            const auto outer_stats = local->contact_refinement_stats();
+            stats.inconclusive_casts += outer_stats.inconclusive_casts;
+            stats.invalid_motion_queries += outer_stats.invalid_motion_queries;
+            stats.unresolved_advances += outer_stats.unresolved_advances;
+            stats.budget_enlargements += outer_stats.budget_enlargements;
+            stats.maximum_enlargement = std::max(stats.maximum_enlargement, outer_stats.maximum_enlargement);
+          }
+        }
+        most_steps = std::max(most_steps, steps);
+        const auto pairs = expected ? scene.expected_contacts() : decltype(scene.expected_contacts()){};
+        std::vector<std::pair<world::CraftId, world::CraftId>> missed;
+        std::ranges::set_difference(pairs, measured.contacts, std::back_inserter(missed));
+        misses = std::max(misses, missed.size());
+        if (!std::ranges::includes(pairs, measured.contacts))
+          throw std::runtime_error("Unexpected collision in detailed fixture");
+        worst_depth = std::max(worst_depth, measured.max_depth);
+        worst_gain = std::max(worst_gain, measured.max_energy - scene.initial_energy);
+        peak_stats.inconclusive_casts = std::max(peak_stats.inconclusive_casts, stats.inconclusive_casts);
+        peak_stats.invalid_motion_queries = std::max(peak_stats.invalid_motion_queries, stats.invalid_motion_queries);
+        peak_stats.unresolved_advances = std::max(peak_stats.unresolved_advances, stats.unresolved_advances);
+        peak_stats.budget_enlargements = std::max(peak_stats.budget_enlargements, stats.budget_enlargements);
+        peak_stats.maximum_enlargement = std::max(peak_stats.maximum_enlargement, stats.maximum_enlargement);
+      }
+      std::cout << CollisionFixture::names[static_cast<std::size_t>(kind)] << ',' << warp << ','
+                << expected << ',' << misses << ',' << worst_depth << ',' << worst_gain << ','
+                << most_steps << ',' << total_time / repeats << ',' << peak_outer << ','
+                << peak_stats.inconclusive_casts << ',' << peak_stats.invalid_motion_queries << ','
+                << peak_stats.unresolved_advances << ',' << peak_stats.budget_enlargements << ',' << peak_stats.maximum_enlargement << '\n';
+    }
+  }
+}
+
+void measure_collision_index() {
+  struct Shape { std::size_t id; b2AABB bounds; };
+  std::vector<Shape> fixture;
+  // Two 2 m boxes closing at 300 m/s for 1/24 s per row, separated
+  // from the next encounter by 3 m. Include the production search pad.
+  constexpr float half = 1.02f;
+  constexpr float travel = 300.0f / 24.0f;
+  constexpr std::size_t pairs = 128;
+  for (std::size_t index = 0; index < pairs; ++index) {
+    const float y = 3.0f * static_cast<float>(index);
+    fixture.push_back({2 * index, {{-half, y - half}, {half, y + half}}});
+    fixture.push_back({2 * index + 1, {{-half, y - half}, {travel + half, y + half}}});
+  }
+
+  using Pair = std::pair<std::size_t, std::size_t>;
+  std::vector<Pair> indexed;
+  std::vector<Pair> brute;
+  auto working = fixture;
+  const auto sweep = [&] {
+    indexed.clear();
+    physics::visit_swept_overlaps(std::span(working), [&](const Shape &a, const Shape &b) {
+      indexed.emplace_back(std::min(a.id, b.id), std::max(a.id, b.id));
+    });
+  };
+  const auto reference = [&] {
+    brute.clear();
+    for (auto a = fixture.begin(); a != fixture.end(); ++a)
+      for (auto b = a + 1; b != fixture.end(); ++b)
+        if (physics::swept_bounds_overlap(a->bounds, b->bounds)) brute.emplace_back(a->id, b->id);
+  };
+  sweep();
+  reference();
+  std::ranges::sort(indexed);
+  if (indexed != brute || brute.size() != pairs) throw std::runtime_error("Collision index differs from reference");
+
+  constexpr int samples = 4000;
+  const auto indexed_time = time_samples(samples, [&](int) {
+    std::ranges::copy(fixture, working.begin());
+    sweep();
+  });
+  const auto brute_time = time_samples(samples, [&](int) { reference(); });
+  std::cout << "search,shapes,pairs,mean_us,p95_us\n"
+            << "indexed," << fixture.size() << ',' << pairs << ',' << indexed_time.mean_us << ','
+            << indexed_time.p95_us << '\n'
+            << "brute," << fixture.size() << ',' << pairs << ',' << brute_time.mean_us << ','
+            << brute_time.p95_us << '\n';
+}
 } // namespace
 
 int main(int argc, char **argv) try {
@@ -467,13 +584,22 @@ int main(int argc, char **argv) try {
     measure_distributed_neighborhoods(false);
     return 0;
   }
+  if (argc == 2 && std::string_view(argv[1]) == "--detailed-collisions") {
+    measure_detailed_collisions();
+    return 0;
+  }
+  if (argc == 2 && std::string_view(argv[1]) == "--collision-index") {
+    measure_collision_index();
+    return 0;
+  }
   if (argc == 2 && std::string_view(argv[1]) == "--world-lifecycle") {
     measure_world_lifecycle();
     return 0;
   }
   if (argc > 2 || (argc == 2 && std::string_view(argv[1]) == "--help")) {
     std::cerr << "Usage: flop_physics_benchmark [scenario.yaml | --idle-neighborhoods | "
-                 "--distributed-neighborhoods | --distributed-rails | --world-lifecycle]\n";
+                 "--distributed-neighborhoods | --distributed-rails | --world-lifecycle |\n"
+                 "--detailed-collisions | --collision-index]\n";
     return argc > 2 ? 2 : 0;
   }
   auto scenario = load_scenario(FLOP_BENCHMARK_SCENARIO);

@@ -8,11 +8,13 @@
 #include <cassert>
 #include <cmath>
 #include <limits>
+#include <set>
 #include <stdexcept>
 #include <string_view>
 
 #include "flop/craft/craft.hpp"
 #include "flop/math/utils.hpp"
+#include "flop/physics/contact_refinement.hpp"
 
 namespace flop::physics {
 namespace {
@@ -136,6 +138,8 @@ struct CraftAssembly {
   }
 
   std::vector<b2BodyId> bodies;
+  std::vector<craft::PartId> part_ids;
+  std::vector<std::vector<ContactShape>> contact_shapes;
   std::vector<double> part_inertia_per_mass_m2;
   std::vector<b2JointId> welds;
   WeldSettings weld;
@@ -183,6 +187,16 @@ std::unique_ptr<CraftAssembly> make_assembly(
     assembly->bodies.push_back(
         create_body(world_id, states[index], part_polygons[index], body_mass)
     );
+    assembly->part_ids.push_back(parts[index].part_id());
+    auto &shapes = assembly->contact_shapes.emplace_back();
+    for (const auto &polygon : part_polygons[index]) {
+      float radius = 0;
+      for (int vertex = 0; vertex < polygon.count; ++vertex)
+        radius = std::max(radius, b2Length(b2Sub(polygon.vertices[vertex], body_mass.center)));
+      shapes.push_back({
+          polygon, b2MakeProxy(polygon.vertices, polygon.count, polygon.radius), radius + polygon.radius
+      });
+    }
   }
 
   for (std::size_t index = 0; index < parts.size(); ++index) {
@@ -325,12 +339,17 @@ struct SolverInputs {
     b2BodyId body;
     b2MassData mass;
     b2Vec2 gravity_force_newtons;
+    Vec2d force_newtons;
+    double torque_newton_meters{};
+    b2Vec2 acceleration{};
+    float angular_acceleration{};
   };
   struct SolverLoad {
     b2BodyId body;
     b2Vec2 force_newtons;
     b2Pos point_meters;
     float torque_newton_meters;
+    float moment_newton_meters;
   };
   std::vector<BodyUpdate> bodies;
   std::vector<SolverLoad> loads;
@@ -340,26 +359,42 @@ struct SolverInputs {
     if (input.part_masses_kg.size() != count || input.accelerations_m_per_s2.size() != count) {
       throw std::invalid_argument("Each part needs a mass and an acceleration");
     }
+    const auto first_body = bodies.size();
     for (std::size_t i = 0; i < count; ++i) {
       const auto mass = part_mass_data(
           solver_scalar(input.part_masses_kg[i]), assembly.part_inertia_per_mass_m2[i]
       );
       bodies.push_back(
-          {assembly.bodies[i], mass, solver_vector(mass.mass * input.accelerations_m_per_s2[i])}
+          {assembly.bodies[i], mass, solver_vector(mass.mass * input.accelerations_m_per_s2[i]), {}}
       );
     }
     for (const auto &load : input.loads) {
       const auto body = assembly.bodies.at(load.part_index);
-      loads.push_back({
-          body,
-          b2Body_GetWorldVector(body, solver_vector(load.force_in_part_newtons)),
-          b2Body_GetWorldPoint(body, solver_vector(load.point_in_part_meters)),
-          solver_scalar(load.torque_newton_meters),
-      });
+      const auto force = b2Body_GetWorldVector(body, solver_vector(load.force_in_part_newtons));
+      const auto point = b2Body_GetWorldPoint(body, solver_vector(load.point_in_part_meters));
+      auto &update = bodies[first_body + load.part_index];
+      const float torque = solver_scalar(load.torque_newton_meters);
+      const float moment = solver_scalar(b2Cross(b2SubPos(point, b2Body_GetWorldCenter(body)), force));
+      (void)solver_vector(from_solver(b2ToVec2(point)));
+      update.force_newtons += from_solver(force);
+      update.torque_newton_meters += moment;
+      (void)solver_scalar(update.torque_newton_meters);
+      update.torque_newton_meters += torque;
+      (void)solver_scalar(update.torque_newton_meters);
+      (void)solver_vector(update.force_newtons);
+      loads.push_back({body, force, point, torque, moment});
+    }
+    for (std::size_t i = first_body; i < bodies.size(); ++i) {
+      auto &update = bodies[i];
+      const auto force = update.force_newtons + from_solver(update.gravity_force_newtons);
+      (void)solver_vector(force);
+      update.acceleration = solver_vector(force / update.mass.mass);
+      update.angular_acceleration =
+          solver_scalar(update.torque_newton_meters / update.mass.rotationalInertia);
     }
   }
 
-  void apply() const {
+  void apply(bool first_step = true) const {
     for (const auto &update : bodies) {
       if (update.mass.mass != b2Body_GetMass(update.body)) {
         b2Body_SetMassData(update.body, update.mass);
@@ -367,7 +402,14 @@ struct SolverInputs {
     }
     for (const auto &load : loads) {
       if (load.force_newtons.x != 0 || load.force_newtons.y != 0) {
-        b2Body_ApplyForce(load.body, load.force_newtons, load.point_meters, true);
+        if (first_step) {
+          b2Body_ApplyForce(load.body, load.force_newtons, load.point_meters, true);
+        } else {
+          // Box2D clears forces after each world step. Reapply the original
+          // force and moment about the COM in the prepared solver axes.
+          b2Body_ApplyForceToCenter(load.body, load.force_newtons, true);
+          b2Body_ApplyTorque(load.body, load.moment_newton_meters, true);
+        }
       }
       if (load.torque_newton_meters != 0) {
         b2Body_ApplyTorque(load.body, load.torque_newton_meters, true);
@@ -459,9 +501,63 @@ struct PhysicsNeighborhood::Solver {
 
   b2WorldId world;
   std::map<world::CraftId, std::unique_ptr<CraftAssembly>> assemblies;
+  ContactRefinement refinement;
+  std::vector<NeighborhoodContactSample> contact_samples;
+  std::set<world::CraftId> impacted_craft;
+  int world_steps{};
+  world::ContactRefinementStats contact_stats;
+
+  void advance(double begin_ut, double duration, int substeps, const SolverInputs *inputs);
 
   const CraftAssembly &assembly(world::CraftId id) const { return *assemblies.at(id); }
 };
+
+void PhysicsNeighborhood::Solver::advance(
+    double begin_ut, double duration, int substeps, const SolverInputs *inputs
+) {
+  world_steps = 0;
+  contact_stats = {};
+  contact_samples.clear();
+  impacted_craft.clear();
+  if (assemblies.size() < 2) {
+    refinement = {};
+    b2World_Step(world, static_cast<float>(duration), substeps);
+    world_steps = 1;
+    return;
+  }
+
+  std::vector<ContactBody> bodies;
+  for (const auto &[craft, assembly] : assemblies) {
+    for (std::size_t part = 0; part < assembly->bodies.size(); ++part) {
+      const auto *input = inputs ? &inputs->bodies[bodies.size()] : nullptr;
+      bodies.push_back({
+          assembly->bodies[part], {craft, assembly->part_ids[part]},
+          assembly->contact_shapes[part], input ? input->acceleration : b2Vec2_zero,
+          input ? input->angular_acceleration : 0
+      });
+    }
+  }
+  refinement.begin(bodies);
+  double elapsed = 0;
+  while (elapsed < duration) {
+    const double remaining = duration - elapsed;
+    const double step = refinement.plan(
+        bodies, remaining, substeps, ContactRefinement::MAX_WORLD_STEPS - world_steps, contact_stats
+    );
+    if (inputs && world_steps > 0) inputs->apply(false);
+    b2World_Step(world, static_cast<float>(step), substeps);
+    ++world_steps;
+    const double start_ut = begin_ut + elapsed;
+    elapsed = step == remaining ? duration : elapsed + step;
+    auto sample = refinement.observe(bodies, start_ut, begin_ut + elapsed, step);
+    for (const auto &impulse : sample.impulses) {
+      impacted_craft.insert(impulse.first.craft);
+      impacted_craft.insert(impulse.second.craft);
+    }
+    if (!sample.nearby.empty() || !sample.impulses.empty())
+      contact_samples.push_back(std::move(sample));
+  }
+}
 
 PhysicsNeighborhood::PhysicsNeighborhood(
     const orbit::OriginHierarchy &origins, const world::CoordFrameSnapshot &frame
@@ -522,9 +618,24 @@ void PhysicsNeighborhood::import_assembly(
   );
 }
 
+const ContactTiming &PhysicsNeighborhood::contact_timing() const {
+  return solver_->refinement.timing();
+}
+
+void PhysicsNeighborhood::inherit_contact_timing(ContactTiming timing) {
+  std::erase_if(timing.pairs, [&](const auto &pair) {
+    return !contains(pair.first) || !contains(pair.second);
+  });
+  std::erase_if(timing.loaded_pairs, [&](const auto &pair) {
+    return !timing.pairs.contains(pair);
+  });
+  solver_->refinement.inherit(std::move(timing));
+}
+
 void PhysicsNeighborhood::remove_craft(world::CraftId id) {
   if (awaiting_frame_finish_) throw std::logic_error("Finish the preceding physics frame step");
   if (!solver_->assemblies.erase(id)) throw std::out_of_range("Unknown physics assembly");
+  solver_->refinement.remove(id);
 }
 
 bool PhysicsNeighborhood::contains(world::CraftId id) const noexcept {
@@ -568,7 +679,20 @@ bool PhysicsNeighborhood::has_touching_contacts(world::CraftId a, world::CraftId
 }
 
 bool PhysicsNeighborhood::had_contact_impulse(world::CraftId id) const {
-  return solver_->assembly(id).had_contact_impulse();
+  const auto &assembly = solver_->assembly(id);
+  return solver_->impacted_craft.contains(id) || assembly.had_contact_impulse();
+}
+
+std::vector<NeighborhoodContactSample> PhysicsNeighborhood::take_contact_samples() {
+  return std::exchange(solver_->contact_samples, {});
+}
+
+int PhysicsNeighborhood::last_world_steps() const noexcept {
+  return solver_->world_steps;
+}
+
+world::ContactRefinementStats PhysicsNeighborhood::contact_refinement_stats() const noexcept {
+  return solver_->contact_stats;
 }
 
 double PhysicsNeighborhood::part_mass_kg(world::CraftId id, std::size_t part_index) const {
@@ -602,8 +726,8 @@ void PhysicsNeighborhood::apply_impulse_at_part_center(
 
 void PhysicsNeighborhood::step(double dt_sec, int substeps) {
   if (awaiting_frame_finish_) throw std::logic_error("Finish the preceding physics frame step");
-  const float solver_dt_sec = checked_step_duration(dt_sec, substeps);
-  b2World_Step(solver_->world, solver_dt_sec, substeps);
+  checked_step_duration(dt_sec, substeps);
+  solver_->advance(frame_.origin.epoch, dt_sec, substeps, nullptr);
   advance_coasting_frame(dt_sec);
 }
 
@@ -731,7 +855,7 @@ void PhysicsNeighborhood::reseed(
 
 void PhysicsNeighborhood::solve(const AssemblySteps &inputs, double dt_sec, int substeps) {
   if (awaiting_frame_finish_) throw std::logic_error("Finish the preceding physics frame step");
-  const auto solver_dt_sec = checked_step_duration(dt_sec, substeps);
+  checked_step_duration(dt_sec, substeps);
   if (inputs.size() != solver_->assemblies.size()) {
     throw std::invalid_argument("A physics step needs input for every assembly");
   }
@@ -743,7 +867,7 @@ void PhysicsNeighborhood::solve(const AssemblySteps &inputs, double dt_sec, int 
     batch.append(*assembly, input->second);
   }
   batch.apply();
-  b2World_Step(solver_->world, solver_dt_sec, substeps);
+  solver_->advance(frame_.origin.epoch, dt_sec, substeps, &batch);
 }
 
 } // namespace flop::physics

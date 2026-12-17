@@ -25,6 +25,7 @@ add_library(flop_core STATIC
     flop/orbit/prediction/soi_intercept.cpp
     flop/orbit/propagators/universal.cpp
     flop/physics/physics_neighborhood.cpp
+    flop/physics/contact_refinement.cpp
     flop/view/auto_steer.cpp
     flop/view/flight_view.cpp
     flop/view/screen.cpp

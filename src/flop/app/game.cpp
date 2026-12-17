@@ -2,9 +2,23 @@
 
 #include <algorithm>
 #include <iterator>
+#include <set>
 #include <utility>
 
 namespace flop::app {
+std::vector<world::CraftId> GameUpdate::impact_neighbors(world::CraftId pilot) const {
+  std::set<world::CollisionEpisodeId> episodes;
+  std::vector<world::CraftId> neighbors;
+  for (const auto &fact : facts) {
+    const auto *collision = std::get_if<world::PartCollision>(&fact);
+    if (!collision || collision->contact_phase != world::ContactPhase::first_impact) continue;
+    if (collision->first.craft != pilot && collision->second.craft != pilot) continue;
+    if (episodes.insert(collision->episode).second)
+      neighbors.push_back(collision->first.craft == pilot ? collision->second.craft : collision->first.craft);
+  }
+  return neighbors;
+}
+
 void Game::replace_scene(GameScene replacement) {
   scene = std::move(replacement);
   owned_controls_.clear();

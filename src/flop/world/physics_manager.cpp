@@ -20,6 +20,7 @@ namespace {
 
 constexpr double RELEASE_MARGIN_METERS = 1.0;
 constexpr double ENCOUNTER_COOLDOWN_SEC = 0.125;
+constexpr double CONTACT_EPISODE_RELEASE_SEC = 0.02;
 constexpr double RAILS_POSITION_ERROR_METERS = 0.001;
 constexpr double RAILS_ANGLE_ERROR_RAD = 0.001;
 constexpr double RAILS_VELOCITY_ERROR_M_PER_S = 0.01;
@@ -180,6 +181,22 @@ void PhysicsManager::Active::collect_inputs(
 void PhysicsManager::Active::solve(Universe &universe, NeighborhoodStep &step) {
   const auto &candidate = step.frame_step->motion().end();
   world.step_in_frame(step.inputs, candidate, substeps);
+  step.contacts = world.take_contact_samples();
+  for (auto &sample : step.contacts) {
+    if (sample.impulses.empty()) continue;
+    const auto time = sample.impulses.front().ut_sec;
+    const auto snapshot = step.frame_step->snapshot_at(time);
+    auto frame = snapshot.value_or(step.frame_step->motion().begin());
+    if (!snapshot) {
+      const double elapsed = time - frame.origin.epoch;
+      frame.origin.state.position += elapsed * frame.origin.state.velocity;
+      frame.origin.epoch = time;
+    }
+    for (auto &impulse : sample.impulses) {
+      impulse.frame = frame;
+      impulse.approximate_frame = !snapshot;
+    }
+  }
   for (auto &[id, outcome] : step.outcomes) {
     auto &registered = *universe.craft_.at(id).craft;
     registered.newtonian().clear_part_loads();
@@ -411,7 +428,11 @@ void PhysicsManager::transfer_assembly(
     physics::PhysicsNeighborhood &destination
 ) {
   copy_assembly(universe, id, source, destination);
-  if (&source != &destination) source.remove_craft(id);
+  if (&source != &destination) {
+    auto timing = source.contact_timing();
+    source.remove_craft(id);
+    destination.inherit_contact_timing(std::move(timing));
+  }
 }
 
 void PhysicsManager::transfer_to_rails(Universe &universe, CraftId craft_id) {
@@ -843,6 +864,11 @@ void PhysicsManager::commit_transfers(
     Universe &universe, Step &step, std::span<Transfer> transfers
 ) {
   if (transfers.empty()) return;
+  std::map<std::pair<Active *, Active *>, physics::ContactTiming> contact_timing;
+  for (const auto &move : transfers) {
+    if (move.source && move.destination && !move.source->world.contact_timing().pairs.empty())
+      contact_timing.try_emplace({move.source, move.destination}, move.source->world.contact_timing());
+  }
   for (auto &[id, source, destination, geometry, incoming] : transfers) {
     if (!source) {
       destination->members.insert(std::move(incoming));
@@ -854,6 +880,8 @@ void PhysicsManager::commit_transfers(
     auto member = source->members.extract(id);
     if (destination) destination->members.insert(std::move(member));
   }
+  for (auto &[route, timing] : contact_timing)
+    route.second->world.inherit_contact_timing(std::move(timing));
   for (const auto &local : active_) {
     if (local->members.empty()) continue;
     if (std::ranges::any_of(transfers, [&](const Transfer &move) {
@@ -885,6 +913,42 @@ void PhysicsManager::finish(
     if (prepared.frame_step->used_numerical_fallback())
       facts.emplace_back(NumericalFallback{local->anchor_id, next_ut_sec, true});
     local->finish(universe, prepared, next_ut_sec);
+  }
+  for (auto &[local, prepared] : step.neighborhoods) {
+    publish_collisions(prepared, facts);
+    const auto stats = local->world.contact_refinement_stats();
+    if (stats.inconclusive_casts || stats.invalid_motion_queries || stats.budget_enlargements)
+      facts.emplace_back(ContactRefinementDiagnostic{local->anchor_id, next_ut_sec, stats});
+  }
+  std::erase_if(collision_episodes_, [&](const auto &entry) {
+    return next_ut_sec - entry.second.last_contact_ut_sec > CONTACT_EPISODE_RELEASE_SEC;
+  });
+}
+
+void PhysicsManager::publish_collisions(NeighborhoodStep &step, std::vector<TickFact> &facts) {
+  for (auto &sample : step.contacts) {
+    for (auto &impulse : sample.impulses) {
+      const Pair pair{impulse.first.craft, impulse.second.craft};
+      auto episode = collision_episodes_.find(pair);
+      if (episode == collision_episodes_.end() ||
+          impulse.ut_sec - episode->second.last_contact_ut_sec > CONTACT_EPISODE_RELEASE_SEC) {
+        impulse.contact_phase = ContactPhase::first_impact;
+        episode = collision_episodes_.insert_or_assign(
+            pair, CollisionEpisode{static_cast<CollisionEpisodeId>(next_collision_episode_++), impulse.ut_sec}
+        ).first;
+      }
+      impulse.episode = episode->second.id;
+      episode->second.last_contact_ut_sec = sample.end_ut_sec;
+      facts.emplace_back(std::move(impulse));
+    }
+    for (const auto &pair : sample.nearby) {
+      const auto episode = collision_episodes_.find(pair);
+      if (episode == collision_episodes_.end()) continue;
+      if (sample.start_ut_sec - episode->second.last_contact_ut_sec > CONTACT_EPISODE_RELEASE_SEC)
+        collision_episodes_.erase(episode);
+      else
+        episode->second.last_contact_ut_sec = sample.end_ut_sec;
+    }
   }
 }
 

@@ -4,12 +4,15 @@
 #include <map>
 #include <memory>
 #include <span>
+#include <set>
+#include <utility>
 #include <vector>
 
 #include "flop/physics/part_colliders.hpp"
 #include "flop/physics/weld_settings.hpp"
 #include "flop/world/coord_frame.hpp"
 #include "flop/world/craft_id.hpp"
+#include "flop/world/part_collision.hpp"
 
 namespace flop::craft {
 class Craft;
@@ -53,6 +56,22 @@ struct AssemblyStep {
 
 using AssemblySteps = std::map<world::CraftId, AssemblyStep>;
 
+using ContactPair = std::pair<world::CraftId, world::CraftId>;
+
+struct ContactTiming {
+  std::set<ContactPair> pairs;
+  double planned_duration{};
+  double quiet_duration{};
+  std::set<ContactPair> loaded_pairs;
+};
+
+struct NeighborhoodContactSample {
+  double start_ut_sec{};
+  double end_ut_sec{};
+  std::vector<world::PartCollision> impulses;
+  std::vector<ContactPair> nearby;
+};
+
 // one solver and one frame for all participating craft
 class PhysicsNeighborhood {
 public:
@@ -82,6 +101,8 @@ public:
       std::span<const PartColliders> geometry = {}
   );
   void remove_craft(world::CraftId id);
+  [[nodiscard]] const ContactTiming &contact_timing() const;
+  void inherit_contact_timing(ContactTiming timing);
   [[nodiscard]] bool contains(world::CraftId id) const noexcept;
 
   // solved states at the authored part origins, in the craft's installation order
@@ -91,6 +112,9 @@ public:
   [[nodiscard]] bool has_touching_contacts(world::CraftId id) const;
   [[nodiscard]] bool has_touching_contacts(world::CraftId a, world::CraftId b) const;
   [[nodiscard]] bool had_contact_impulse(world::CraftId id) const;
+  [[nodiscard]] std::vector<NeighborhoodContactSample> take_contact_samples();
+  [[nodiscard]] int last_world_steps() const noexcept;
+  [[nodiscard]] world::ContactRefinementStats contact_refinement_stats() const noexcept;
   [[nodiscard]] double part_mass_kg(world::CraftId id, std::size_t part_index) const;
   [[nodiscard]] double part_inertia_kg_m2(world::CraftId id, std::size_t part_index) const;
   [[nodiscard]] std::vector<WeldSeparation> weld_separations(world::CraftId id) const;

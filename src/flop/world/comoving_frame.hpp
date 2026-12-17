@@ -27,6 +27,7 @@ public:
     PreparedStep(PreparedStep &&) noexcept = default;
     PreparedStep &operator=(PreparedStep &&) noexcept = default;
     [[nodiscard]] const CoordFrameStep &motion() const;
+    [[nodiscard]] std::optional<CoordFrameSnapshot> snapshot_at(double ut_sec) const;
     [[nodiscard]] bool used_numerical_fallback() const;
 
   private:

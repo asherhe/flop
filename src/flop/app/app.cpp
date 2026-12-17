@@ -386,6 +386,17 @@ bool App::loop_once(AppState &state) {
     const auto *stop = std::get_if<world::PhysicsStop>(&fact);
     return stop && stop->enforced;
   });
+  std::string notice;
+  if (previous_pilot != world::CraftId::invalid) {
+    for (const auto neighbor : result.impact_neighbors(previous_pilot)) {
+      if (!notice.empty()) notice += ". ";
+      notice += std::format("Collision with {}", universe.craft(neighbor).name());
+    }
+  }
+  const auto append_notice = [&](std::string message) {
+    if (!notice.empty()) notice += ". ";
+    notice += message;
+  };
   const auto reversed_commands = result.commands | std::views::reverse;
   const auto selected = std::ranges::find_if(reversed_commands, [](const auto &command) {
     return command.warp.has_value();
@@ -393,7 +404,7 @@ bool App::loop_once(AppState &state) {
   if (stop_fact != result.facts.end()) {
     if (const auto *warning = std::get_if<world::CollisionWarning>(&*stop_fact)) {
       const auto neighbor = warning->first == previous_pilot ? warning->second : warning->first;
-      state.announcement.show(
+      append_notice(
           std::format(
               "Potential collision with {} in {:.0f} s. Warp cancelled.",
               universe.craft(neighbor).name(),
@@ -409,23 +420,23 @@ bool App::loop_once(AppState &state) {
         return change && change->ut_sec == stop.ut_sec && change->effective == 1.0;
       });
       if (stop.reason == world::PhysicsStopReason::incomplete_forecast)
-        state.announcement.show(
+        append_notice(
             std::format("Incomplete encounter forecast for {}. Warp cancelled.", name)
         );
       else if (cancelled)
-        state.announcement.show(std::format("Close to {}. Warp cancelled for physics.", name));
+        append_notice(std::format("Close to {}. Warp cancelled for physics.", name));
     }
   } else if (
       !input.switch_to && selected != reversed_commands.end() &&
       selected->warp->effective < selected->warp->requested
   ) {
-    state.announcement.show(
+    append_notice(
         std::format("Warp limited to x{:g}. Physics required.", universe.warp().warp)
     );
   } else if (!input.switch_to && result.budget_limited && result.due_steps > 0) {
     const double completed_warp =
         result.simulated_sec / (result.due_steps * world::NOMINAL_STEP_SEC);
-    state.announcement.show(
+    append_notice(
         std::format(
             "Time Warp: x{:.0f} requested | x{:.0f} simulated this batch",
             universe.warp().warp,
@@ -433,8 +444,9 @@ bool App::loop_once(AppState &state) {
         )
     );
   } else if (!input.switch_to && selected != reversed_commands.end()) {
-    state.announcement.show(std::format("Time Warp: x{:.0f}", universe.warp().warp));
+    append_notice(std::format("Time Warp: x{:.0f}", universe.warp().warp));
   }
+  if (!notice.empty()) state.announcement.show(std::move(notice));
   return present_frame(state, input, logical, drawable, real_elapsed);
 }
 

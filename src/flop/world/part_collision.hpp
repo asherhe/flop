@@ -1,0 +1,62 @@
+#pragma once
+
+#include <cstdint>
+#include <optional>
+
+#include "flop/craft/ids.hpp"
+#include "flop/world/coord_frame.hpp"
+#include "flop/world/craft_id.hpp"
+
+namespace flop::world {
+
+enum class CollisionEpisodeId : std::uint64_t {};
+enum class ContactPhase { first_impact, continued };
+enum class CollisionRepresentation { detailed };
+enum class CollisionResponse { ordinary };
+
+struct CollisionPart {
+  CraftId craft;
+  craft::PartId part;
+};
+
+// A normal points from first to second. Tangent is its clockwise perpendicular.
+// Signed motion is second minus first; positive normal impulse acts on second.
+struct PartCollision {
+  CollisionEpisodeId episode{};
+  double ut_sec{};
+  CollisionPart first{};
+  CollisionPart second{};
+  CoordFrameSnapshot frame{};
+  Vec2d point_meters;
+  Vec2d normal;
+  double incoming_normal_m_per_s{};
+  double incoming_tangential_m_per_s{};
+  double normal_impulse_newton_sec{};
+  // Totals across the entire solve. Box2D exposes only a retained friction
+  // accumulator and no integrated contact moment through its public API.
+  std::optional<double> tangential_impulse_newton_sec;
+  std::optional<double> first_angular_impulse_kg_m2_per_s;
+  std::optional<double> second_angular_impulse_kg_m2_per_s;
+  double severity_joules{};
+  ContactPhase contact_phase{ContactPhase::continued};
+  CollisionRepresentation first_representation{CollisionRepresentation::detailed};
+  CollisionRepresentation second_representation{CollisionRepresentation::detailed};
+  CollisionResponse response{CollisionResponse::ordinary};
+  bool approximate_frame{};
+};
+
+struct ContactRefinementStats {
+  int inconclusive_casts{};
+  int invalid_motion_queries{};
+  int unresolved_advances{};
+  int budget_enlargements{};
+  double maximum_enlargement{1};
+};
+
+struct ContactRefinementDiagnostic {
+  CraftId craft_id;
+  double ut_sec;
+  ContactRefinementStats stats;
+};
+
+} // namespace flop::world

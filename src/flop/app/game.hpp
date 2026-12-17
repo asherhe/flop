@@ -19,6 +19,8 @@ struct GameUpdate {
   double discarded_real_time_sec{};
   bool budget_limited{};
   std::optional<world::BlockedTick> blocked;
+
+  [[nodiscard]] std::vector<world::CraftId> impact_neighbors(world::CraftId pilot) const;
 };
 
 // one clock and one set of plans for all input sources and all views

@@ -75,6 +75,26 @@ const CoordFrameStep &ComovingFrame::PreparedStep::motion() const {
   return *step_;
 }
 
+std::optional<CoordFrameSnapshot> ComovingFrame::PreparedStep::snapshot_at(double ut_sec) const try {
+  const auto &begin = step_->begin_;
+  const auto &end = step_->end_;
+  if (ut_sec == begin.origin.epoch) return begin;
+  if (ut_sec == end.origin.epoch) return end;
+  if (step_->numerical_) {
+    if (const auto state = orbit::numerical_coast(step_->origins_, begin.origin, ut_sec))
+      return CoordFrameSnapshot{*state};
+  } else if (const auto sample = step_->trajectory_.sample_at(ut_sec, step_->origins_)) {
+    return CoordFrameSnapshot{{ut_sec, sample->state, sample->native_origin_id}};
+  }
+  return {};
+} catch (const std::domain_error &) {
+  return {};
+} catch (const std::runtime_error &) {
+  return {};
+} catch (const std::invalid_argument &) {
+  return {};
+}
+
 bool ComovingFrame::PreparedStep::used_numerical_fallback() const {
   return step_->numerical_;
 }

@@ -1,4 +1,5 @@
 #include <cmath>
+#include <map>
 #include <iterator>
 #include <limits>
 #include <numbers>
@@ -14,6 +15,7 @@
 #include "flop/world/craft_interaction.hpp"
 #include "flop/world/universe.hpp"
 
+#include "support/detailed_collision_fixture.hpp"
 #include "support/universe_physics_access.hpp"
 #include "support/universe_tick_access.hpp"
 
@@ -500,4 +502,171 @@ TEST_CASE("A slow pair joins across different primaries during sequential SOI cr
   }
   CHECK(first_entered);
   CHECK(second_entered);
+}
+
+TEST_CASE("Detailed encounters deliver committed part impulses across controllable warp") {
+  using namespace flop::world;
+  using test::CollisionFixture;
+  using Kind = CollisionFixture::Kind;
+  for (const int warp : {1, 20}) {
+    for (const auto kind : CollisionFixture::kinds) {
+      if (kind == Kind::stress || kind == Kind::fast_stress) continue;
+      CAPTURE(warp, CollisionFixture::names[static_cast<std::size_t>(kind)]);
+      CollisionFixture scene(kind, warp);
+      auto &universe = scene.universe;
+      REQUIRE_FALSE(universe.step(StepRequest::service).blocked);
+      std::map<std::pair<CraftId, CraftId>, CollisionEpisodeId> episodes;
+      std::size_t impacts = 0;
+      for (int i = 0; i < (warp == 1 ? 20 : 1); ++i) {
+        const double before = universe.ut_sec();
+        const auto result = universe.step();
+        REQUIRE_FALSE(result.blocked);
+        REQUIRE(result.advanced);
+        CHECK(universe.warp().warp == warp);
+        CHECK(universe.ut_sec() == Approx(before + warp * NOMINAL_STEP_SEC));
+        double previous = before;
+        for (const auto &fact : result.facts) {
+          const double time = std::visit([](const auto &entry) { return entry.ut_sec; }, fact);
+          CHECK(time >= previous);
+          CHECK(time <= universe.ut_sec());
+          previous = time;
+          const auto *impact = std::get_if<PartCollision>(&fact);
+          if (!impact) continue;
+          CHECK(impact->frame.origin.epoch == impact->ut_sec);
+          CHECK(impact->normal.length() == Approx(1).margin(1e-5));
+          CHECK(impact->normal_impulse_newton_sec > 0);
+          CHECK_FALSE(impact->tangential_impulse_newton_sec);
+          CHECK_FALSE(impact->first_angular_impulse_kg_m2_per_s);
+          CHECK_FALSE(impact->second_angular_impulse_kg_m2_per_s);
+          CHECK(universe.craft(impact->first.craft).find_part(impact->first.part) != nullptr);
+          CHECK(universe.craft(impact->second.craft).find_part(impact->second.part) != nullptr);
+          const auto [entry, inserted] =
+              episodes.try_emplace({impact->first.craft, impact->second.craft}, impact->episode);
+          if (inserted) {
+            CHECK(impact->contact_phase == ContactPhase::first_impact);
+            ++impacts;
+          } else if (impact->episode == entry->second) {
+            CHECK(impact->contact_phase == ContactPhase::continued);
+          } else {
+            // A rebound can create another encounter. It needs a new ID and a first impulse.
+            CHECK(impact->contact_phase == ContactPhase::first_impact);
+            ++impacts;
+            entry->second = impact->episode;
+          }
+        }
+      }
+      auto expected = kind == Kind::clear ? decltype(scene.expected_contacts()){} : scene.expected_contacts();
+      CHECK(impacts == expected.size());
+      CHECK(episodes.size() == expected.size());
+      for (const auto &pair : expected) CHECK(episodes.contains(pair));
+
+      CollisionFixture replay(kind, warp);
+      REQUIRE_FALSE(replay.universe.step(StepRequest::service).blocked);
+      CollisionFixture::Measurements measured;
+      for (int outer = 0; outer < (warp == 1 ? 20 : 8); ++outer) {
+        const auto tick = UniverseTickAccess::tick(replay.universe, replay.outer_duration);
+        REQUIRE_FALSE(tick.blocked);
+        replay.measure_committed(tick.facts, measured);
+        if (kind == Kind::braking && outer == 0)
+          CHECK(measured.contacts == replay.expected_contacts());
+      }
+      INFO("peak committed penetration = " << measured.max_depth << ", peak kinetic energy = " << measured.max_energy);
+      CHECK(measured.contacts == (kind == Kind::clear ? decltype(measured.contacts){} : replay.expected_contacts()));
+      CHECK(measured.max_depth < 0.06);
+      CHECK(measured.max_energy <= replay.initial_energy * 1.01);
+    }
+  }
+}
+
+TEST_CASE("Simultaneous 100:1 impacts stress the ordinary penetration target", "[.collision-stress]") {
+  using namespace flop::world;
+  using Kind = test::CollisionFixture::Kind;
+  for (const int warp : {1, 20}) {
+    for (auto kind : {Kind::stress, Kind::fast_stress}) {
+      CAPTURE(warp, test::CollisionFixture::names[static_cast<std::size_t>(kind)]);
+      test::CollisionFixture scene(kind, warp);
+      auto &universe = scene.universe;
+      REQUIRE_FALSE(universe.step(StepRequest::service).blocked);
+      test::CollisionFixture::Measurements measured;
+      for (int outer = 0; outer < (warp == 1 ? 20 : 8); ++outer) {
+        const auto tick = UniverseTickAccess::tick(universe, scene.outer_duration);
+        REQUIRE_FALSE(tick.blocked);
+        scene.measure_committed(tick.facts, measured);
+      }
+      REQUIRE(measured.contacts == scene.expected_contacts());
+      CHECK(measured.max_depth < 0.06);
+    }
+  }
+}
+
+TEST_CASE("Contact budget pressure advances the whole neighborhood and reports reduced accuracy") {
+  using namespace flop::world;
+  test::CollisionFixture scene(test::CollisionFixture::Kind::clear, 1);
+  auto &universe = scene.universe;
+  scene.add("rail", {1000, 0}, {}, 10, 100);
+  scene.add("slider", {1000, 1.997}, {900, 0}, 10, 100);
+  scene.add("witness", {1000, 10}, {12, 0}, 10, 1);
+  const auto rail = scene.ids[2];
+  const auto slider = scene.ids[3];
+  const auto witness = scene.ids[4];
+  UniversePhysicsAccess::enable(universe, rail, rail, universe.craft(rail).part_colliders(), WELD, {100, 10}, 4);
+  for (const auto id : {slider, witness})
+    UniversePhysicsAccess::add(universe, id, universe.craft(id).part_colliders(), WELD);
+  const auto initial_x = universe.sample_live_craft(witness)->state.position.x;
+
+  bool budget_bound = false;
+  double elapsed = 0;
+  for (double duration : {1.0 / 120, 1.0 / 24}) {
+    for (auto &craft : universe.crafts())
+      if (static_cast<CraftId>(craft.runtime_id()) == slider)
+        craft.newtonian().apply_force_at_part(0, {}, {0, -1000});
+    const auto result = UniverseTickAccess::tick(universe, duration);
+    REQUIRE_FALSE(result.blocked);
+    elapsed += duration;
+    CHECK(universe.ut_sec() == Approx(elapsed));
+    const auto *local = UniversePhysicsAccess::neighborhood(universe, witness);
+    REQUIRE(local == UniversePhysicsAccess::neighborhood(universe, slider));
+    REQUIRE(local);
+    CHECK(local->last_world_steps() <= 512);
+    for (const auto &fact : result.facts) {
+      if (const auto *notice = std::get_if<ContactRefinementDiagnostic>(&fact);
+          notice && notice->stats.budget_enlargements > 0) {
+        budget_bound = true;
+        CHECK(notice->ut_sec == universe.ut_sec());
+        CHECK(notice->stats.maximum_enlargement > 1);
+        CHECK(local->last_world_steps() == 512);
+      }
+    }
+    const double displacement = universe.sample_live_craft(witness)->state.position.x - initial_x;
+    CHECK(displacement == Approx(12 * elapsed - 4.9 * elapsed * elapsed).margin(0.002));
+  }
+  CHECK(budget_bound);
+}
+
+TEST_CASE("An oblique contact publishes the observed normal transfer with explicit unavailable totals") {
+  using namespace flop::world;
+  test::CollisionFixture scene(test::CollisionFixture::Kind::edge, 1);
+  auto &universe = scene.universe;
+  REQUIRE_FALSE(universe.step(StepRequest::service).blocked);
+  const auto target = scene.ids.front();
+  const auto before = universe.sample_live_craft(target)->state.velocity;
+  const auto tick = UniverseTickAccess::tick(universe, NOMINAL_STEP_SEC);
+  REQUIRE_FALSE(tick.blocked);
+  flop::Vec2d normal_impulse;
+  int points = 0;
+  for (const auto &fact : tick.facts) {
+    if (const auto *impact = std::get_if<PartCollision>(&fact)) {
+      ++points;
+      normal_impulse -= impact->normal * impact->normal_impulse_newton_sec;
+      CHECK_FALSE(impact->tangential_impulse_newton_sec);
+      CHECK_FALSE(impact->first_angular_impulse_kg_m2_per_s);
+      CHECK_FALSE(impact->second_angular_impulse_kg_m2_per_s);
+    }
+  }
+  REQUIRE(points > 0);
+  const auto after = universe.sample_live_craft(target)->state.velocity;
+  const double actual = 10 * (after.x - before.x + 9.8 * NOMINAL_STEP_SEC);
+  // The initial normal is horizontal. The small rotation during the interval
+  // allows a limited projection of the unavailable friction onto that axis.
+  CHECK(actual == Approx(normal_impulse.x).epsilon(0.08).margin(0.5));
 }

@@ -40,6 +40,7 @@ public:
     std::optional<ComovingFrame::PreparedStep> frame_step;
     physics::AssemblySteps inputs;
     std::map<CraftId, Outcome> outcomes;
+    std::vector<physics::NeighborhoodContactSample> contacts;
   };
 
   struct Step {
@@ -257,6 +258,14 @@ private:
   std::map<CraftId, DormantShadow> dormant_;
   void mark_dormant(const Universe &universe, CraftId id);
   std::map<Pair, bool> reported_physics_;
+  struct CollisionEpisode {
+    CollisionEpisodeId id;
+    double last_contact_ut_sec;
+  };
+  // Craft identity outlives each solver and its Box2D contact handles.
+  std::uint64_t next_collision_episode_{1};
+  std::map<Pair, CollisionEpisode> collision_episodes_;
+  void publish_collisions(NeighborhoodStep &step, std::vector<TickFact> &facts);
   mutable std::map<CraftId, std::pair<Vec2d, double>> radius_cache_;
   bool rails_only_{};
 };

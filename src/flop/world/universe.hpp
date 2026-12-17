@@ -23,6 +23,7 @@
 #include "flop/world/coord_frame.hpp"
 #include "flop/world/craft_access.hpp"
 #include "flop/world/craft_id.hpp"
+#include "flop/world/part_collision.hpp"
 #include "flop/world/craft_interaction.hpp"
 #include "flop/world/particle_manager.hpp"
 #include "flop/world/physics_settings.hpp"
@@ -160,7 +161,9 @@ using TickFact = std::variant<
     NumericalFallback,
     FrozenCraft,
     RecoveredCraft,
-    ActuationCeased>;
+    ActuationCeased,
+    PartCollision,
+    ContactRefinementDiagnostic>;
 
 struct TickResult {
   std::vector<TickFact> facts; // Chronological facts from the committed tick.

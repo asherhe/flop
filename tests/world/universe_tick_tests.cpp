@@ -6,6 +6,7 @@
 #include <iterator>
 #include <limits>
 #include <numbers>
+#include <tuple>
 #include <stdexcept>
 #include <vector>
 
@@ -27,6 +28,7 @@
 #include "flop/world/control_session.hpp"
 #include "flop/world/universe.hpp"
 
+#include "support/detailed_collision_fixture.hpp"
 #include "support/universe_physics_access.hpp"
 #include "support/universe_tick_access.hpp"
 
@@ -1123,41 +1125,56 @@ TEST_CASE("Game accounts for burns on committed intervals") {
   }
 }
 
-TEST_CASE("A blocked subdivision reports the committed prefix and its facts") {
+TEST_CASE("A blocked subdivision preserves a committed contact episode through regrouping") {
   using namespace flop::world;
-  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
-  const auto id = universe.add_craft(burn_craft(), craft_types());
+  test::CollisionFixture scene(test::CollisionFixture::Kind::thin, 1);
+  auto &universe = scene.universe;
+  const auto target = scene.ids[0];
+  const auto striker = scene.ids[1];
+  for (int i = 0; i < 3; ++i) scene.add("remote", {100.0, 3.5 * i}, {}, 10, 1);
+  const auto remote = scene.ids[2];
+  REQUIRE_FALSE(UniversePhysicsAccess::admit_encounter(universe, remote, scene.ids[3]).blocked);
+  REQUIRE_FALSE(UniversePhysicsAccess::admit_encounter(universe, remote, scene.ids[4]).blocked);
   universe.submit(StepWarp{1});
-  const auto result = UniverseTickAccess::step(
+  REQUIRE_FALSE(universe.step(StepRequest::service).blocked);
+  const auto *destination = UniversePhysicsAccess::neighborhood(universe, remote);
+  REQUIRE(destination);
+  REQUIRE(destination != UniversePhysicsAccess::neighborhood(universe, target));
+
+  const auto prefix = UniverseTickAccess::step(
       universe, +[](Universe &world, double dt, bool locked, bool held) -> TickResult {
-        const auto id = world.craft_ids().front();
-        if (world.ut_sec() > 0) {
-          return {
-              {},
-              BlockedTick{
-                  id,
-                  world.ut_sec() + dt,
-                  {},
-                  TickBlockReason::incomplete_coverage,
-                  "test interval exhausted its search"
-              }
-          };
-        }
-        auto tick = UniverseTickAccess::interval(world, dt, locked, held);
-        if (!tick.blocked) {
-          tick.facts.emplace_back(AppliedSOICrossing{id, world.ut_sec(), {}, {}});
-        }
-        return tick;
+        if (world.ut_sec() > 0)
+          return {{}, BlockedTick{world.craft_ids().front(), world.ut_sec() + dt, {},
+                                  TickBlockReason::incomplete_coverage, "test interval exhausted its search"}};
+        return UniverseTickAccess::interval(world, dt, locked, held);
       }
   );
-  REQUIRE(result.blocked);
-  CHECK(result.blocked->craft_id == id);
-  CHECK(result.advanced);
+  REQUIRE(prefix.blocked);
+  CHECK(prefix.advanced);
   CHECK(universe.ut_sec() == Approx(NOMINAL_STEP_SEC));
-  CHECK(result.blocked->requested_ut_sec == Approx(2 * NOMINAL_STEP_SEC));
-  const auto &crossing = std::get<AppliedSOICrossing>(result.facts.back());
-  CHECK(crossing.craft_id == id);
-  CHECK(crossing.ut_sec == universe.ut_sec());
+  CHECK(prefix.blocked->requested_ut_sec == Approx(2 * NOMINAL_STEP_SEC));
+
+  const auto first_impact = [](const TickFact &fact) {
+    const auto *part = std::get_if<PartCollision>(&fact);
+    return part && part->contact_phase == ContactPhase::first_impact;
+  };
+  REQUIRE(std::ranges::count_if(prefix.facts, first_impact) == 1);
+  const auto episode = std::get<PartCollision>(*std::ranges::find_if(prefix.facts, first_impact)).episode;
+  REQUIRE_FALSE(UniversePhysicsAccess::admit_encounter(universe, target, remote).blocked);
+  REQUIRE(UniversePhysicsAccess::neighborhood(universe, target) == destination);
+  REQUIRE(UniversePhysicsAccess::neighborhood(universe, striker) == destination);
+
+  for (auto &craft : universe.crafts())
+    if (static_cast<CraftId>(craft.runtime_id()) == striker)
+      craft.newtonian().apply_force_at_part(0, {}, {-1000, 0});
+  const auto retry = universe.step();
+  REQUIRE_FALSE(retry.blocked);
+  CHECK(retry.advanced);
+  CHECK(std::ranges::none_of(retry.facts, first_impact));
+  CHECK(std::ranges::any_of(retry.facts, [&](const auto &fact) {
+    const auto *part = std::get_if<PartCollision>(&fact);
+    return part && part->episode == episode && part->contact_phase == ContactPhase::continued;
+  }));
 }
 
 TEST_CASE("A blocked rails-only interval leaves locked held input pending") {
@@ -1574,4 +1591,193 @@ TEST_CASE("An unrecoverable initial trajectory freezes without inventing a posit
   CHECK(universe.ut_sec() == Approx(NOMINAL_STEP_SEC));
   REQUIRE(result.commands.size() == 1);
   CHECK(result.commands.front().status == CommandRouter::Status::applied);
+}
+
+TEST_CASE("Contact refinement preserves held input and fuel through a control handoff") {
+  using namespace flop::world;
+  using flop::craft::PartAttachmentConfig;
+  using flop::physics::PartColliders;
+  constexpr double speed = 300;
+  const PartColliders square{.polygons = {{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}}};
+  const auto burn_after_approach = [&](bool contact) {
+    Universe universe({
+        .bodies = {root_body()},
+        .resources = resource_types(),
+        .physics = {.enabled = true, .recenter = {100, 0.1}},
+    });
+    auto types = craft_types();
+    types[0].colliders = types[1].colliders = square;
+    types[0].attachment_nodes = {{"bottom", {0, -1}}};
+    types[1].attachment_nodes = {{"top", {0, 1}}};
+    auto first = steering_burn_craft();
+    first.parts[0].plugins.front() = {"CommandPlugin", true, CommandConfig{true}};
+    first.parts[0].attachments = {PartAttachmentConfig{"bottom", "engine", "top"}};
+    first.parts[1].attachments = {PartAttachmentConfig{"top", "pod", "bottom"}};
+    auto second = first;
+    second.orbit->state.position += Vec2d{2 + speed * NOMINAL_STEP_SEC / 2, contact ? 0.0 : 50.0};
+    second.orbit->state.velocity += Vec2d{-speed, 0};
+    const auto receiver = universe.add_craft(first, types);
+    const auto striker = universe.add_craft(second, types);
+    REQUIRE_FALSE(universe.step(StepRequest::service).blocked);
+    const auto approach = universe.step();
+    REQUIRE_FALSE(approach.blocked);
+    const auto impact = std::ranges::find_if(approach.facts, [](const auto &fact) {
+      const auto *part = std::get_if<PartCollision>(&fact);
+      return part && part->contact_phase == ContactPhase::first_impact;
+    });
+    REQUIRE((impact != approach.facts.end()) == contact);
+    const auto first_episode = contact ? std::get<PartCollision>(*impact).episode : CollisionEpisodeId{};
+    const auto session = universe.open_control(receiver).value();
+    auto &control = *universe.control(session);
+    control.submit(SetThrottle{0.3});
+    control.submit(ToggleAutoSteer{});
+    control.submit(SelectAutoSteerHold{flop::craft::AutoSteerMode::maneuver, 0});
+    control.submit(SetManeuverGuidance{Vec2d{0, 1}});
+    control.hold({std::nullopt, 0.2, 0.5});
+    if (contact) {
+      for (auto &craft : universe.crafts()) {
+        if (static_cast<CraftId>(craft.runtime_id()) == striker)
+          craft.newtonian().apply_force_at_part(0, {}, {-120000, 0});
+      }
+    }
+    universe.submit(StepWarp{4});
+    static thread_local int outer_intervals;
+    outer_intervals = 0;
+    const auto committed = UniverseTickAccess::step(
+        universe, +[](Universe &world, double dt, bool locked, bool held) {
+          using flop::orbit::OrbitState;
+          const auto receiver_id = world.craft_ids().front();
+          const auto origin = world.craft(receiver_id).origin_id();
+          const Vec2d reference_velocity{0, 5000};
+          CoordFrameSnapshot start{{world.ut_sec(), {{}, reference_velocity}, origin}};
+          struct PartMomentum {
+            CraftId craft;
+            std::size_t index;
+            double mass;
+            CoordState state;
+            Vec2d gravity;
+          };
+          std::vector<PartMomentum> parts;
+          Vec2d known_impulse;
+          for (const auto id : world.craft_ids()) {
+            const auto &craft = world.craft(id);
+            const auto native = world.sample_live_craft(id).value();
+            const auto gravity = world.acceleration_m_per_s2(
+                {OrbitState{native.ut_sec, native.state, native.output_origin_id}, {}, craft.origin_id()}
+            );
+            const auto states = world.sample_craft_parts(id, start);
+            for (std::size_t index = 0; index < states.size(); ++index)
+              parts.push_back({id, index, craft.resources().part_mass_kg(craft.parts()[index]),
+                               states[index], gravity});
+            for (const auto &load : craft.newtonian().pending_part_loads())
+              known_impulse += dt * load.force_in_part_newtons.rotate(states[load.part_index].pose.angle_rad);
+          }
+
+          ++outer_intervals;
+          CHECK(dt == Approx(2.5 * NOMINAL_STEP_SEC));
+          CHECK(held == (outer_intervals == 1));
+          auto result = UniverseTickAccess::interval(world, dt, locked, held);
+          if (result.blocked) return result;
+
+          auto end = start;
+          end.origin.epoch = world.ut_sec();
+          end.origin.state.position += dt * reference_velocity;
+          Vec2d momentum_change;
+          for (const auto &[id, index, mass, state, gravity] : parts) {
+            const auto &craft = world.craft(id);
+            const auto mass_after = craft.resources().part_mass_kg(craft.parts()[index]);
+            const auto velocity = world.sample_craft_parts(id, end)[index].velocity_m_per_s;
+            momentum_change += mass_after * velocity - mass * state.velocity_m_per_s;
+            known_impulse += dt * mass_after * gravity + (mass_after - mass) * state.velocity_m_per_s;
+            // The fixture's engine uses a 100 s specific impulse and a +x nozzle.
+            if (id == receiver_id && index == 1)
+              known_impulse += (mass - mass_after) * (100 * 9.8) *
+                               Vec2d{1, 0}.rotate(state.pose.angle_rad);
+          }
+          CHECK((momentum_change - known_impulse).length() < 0.5);
+          return result;
+        }
+    );
+    REQUIRE_FALSE(committed.blocked);
+    CHECK(outer_intervals == 8);
+    REQUIRE(committed.advanced);
+    REQUIRE(committed.commands.size() == 5);
+    CHECK(std::ranges::all_of(committed.commands, [](const auto &command) {
+      return command.status == CommandRouter::Status::applied;
+    }));
+    CHECK(universe.ut_sec() == Approx(21 * NOMINAL_STEP_SEC));
+    CHECK(universe.warp().warp == 20);
+    const auto &craft = universe.craft(receiver);
+    CHECK(craft.control().throttle() == Approx(0.5));
+    CHECK(craft.control().manual_steering() == Approx(0.5));
+    REQUIRE(craft.find_auto_steer_command());
+    CHECK(craft.find_auto_steer_command()->auto_steer_mode() == flop::craft::AutoSteerMode::maneuver);
+    if (contact) {
+      CHECK(std::ranges::any_of(committed.facts, [&](const auto &fact) {
+        const auto *part = std::get_if<PartCollision>(&fact);
+        return part && part->episode == first_episode && part->contact_phase == ContactPhase::continued;
+      }));
+    }
+    return tank_fuel(craft);
+  };
+  const double unimpeded = burn_after_approach(false);
+  CHECK(unimpeded < 100);
+  CHECK(burn_after_approach(true) == Approx(unimpeded).margin(1e-10));
+}
+
+TEST_CASE("An independent 20x burn follows the same cadence while another world refines contact") {
+  using namespace flop::world;
+  const auto run = [&](bool encounter) {
+    Universe universe({.bodies = {root_body()}, .resources = resource_types(), .physics = {.enabled = true}});
+    auto types = craft_types();
+    const flop::physics::PartColliders square{
+        .polygons = {{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}}
+    };
+    types[0].colliders = types[1].colliders = square;
+    const auto burner = universe.add_craft(steering_burn_craft(), types);
+    if (encounter) {
+      for (int i = 0; i < 2; ++i) {
+        CraftConfig pod{
+            "Encounter pod", CraftOrbitState{"Hamswell", {{3.04e6 + i * 6.0, 0}, {-300.0 * i, 5000}}, 0},
+            {}, {{"Pod", "pod", "Pod", {}, 0, {}, {}}}
+        };
+        universe.add_craft(std::move(pod), types);
+      }
+    }
+    submit_throttle(universe, burner, 0.6);
+    universe.submit(StepWarp{4});
+    REQUIRE_FALSE(universe.step(StepRequest::service).blocked);
+    (void)hold_input(universe, burner, 0.01, 0.2);
+    const auto result = universe.step();
+    REQUIRE_FALSE(result.blocked);
+    REQUIRE(result.advanced);
+    CHECK(universe.ut_sec() == Approx(NOMINAL_STEP_SEC * 20));
+    CHECK(std::ranges::any_of(result.facts, [](const auto &fact) {
+      return std::holds_alternative<PartCollision>(fact);
+    }) == encounter);
+    const auto &craft = universe.craft(burner);
+    return std::tuple{craft.orbit_state(), tank_fuel(craft), craft.newtonian().angle_rad()};
+  };
+  const auto solitary = run(false);
+  const auto alongside = run(true);
+  CHECK(solitary == alongside);
+}
+
+
+TEST_CASE("Pilot announcements retain both first impacts alongside a warp stop") {
+  using namespace flop::world;
+  test::CollisionFixture fixture(test::CollisionFixture::Kind::three, 20);
+  auto &universe = fixture.universe;
+  REQUIRE_FALSE(universe.step(StepRequest::service).blocked);
+  auto step = universe.step();
+  REQUIRE_FALSE(step.blocked);
+  flop::app::GameUpdate update;
+  update.facts = std::move(step.facts);
+  const auto pilot = fixture.ids[0];
+  update.facts.emplace_back(PhysicsStop{
+      pilot, fixture.ids[1], universe.ut_sec(), PhysicsStopReason::interaction, true
+  });
+  auto announced = update.impact_neighbors(pilot);
+  std::ranges::sort(announced);
+  CHECK(announced == std::vector{fixture.ids[1], fixture.ids[2]});
 }

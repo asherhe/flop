@@ -61,3 +61,27 @@ report mean and p95, and verify both craft and solver counts. The lifecycle fixt
 pairs per operation. To estimate break-even idle time, add neighborhood and assembly lifecycle
 means, divide by the difference between the one-craft and zero-craft step means, and multiply
 by 1/60 second of real time or warp/60 second of simulation time.
+
+## Detailed encounters
+
+Build `flop_physics_benchmark` as above and pass `--detailed-collisions`.
+The frozen fixtures in `tests/support/detailed_collision_fixture.hpp` adapt the thin, grazing,
+edge/face, corner/face, rotating, welded and simultaneous contacts from
+`experiment/dynamic-collision-contact` at `0f40792`. The benchmark uses 20 outer intervals at
+1x and eight at 20x, with four Box2D substeps per solve. It replays each fixture 24 times.
+The braking fixture starts a thin striker at 96 m/s with a 0.85 m gap and applies 2,304 m/s²
+against its approach for the first outer interval.
+The CSV reports missed target contacts, peak penetration sampled at committed outer endpoints,
+peak positive kinetic-energy gain in the system COM frame, world-step count in the target
+neighborhood, and wall time. It also reports inconclusive casts, invalid queries, steps that
+advanced beyond an unresolved search, and the number and largest factor of budget-driven step
+enlargements.
+The 100:1 simultaneous encounters fail the ordinary penetration
+bound. To run the retained stress assertion, pass `"[.collision-stress]"` to
+`flop_core_tests`. The default gate excludes that case.
+
+Pass `--collision-index` to compare the production swept-bounds search with a benchmark-only
+all-pairs reference on 128 isolated pairs. The CSV reports 4,000 timed searches for each method.
+The fixture freezes 2 m boxes, 3 m row spacing, a 20x interval, a 300 m/s translation and a 2 cm
+search margin. Both searches must emit the same pairs. Timings cover indexing and pair emission,
+excluding shape casts and the solver.
