@@ -100,9 +100,9 @@ public:
         bool retry,
         std::span<const CraftId> excluded
     );
-    void collect_inputs(
-        Universe &universe, NeighborhoodStep &step, double dt_sec, bool pilot_locked
-    );
+    // harvest prepared loads and settled masses; plugin evaluation is owned
+    // by Universe and has already run for this interval
+    void collect_inputs(Universe &universe, NeighborhoodStep &step);
     void solve(Universe &universe, NeighborhoodStep &step);
     void finish(Universe &universe, NeighborhoodStep &step, double next_ut_sec);
 
@@ -114,7 +114,7 @@ public:
 
   [[nodiscard]] bool authoritative(CraftId id) const noexcept;
   [[nodiscard]] const physics::PhysicsNeighborhood *neighborhood(CraftId id) const noexcept;
-  void collect_inputs(Universe &universe, Step &step, double dt_sec, bool pilot_locked);
+  void collect_inputs(Universe &universe, Step &step);
   [[nodiscard]] std::optional<double> interaction_radius(
       const Universe &universe, CraftId id
   ) const;

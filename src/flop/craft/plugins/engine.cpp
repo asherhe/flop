@@ -56,8 +56,13 @@ bool EnginePlugin::needs_nozzle_frame() const {
 
 void EnginePlugin::update_nozzle_frame(const world::CoordFrameSnapshot &part_frame) {
   const auto nozzle = world::FixedFrame{nozzle_pose()}.snapshot(part_frame);
-  if (!nozzle_frame_) nozzle_frame_ = std::make_shared<world::FixedCoordFrame>(nozzle);
-  else nozzle_frame_->commit(nozzle);
+  if (!nozzle_frame_) {
+    nozzle_frame_ = std::make_shared<world::FixedCoordFrame>(nozzle);
+  } else if (nozzle.origin.epoch > nozzle_frame_->snapshot().origin.epoch) {
+    nozzle_frame_->commit(nozzle);
+  }
+  // an update at the already-committed epoch is a retry of the same
+  // interval; the frame already holds that state
 }
 
 void EnginePlugin::clear_effect_strengths() noexcept {

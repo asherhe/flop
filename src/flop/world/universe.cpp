@@ -947,11 +947,51 @@ TickResult Universe::advance_motion(
     }
   }
   reconcile_actuation(result.facts);
-  physics_manager_->collect_inputs(*this, physics_step, dt_sec, pilot_locked);
-  for (const auto &step : steps) {
-    if (!physics_step.contains(step.id))
-      craft_.at(step.id).craft->prepare_rails_motion(step.endpoint);
+  // Universe evaluates every craft's plugins once for this interval, in the
+  // order the authorities previously evaluated them: neighborhood members
+  // first, then rails craft. PhysicsManager only harvests the prepared
+  // loads and settled masses afterwards.
+  if (!last_evaluated_interval_start_ut_sec_ ||
+      *last_evaluated_interval_start_ut_sec_ != ut_sec_) {
+    evaluated_rails_start_inertia_.clear();
+    for (const auto &neighborhood : physics_step.neighborhoods) {
+      for (const auto &[id, member] : neighborhood.first->members) {
+        auto &registered = *craft_.at(id).craft;
+        if (!member.authoritative) {
+          evaluated_rails_start_inertia_[id] =
+              registered.mass_properties().moment_of_inertia_kg_m2;
+        }
+        const auto &start = registered.orbit_state();
+        const auto start_state = registered.state_at(ut_sec_);
+        registered.tick_part_plugins({
+            ut_sec_,
+            dt_sec,
+            start.origin_id,
+            start_state,
+            pilot_locked,
+            orbit::orbital_orientation(start_state),
+        });
+      }
+    }
+    for (const auto &step : steps) {
+      if (physics_step.contains(step.id)) continue;
+      auto &craft = *craft_.at(step.id).craft;
+      craft.coast_rails_motion(dt_sec);
+      craft.tick_part_plugins(step.endpoint);
+    }
+    last_evaluated_interval_start_ut_sec_ = ut_sec_;
   }
+  for (auto &[local, prepared] : physics_step.neighborhoods) {
+    for (const auto &[id, member] : local->members) {
+      if (member.authoritative) continue;
+      const auto recorded = evaluated_rails_start_inertia_.find(id);
+      prepared.outcomes[id].rails_start_inertia =
+          recorded != evaluated_rails_start_inertia_.end()
+              ? recorded->second
+              : craft_.at(id).craft->mass_properties().moment_of_inertia_kg_m2;
+    }
+  }
+  physics_manager_->collect_inputs(*this, physics_step);
   physics_manager_->solve(*this, physics_step);
 
   // Preserve each same-UT chain and insertion order across craft for ties.

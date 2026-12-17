@@ -1809,3 +1809,39 @@ TEST_CASE("Pilot announcements retain both first impacts alongside a warp stop")
   std::ranges::sort(announced);
   CHECK(announced == std::vector{fixture.ids[1], fixture.ids[2]});
 }
+
+TEST_CASE("Retrying an evaluated interval does not re-evaluate craft plugins") {
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
+  auto config = steering_burn_craft();
+  config.parts.front().plugins.front().values = CommandConfig{true};
+  // spinning toward the target, so autosteer enters its braking plan
+  config.initial_attitude = {0.0, 1200.0};
+  const CraftId id = universe.add_craft(config, craft_types());
+  auto &craft = *static_cast<flop::world::CraftAccess &>(universe).mutable_craft(id);
+  auto *command = craft.find_auto_steer_command();
+  REQUIRE(command != nullptr);
+  command->set_auto_steer_enabled(true, 0.0);
+  command->set_auto_steer_target(2.0);
+  craft.control().set_throttle(1.0);
+
+  constexpr double dt = 0.02;
+  bool braking = false;
+  for (int i = 0; i < 500 && !braking; ++i) {
+    REQUIRE_FALSE(UniverseTickAccess::tick(universe, dt).blocked);
+    braking = craft.control().steering() == -1.0;
+  }
+  REQUIRE(braking);
+  const double mass_after_interval = craft.mass_properties().total_mass_kg;
+
+  // a blocked interval retries from the same committed state: Universe does
+  // not evaluate the interval's plugins again, so the braking command stands
+  // and propellant is not charged a second time
+  REQUIRE_FALSE(UniverseTickAccess::retry_interval(universe, dt).blocked);
+  CHECK(craft.control().steering() == -1.0);
+  CHECK(craft.mass_properties().total_mass_kg == Approx(mass_after_interval));
+
+  // the next interval evaluates normally: still braking, burning again
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, dt).blocked);
+  CHECK(craft.control().steering() == -1.0);
+  CHECK(craft.mass_properties().total_mass_kg < mass_after_interval);
+}

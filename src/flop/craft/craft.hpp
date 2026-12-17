@@ -127,7 +127,9 @@ private:
   friend struct world::test::UniverseTickAccess;
 
   Vec2d step(const plugin::StepState &step);
-  void prepare_rails_motion(const plugin::StepState &step);
+  // analytical rotational coast for one rails interval; plugin evaluation is
+  // the caller's responsibility
+  void coast_rails_motion(double dt_sec);
   Vec2d commit_rails_motion(const plugin::StepState &step);
   void tick_part_plugins(const plugin::StepState &step);
   // settle prepared consumption for a committed duration, exactly once

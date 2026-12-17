@@ -286,13 +286,13 @@ void Craft::settle_prepared(double committed_dt_sec) {
 }
 
 Vec2d Craft::step(const plugin::StepState &step) {
-  prepare_rails_motion(step);
+  coast_rails_motion(step.dt_sec);
+  tick_part_plugins(step);
   return commit_rails_motion(step);
 }
 
-void Craft::prepare_rails_motion(const plugin::StepState &step) {
-  newtonian_.coast(mass_properties().moment_of_inertia_kg_m2, step.dt_sec);
-  tick_part_plugins(step);
+void Craft::coast_rails_motion(double dt_sec) {
+  newtonian_.coast(mass_properties().moment_of_inertia_kg_m2, dt_sec);
 }
 
 Vec2d Craft::commit_rails_motion(const plugin::StepState &step) {

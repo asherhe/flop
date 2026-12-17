@@ -332,6 +332,15 @@ private:
   void select_warp(std::size_t index, StepResult &result);
   void discard_held_input();
   CommandRouter::Status apply_held_input(ControlSessionId id);
+  // Universe owns craft plugin evaluation for every authority: advance_motion
+  // ticks each craft once per interval, delegating to Craft. A retry of the
+  // interval starting at the current UT (blocked step, subdivision) does not
+  // re-evaluate: prepared outputs stand in plugin and control state, so
+  // stateful plugins may assume time advanced between ticks and settlement
+  // charges each interval once. Craft is not aware of retries. StepState
+  // ut_sec is the interval start for neighborhood craft and the endpoint for
+  // rails craft; interval identity stays here rather than in the
+  // plugin-facing state. Guard state is declared with the other members.
   void reconcile_actuation(std::vector<TickFact> &facts);
   void expire_detached_controls();
 
@@ -401,6 +410,13 @@ private:
   std::unordered_map<CraftId, ControlSessionId> craft_sessions_;
   std::uint64_t next_session_id_{1};
   std::unique_ptr<PhysicsManager> physics_manager_;
+  // start UT of the most recent plugin evaluation, and the pre-evaluation
+  // inertia recorded for non-authoritative neighborhood members. Both are
+  // retained across a retry of that interval: the guard skips re-evaluation
+  // and the recorded inertia is restored into the retry's outcomes instead
+  // of being recaptured after settlement drained propellant.
+  std::optional<double> last_evaluated_interval_start_ut_sec_;
+  std::map<CraftId, double> evaluated_rails_start_inertia_;
   std::unique_ptr<WarpManager> warp_manager_;
   ParticleManager particles_;
 };

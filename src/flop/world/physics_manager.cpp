@@ -153,25 +153,11 @@ std::optional<BlockedTick> PhysicsManager::Active::prepare(
   return std::nullopt;
 }
 
-void PhysicsManager::Active::collect_inputs(
-    Universe &universe, NeighborhoodStep &step, double dt_sec, bool pilot_locked
-) {
-  for (const auto &[id, member] : members) {
+void PhysicsManager::Active::collect_inputs(Universe &universe, NeighborhoodStep &step) {
+  for (const auto &member_entry : members) {
+    const auto id = member_entry.first;
     auto &registered = *universe.craft_.at(id).craft;
     auto &outcome = step.outcomes[id];
-    if (!member.authoritative) {
-      outcome.rails_start_inertia = registered.mass_properties().moment_of_inertia_kg_m2;
-    }
-    const auto &start = registered.orbit_state();
-    const auto start_state = registered.state_at(universe.ut_sec_);
-    registered.tick_part_plugins({
-        universe.ut_sec_,
-        dt_sec,
-        start.origin_id,
-        start_state,
-        pilot_locked,
-        orbit::orbital_orientation(start_state),
-    });
 
     auto &input = step.inputs.at(id);
     auto &part_masses_kg = input.part_masses_kg;
@@ -994,11 +980,8 @@ void PhysicsManager::commit_transfers(
   std::erase_if(active_, [](const auto &local) { return local->members.empty(); });
 }
 
-void PhysicsManager::collect_inputs(
-    Universe &universe, Step &step, double dt_sec, bool pilot_locked
-) {
-  for (auto &[local, prepared] : step.neighborhoods)
-    local->collect_inputs(universe, prepared, dt_sec, pilot_locked);
+void PhysicsManager::collect_inputs(Universe &universe, Step &step) {
+  for (auto &[local, prepared] : step.neighborhoods) local->collect_inputs(universe, prepared);
 }
 
 void PhysicsManager::solve(Universe &universe, Step &step) {
