@@ -492,6 +492,158 @@ TEST_CASE("Autosteer configuration remains available with the pilot locked") {
 }
 
 
+TEST_CASE("Inert detached sessions expire after ordered command delivery") {
+  using namespace flop::world;
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
+  const auto id = universe.add_craft(pod_craft("First"), pod_types());
+  const auto other = universe.add_craft(pod_craft("Second"), pod_types());
+  flop::input::PilotController pilot;
+  REQUIRE(pilot.assign(universe, id));
+  const auto old_id = pilot.session();
+  auto *old = universe.control(old_id);
+  old->submit(SetThrottle{0.6});
+  old->submit(SetThrottle{0.0});
+  REQUIRE(pilot.assign(universe, other));
+  REQUIRE(universe.control(old_id));
+  CHECK(universe.step(StepRequest::paused).commands.empty());
+  REQUIRE(universe.control(old_id));
+
+  const auto result = universe.step(StepRequest::service);
+  REQUIRE(result.commands.size() == 2);
+  for (const auto &command : result.commands) {
+    CHECK(command.session == old_id);
+    CHECK(command.status == Status::applied);
+  }
+  CHECK(std::get<SetThrottle>(std::get<CraftCommand>(result.commands[0].command)).throttle == 0.6);
+  CHECK_FALSE(universe.control(old_id));
+  CHECK(universe.control(pilot.session()));
+  CHECK(universe.session_for_craft(id) == ControlSessionId::invalid);
+
+  universe.submit(old_id, SetThrottle{1});
+  REQUIRE(pilot.assign(universe, id));
+  const auto fresh = pilot.session();
+  REQUIRE(fresh != old_id);
+  universe.submit(fresh, SetThrottle{0.25});
+  const auto reopened = universe.step(StepRequest::service);
+  REQUIRE(reopened.commands.size() == 2);
+  CHECK(reopened.commands[0].session == old_id);
+  CHECK(reopened.commands[0].status == Status::missing_target);
+  CHECK(reopened.commands[1].session == fresh);
+  CHECK(reopened.commands[1].status == Status::applied);
+  CHECK(universe.craft(id).control().throttle() == 0.25);
+  CHECK(universe.craft(id).control().steering() == 0.0);
+  CHECK_FALSE(universe.control(fresh)->held().throttle_set);
+}
+
+
+TEST_CASE("An inert detached session expires before requesting a physics solver") {
+  using namespace flop::world;
+  Universe universe(
+      {.bodies = {root_body()}, .resources = resource_types(), .physics = {.enabled = true}}
+  );
+  const auto id = universe.add_craft(pod_craft("No colliders"), pod_types());
+  auto &session = open(universe, id);
+  const auto session_id = session.id();
+  session.set_attached(false);
+  const auto result = universe.step();
+  REQUIRE(result.advanced);
+  CHECK_FALSE(result.blocked);
+  CHECK(result.facts.empty());
+  CHECK_FALSE(universe.control(session_id));
+}
+
+TEST_CASE("Detached held input and queued part loads defer expiry") {
+  using namespace flop::world;
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
+  const auto id = universe.add_craft(pod_craft("Delayed"), pod_types());
+  auto &craft = *static_cast<CraftAccess &>(universe).mutable_craft(id);
+  auto &session = open(universe, id);
+  const auto session_id = session.id();
+  session.set_attached(false);
+  SECTION("held input is retained even while rails-locked") {
+    session.hold({0.0, 0.0, 0.0});
+    universe.submit(StepWarp{5});
+    CHECK_FALSE(universe.step(StepRequest::service).advanced);
+    REQUIRE(universe.warp().rails_only);
+    REQUIRE(universe.control(session_id));
+    CHECK(session.held().throttle_set == 0.0);
+    session.set_attached(false);
+    CHECK_FALSE(universe.step(StepRequest::service).advanced);
+  }
+  SECTION("part loads survive a command-only boundary") {
+    craft.newtonian().apply_force_at_part(0, {}, {0, 1});
+    CHECK_FALSE(universe.step(StepRequest::service).advanced);
+    REQUIRE(universe.control(session_id));
+    REQUIRE_FALSE(craft.newtonian().pending_part_loads().empty());
+    REQUIRE(universe.step().advanced);
+    CHECK(craft.newtonian().pending_part_loads().empty());
+  }
+  CHECK_FALSE(universe.control(session_id));
+}
+
+TEST_CASE("Detach releases manual input and keeps maneuver guidance and autosteer armed") {
+  using namespace flop::world;
+  using flop::craft::AutoSteerMode;
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
+  auto config = pod_craft("Guided");
+  config.parts.front().plugins.front().values = CommandConfig{true};
+  const auto id = universe.add_craft(std::move(config), pod_types());
+  auto &session = open(universe, id);
+  const auto session_id = session.id();
+  const auto *pod = universe.craft(id).find_auto_steer_command();
+  REQUIRE(pod);
+  session.submit(ToggleAutoSteer{});
+  session.submit(SelectAutoSteerHold{AutoSteerMode::maneuver, 0});
+  session.submit(SetManeuverGuidance{flop::Vec2d{1, 0}});
+  session.hold({std::nullopt, 0.0, 0.5});
+  REQUIRE(universe.step().advanced);
+  CHECK(universe.craft(id).control().manual_steering() == 0.5);
+  session.hold({0.8, 0.2, 0.5});
+  session.set_attached(false);
+  CHECK_FALSE(session.held().throttle_set);
+  CHECK(session.held().throttle_delta == 0.0);
+  CHECK(session.held().steering == 0.0);
+  CHECK(universe.craft(id).control().manual_steering() == 0.0);
+  REQUIRE(pod->auto_steer_enabled());
+  CHECK(pod->auto_steer_target_rad() == Catch::Approx(3 * std::numbers::pi / 2));
+
+  session.submit(EndManeuverGuidance{});
+  (void)universe.step(StepRequest::service);
+  REQUIRE(universe.control(session_id));
+  CHECK(pod->auto_steer_enabled());
+  CHECK(pod->auto_steer_mode() == AutoSteerMode::maneuver);
+  CHECK(pod->auto_steer_target_rad() == Catch::Approx(3 * std::numbers::pi / 2));
+
+  session.submit(ToggleAutoSteer{});
+  (void)universe.step(StepRequest::service);
+  CHECK_FALSE(universe.control(session_id));
+  const auto &fresh = open(universe, id);
+  CHECK(fresh.id() != session_id);
+  CHECK_FALSE(pod->auto_steer_enabled());
+  CHECK(pod->auto_steer_mode() == AutoSteerMode::manual);
+  CHECK(pod->auto_steer_target_rad() == 0.0);
+  CHECK(universe.craft(id).control().throttle() == 0.0);
+}
+
+TEST_CASE("An uncommitted orbit does not allow detached session expiry") {
+  using namespace flop::world;
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
+  const auto id = universe.add_craft(pod_craft("Blocked"), pod_types());
+  auto &session = open(universe, id);
+  const auto session_id = session.id();
+  session.set_attached(false);
+  const auto seed = universe.craft(id).orbit_state();
+  UniverseTickAccess::install_seed(universe, id, {seed.epoch, {}, seed.origin_id});
+  (void)universe.step(StepRequest::service);
+  REQUIRE(universe.control(session_id));
+  REQUIRE(UniverseTickAccess::tick(universe, 1.0).blocked);
+  REQUIRE(universe.control(session_id));
+
+  UniverseTickAccess::install_seed(universe, id, seed);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 1.0).blocked);
+  CHECK_FALSE(universe.control(session_id));
+}
+
 TEST_CASE("Propellant exhaustion cuts throttle at the committed boundary") {
   using namespace flop::world;
   using flop::craft::plugin::ResourcePlugin;
@@ -505,11 +657,14 @@ TEST_CASE("Propellant exhaustion cuts throttle at the committed boundary") {
   REQUIRE(engine->enabled());
   fuel->amount_units = 0.001;
   ControlSessionId attached{};
+  ControlSessionId detached{};
   SECTION("with an attached session") {
     attached = open(universe, id).id();
   }
   SECTION("with a detached session") {
-    open(universe, id).set_attached(false);
+    auto &session = open(universe, id);
+    detached = session.id();
+    session.set_attached(false);
   }
   SECTION("without a session") {}
   craft.control().set_throttle(1.0);
@@ -526,6 +681,7 @@ TEST_CASE("Propellant exhaustion cuts throttle at the committed boundary") {
   CHECK(ceased->ut_sec == universe.ut_sec());
   CHECK(ceased->throttle);
   if (attached != ControlSessionId::invalid) CHECK(universe.control(attached));
+  if (detached != ControlSessionId::invalid) CHECK_FALSE(universe.control(detached));
 
   fuel->amount_units = 1.0;
   craft.control().set_throttle(1.0);
@@ -533,6 +689,58 @@ TEST_CASE("Propellant exhaustion cuts throttle at the committed boundary") {
   CHECK_FALSE(engine->enabled());
   CHECK(craft.control().throttle() == 0.0);
   CHECK(fuel->amount_units == 1.0);
+}
+
+
+TEST_CASE("An engine with fuel preserves the detached burn when another runs dry") {
+  using namespace flop::world;
+  auto types = resource_types();
+  types.front().flow = ResourceFlow::none;
+  Universe universe({.bodies = {root_body()}, .resources = std::move(types)});
+  auto config = pod_craft("Two tanks");
+  auto backup = config.parts.front();
+  backup.id = "backup";
+  backup.position_meters = {0, -3};
+  backup.plugins.erase(backup.plugins.begin(), backup.plugins.begin() + 2);
+  backup.plugins.back().id = "backup-engine";
+  config.parts.push_back(std::move(backup));
+  const auto id = universe.add_craft(std::move(config), pod_types());
+  auto &craft = *static_cast<CraftAccess &>(universe).mutable_craft(id);
+  auto *limited =
+      craft.part("pod").get_plugin<flop::craft::plugin::ResourcePlugin>()->find_slot("NTO");
+  auto *reserve =
+      craft.part("backup").get_plugin<flop::craft::plugin::ResourcePlugin>()->find_slot("NTO");
+  const auto *first_engine = craft.part("pod").get_plugin<flop::craft::plugin::EnginePlugin>();
+  const auto *backup_engine = craft.part("backup").get_plugin<flop::craft::plugin::EnginePlugin>();
+  REQUIRE(limited);
+  REQUIRE(reserve);
+  REQUIRE(first_engine);
+  REQUIRE(backup_engine);
+  REQUIRE(first_engine->enabled());
+  REQUIRE(backup_engine->enabled());
+  limited->amount_units = 0.001;
+
+  auto &session = open(universe, id);
+  const auto session_id = session.id();
+  session.submit(SetThrottle{1.0});
+  session.set_attached(false);
+  const auto burn = UniverseTickAccess::tick(universe, 1.0);
+  REQUIRE_FALSE(burn.blocked);
+  CHECK(burn.facts.empty());
+  CHECK(limited->amount_units == 0.0);
+  CHECK_FALSE(first_engine->enabled());
+  CHECK(backup_engine->enabled());
+  CHECK(reserve->amount_units < 10.0);
+  CHECK(craft.control().throttle() == 1.0);
+  REQUIRE(universe.control(session_id));
+
+  reserve->amount_units = 0.0;
+  const auto dry = universe.step(StepRequest::service);
+  REQUIRE(dry.facts.size() == 1);
+  REQUIRE(std::get<ActuationCeased>(dry.facts.front()).throttle);
+  CHECK_FALSE(backup_engine->enabled());
+  CHECK(craft.control().throttle() == 0.0);
+  CHECK_FALSE(universe.control(session_id));
 }
 
 TEST_CASE("Steering cessation disables autosteer only after the last actuator is lost") {
@@ -555,6 +763,8 @@ TEST_CASE("Steering cessation disables autosteer only after the last actuator is
   CHECK(universe.step(StepRequest::service).facts.empty());
   REQUIRE(pod->auto_steer_enabled());
 
+  const auto detached = session.id();
+  session.set_attached(false);
   session.submit(SetPluginEnabled{{PartId("pod"), PluginId("backup")}, false});
   const auto lost = universe.step(StepRequest::service);
   REQUIRE(lost.facts.size() == 1);
@@ -564,8 +774,10 @@ TEST_CASE("Steering cessation disables autosteer only after the last actuator is
   CHECK(ceased->autosteer);
   CHECK_FALSE(pod->auto_steer_enabled());
 
-  session.submit(SetPluginEnabled{{PartId("pod"), PluginId("backup")}, true});
-  session.submit(SetManeuverGuidance{flop::Vec2d{0, 1}});
+  CHECK_FALSE(universe.control(detached));
+  auto &fresh = open(universe, id);
+  fresh.submit(SetPluginEnabled{{PartId("pod"), PluginId("backup")}, true});
+  fresh.submit(SetManeuverGuidance{flop::Vec2d{0, 1}});
   CHECK(universe.step(StepRequest::service).facts.empty());
   CHECK_FALSE(pod->auto_steer_enabled());
 }

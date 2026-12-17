@@ -14,6 +14,12 @@ std::vector<CommandRouter::Result> CommandRouter::apply_commands() {
   return drain(false);
 }
 
+bool CommandRouter::has_pending(ControlSessionId session) const {
+  return std::ranges::any_of(pending_, [session](const auto &entry) {
+    return entry.session == session;
+  });
+}
+
 std::vector<CommandRouter::Result> CommandRouter::drain(bool include_world_commands) {
   std::vector<CommandRouter::Result> results;
   results.reserve(pending_.size());

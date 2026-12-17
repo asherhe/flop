@@ -984,6 +984,23 @@ void PhysicsManager::mark_dormant(const Universe &universe, CraftId id) {
     dormant_.insert_or_assign(id, DormantShadow{session_id, session->attached()});
 }
 
+void PhysicsManager::session_expired(Universe &universe, CraftId id) {
+  dormant_.erase(id);
+  const auto *local = find(id);
+  // Linked craft are left to regrouping. A quiet singleton can leave immediately at
+  // committed UT, including a service boundary that does not advance the solver.
+  if (!local || local->members.size() != 1 || !local->members.at(id).managed ||
+      !can_return_to_rails(universe, id) || requires_physics(universe, id, false))
+    return;
+  const auto due = boundaries(universe, universe.ut_sec());
+  if (std::ranges::any_of(due, [id](const Boundary &boundary) {
+        return boundary.kind != BoundaryKind::warning &&
+               (boundary.pair.first == id || boundary.pair.second == id);
+      }))
+    return;
+  release_craft(universe, id);
+}
+
 void PhysicsManager::relieve_world_pressure(Universe &universe) {
   if (!physics::PhysicsNeighborhood::at_world_capacity()) return;
   const auto urgent = boundaries(universe, universe.ut_sec());

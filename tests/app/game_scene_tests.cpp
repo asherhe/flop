@@ -937,6 +937,52 @@ TEST_CASE("An unpiloted encounter stops rails warp at the mandatory boundary") {
   CHECK(local->contains(second));
 }
 
+
+TEST_CASE("Pausing after a switch expires a quiet shadow and preserves observing views") {
+  using namespace flop;
+  using namespace flop::world;
+  WarpFixture fixture;
+  auto &game = fixture.game;
+  auto &scene = game.scene;
+  auto &universe = *scene.universe;
+  const auto a = scene.craft.front();
+  auto remote = flop::test::powered_stack("remote-");
+  remote.orbit->state.position.x += 40000;
+  const auto b = universe.add_craft(std::move(remote), flop::test::stack_types());
+  scene.craft.push_back(b);
+  input::PilotController pilot;
+  view::ViewState views;
+  REQUIRE(
+      app::switch_active_craft(scene, pilot, views, a).status == app::CraftSwitch::Status::changed
+  );
+  const auto detached = pilot.session();
+  game.own_control(detached);
+  REQUIRE(universe.step().advanced);
+  REQUIRE(UniversePhysicsAccess::neighborhood(universe, a));
+
+  REQUIRE(
+      app::switch_active_craft(scene, pilot, views, b).status == app::CraftSwitch::Status::changed
+  );
+  views.map.camera.focus_on(a);
+  views.map.subject = a;
+  universe.submit(pilot.session(), SetThrottle{0.25});
+  const auto ut = universe.ut_sec();
+  const auto paused = game.advance(0, true);
+  REQUIRE(game.paused);
+  CHECK(paused.commands.empty());
+  CHECK(universe.craft(b).control().throttle() == 0.0);
+  CHECK(universe.ut_sec() == ut);
+  CHECK_FALSE(universe.control(detached));
+  CHECK_FALSE(UniversePhysicsAccess::neighborhood(universe, a));
+  CHECK(universe.control(pilot.session()));
+  CHECK(views.map.camera.anchor() == view::Focus{a});
+  CHECK(views.map.subject == a);
+  CHECK(views.flight.subject == b);
+  const auto resumed = game.advance(0, true);
+  REQUIRE(resumed.commands.size() == 1);
+  CHECK(universe.craft(b).control().throttle() == 0.25);
+}
+
 TEST_CASE("Switching between distant craft keeps both burns and the detached shadow simulated") {
   using namespace flop;
   using namespace flop::world;
@@ -982,14 +1028,9 @@ TEST_CASE("Switching between distant craft keeps both burns and the detached sha
     }
     REQUIRE_FALSE(UniversePhysicsAccess::authoritative(universe, id));
   };
-  wait_until_quiet(a);
+  REQUIRE(universe.step().advanced);
+  CHECK_FALSE(universe.control(session_a));
   CHECK(universe.craft(a).control().throttle() == 0);
-  CHECK(UniversePhysicsAccess::neighborhood(universe, a) == solver_a);
-  universe.control(session_a)->submit(SetThrottle{1});
-  REQUIRE(universe.step().advanced);
-  REQUIRE(UniversePhysicsAccess::authoritative(universe, a));
-  universe.close_control(session_a);
-  REQUIRE(universe.step().advanced);
   CHECK(UniversePhysicsAccess::neighborhood(universe, a) == solver_a);
   wait_until_quiet(a);
   REQUIRE(universe.step().advanced);
@@ -1007,7 +1048,6 @@ TEST_CASE("Rails-only warp releases distant controlled shadows and restores them
   const auto b = universe.add_craft(std::move(remote), flop::test::stack_types());
   const auto session_a = universe.open_control(a).value();
   const auto session_b = universe.open_control(b).value();
-  universe.control(session_a)->set_attached(false);
   REQUIRE(universe.step().advanced);
   REQUIRE(UniversePhysicsAccess::neighborhood(universe, a));
   REQUIRE(UniversePhysicsAccess::neighborhood(universe, b));
@@ -1020,6 +1060,10 @@ TEST_CASE("Rails-only warp releases distant controlled shadows and restores them
   REQUIRE(universe.step().advanced);
   REQUIRE(universe.warp().rails_only);
   CHECK_FALSE(UniversePhysicsAccess::neighborhood(universe));
+  auto *detached = universe.control(session_a);
+  detached->submit(ToggleAutoSteer{});
+  detached->submit(AimAutoSteer{universe.craft(a).newtonian().angle_rad() + 0.5});
+  detached->set_attached(false);
   const auto on_rails = universe.ut_sec();
   universe.submit(StepWarp{-1});
   CHECK_FALSE(universe.step(StepRequest::service).advanced);
@@ -1033,7 +1077,7 @@ TEST_CASE("Rails-only warp releases distant controlled shadows and restores them
     const auto *local = UniversePhysicsAccess::neighborhood(universe, id);
     REQUIRE(local);
     CHECK(local->snapshot().origin.epoch == universe.ut_sec());
-    CHECK_FALSE(UniversePhysicsAccess::authoritative(universe, id));
+    CHECK(UniversePhysicsAccess::authoritative(universe, id) == (id == a));
     CHECK(universe.session_for_craft(id) == session);
   }
 }

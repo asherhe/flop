@@ -167,7 +167,7 @@ struct TickResult {
   std::optional<BlockedTick> blocked;
 };
 
-enum class StepRequest { due, service };
+enum class StepRequest { due, service, paused };
 
 struct StepResult {
   std::vector<CommandRouter::Result> commands;
@@ -302,7 +302,12 @@ public:
   [[nodiscard]] const WarpStatus &warp() const noexcept;
   [[nodiscard]] static std::span<const double> warp_ladder() noexcept;
   void submit(WorldCommand command) { controls_.submit(std::move(command)); }
-  // service resolves queued commands and boundaries at committed UT without offering motion.
+  // Address a craft command by session ID. A stale ID reports missing_target at delivery.
+  void submit(ControlSessionId session, CraftCommand command) {
+    controls_.submit(session, std::move(command));
+  }
+  // Service resolves queued commands and boundaries without advancing time.
+  // Paused service reconciles control at committed UT while leaving commands queued.
   StepResult step(StepRequest request = StepRequest::due);
 
 
@@ -324,6 +329,7 @@ private:
   void discard_held_input();
   CommandRouter::Status apply_held_input(ControlSessionId id);
   void reconcile_actuation(std::vector<TickFact> &facts);
+  void expire_detached_controls();
 
   TickResult advance_motion(
       double dt_sec,
