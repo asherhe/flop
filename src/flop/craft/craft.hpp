@@ -144,7 +144,7 @@ private:
   };
 
   [[nodiscard]] const orbit::UniversalPropagator &propagator() const;
-  void install_orbit_seed(const orbit::OrbitState &seed);
+  void install_orbit_seed(const orbit::OrbitState &seed) noexcept;
 
   const world::UniverseContext *context_;
   std::uint64_t runtime_id_{};

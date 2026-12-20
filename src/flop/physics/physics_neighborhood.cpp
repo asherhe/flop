@@ -1126,27 +1126,35 @@ bool PhysicsNeighborhood::rigid_increment_within_cap(
   return true;
 }
 
-void PhysicsNeighborhood::apply_rigid_increment(
-    world::CraftId id, Vec2d delta_velocity_m_per_s, double delta_spin_rad_per_s
-) {
-  if (awaiting_frame_finish_) throw std::logic_error("Finish the preceding physics frame step");
-  if (delta_velocity_m_per_s == Vec2d{} && delta_spin_rad_per_s == 0) return;
-  if (!rigid_increment_within_cap(id, delta_velocity_m_per_s, delta_spin_rad_per_s))
-    throw std::domain_error("Rigid increment exceeds the neighborhood velocity range");
-  const auto &assembly = solver_->assembly(id);
-  const auto center = assembly.motion().center_of_mass.position;
-  struct Target {
+struct PhysicsNeighborhood::RigidIncrement::Targets {
+  struct BodyVelocity {
     b2BodyId body;
     b2Vec2 velocity;
     float spin;
   };
-  std::vector<Target> targets;
-  targets.reserve(assembly.bodies.size());
-  // Convert every target before mutating any body, so a non-finite
-  // increment cannot leave the assembly partially updated.
+  std::vector<BodyVelocity> bodies;
+  std::set<world::CraftId>::node_type impacted;
+};
+
+PhysicsNeighborhood::RigidIncrement::RigidIncrement(std::unique_ptr<Targets> targets) :
+    targets_(std::move(targets)) {}
+PhysicsNeighborhood::RigidIncrement::RigidIncrement(RigidIncrement &&) noexcept = default;
+PhysicsNeighborhood::RigidIncrement::~RigidIncrement() = default;
+
+std::optional<PhysicsNeighborhood::RigidIncrement> PhysicsNeighborhood::prepare_rigid_increment(
+    world::CraftId id, Vec2d delta_velocity_m_per_s, double delta_spin_rad_per_s
+) {
+  if (awaiting_frame_finish_) throw std::logic_error("Finish the preceding physics frame step");
+  if (delta_velocity_m_per_s == Vec2d{} && delta_spin_rad_per_s == 0)
+    return RigidIncrement{nullptr};
+  if (!rigid_increment_within_cap(id, delta_velocity_m_per_s, delta_spin_rad_per_s)) return {};
+  const auto &assembly = solver_->assembly(id);
+  const auto center = assembly.motion().center_of_mass.position;
+  auto targets = std::make_unique<RigidIncrement::Targets>();
+  targets->bodies.reserve(assembly.bodies.size());
   for (const auto body : assembly.bodies) {
     const auto body_center = from_solver(b2ToVec2(b2Body_GetWorldCenter(body)));
-    targets.push_back(
+    targets->bodies.push_back(
         {body,
          solver_vector(
              from_solver(b2Body_GetLinearVelocity(body)) + delta_velocity_m_per_s +
@@ -1155,11 +1163,29 @@ void PhysicsNeighborhood::apply_rigid_increment(
          solver_scalar(b2Body_GetAngularVelocity(body) + delta_spin_rad_per_s)}
     );
   }
-  solver_->impacted_craft.insert(id);
-  for (const auto &target : targets) {
+  if (!solver_->impacted_craft.contains(id)) {
+    std::set<world::CraftId> impacted{id};
+    targets->impacted = impacted.extract(impacted.begin());
+  }
+  return RigidIncrement{std::move(targets)};
+}
+
+void PhysicsNeighborhood::apply_rigid_increment(RigidIncrement increment) noexcept {
+  if (!increment.targets_) return;
+  solver_->impacted_craft.insert(std::move(increment.targets_->impacted));
+  for (const auto &target : increment.targets_->bodies) {
     b2Body_SetLinearVelocity(target.body, target.velocity);
     b2Body_SetAngularVelocity(target.body, target.spin);
   }
+}
+
+void PhysicsNeighborhood::apply_rigid_increment(
+    world::CraftId id, Vec2d delta_velocity_m_per_s, double delta_spin_rad_per_s
+) {
+  auto increment = prepare_rigid_increment(id, delta_velocity_m_per_s, delta_spin_rad_per_s);
+  if (!increment)
+    throw std::domain_error("Rigid increment exceeds the neighborhood velocity range");
+  apply_rigid_increment(std::move(*increment));
 }
 
 void PhysicsNeighborhood::step(double dt_sec, int substeps) {

@@ -234,7 +234,7 @@ orbit::StateVectors Craft::state_at(double ut_sec) const {
   return state;
 }
 
-void Craft::install_orbit_seed(const orbit::OrbitState &seed) {
+void Craft::install_orbit_seed(const orbit::OrbitState &seed) noexcept {
   if (seed == orbit_state_) {
     return;
   }

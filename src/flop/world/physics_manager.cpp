@@ -26,6 +26,34 @@ constexpr double RAILS_ANGLE_ERROR_RAD = 0.001;
 constexpr double RAILS_VELOCITY_ERROR_M_PER_S = 0.01;
 constexpr double RAILS_SPIN_ERROR_RAD_PER_S = 0.01;
 
+void combine_hash(std::size_t &digest, auto value) {
+  digest ^= std::hash<decltype(value)>{}(value) + 0x9e3779b9 + (digest << 6) + (digest >> 2);
+}
+
+std::size_t geometry_hash(
+    const craft::Craft &craft, std::span<const physics::PartColliders> override_colliders
+) {
+  std::size_t digest = 0;
+  const auto parts = craft.parts();
+  for (std::size_t i = 0; i < parts.size(); ++i) {
+    const auto &part = parts[i];
+    combine_hash(digest, part.part_id());
+    combine_hash(digest, part.position_meters.x);
+    combine_hash(digest, part.position_meters.y);
+    combine_hash(digest, part.angle_rad);
+    const auto &colliders = override_colliders.empty() ? part.colliders : override_colliders[i];
+    combine_hash(digest, colliders.polygons.size());
+    for (const auto &polygon : colliders.polygons) {
+      combine_hash(digest, polygon.size());
+      for (const auto &vertex : polygon) {
+        combine_hash(digest, vertex.x);
+        combine_hash(digest, vertex.y);
+      }
+    }
+  }
+  return digest;
+}
+
 bool fits_rails_motion(
     const craft::Craft &craft,
     const physics::PhysicsNeighborhood &world,
@@ -575,12 +603,15 @@ std::optional<double> PhysicsManager::interaction_radius(
   const auto &craft = *entry.craft;
   if (entry.colliders.empty() && (!settings_.enabled || !has_geometry(craft))) return {};
   const auto center = craft.mass_properties().center_of_mass_meters;
+  const auto geometry = geometry_hash(craft, entry.colliders);
   const auto found = radius_cache_.find(id);
-  if (found != radius_cache_.end() && found->second.first == center) return found->second.second;
+  if (found != radius_cache_.end() && found->second.center == center &&
+      found->second.geometry == geometry)
+    return found->second.radius;
   const auto radius = entry.colliders.empty()
                           ? interaction_radius_meters(craft, craft.part_colliders())
                           : interaction_radius_meters(craft, entry.colliders);
-  radius_cache_.insert_or_assign(id, std::pair{center, radius});
+  radius_cache_.insert_or_assign(id, InteractionRadius{center, geometry, radius});
   return radius;
 }
 
@@ -1345,9 +1376,34 @@ physics::InstantCraftState PhysicsManager::instant_state(
   return result;
 }
 
-void PhysicsManager::scan_instant_encounters(Universe &universe, double horizon_ut_sec) {
+bool PhysicsManager::InstantPlanInput::changed_from(
+    const InstantPlanInput &previous, double elapsed
+) const {
+  const auto inertia = previous.mass.moment_of_inertia_kg_m2;
+  const auto spin = inertia > 0 ? previous.angular_momentum / inertia : 0;
+  return seed_revision != previous.seed_revision ||
+         std::abs(angular_momentum - previous.angular_momentum) > 1e-9 ||
+         std::abs(mass.total_mass_kg - previous.mass.total_mass_kg) > 1e-9 ||
+         mass.center_of_mass_meters != previous.mass.center_of_mass_meters ||
+         mass.moment_of_inertia_kg_m2 != inertia ||
+         std::abs(shortest_angle_delta(angle_rad, previous.angle_rad + spin * elapsed)) > 1e-9 ||
+         geometry != previous.geometry || actuation != previous.actuation;
+}
+
+void PhysicsManager::scan_instant_encounters(
+    Universe &universe, double horizon_ut_sec, std::vector<TickFact> *facts
+) {
   if (!settings_.enabled) return;
   const double now = universe.ut_sec();
+  const auto report_skip = [&](CraftId craft, std::optional<CraftId> peer = {}) {
+    if (!facts) return;
+    const bool reported = std::ranges::any_of(*facts, [&](const TickFact &fact) {
+      const auto *diagnostic = std::get_if<InstantScanDiagnostic>(&fact);
+      return diagnostic && diagnostic->ut_sec == now && diagnostic->craft == craft &&
+             diagnostic->peer == peer;
+    });
+    if (!reported) facts->emplace_back(InstantScanDiagnostic{craft, peer, now});
+  };
   std::erase_if(instant_plans_, [&](const auto &entry) {
     return universe.craft_is_frozen(entry.first.first) ||
            universe.craft_is_frozen(entry.first.second);
@@ -1357,6 +1413,7 @@ void PhysicsManager::scan_instant_encounters(Universe &universe, double horizon_
     std::size_t index;
     double radius;
     orbit::StateVectors state;
+    InstantPlanInput input;
   };
   std::vector<Candidate> candidates;
   double max_radius = 0;
@@ -1364,20 +1421,59 @@ void PhysicsManager::scan_instant_encounters(Universe &universe, double horizon_
   for (std::size_t i = 0; i < order.size(); ++i) {
     const auto id = order[i];
     if (universe.craft_is_frozen(id)) continue;
-    const auto radius = interaction_radius(universe, id);
-    if (!radius) continue;
+    std::optional<double> radius;
     std::optional<LiveOrbitSample> sample;
     try {
+      radius = interaction_radius(universe, id);
+      if (!radius) continue;
       sample = universe.sample_live_craft(id, universe.root_origin_id_);
     } catch (const std::domain_error &) {
-      continue;
     } catch (const std::runtime_error &) {
-      continue;
-    } catch (const std::invalid_argument &) {
+    } catch (const std::invalid_argument &) {}
+    if (!sample) {
+      report_skip(id);
       continue;
     }
-    if (!sample) continue;
-    candidates.push_back({id, i, *radius, sample->state});
+    const auto &craft = universe.craft(id);
+    const auto &control = craft.control();
+    const auto &motion = craft.newtonian();
+    std::size_t actuation = 0;
+    combine_hash(actuation, rails_only_);
+    combine_hash(actuation, controlled(universe, id));
+    combine_hash(actuation, control.throttle());
+    combine_hash(actuation, control.steering());
+    combine_hash(actuation, control.manual_steering());
+    for (const auto &part : craft.parts()) {
+      for (const auto &plugin : part.installed_plugins()) {
+        combine_hash(actuation, plugin->id());
+        combine_hash(actuation, plugin->enabled());
+        if (const auto *command = dynamic_cast<const craft::plugin::CommandPlugin *>(plugin.get())) {
+          combine_hash(actuation, command->auto_steer_enabled());
+          combine_hash(actuation, command->auto_steer_mode());
+          combine_hash(actuation, command->auto_steer_target_rad());
+        }
+      }
+    }
+    for (const auto &load : motion.pending_part_loads()) {
+      combine_hash(actuation, load.part_index);
+      combine_hash(actuation, load.point_in_part_meters.x);
+      combine_hash(actuation, load.point_in_part_meters.y);
+      combine_hash(actuation, load.force_in_part_newtons.x);
+      combine_hash(actuation, load.force_in_part_newtons.y);
+      combine_hash(actuation, load.torque_newton_meters);
+    }
+    candidates.push_back(
+        {id,
+         i,
+         *radius,
+         sample->state,
+         {craft.seed_revision(),
+          motion.angle_rad(),
+          motion.angular_momentum_kg_m2_per_s(),
+          craft.mass_properties(),
+          radius_cache_.at(id).geometry,
+          actuation}}
+    );
     max_radius = std::max(max_radius, *radius);
   }
   if (candidates.size() < 2) return;
@@ -1404,23 +1500,9 @@ void PhysicsManager::scan_instant_encounters(Universe &universe, double horizon_
         // cast from. A third-craft impulse, a burn, or a spin change
         // invalidates clear and unsafe plans as well as impact plans;
         // otherwise a stale clear plan can certify a pass that now hits.
-        const auto &first_craft = universe.craft(first.id);
-        const auto &second_craft = universe.craft(second.id);
-        const bool stale =
-            existing.first_revision != first_craft.seed_revision() ||
-            existing.second_revision != second_craft.seed_revision() ||
-            std::abs(
-                existing.first_angular_momentum -
-                first_craft.newtonian().angular_momentum_kg_m2_per_s()
-            ) > 1e-9 ||
-            std::abs(
-                existing.second_angular_momentum -
-                second_craft.newtonian().angular_momentum_kg_m2_per_s()
-            ) > 1e-9 ||
-            std::abs(existing.first_mass_kg - first_craft.mass_properties().total_mass_kg) >
-                1e-9 ||
-            std::abs(existing.second_mass_kg - second_craft.mass_properties().total_mass_kg) >
-                1e-9;
+        const double elapsed = now - existing.cast_ut_sec;
+        const bool stale = first.input.changed_from(existing.inputs[0], elapsed) ||
+                           second.input.changed_from(existing.inputs[1], elapsed);
         if (passed && existing.kind != InstantPlan::Kind::impact) {
           instant_plans_.erase(plan);
           plan = instant_plans_.end();
@@ -1474,29 +1556,23 @@ void PhysicsManager::scan_instant_encounters(Universe &universe, double horizon_
         forecast =
             universe.predict_craft_interaction(first.id, second.id, combined, forecast_end);
       } catch (const std::domain_error &) {
-        continue;
       } catch (const std::runtime_error &) {
+      } catch (const std::invalid_argument &) {}
+      if (!forecast) {
+        report_skip(first.id, second.id);
         continue;
       }
       if (!forecast->encounter) {
+        if (!forecast->complete) report_skip(first.id, second.id);
         // An incomplete forecast stays a correctness block for ordinary
         // admission; it never certifies this pair clear of a rapid pass.
         if (forecast->complete && plan != instant_plans_.end()) instant_plans_.erase(plan);
         continue;
       }
       const double approach = forecast->encounter->ut_sec;
-      if (approach > std::max(horizon_ut_sec, now + ADMISSION_LEAD_SEC + combined / relative_speed))
+      if (approach > forecast_end) continue;
+      if (plan != instant_plans_.end() && std::abs(approach - plan->second.approach_ut_sec) < 0.001)
         continue;
-      if (plan != instant_plans_.end() &&
-          plan->second.kind != InstantPlan::Kind::resolved &&
-          plan->second.kind != InstantPlan::Kind::ordinary_handoff &&
-          plan->second.first_revision == universe.craft(first.id).seed_revision() &&
-          plan->second.second_revision == universe.craft(second.id).seed_revision() &&
-          std::abs(approach - plan->second.approach_ut_sec) < 0.001) {
-        plan->second.first_revision = universe.craft(first.id).seed_revision();
-        plan->second.second_revision = universe.craft(second.id).seed_revision();
-        continue;
-      }
       const auto *resident = find(first.id);
       const bool touching = resident && resident == find(second.id) &&
                             resident->world.has_touching_contacts(first.id, second.id);
@@ -1504,14 +1580,8 @@ void PhysicsManager::scan_instant_encounters(Universe &universe, double horizon_
       next.approach_ut_sec = approach;
       next.contact_ut_sec = approach;
       next.relative_speed_m_per_s = relative_speed;
-      next.first_revision = universe.craft(first.id).seed_revision();
-      next.second_revision = universe.craft(second.id).seed_revision();
-      next.first_angular_momentum =
-          universe.craft(first.id).newtonian().angular_momentum_kg_m2_per_s();
-      next.second_angular_momentum =
-          universe.craft(second.id).newtonian().angular_momentum_kg_m2_per_s();
-      next.first_mass_kg = universe.craft(first.id).mass_properties().total_mass_kg;
-      next.second_mass_kg = universe.craft(second.id).mass_properties().total_mass_kg;
+      next.cast_ut_sec = now;
+      next.inputs = {first.input, second.input};
       // Replanning the same approach after a state change must not publish
       // a second diagnostic for the same pass.
       next.diagnostic_published = diagnostic_published;
@@ -1579,9 +1649,9 @@ void PhysicsManager::scan_instant_encounters(Universe &universe, double horizon_
 }
 
 std::optional<PhysicsManager::InstantEvent> PhysicsManager::next_instant_event(
-    Universe &universe, double end_ut_sec, const Pair *exclude
+    Universe &universe, double end_ut_sec, std::vector<TickFact> &facts, const Pair *exclude
 ) {
-  scan_instant_encounters(universe, end_ut_sec);
+  scan_instant_encounters(universe, end_ut_sec, &facts);
   std::optional<InstantEvent> earliest;
   for (const auto &[pair, plan] : instant_plans_) {
     if (exclude && pair == *exclude) continue;
@@ -1633,6 +1703,7 @@ void PhysicsManager::resolve_instant_event(
   auto &plan = found->second;
   const double now = universe.ut_sec();
   const auto publish_diagnostic = [&](InstantDiagnosticReason reason) {
+    facts.reserve(facts.size() + 1);
     split_instant_pair(universe, event.pair);
     facts.emplace_back(
         InstantCollisionDiagnostic{
@@ -1739,23 +1810,14 @@ void PhysicsManager::resolve_instant_event(
        impulse.second_delta_spin_rad_per_s,
        impulse.second_angular_impulse_kg_m2_per_s},
   }};
-  for (const auto &application : applications) {
-    const auto *local = find(application.id);
-    if (local && !local->world.rigid_increment_within_cap(
-                     application.id, application.delta_velocity, application.delta_spin
-                 )) {
-      publish_diagnostic(InstantDiagnosticReason::velocity_cap);
-      return;
-    }
-  }
   // Prepare both outcomes before mutating either craft: sampling, seed
   // conversion, and attitude reads can all fail, and a failure partway
   // through applying one side would break momentum conservation silently.
   struct Prepared {
-    CraftId id;
-    Vec2d delta_velocity;
-    double delta_spin;
+    Universe::CraftEntry *entry;
     Active *local;
+    Member *member;
+    std::optional<physics::PhysicsNeighborhood::RigidIncrement> increment;
     CollisionRepresentation representation;
     orbit::OrbitState seed;
     double angle_rad;
@@ -1798,17 +1860,26 @@ void PhysicsManager::resolve_instant_event(
         publish_diagnostic(InstantDiagnosticReason::inconclusive_localization);
         return;
       }
-      prepared[i] = Prepared{
-          application.id,
-          application.delta_velocity,
-          application.delta_spin,
-          local,
-          local->world.representation(),
-          seed,
-          heading.pose.angle_rad - parts[heading_index].angle_rad,
-          spin,
-          momentum,
-      };
+      auto increment = local->world.prepare_rigid_increment(
+          application.id, application.delta_velocity, application.delta_spin
+      );
+      if (!increment) {
+        publish_diagnostic(InstantDiagnosticReason::velocity_cap);
+        return;
+      }
+      prepared[i].emplace(
+          Prepared{
+              &entry,
+              local,
+              &local->members.at(application.id),
+              std::move(increment),
+              local->world.representation(),
+              seed,
+              heading.pose.angle_rad - parts[heading_index].angle_rad,
+              spin,
+              momentum,
+          }
+      );
     } else {
       const auto sample = universe.sample_live_craft(application.id).value();
       auto state = sample.state;
@@ -1818,45 +1889,26 @@ void PhysicsManager::resolve_instant_event(
         publish_diagnostic(InstantDiagnosticReason::inconclusive_localization);
         return;
       }
-      prepared[i] = Prepared{
-          application.id,
-          application.delta_velocity,
-          application.delta_spin,
-          nullptr,
-          CollisionRepresentation::rails,
-          orbit::OrbitState{now, state, sample.output_origin_id},
-          craft.newtonian().angle_rad(),
-          spin,
-          momentum,
-      };
-    }
-  }
-  std::array<CollisionRepresentation, 2> representations{};
-  for (std::size_t i = 0; i < prepared.size(); ++i) {
-    const auto &outcome = *prepared[i];
-    representations[i] = outcome.representation;
-    auto &entry = universe.craft_.at(outcome.id);
-    auto &craft = *entry.craft;
-    if (outcome.local) {
-      outcome.local->world.apply_rigid_increment(
-          outcome.id, outcome.delta_velocity, outcome.delta_spin
+      prepared[i].emplace(
+          Prepared{
+              &entry,
+              nullptr,
+              nullptr,
+              {},
+              CollisionRepresentation::rails,
+              orbit::OrbitState{now, state, sample.output_origin_id},
+              craft.newtonian().angle_rad(),
+              spin,
+              momentum,
+          }
       );
-      auto &member = outcome.local->members.at(outcome.id);
-      member.authoritative = true;
-      member.quiet_since_ut.reset();
     }
-    craft.newtonian().set_solved_attitude(outcome.angle_rad, outcome.spin, outcome.momentum);
-    craft.install_orbit_seed(outcome.seed);
-    entry.published_seed = craft.orbit_state();
-    entry.published_seed_revision = craft.seed_revision();
   }
-  invalidate_encounter_envelopes();
-
   PartCollision fact;
   fact.ut_sec = now;
   fact.first = {event.pair.first, plan.contact.first_part};
   fact.second = {event.pair.second, plan.contact.second_part};
-  fact.frame = CoordFrameSnapshot{universe.craft(event.pair.first).orbit_state()};
+  fact.frame = CoordFrameSnapshot{prepared[0]->seed};
   fact.point_meters = plan.contact.point_from_first_meters;
   const Vec2d resultant = impulse.second_delta_velocity_m_per_s * second_state.mass_kg;
   fact.normal = resultant.length() > 0.5 * impulse.normal_impulse_newton_sec
@@ -1869,30 +1921,53 @@ void PhysicsManager::resolve_instant_event(
   fact.first_angular_impulse_kg_m2_per_s = impulse.first_angular_impulse_kg_m2_per_s;
   fact.second_angular_impulse_kg_m2_per_s = impulse.second_angular_impulse_kg_m2_per_s;
   fact.severity_joules = impulse.severity_joules;
-  fact.first_representation = representations[0];
-  fact.second_representation = representations[1];
+  fact.first_representation = prepared[0]->representation;
+  fact.second_representation = prepared[1]->representation;
   fact.response = CollisionResponse::instant;
   fact.approximate_frame = true;
+  facts.reserve(facts.size() + 1);
+  auto reported = reported_physics_.try_emplace(event.pair, false);
   auto episode = collision_episodes_.find(event.pair);
   if (episode == collision_episodes_.end() ||
       now - episode->second.last_contact_ut_sec > CONTACT_EPISODE_RELEASE_SEC) {
     fact.contact_phase = ContactPhase::first_impact;
-    episode = collision_episodes_
-                  .insert_or_assign(
-                      event.pair,
-                      CollisionEpisode{
-                          static_cast<CollisionEpisodeId>(next_collision_episode_++), now
-                      }
-                  )
-                  .first;
+    try {
+      episode =
+          collision_episodes_
+              .insert_or_assign(
+                  event.pair,
+                  CollisionEpisode{static_cast<CollisionEpisodeId>(next_collision_episode_), now}
+              )
+              .first;
+    } catch (...) {
+      if (reported.second) reported_physics_.erase(reported.first);
+      throw;
+    }
+    ++next_collision_episode_;
   } else {
     fact.contact_phase = ContactPhase::continued;
   }
+  // The prepared body velocities, seeds, episode and fact commit without allocation.
+  for (auto &item : prepared) {
+    auto &outcome = *item;
+    auto &entry = *outcome.entry;
+    auto &craft = *entry.craft;
+    if (outcome.increment) {
+      outcome.local->world.apply_rigid_increment(std::move(*outcome.increment));
+      outcome.member->authoritative = true;
+      outcome.member->quiet_since_ut.reset();
+    }
+    craft.newtonian().set_solved_attitude(outcome.angle_rad, outcome.spin, outcome.momentum);
+    craft.install_orbit_seed(outcome.seed);
+    entry.published_seed = craft.orbit_state();
+    entry.published_seed_revision = craft.seed_revision();
+  }
+  invalidate_encounter_envelopes();
   fact.episode = episode->second.id;
   episode->second.last_contact_ut_sec = now;
   facts.emplace_back(std::move(fact));
   // Ordinary admission after the pass is a handoff, not a new encounter stop.
-  reported_physics_[event.pair] = true;
+  reported.first->second = true;
   plan.kind = InstantPlan::Kind::resolved;
   plan.contact_ut_sec = now;
 }

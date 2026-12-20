@@ -319,11 +319,13 @@ InstantCast cast_instant_contact(
       constexpr int DEPARTURE_SAMPLE_LIMIT = 256;
       const double departure_step = contact_band() / (2 * pair.speed_bound());
       for (int i = 0; initial.valid && initial.point && begin < end; ++i) {
-        if (closing_speed(first, second, *initial.point) > INSTANT_TOUCHING_CLOSING_M_PER_S) {
+        const double closing = closing_speed(first, second, *initial.point);
+        if (closing > INSTANT_TOUCHING_CLOSING_M_PER_S) {
           record(pair, *initial.point, begin);
           return;
         }
-        if (begin == window_start && pair.distance(begin) <= MANIFOLD_TIE) ordinary_contact = true;
+        if (begin == window_start && (closing > 0 || pair.distance(begin) <= MANIFOLD_TIE))
+          ordinary_contact = true;
         if (!rotating) return;
         const double next = std::min(end, begin + departure_step);
         if (i == DEPARTURE_SAMPLE_LIMIT || next <= begin) {

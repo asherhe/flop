@@ -174,7 +174,8 @@ using TickFact = std::variant<
     ActuationCeased,
     PartCollision,
     ContactRefinementDiagnostic,
-    InstantCollisionDiagnostic>;
+    InstantCollisionDiagnostic,
+    InstantScanDiagnostic>;
 
 struct TickResult {
   std::vector<TickFact> facts; // Chronological facts from the committed tick.
@@ -350,7 +351,14 @@ private:
       bool pilot_locked,
       bool drain_craft_commands,
       bool apply_held = false,
-      bool recover = false,
+      bool recover = false
+  );
+  std::optional<BlockedTick> advance_motion_segment(
+      double dt_sec,
+      bool pilot_locked,
+      bool apply_held,
+      bool recover,
+      std::vector<TickFact> &facts,
       const std::pair<CraftId, CraftId> *instant_prefix_pair = nullptr
   );
 

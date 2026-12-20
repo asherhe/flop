@@ -4,6 +4,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <span>
 #include <utility>
@@ -153,6 +154,23 @@ public:
   [[nodiscard]] bool rigid_increment_within_cap(
       world::CraftId id, Vec2d delta_velocity_m_per_s, double delta_spin_rad_per_s
   ) const;
+  class RigidIncrement {
+  public:
+    RigidIncrement(RigidIncrement &&) noexcept;
+    ~RigidIncrement();
+
+  private:
+    friend class PhysicsNeighborhood;
+    struct Targets;
+    explicit RigidIncrement(std::unique_ptr<Targets> targets);
+    std::unique_ptr<Targets> targets_;
+  };
+
+  [[nodiscard]] std::optional<RigidIncrement> prepare_rigid_increment(
+      world::CraftId id, Vec2d delta_velocity_m_per_s, double delta_spin_rad_per_s
+  );
+  void apply_rigid_increment(RigidIncrement increment) noexcept;
+
   // Distribute a rigid translational/angular velocity increment across all
   // part bodies, retaining internal motion. Rejects increments outside the
   // neighborhood velocity range before changing any body.

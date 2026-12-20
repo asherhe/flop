@@ -22,6 +22,8 @@ std::optional<CraftInteraction> forecast_pair(
     return {};
   } catch (const std::runtime_error &) {
     return {};
+  } catch (const std::invalid_argument &) {
+    return {};
   }
 }
 
@@ -148,11 +150,11 @@ bool PhysicsManager::clearly_separated(
 }
 
 std::vector<PhysicsManager::Boundary> PhysicsManager::boundaries(
-    Universe &universe, double end_ut_sec
+    Universe &universe, double end_ut_sec, std::vector<TickFact> *facts
 ) {
   // Rapid passes resolve in encounter advancement without interrupting warp
   // or imposing a ceiling; plan them before admission boundaries are read.
-  scan_instant_encounters(universe, end_ut_sec);
+  scan_instant_encounters(universe, end_ut_sec, facts);
   struct Candidate {
     CraftId id;
     std::size_t index;
@@ -292,7 +294,9 @@ std::optional<BlockedTick> PhysicsManager::rebound_links(
 }
 
 bool PhysicsManager::boundary_stops(Universe &universe, const Boundary &boundary) const {
-  if (boundary.kind == BoundaryKind::physics && instant_suppressed(boundary.pair)) return false;
+  if ((boundary.kind == BoundaryKind::physics || boundary.kind == BoundaryKind::warning) &&
+      instant_suppressed(boundary.pair))
+    return false;
   if (boundary.kind == BoundaryKind::physics) {
     if (!rails_only_ && !pair_needs_detail(universe, boundary.pair)) return false;
     if (reported_physics_.contains(boundary.pair)) {
@@ -323,7 +327,7 @@ bool PhysicsManager::report_boundaries(
       // The last controlling session may have expired while advancing to this boundary.
       if (!was_on_rails || (!controlled(universe, first) && !controlled(universe, second)))
         continue;
-      constexpr bool enforced = true;
+      const bool enforced = !instant_suppressed(boundary.pair);
       warned_entries_[boundary.pair] = boundary.entry_ut_sec;
       result.facts.emplace_back(
           CollisionWarning{first, second, boundary.ut_sec, boundary.entry_ut_sec, enforced}

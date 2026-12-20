@@ -76,4 +76,12 @@ struct InstantCollisionDiagnostic {
   double relative_speed_m_per_s{};
 };
 
+// An input could not be sampled before the scan could classify the pass.
+// A missing peer identifies a craft sample failure, rather than a pair forecast failure.
+struct InstantScanDiagnostic {
+  CraftId craft;
+  std::optional<CraftId> peer;
+  double ut_sec;
+};
+
 } // namespace flop::world

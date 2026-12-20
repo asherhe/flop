@@ -706,7 +706,7 @@ StepResult Universe::step(StepRequest request, AdvanceInterval advance_interval)
 
   if (request == StepRequest::service) {
     if (discard_locked_held) discard_held_input();
-    const auto due = physics_manager_->boundaries(*this, ut_sec());
+    const auto due = physics_manager_->boundaries(*this, ut_sec(), &result.facts);
     if (physics_manager_->report_boundaries(*this, due, result)) publish_limits();
     return result;
   }
@@ -716,7 +716,7 @@ StepResult Universe::step(StepRequest request, AdvanceInterval advance_interval)
   const auto [intervals, dt_sec] = physics_manager_->subdivision(warp());
   for (int interval = 0; interval < intervals; ++interval) {
     const double now = ut_sec();
-    const auto due = physics_manager_->boundaries(*this, now + dt_sec);
+    const auto due = physics_manager_->boundaries(*this, now + dt_sec, &result.facts);
     const auto stop = std::ranges::find_if(due, [&](const PhysicsManager::Boundary &boundary) {
       return physics_manager_->boundary_stops(*this, boundary);
     });
@@ -725,23 +725,25 @@ StepResult Universe::step(StepRequest request, AdvanceInterval advance_interval)
     if (duration > 0) {
       auto tick = advance_interval(*this, duration, warp().rails_only, apply_held);
       apply_held = false;
-      result.facts.insert(
-          result.facts.end(),
-          std::make_move_iterator(tick.facts.begin()),
-          std::make_move_iterator(tick.facts.end())
-      );
-      if (tick.blocked) {
-        result.advanced = ut_sec() > start_ut_sec;
-        result.blocked = std::move(tick.blocked);
-        if (result.advanced) publish_limits();
-        return result;
+      for (auto &fact : tick.facts) {
+        const auto *scan = std::get_if<InstantScanDiagnostic>(&fact);
+        if (scan && std::ranges::any_of(result.facts, [&](const TickFact &previous) {
+              const auto *diagnostic = std::get_if<InstantScanDiagnostic>(&previous);
+              return diagnostic && diagnostic->ut_sec == scan->ut_sec &&
+                     diagnostic->craft == scan->craft && diagnostic->peer == scan->peer;
+            }))
+          continue;
+        result.facts.push_back(std::move(fact));
       }
-      if (discard_locked_held) {
+      if (tick.blocked) result.blocked = std::move(tick.blocked);
+      if (!result.blocked && discard_locked_held) {
         discard_held_input();
         discard_locked_held = false;
       }
     }
+    auto advance_block = std::exchange(result.blocked, {});
     const bool stopped = physics_manager_->report_boundaries(*this, due, result);
+    if (advance_block) result.blocked = std::move(advance_block);
     std::stable_sort(
         result.facts.begin() + first_fact,
         result.facts.end(),
@@ -750,6 +752,11 @@ StepResult Universe::step(StepRequest request, AdvanceInterval advance_interval)
                  std::visit([](const auto &fact) { return fact.ut_sec; }, second);
         }
     );
+    if (result.blocked) {
+      result.advanced = ut_sec() > start_ut_sec;
+      if (result.advanced || stopped) publish_limits();
+      return result;
+    }
     if (stopped) break;
   }
   if (discard_locked_held) discard_held_input();
@@ -764,12 +771,7 @@ TickResult Universe::tick_exact(double dt_sec) {
 }
 
 TickResult Universe::advance_motion(
-    double dt_sec,
-    bool pilot_locked,
-    bool drain_craft_commands,
-    bool apply_held,
-    bool recover,
-    const std::pair<CraftId, CraftId> *instant_prefix_pair
+    double dt_sec, bool pilot_locked, bool drain_craft_commands, bool apply_held, bool recover
 ) {
   if (!std::isfinite(dt_sec) || dt_sec < 0) {
     throw std::invalid_argument("Universe tick must be finite and nonnegative");
@@ -780,55 +782,61 @@ TickResult Universe::advance_motion(
   }
 
   if (drain_craft_commands) (void)controls_.apply_commands();
+  TickResult result;
   if (dt_sec == 0) {
-    TickResult result;
     reconcile_actuation(result.facts);
     expire_detached_controls();
     return result;
   }
 
-  // A rapid pass resolves at its localized contact epoch inside encounter
-  // advancement: advance the prefix, apply the response to the committed
-  // authorities, then advance the remainder. Outer interval cadence, warp,
-  // and control sessions are unchanged.
+  const double start = ut_sec_;
+  try {
+    result.blocked =
+        advance_motion_segment(dt_sec, pilot_locked, apply_held, recover, result.facts);
+  } catch (const std::exception &error) {
+    const bool committed_impact = std::ranges::any_of(result.facts, [](const TickFact &fact) {
+      const auto *collision = std::get_if<PartCollision>(&fact);
+      return collision && collision->response == CollisionResponse::instant;
+    });
+    if (ut_sec_ == start && !committed_impact) throw;
+    std::erase_if(result.facts, [&](const TickFact &fact) {
+      return std::visit([&](const auto &item) { return item.ut_sec > ut_sec_; }, fact);
+    });
+    result.blocked =
+        BlockedTick{{}, next_ut_sec, ut_sec_, TickBlockReason::invalid_trajectory, error.what()};
+  }
+  std::ranges::stable_sort(result.facts, {}, [](const TickFact &fact) {
+    return std::visit([](const auto &item) { return item.ut_sec; }, fact);
+  });
+  return result;
+}
+
+std::optional<BlockedTick> Universe::advance_motion_segment(
+    double dt_sec,
+    bool pilot_locked,
+    bool apply_held,
+    bool recover,
+    std::vector<TickFact> &facts,
+    const std::pair<CraftId, CraftId> *instant_prefix_pair
+) {
+  const double next_ut_sec = ut_sec_ + dt_sec;
   const double start_ut_sec = ut_sec_;
   if (const auto event =
-          physics_manager_->next_instant_event(*this, next_ut_sec, instant_prefix_pair)) {
-    TickResult result;
+          physics_manager_->next_instant_event(*this, next_ut_sec, facts, instant_prefix_pair)) {
     physics_manager_->prepare_instant_event(*this, *event);
     if (event->ut_sec > ut_sec_) {
-      auto prefix = advance_motion(
-          event->ut_sec - ut_sec_, pilot_locked, false, apply_held, recover, &event->pair
-      );
-      result.facts.insert(
-          result.facts.end(),
-          std::make_move_iterator(prefix.facts.begin()),
-          std::make_move_iterator(prefix.facts.end())
-      );
-      if (prefix.blocked) {
-        result.blocked = std::move(prefix.blocked);
-        return result;
-      }
+      if (auto blocked = advance_motion_segment(
+              event->ut_sec - ut_sec_, pilot_locked, apply_held, recover, facts, &event->pair
+          ))
+        return blocked;
     }
-    physics_manager_->resolve_instant_event(*this, *event, result.facts);
+    physics_manager_->resolve_instant_event(*this, *event, facts);
     const double remaining = next_ut_sec - ut_sec_;
-    if (remaining > 0) {
-      // Held input applies in the prefix when one ran; when the event is at
-      // the interval start, the remainder is where it applies.
-      auto rest = advance_motion(
-          remaining, pilot_locked, false, event->ut_sec <= start_ut_sec && apply_held, recover
+    if (remaining > 0)
+      return advance_motion_segment(
+          remaining, pilot_locked, event->ut_sec <= start_ut_sec && apply_held, recover, facts
       );
-      result.facts.insert(
-          result.facts.end(),
-          std::make_move_iterator(rest.facts.begin()),
-          std::make_move_iterator(rest.facts.end())
-      );
-      result.blocked = std::move(rest.blocked);
-    }
-    std::ranges::stable_sort(result.facts, {}, [](const TickFact &fact) {
-      return std::visit([](const auto &item) { return item.ut_sec; }, fact);
-    });
-    return result;
+    return {};
   }
 
   std::vector<PreparedCraftStep> steps;
@@ -948,7 +956,7 @@ TickResult Universe::advance_motion(
     };
     auto failure = prepare();
     if (!failure) continue;
-    if (!recover) return {{}, std::move(failure)};
+    if (!recover) return failure;
 
     auto last_valid = entry.frozen ? entry.frozen->last_valid : entry.last_valid;
     if (!entry.frozen && (!last_valid || last_valid->epoch < ut_sec_)) {
@@ -980,13 +988,13 @@ TickResult Universe::advance_motion(
   PhysicsManager::Step physics_step;
   if (auto blocked =
           physics_manager_->prepare(*this, physics_step, next_ut_sec, recover, excluded, waking))
-    return {{}, std::move(blocked)};
+    return blocked;
 
-  TickResult result;
+  const auto first_recovery_fact = facts.size();
   for (auto &[failure, last_valid] : freezing) {
     auto &entry = craft_.at(failure.craft_id);
     if (!entry.frozen) entry.frozen = FrozenState{last_valid, entry.craft->seed_revision()};
-    result.facts.emplace_back(
+    facts.emplace_back(
         FrozenCraft{
             std::move(failure),
             next_ut_sec,
@@ -998,8 +1006,9 @@ TickResult Universe::advance_motion(
     auto &entry = craft_.at(id);
     entry.craft->install_orbit_seed(seed);
     entry.frozen.reset();
-    result.facts.emplace_back(RecoveredCraft{id, next_ut_sec});
+    facts.emplace_back(RecoveredCraft{id, next_ut_sec});
   }
+  const auto last_recovery_fact = facts.size();
   if (apply_held) {
     for (const auto id : craft_order_) {
       const auto *session = control(session_for_craft(id));
@@ -1007,7 +1016,7 @@ TickResult Universe::advance_motion(
         (void)apply_held_input(session->id());
     }
   }
-  reconcile_actuation(result.facts);
+  reconcile_actuation(facts);
 
   std::set<CraftId> initially_local;
   for (auto &[local, prepared] : physics_step.neighborhoods) {
@@ -1033,11 +1042,11 @@ TickResult Universe::advance_motion(
     }
   }
   physics_manager_->collect_inputs(*this, physics_step);
-  result.blocked = physics_manager_->solve(*this, physics_step, next_ut_sec, result.facts);
+  auto blocked = physics_manager_->solve(*this, physics_step, next_ut_sec, facts);
 
   // Only the common committed prefix can consume the prepared fuel. The
   // remainder gets fresh plugin outputs when it is requested again.
-  const double committed_dt = result.blocked ? ut_sec_ - interval_start_ut_sec : dt_sec;
+  const double committed_dt = blocked ? ut_sec_ - interval_start_ut_sec : dt_sec;
   if (committed_dt > 0) {
     for (const auto id : initially_local) {
       auto &evaluation = prepared_plugins_->neighborhoods.at(id);
@@ -1045,13 +1054,15 @@ TickResult Universe::advance_motion(
       auto &registered = *craft_.at(id).craft;
       registered.settle_prepared(committed_dt);
       evaluation.settled = true;
-      if (result.blocked) registered.newtonian().discard_prepared_part_loads();
+      if (blocked) registered.newtonian().discard_prepared_part_loads();
     }
     physics_manager_->synchronize_committed_masses(*this, physics_step, initially_local);
   }
-  if (result.blocked) {
+  if (blocked) {
+    for (auto i = first_recovery_fact; i < last_recovery_fact; ++i)
+      std::visit([&](auto &fact) { fact.ut_sec = ut_sec_; }, facts[i]);
     publish_tick(ut_sec_);
-    return result;
+    return blocked;
   }
 
   for (const auto &step : steps) {
@@ -1075,16 +1086,14 @@ TickResult Universe::advance_motion(
     auto &craft = *craft_.at(crossing.id).craft;
     const auto &seed = crossing.destination;
     craft.install_orbit_seed(seed);
-    result.facts.emplace_back(
-        AppliedSOICrossing{crossing.id, seed.epoch, crossing.from, seed.origin_id}
-    );
+    facts.emplace_back(AppliedSOICrossing{crossing.id, seed.epoch, crossing.from, seed.origin_id});
   }
   for (auto &step : steps) {
     auto &craft = *craft_.at(step.id).craft;
     const auto *outcome = physics_step.outcome(step.id);
     if (step.fallback_seed && (!outcome || !outcome->motion)) {
       craft.install_orbit_seed(*step.fallback_seed);
-      result.facts.emplace_back(NumericalFallback{step.id, next_ut_sec});
+      facts.emplace_back(NumericalFallback{step.id, next_ut_sec});
     }
     if (outcome) {
       outcome->coast_if_needed(craft, dt_sec);
@@ -1094,7 +1103,7 @@ TickResult Universe::advance_motion(
     craft_.at(step.id).last_valid =
         orbit::OrbitState{next_ut_sec, step.endpoint.state, step.endpoint.origin_id};
   }
-  physics_manager_->finish(*this, physics_step, next_ut_sec, result.facts);
+  physics_manager_->finish(*this, physics_step, next_ut_sec, facts);
   publish_tick(next_ut_sec);
   for (const auto id : craft_order_) {
     auto &frame = craft_.at(id).craft->effect_frame_;
@@ -1114,13 +1123,10 @@ TickResult Universe::advance_motion(
   update_nozzle_frames();
   particles_.step(*this, dt_sec);
   // Publish effects from the last firing interval before a dry engine shuts down.
-  reconcile_actuation(result.facts);
+  reconcile_actuation(facts);
   expire_detached_controls();
   physics_manager_->relieve_world_pressure(*this);
-  std::ranges::stable_sort(result.facts, {}, [](const TickFact &fact) {
-    return std::visit([](const auto &item) { return item.ut_sec; }, fact);
-  });
-  return result;
+  return {};
 }
 
 } // namespace flop::world
