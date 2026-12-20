@@ -1902,6 +1902,8 @@ TEST_CASE("A blocked instant remainder preserves the impact and settles the comm
     ));
   }
   constexpr double requested = 0.6;
+  const auto unpowered_velocity = registered.state_at(requested).velocity;
+  const double thrust_acceleration = engine_config.thrust_newtons / registered.mass_properties().total_mass_kg;
   const auto blocked = UniverseTickAccess::tick(universe, requested);
   REQUIRE(blocked.blocked);
   REQUIRE(blocked.blocked->reason == TickBlockReason::world_capacity);
@@ -1922,12 +1924,24 @@ TEST_CASE("A blocked instant remainder preserves the impact and settles the comm
   CHECK(tank_fuel(registered) == Approx(initial_fuel - fuel_per_second * committed).epsilon(1e-11));
   CHECK(registered.newtonian().pending_part_loads().empty());
 
+  for (const auto id : {target, downstream, burner_id}) {
+    const auto *world = UniversePhysicsAccess::neighborhood(universe, id);
+    REQUIRE(world);
+    CHECK(world->snapshot().origin.epoch == committed);
+  }
+  const auto sample = universe.sample_live_craft(burner_id);
+  REQUIRE(sample);
+  const flop::world::CoordFrameSnapshot frame{{committed, sample->state, sample->output_origin_id}};
+  CHECK(universe.sample_craft_parts(burner_id, frame).size() == registered.parts().size());
+
   REQUIRE_FALSE(occupied.empty());
   occupied.pop_back();
   const auto retry = UniverseTickAccess::tick(universe, requested - committed);
   REQUIRE_FALSE(retry.blocked);
   CHECK(std::ranges::none_of(retry.facts, instant));
   CHECK(universe.ut_sec() == Approx(requested));
+  const auto final_velocity = registered.state_at(requested).velocity;
+  CHECK(final_velocity.x - unpowered_velocity.x == Approx(thrust_acceleration * requested).epsilon(0.05));
   CHECK(tank_fuel(registered) == Approx(initial_fuel - fuel_per_second * requested).epsilon(1e-11));
   CHECK(registered.newtonian().pending_part_loads().empty());
 }

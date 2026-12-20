@@ -1200,7 +1200,7 @@ std::optional<BlockedTick> PhysicsManager::solve(
       for (const auto id : {first, second}) {
         auto *local = find(id);
         if (local && !local->compound()) join.insert(local);
-        if (local) continue;
+        if (local || !step.admitted_during_solve.insert(id).second) continue;
         auto &craft = *universe.craft_.at(id).craft;
         const auto inertia = craft.mass_properties().moment_of_inertia_kg_m2;
         craft.newtonian().coast(inertia, checkpoint - start_ut);
@@ -1208,26 +1208,28 @@ std::optional<BlockedTick> PhysicsManager::solve(
         input.loads = craft.newtonian().pending_part_loads();
         for (const auto &part : craft.parts()) input.part_masses_kg.push_back(craft.resources().part_mass_kg(part));
         inputs.try_emplace(id, PreparedCraft{std::move(input), inertia, checkpoint - start_ut});
-        step.admitted_during_solve.insert(id);
       }
     }
-    if (blocked) {
-      for (const auto &[local, entry] : entries)
-        if (!local->compound()) join.insert(local);
-    }
-    for (auto *local : join) {
-      auto &original = std::ranges::find(entries, local, &std::pair<Active *, NeighborhoodStep>::first)->second;
-      auto slice = make_slice(*local, checkpoint, original);
-      (void)local->solve(universe, slice);
+    const auto synchronize = [&](Active &local, const NeighborhoodStep &original) {
+      auto slice = make_slice(local, checkpoint, original);
+      (void)local.solve(universe, slice);
       std::set<CraftId> synchronized;
-      for (const auto &[id, member] : local->members) synchronized.insert(id);
-      commit_slice(*local, slice, checkpoint, synchronized);
+      for (const auto &[id, member] : local.members) synchronized.insert(id);
+      commit_slice(local, slice, checkpoint, synchronized);
+    };
+    for (const auto &[local, entry] : entries) {
+      if (join.contains(local)) synchronize(*local, entry);
     }
     if (!blocked && !links.empty()) {
       Step membership;
       blocked = prepare(universe, membership, checkpoint, true, {}, {}, links, true);
     }
-    if (blocked) return blocked;
+    if (blocked) {
+      for (const auto &[local, entry] : entries) {
+        if (local->world.snapshot().origin.epoch < checkpoint) synchronize(*local, entry);
+      }
+      return blocked;
+    }
     entries.clear();
     for (const auto &local : active_) entries.emplace_back(local.get(), NeighborhoodStep{});
   }

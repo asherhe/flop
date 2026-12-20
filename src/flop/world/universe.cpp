@@ -844,8 +844,6 @@ TickResult Universe::advance_motion(
       physics_manager_->synchronize_committed_masses(*this, committed_step, settled);
       prepared_plugins_.reset();
       publish_tick(ut_sec_);
-      // A blocked checkpoint can leave unrelated detailed worlds at the
-      // start of the remainder. Effects require all frames at the same UT.
       if (!result.blocked) finish_motion_effects(committed, result.facts);
     } catch (const std::exception &error) {
       record_advance_failure(error);
@@ -1140,10 +1138,11 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
   for (const auto &step : steps) {
     if (initially_local.contains(step.id)) continue;
     auto &registered = *craft_.at(step.id).craft;
+    const bool coasted_in_solver = physics_step.admitted_during_solve.contains(step.id);
     if (interval.subdivided) {
-      registered.coast_rails_motion(dt_sec);
+      if (!coasted_in_solver) registered.coast_rails_motion(dt_sec);
     } else if (!prepared_plugins_->settled_rails.contains(step.id)) {
-      registered.coast_rails_motion(dt_sec);
+      if (!coasted_in_solver) registered.coast_rails_motion(dt_sec);
       registered.tick_part_plugins(step.endpoint);
       registered.settle_prepared(dt_sec);
       prepared_plugins_->settled_rails.insert(step.id);
