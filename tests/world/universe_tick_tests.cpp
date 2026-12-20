@@ -1845,3 +1845,67 @@ TEST_CASE("Retrying an evaluated interval does not re-evaluate craft plugins") {
   CHECK(craft.control().steering() == -1.0);
   CHECK(craft.mass_properties().total_mass_kg < mass_after_interval);
 }
+
+
+TEST_CASE("A blocked collision checkpoint consumes fuel and loads only for its committed prefix") {
+  using flop::physics::PartColliders;
+  using flop::physics::PhysicsNeighborhood;
+  using flop::world::CollisionRepresentation;
+  const std::vector<PartColliders> box{{.polygons = {{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}}}};
+  Universe universe({.bodies = {root_body()}, .resources = resource_types(),
+                     .physics = {.enabled = true}});
+  const auto add_pod = [&](Vec2d offset, Vec2d velocity) {
+    const auto state = CraftOrbitState{"Hamswell", {Vec2d{3e6, 0} + offset, Vec2d{0, 5000} + velocity}, 0};
+    return universe.add_craft(
+        {"Pod", state, {}, {{"Pod", "pod", "Pod", {}, 0, {}, {}}}},
+        {{"Pod", "Pod", 10, true, {}, {}, box.front()}}
+    );
+  };
+  const auto target = add_pod({}, {});
+  (void)add_pod({4.5, 1.4}, {-300, 0});
+  const auto downstream = add_pod({-69.7933, -28.8144}, {});
+  UniversePhysicsAccess::enable(universe, downstream, downstream, box, {5, 4, 0.6f, 0.6f},
+                                {100, 10}, 4);
+
+  auto burner = burn_craft();
+  burner.orbit->state.position.y = 1000;
+  const auto engine_config = std::get<EngineConfig>(burner.parts[1].plugins.front().values);
+  const double fuel_per_second = engine_config.thrust_newtons /
+                                 (engine_config.isp_sec * 9.8);
+  auto burner_types = craft_types();
+  for (auto &type : burner_types) type.colliders = box.front();
+  const auto burner_id = universe.add_craft(burner, burner_types);
+  const std::vector<PartColliders> burner_geometry = {box.front(), box.front()};
+  UniversePhysicsAccess::enable(universe, burner_id, burner_id, burner_geometry,
+                                {5, 4, 0.6f, 0.6f}, {100, 10}, 4);
+  submit_throttle(universe, burner_id, 1.0);
+  REQUIRE_FALSE(universe.step(flop::world::StepRequest::service).blocked);
+  const auto *compound = UniversePhysicsAccess::neighborhood(universe, target);
+  REQUIRE(compound);
+  REQUIRE(compound->representation() == CollisionRepresentation::compound);
+  const auto &registered = universe.craft(burner_id);
+  const double initial_fuel = tank_fuel(registered);
+
+  std::vector<std::unique_ptr<PhysicsNeighborhood>> occupied;
+  while (!PhysicsNeighborhood::at_world_capacity()) {
+    occupied.push_back(std::make_unique<PhysicsNeighborhood>(
+        universe.orbital_origins(), compound->snapshot()
+    ));
+  }
+  constexpr double requested = 0.6;
+  const auto blocked = UniverseTickAccess::tick(universe, requested);
+  REQUIRE(blocked.blocked);
+  REQUIRE(blocked.blocked->reason == TickBlockReason::world_capacity);
+  const auto committed = universe.ut_sec();
+  REQUIRE(committed > 0);
+  REQUIRE(committed < requested);
+  CHECK(tank_fuel(registered) == Approx(initial_fuel - fuel_per_second * committed).epsilon(1e-11));
+  CHECK(registered.newtonian().pending_part_loads().empty());
+
+  REQUIRE_FALSE(occupied.empty());
+  occupied.pop_back();
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, requested - committed).blocked);
+  CHECK(universe.ut_sec() == Approx(requested));
+  CHECK(tank_fuel(registered) == Approx(initial_fuel - fuel_per_second * requested).epsilon(1e-11));
+  CHECK(registered.newtonian().pending_part_loads().empty());
+}

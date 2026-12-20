@@ -915,6 +915,18 @@ TickResult Universe::advance_motion(
     freezing.push_back({std::move(*failure), last_valid});
   }
 
+  const double interval_start_ut_sec = ut_sec_;
+  if (!prepared_plugins_ || prepared_plugins_->start_ut_sec != interval_start_ut_sec ||
+      prepared_plugins_->dt_sec != dt_sec || prepared_plugins_->pilot_locked != pilot_locked) {
+    if (prepared_plugins_) {
+      for (const auto &[id, evaluation] : prepared_plugins_->neighborhoods) {
+        const auto found = craft_.find(id);
+        if (found != craft_.end()) found->second.craft->newtonian().discard_prepared_part_loads();
+      }
+    }
+    prepared_plugins_ = PreparedPluginInterval{interval_start_ut_sec, dt_sec, pilot_locked, {}, {}};
+  }
+
   // Validate all rails endpoints before changing shared solver membership.
   PhysicsManager::Step physics_step;
   if (auto blocked =
@@ -948,65 +960,59 @@ TickResult Universe::advance_motion(
   }
   reconcile_actuation(result.facts);
 
-  // Universe evaluates every craft's plugins once for this interval, in the
-  // order the authorities previously evaluated them: neighborhood members
-  // first, then rails craft. PhysicsManager only harvests the prepared
-  // loads and settled masses afterwards.
-  const double interval_start_ut_sec = ut_sec_;
-  if (!last_evaluated_interval_start_ut_sec_ ||
-      *last_evaluated_interval_start_ut_sec_ != interval_start_ut_sec) {
-    evaluated_rails_start_inertia_.clear();
-    for (const auto &neighborhood : physics_step.neighborhoods) {
-      for (const auto &[id, member] : neighborhood.first->members) {
-        auto &registered = *craft_.at(id).craft;
-        if (!member.authoritative) {
-          evaluated_rails_start_inertia_[id] = registered.mass_properties().moment_of_inertia_kg_m2;
-        }
-        const auto &start = registered.orbit_state();
+  std::set<CraftId> initially_local;
+  for (auto &[local, prepared] : physics_step.neighborhoods) {
+    for (const auto &[id, member] : local->members) {
+      initially_local.insert(id);
+      auto &registered = *craft_.at(id).craft;
+      auto evaluation = prepared_plugins_->neighborhoods.find(id);
+      if (evaluation == prepared_plugins_->neighborhoods.end()) {
+        const auto start_inertia = registered.mass_properties().moment_of_inertia_kg_m2;
         const auto start_state = registered.state_at(ut_sec_);
         registered.tick_part_plugins({
             ut_sec_,
             dt_sec,
-            start.origin_id,
+            registered.origin_id(),
             start_state,
             pilot_locked,
             orbit::orbital_orientation(start_state),
         });
+        evaluation = prepared_plugins_->neighborhoods.try_emplace(id, start_inertia).first;
       }
-    }
-    last_evaluated_interval_start_ut_sec_ = ut_sec_;
-  }
-  for (auto &[local, prepared] : physics_step.neighborhoods) {
-    for (const auto &[id, member] : local->members) {
-      if (member.authoritative) continue;
-      const auto recorded = evaluated_rails_start_inertia_.find(id);
-      prepared.outcomes[id].rails_start_inertia =
-          recorded != evaluated_rails_start_inertia_.end()
-              ? recorded->second
-              : craft_.at(id).craft->mass_properties().moment_of_inertia_kg_m2;
+      if (!member.authoritative)
+        prepared.outcomes[id].rails_start_inertia = evaluation->second.start_inertia;
     }
   }
   physics_manager_->collect_inputs(*this, physics_step);
-  std::set<CraftId> initially_local;
-  for (const auto &step : steps) {
-    if (physics_step.contains(step.id)) initially_local.insert(step.id);
-  }
   result.blocked = physics_manager_->solve(*this, physics_step, next_ut_sec, result.facts);
+
+  // Only the common committed prefix can consume the prepared fuel. The
+  // remainder gets fresh plugin outputs when it is requested again.
+  const double committed_dt = result.blocked ? ut_sec_ - interval_start_ut_sec : dt_sec;
+  if (committed_dt > 0) {
+    for (const auto id : initially_local) {
+      auto &evaluation = prepared_plugins_->neighborhoods.at(id);
+      if (evaluation.settled) continue;
+      auto &registered = *craft_.at(id).craft;
+      registered.settle_prepared(committed_dt);
+      evaluation.settled = true;
+      if (result.blocked) registered.newtonian().discard_prepared_part_loads();
+    }
+    physics_manager_->synchronize_committed_masses(*this, physics_step, initially_local);
+  }
   if (result.blocked) {
-    // The reported events belong to a common prefix. Prepared rails endpoints
-    // still describe the requested interval, so leave them for the next call.
     publish_tick(ut_sec_);
     return result;
   }
-  if (!last_evaluated_rails_interval_start_ut_sec_ ||
-      *last_evaluated_rails_interval_start_ut_sec_ != interval_start_ut_sec) {
-    for (const auto &step : steps) {
-      if (initially_local.contains(step.id)) continue;
-      auto &craft = *craft_.at(step.id).craft;
-      craft.coast_rails_motion(dt_sec);
-      craft.tick_part_plugins(step.endpoint);
-    }
-    last_evaluated_rails_interval_start_ut_sec_ = interval_start_ut_sec;
+
+  for (const auto &step : steps) {
+    if (initially_local.contains(step.id) || prepared_plugins_->settled_rails.contains(step.id))
+      continue;
+    auto &registered = *craft_.at(step.id).craft;
+    registered.coast_rails_motion(dt_sec);
+    registered.tick_part_plugins(step.endpoint);
+    registered.settle_prepared(dt_sec);
+    prepared_plugins_->settled_rails.insert(step.id);
   }
 
   // Preserve each same-UT chain and insertion order across craft for ties.

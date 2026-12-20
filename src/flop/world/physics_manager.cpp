@@ -1181,6 +1181,43 @@ std::optional<BlockedTick> PhysicsManager::solve(
   return {};
 }
 
+void PhysicsManager::synchronize_committed_masses(
+    Universe &universe, Step &step, const std::set<CraftId> &settled
+) {
+  std::vector<double> masses;
+  for (const auto id : settled) {
+    auto *local = find(id);
+    if (!local) continue;
+    auto &entry = universe.craft_.at(id);
+    auto &registered = *entry.craft;
+    masses.clear();
+    for (const auto &part : registered.parts())
+      masses.push_back(registered.resources().part_mass_kg(part));
+    if (!local->world.synchronize_part_masses(id, masses)) continue;
+
+    const auto &frame = local->world.snapshot();
+    const auto assembly = local->world.assembly_motion(id);
+    const auto motion = SolvedLocalMotion{
+        frame.from_local(universe.origins_, assembly.center_of_mass, frame.origin.origin_id),
+        assembly.angular_momentum_kg_m2_per_s,
+    };
+    const auto pending = std::ranges::find_if(step.neighborhoods, [&](const auto &item) {
+      return item.first == local;
+    });
+    if (pending != step.neighborhoods.end()) {
+      auto &outcome = pending->second.outcomes.at(id);
+      if (outcome.motion) outcome.motion = motion;
+    } else if (local->members.at(id).authoritative) {
+      // A blocked solve already finished the frame at its common checkpoint.
+      auto &attitude = registered.newtonian();
+      attitude.set_solved_attitude(
+          attitude.angle_rad(), attitude.angular_velocity_rad_per_s(), motion.angular_momentum_kg_m2_per_s
+      );
+      registered.install_orbit_seed(motion.center_of_mass);
+    }
+  }
+}
+
 void PhysicsManager::finish(
     Universe &universe, Step &step, double next_ut_sec, std::vector<TickFact> &facts
 ) {

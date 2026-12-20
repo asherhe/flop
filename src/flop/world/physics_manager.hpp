@@ -102,7 +102,7 @@ public:
         bool retry,
         std::span<const CraftId> excluded
     );
-    // harvest prepared loads and settled masses; plugin evaluation is owned
+    // Harvest prepared loads and current masses. Plugin evaluation is owned
     // by Universe and has already run for this interval
     void collect_inputs(Universe &universe, NeighborhoodStep &step);
     [[nodiscard]] std::set<CraftId> solve(
@@ -144,6 +144,7 @@ public:
   [[nodiscard]] std::optional<BlockedTick> solve(
       Universe &universe, Step &step, double end_ut_sec, std::vector<TickFact> &facts
   );
+  void synchronize_committed_masses(Universe &universe, Step &step, const std::set<CraftId> &craft);
   void finish(Universe &universe, Step &step, double next_ut_sec, std::vector<TickFact> &facts);
   void select_regime(Universe &universe, bool rails_only);
   void relieve_world_pressure(Universe &universe);

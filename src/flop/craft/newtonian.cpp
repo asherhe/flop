@@ -63,8 +63,19 @@ Vec2d CraftNewtonian::apply_impulse(
     velocity += net_force_N.rotate(angle_rad_) / mass.total_mass_kg * dt_sec;
   }
 
-  accumulated_loads_.clear();
+  clear_part_loads();
   return velocity - before;
+}
+
+void CraftNewtonian::clear_part_loads() noexcept {
+  accumulated_loads_.clear();
+  prepared_load_begin_ = prepared_load_end_ = 0;
+}
+
+void CraftNewtonian::discard_prepared_part_loads() noexcept {
+  const auto begin = accumulated_loads_.begin();
+  accumulated_loads_.erase(begin + prepared_load_begin_, begin + prepared_load_end_);
+  prepared_load_begin_ = prepared_load_end_ = 0;
 }
 
 } // namespace flop::craft

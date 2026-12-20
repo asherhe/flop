@@ -1033,6 +1033,31 @@ world::ContactRefinementStats PhysicsNeighborhood::contact_refinement_stats() co
   return solver_->contact_stats;
 }
 
+bool PhysicsNeighborhood::synchronize_part_masses(
+    world::CraftId id, std::span<const double> masses
+) {
+  auto &assembly = *solver_->assemblies.at(id);
+  if (masses.size() != assembly.part_ids.size())
+    throw std::invalid_argument("Each part needs a committed mass");
+  if (assembly.compound()) {
+    if (std::ranges::equal(assembly.part_masses_kg, masses)) return false;
+    const auto mass = assembly.compound_mass(masses);
+    assembly.part_masses_kg.assign(masses.begin(), masses.end());
+    b2Body_SetMassData(assembly.bodies.front(), mass);
+    return true;
+  }
+
+  std::vector<std::pair<b2BodyId, b2MassData>> changed;
+  for (std::size_t i = 0; i < masses.size(); ++i) {
+    const auto body = assembly.bodies[i];
+    const auto mass = solver_scalar(masses[i]);
+    if (mass != b2Body_GetMass(body))
+      changed.emplace_back(body, part_mass_data(mass, assembly.part_inertia_per_mass_m2[i]));
+  }
+  for (const auto &[body, mass] : changed) b2Body_SetMassData(body, mass);
+  return !changed.empty();
+}
+
 double PhysicsNeighborhood::part_mass_kg(world::CraftId id, std::size_t part_index) const {
   const auto &assembly = solver_->assembly(id);
   return assembly.compound() ? assembly.part_masses_kg.at(part_index)

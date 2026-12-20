@@ -131,6 +131,8 @@ public:
   [[nodiscard]] int last_world_steps() const noexcept;
   [[nodiscard]] world::ContactRefinementStats contact_refinement_stats() const noexcept;
   [[nodiscard]] double part_mass_kg(world::CraftId id, std::size_t part_index) const;
+  // Update committed resource mass while retaining part poses and their velocity field.
+  bool synchronize_part_masses(world::CraftId id, std::span<const double> masses);
   [[nodiscard]] double part_inertia_kg_m2(world::CraftId id, std::size_t part_index) const;
   [[nodiscard]] std::vector<WeldSeparation> weld_separations(world::CraftId id) const;
   // Box2D reports the most recent substep's constraint force in solver axes.

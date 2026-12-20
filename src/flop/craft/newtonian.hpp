@@ -48,7 +48,8 @@ public:
   [[nodiscard]] std::span<const PartLoad> pending_part_loads() const noexcept {
     return accumulated_loads_;
   }
-  void clear_part_loads() noexcept { accumulated_loads_.clear(); }
+  void clear_part_loads() noexcept;
+  void discard_prepared_part_loads() noexcept;
 
   // Record the attitude and momentum supplied by the local solver.
   void set_solved_attitude(
@@ -65,6 +66,10 @@ public:
   );
 
 private:
+  friend class Craft;
+
+  std::size_t prepared_load_begin_{};
+  std::size_t prepared_load_end_{};
   double angle_rad_{};
   double angular_momentum_kg_m2_per_s_{};
   double angular_velocity_rad_per_s_{};

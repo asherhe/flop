@@ -261,6 +261,9 @@ Vec2d Craft::step(double endpoint_ut, double dt_sec) {
 }
 
 void Craft::tick_part_plugins(const plugin::StepState &step) {
+  newtonian_.discard_prepared_part_loads();
+  newtonian_.prepared_load_begin_ = newtonian_.accumulated_loads_.size();
+  newtonian_.prepared_load_end_ = newtonian_.prepared_load_begin_;
   for (auto &part : parts_) {
     for (const auto &plugin : part.installed_plugins())
       plugin->reset_step();
@@ -276,7 +279,7 @@ void Craft::tick_part_plugins(const plugin::StepState &step) {
   for (auto &part : parts_) {
     part.step_phase(*this, step, plugin::TickPhase::actuation);
   }
-  settle_prepared(step.dt_sec);
+  newtonian_.prepared_load_end_ = newtonian_.accumulated_loads_.size();
 }
 
 void Craft::settle_prepared(double committed_dt_sec) {
@@ -288,6 +291,7 @@ void Craft::settle_prepared(double committed_dt_sec) {
 Vec2d Craft::step(const plugin::StepState &step) {
   coast_rails_motion(step.dt_sec);
   tick_part_plugins(step);
+  settle_prepared(step.dt_sec);
   return commit_rails_motion(step);
 }
 
