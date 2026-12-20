@@ -626,6 +626,10 @@ void compare_encounter_representations() {
 }
 
 
+// Known limitation (audit f95efb7, finding 3). Elapsed wall time until the
+// first contact includes a different number of intervals at each approach
+// speed. Cross-speed timing comparisons are deferred until event stepping
+// determines the cost profile.
 void measure_instant_rapid_passes() {
   using namespace flop::world;
   constexpr int samples = 24;

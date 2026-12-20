@@ -191,6 +191,9 @@ std::vector<PhysicsManager::Boundary> PhysicsManager::boundaries(
       const bool both_live = resident && resident == find(pair.second);
       // A shorter forecast can miss an entry that already admitted this pair.
       // Only losing shared residency makes a reported admission eligible again.
+      // Known limitation (audit c2aa72c, finding 8). Split authority also
+      // loses this guard, so ordinary handoff can stop warp. Handoff changes
+      // are deferred with episode semantics.
       if (!both_live) reported_physics_.erase(pair);
       if (!suppressed && both_live && resident->compound() && rails_only_ &&
           pair_needs_detail(universe, pair)) {
@@ -281,6 +284,8 @@ std::optional<BlockedTick> PhysicsManager::rebound_links(
       ++diagnostic.searched_pairs;
       const auto forecast = forecast_pair(universe, id, other, combined, end_ut);
       if (forecast && (needs_physics_now(*forecast) || forecast->encounter)) {
+        // Known limitation (audit c2aa72c, finding 3). Rebound admission can
+        // relink an instant-suppressed pair. Suppression checks are deferred.
         links.emplace_back(std::minmax(id, other));
       } else if (!forecast || !forecast->complete) {
         facts.emplace_back(diagnostic);

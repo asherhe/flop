@@ -758,6 +758,8 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
       const auto a = std::ranges::find(ids, first);
       const auto b = std::ranges::find(ids, second);
       if (a == ids.end() || b == ids.end()) continue;
+      // Known limitation (audit c2aa72c, finding 3). Checkpoint regrouping
+      // honors forced links even for suppressed pairs. This is deferred.
       parent[root(b - ids.begin())] = root(a - ids.begin());
       linked_until[{first, second}] = now + ENCOUNTER_COOLDOWN_SEC;
     }
@@ -792,6 +794,9 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
       });
       if (instant_suppressed(pair) && !touching && !forced_participant) linked = false;
       if (instant_suppressed(pair) && forced_participant) {
+        // Known limitation (audit c2aa72c, finding 3). A forced admission
+        // involving either craft can release suppression for a resolved pair.
+        // Maintaining suppression across forced regrouping is deferred.
         if (const auto plan = instant_plans_.find(pair);
             plan != instant_plans_.end() && plan->second.kind == InstantPlan::Kind::resolved)
           plan->second.kind = InstantPlan::Kind::ordinary_handoff;
@@ -1186,6 +1191,9 @@ std::optional<BlockedTick> PhysicsManager::solve(
     }
     universe.ut_sec_ = checkpoint;
     std::vector<Pair> links;
+    // Known limitation (audit c2aa72c, finding 3). The checkpoint can
+    // create a rapid pass, but solving here does not rescan instant encounters
+    // before rebound admission. This is deferred.
     auto blocked = rebound_links(universe, changed, end_ut, links, facts);
     std::set<Active *> join;
     for (const auto &[first, second] : links) {
@@ -1277,6 +1285,9 @@ void PhysicsManager::finish(
     if (stats.inconclusive_casts || stats.invalid_motion_queries || stats.budget_enlargements)
       facts.emplace_back(ContactRefinementDiagnostic{local->anchor_id, next_ut_sec, stats});
   }
+  // Known limitation (audit c2aa72c, finding 8). A long remainder can
+  // expire the instant episode before a later ordinary handoff. Episode
+  // identity and expiry changes are deferred.
   std::erase_if(collision_episodes_, [&](const auto &entry) {
     return next_ut_sec - entry.second.last_contact_ut_sec > CONTACT_EPISODE_RELEASE_SEC;
   });
@@ -1315,8 +1326,9 @@ void PhysicsManager::publish_collisions(NeighborhoodStep &step, std::vector<Tick
 }
 
 bool PhysicsManager::instant_suppressed(const Pair &pair) const {
-  // A resolved pair stays in its own authorities while it separates; scan
-  // releases the plan to ordinary handling if the centers close again.
+  // Known limitation (audit c2aa72c, findings 8 and 11). Suppression can
+  // outlive eligibility for instant resolution. Changing suppression and its
+  // handoff to ordinary contact is deferred.
   const auto plan = instant_plans_.find(pair);
   return plan != instant_plans_.end() &&
          plan->second.kind != InstantPlan::Kind::ordinary_handoff;
@@ -1532,6 +1544,9 @@ void PhysicsManager::scan_instant_encounters(
         } else if (
             existing.kind != InstantPlan::Kind::impact || existing.diagnostic_published
         ) {
+          // Known limitation (audit c2aa72c, finding 11). A retained plan
+          // bypasses the envelope, speed, forecast and touching checks below.
+          // Revalidating suppression here is deferred.
           continue;
         } else if (existing.contact_ut_sec > now) {
           continue;
@@ -1584,6 +1599,8 @@ void PhysicsManager::scan_instant_encounters(
       next.inputs = {first.input, second.input};
       // Replanning the same approach after a state change must not publish
       // a second diagnostic for the same pass.
+      // Known limitation (audit c2aa72c, finding 11). A later replan beyond
+      // the suppression window can report the diagnostic again.
       next.diagnostic_published = diagnostic_published;
       try {
         const auto origin = universe.craft_.at(first.id).published_seed.origin_id;
@@ -1707,6 +1724,12 @@ void PhysicsManager::resolve_instant_event(
     }
     return *split_result;
   };
+  // Known limitation (audit c2aa72c, finding 10 and spec finding 7).
+  // Stored unsafe plans, inconclusive recasts and rejected impulses,
+  // including an unreachable separation floor, reach this path. The pair
+  // remains suppressed and receives no impulse. split_instant_pair can
+  // change shared authority or release an uncontrolled event-driven mover
+  // to rails. Whether to retain those side effects is deferred.
   const auto publish_diagnostic = [&](InstantDiagnosticReason reason) {
     const bool capacity_blocked = !split_authority();
     facts.emplace_back(
@@ -1729,9 +1752,11 @@ void PhysicsManager::resolve_instant_event(
     return;
   }
   if (plan.kind != InstantPlan::Kind::impact) return;
-  // Revalidate at the resolve epoch: the prefix may have changed either
-  // trajectory, developed ordinary touching contact, or frozen a
-  // participant since the plan was cast.
+  // Revalidate at the resolve epoch after any changes during the prefix.
+  // Known limitation (audit spec finding 2). This recast starts at the
+  // committed epoch and does not recheck the rapid-pass threshold. A hit
+  // later in the recast window can be applied at the current epoch.
+  // Resolve-epoch eligibility and timing changes are deferred.
   if (universe.craft_is_frozen(event.pair.first) ||
       universe.craft_is_frozen(event.pair.second)) {
     publish_diagnostic(InstantDiagnosticReason::inconclusive_localization);

@@ -112,6 +112,8 @@ Outcome run_steps(Scene &scene, int steps) {
   return outcome;
 }
 
+// Known limitation (audit f95efb7, finding 4). These endpoint samples cannot
+// detect a pass that tunnels between samples. Coverage of swept penetration is deferred.
 double penetration(Scene &scene, CraftId first, CraftId second) {
   const auto anchor = scene.universe.sample_live_craft(first).value();
   const CoordFrameSnapshot frame{{anchor.ut_sec, anchor.state, anchor.output_origin_id}};
@@ -307,6 +309,9 @@ TEST_CASE("Ordinary response owns passes below the instant speed and instant own
   }
 }
 
+// Known limitation (audit f95efb7, finding 6). Counting impact facts and
+// checking separation do not verify the impulse delta velocity in each authority
+// pairing. Those response-specific assertions are deferred.
 TEST_CASE("Every authority pairing applies the instant impulse exactly once") {
   enum class Authority { rails, compound, detailed };
   const std::vector<std::pair<Authority, Authority>> pairings{
@@ -553,6 +558,9 @@ TEST_CASE("Instant contact preserves plugin evaluation and settlement cadence") 
   }
 }
 
+// Known limitation (audit f95efb7, finding 5). The hand-encoded state exercises
+// re-derivation in a fresh Universe. A real save writer round trip or a rename
+// that reflects this narrower coverage is deferred.
 TEST_CASE("Instant plans are derived again after a save is loaded") {
   // Plans are never persisted. Encode the committed craft states as a save
   // document, decode them through the save craft decoder, and load them
