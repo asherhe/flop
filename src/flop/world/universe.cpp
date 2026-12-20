@@ -7,6 +7,7 @@
 #include <numbers>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 
 #include "flop/craft/instance_ids.hpp"
@@ -656,10 +657,47 @@ void Universe::select_warp(std::size_t index, StepResult &result) {
   controls_.set_pilot_locked(rails_only);
 }
 
+struct Universe::MotionBoundaries {
+  double end_ut;
+  double duration;
+  std::vector<PhysicsManager::Boundary> due;
+
+  [[nodiscard]] double limit(Universe &universe) const {
+    const auto stop = std::ranges::find_if(due, [&](const PhysicsManager::Boundary &boundary) {
+      return universe.physics_manager_->boundary_stops(universe, boundary);
+    });
+    return stop == due.end() ? end_ut : stop->ut_sec;
+  }
+
+  void refresh(Universe &universe, const PhysicsManager::Pair &impact, std::vector<TickFact> &facts) {
+    const auto affected = [&](const PhysicsManager::Boundary &boundary) {
+      const auto [first, second] = boundary.pair;
+      return first == impact.first || first == impact.second ||
+             second == impact.first || second == impact.second;
+    };
+    auto &physics = *universe.physics_manager_;
+    // Publish elapsed, unenforced warnings before retiring the forecasts they came from.
+    StepResult warnings;
+    for (const auto &boundary : due) {
+      if (boundary.ut_sec > universe.ut_sec()) break;
+      if (affected(boundary) && boundary.kind == PhysicsManager::BoundaryKind::warning &&
+          !physics.boundary_stops(universe, boundary))
+        (void)physics.report_boundaries(universe, std::span(&boundary, 1), warnings);
+    }
+    facts.insert(facts.end(), std::make_move_iterator(warnings.facts.begin()),
+                 std::make_move_iterator(warnings.facts.end()));
+
+    std::erase_if(due, affected);
+    auto updated = physics.boundaries(universe, end_ut, &facts);
+    std::ranges::copy_if(updated, std::back_inserter(due), affected);
+    std::ranges::sort(due, {}, [](const PhysicsManager::Boundary &boundary) {
+      return std::tuple{boundary.ut_sec, boundary.kind, boundary.pair};
+    });
+  }
+};
+
 StepResult Universe::step(StepRequest request) {
-  return step(request, [](Universe &universe, double duration, bool locked, bool held) {
-    return universe.advance_motion(duration, locked, false, held, true);
-  });
+  return step(request, nullptr);
 }
 
 StepResult Universe::step(StepRequest request, AdvanceInterval advance_interval) {
@@ -716,14 +754,16 @@ StepResult Universe::step(StepRequest request, AdvanceInterval advance_interval)
   const auto [intervals, dt_sec] = physics_manager_->subdivision(warp());
   for (int interval = 0; interval < intervals; ++interval) {
     const double now = ut_sec();
-    const auto due = physics_manager_->boundaries(*this, now + dt_sec, &result.facts);
-    const auto stop = std::ranges::find_if(due, [&](const PhysicsManager::Boundary &boundary) {
-      return physics_manager_->boundary_stops(*this, boundary);
-    });
-    const double duration = stop == due.end() ? dt_sec : stop->ut_sec - now;
+    MotionBoundaries boundaries{
+        now + dt_sec, dt_sec, physics_manager_->boundaries(*this, now + dt_sec, &result.facts)
+    };
+    const double limit = boundaries.limit(*this);
+    const double duration = limit == boundaries.end_ut ? dt_sec : limit - now;
     const auto first_fact = result.facts.size();
     if (duration > 0) {
-      auto tick = advance_interval(*this, duration, warp().rails_only, apply_held);
+      auto tick = advance_interval
+                      ? advance_interval(*this, duration, warp().rails_only, apply_held)
+                      : advance_motion(duration, warp().rails_only, false, apply_held, true, &boundaries);
       apply_held = false;
       for (auto &fact : tick.facts) {
         const auto *scan = std::get_if<InstantScanDiagnostic>(&fact);
@@ -742,7 +782,7 @@ StepResult Universe::step(StepRequest request, AdvanceInterval advance_interval)
       }
     }
     auto advance_block = std::exchange(result.blocked, {});
-    const bool stopped = physics_manager_->report_boundaries(*this, due, result);
+    const bool stopped = physics_manager_->report_boundaries(*this, boundaries.due, result);
     if (advance_block) result.blocked = std::move(advance_block);
     std::stable_sort(
         result.facts.begin() + first_fact,
@@ -771,7 +811,12 @@ TickResult Universe::tick_exact(double dt_sec) {
 }
 
 TickResult Universe::advance_motion(
-    double dt_sec, bool pilot_locked, bool drain_craft_commands, bool apply_held, bool recover
+    double dt_sec,
+    bool pilot_locked,
+    bool drain_craft_commands,
+    bool apply_held,
+    bool recover,
+    MotionBoundaries *boundaries
 ) {
   if (!std::isfinite(dt_sec) || dt_sec < 0) {
     throw std::invalid_argument("Universe tick must be finite and nonnegative");
@@ -818,13 +863,17 @@ TickResult Universe::advance_motion(
       // Finish the physics prefix with the same prepared actuation that the
       // remainder will use, even if the impact changes assembly membership.
       interval.subdivided = true;
+      if (boundaries) interval.duration = boundaries->duration;
       if (event->ut_sec > ut_sec_) {
         result.blocked = advance_motion_segment(event->ut_sec, interval, result.facts);
         if (result.blocked) break;
       } else {
         prepare_subdivided_actuation(interval, result.facts);
       }
-      physics_manager_->resolve_instant_event(*this, *event, result.facts);
+      if (physics_manager_->resolve_instant_event(*this, *event, result.facts) && boundaries) {
+        boundaries->refresh(*this, event->pair, result.facts);
+        next_ut_sec = std::max(ut_sec_, boundaries->limit(*this));
+      }
     }
   } catch (const std::exception &error) {
     record_advance_failure(error);
@@ -832,7 +881,7 @@ TickResult Universe::advance_motion(
   if (interval.subdivided && interval.actuation_prepared && ut_sec_ > interval.start) {
     try {
       const double committed =
-          ut_sec_ == next_ut_sec ? interval.duration : ut_sec_ - interval.start;
+          ut_sec_ == interval.start + interval.duration ? interval.duration : ut_sec_ - interval.start;
       std::set<CraftId> settled;
       for (const auto &[id, evaluation] : prepared_plugins_->neighborhoods) {
         auto &craft = *craft_.at(id).craft;

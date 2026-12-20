@@ -346,12 +346,14 @@ private:
   void reconcile_actuation(std::vector<TickFact> &facts);
   void expire_detached_controls();
 
+  struct MotionBoundaries;
   TickResult advance_motion(
       double dt_sec,
       bool pilot_locked,
       bool drain_craft_commands,
       bool apply_held = false,
-      bool recover = false
+      bool recover = false,
+      MotionBoundaries *boundaries = nullptr
   );
   struct MotionInterval {
     double start;

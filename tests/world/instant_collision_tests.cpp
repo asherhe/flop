@@ -620,6 +620,73 @@ TEST_CASE("An unreachable instant separation floor leaves the trajectories intac
   CHECK(scene.velocity(target).x == Approx(0).margin(2));
 }
 
+TEST_CASE("An instant impulse refreshes a controlled third craft's warning boundary") {
+  Scene scene;
+  auto &world = scene.universe;
+  constexpr double speed = 1.2 * flop::physics::INSTANT_FULL_SPEED_M_PER_S;
+  constexpr double impact_time = 0.01;
+  const auto target = scene.add("target", {}, {});
+  const auto striker = scene.add("striker", {-2 - speed * impact_time, 0}, {speed, 0});
+  constexpr auto rails_index = CONTROLLABLE_WARP_INDEX + 1;
+  const double duration = Universe::warp_ladder()[rails_index] * NOMINAL_STEP_SEC;
+  CraftId controlled;
+  bool creates_encounter = false;
+  SECTION("a redirected target creates an ordinary encounter") {
+    creates_encounter = true;
+    controlled = scene.add("controlled", {100, -102}, {0, 300});
+  }
+  SECTION("the target leaves the old approach before its warning") {
+    controlled = scene.add("controlled", {0, -123.6}, {0, 2});
+  }
+
+  REQUIRE(world.open_control(controlled));
+  auto &craft = *static_cast<CraftAccess &>(world).mutable_craft(controlled);
+  auto counter = std::make_unique<CountEvaluations>();
+  const auto &counts = *counter;
+  flop::craft::test::PartPluginAccess::install(craft.part("pod"), std::move(counter));
+
+  world.submit(StepWarp{static_cast<int>(rails_index)});
+  REQUIRE_FALSE(world.step(StepRequest::service).blocked);
+  REQUIRE(world.warp().rails_only);
+  const auto scheduled = UniversePhysicsAccess::encounter_boundaries(world, duration);
+  const auto is_warning = [&](const auto &boundary) {
+    return boundary.kind == decltype(boundary.kind)::warning &&
+           boundary.pair == std::pair{target, controlled};
+  };
+  const auto original = std::ranges::find_if(scheduled, is_warning);
+  if (creates_encounter) {
+    REQUIRE(original == scheduled.end());
+  } else {
+    REQUIRE(original != scheduled.end());
+    REQUIRE(original->ut_sec > impact_time);
+  }
+
+  const auto result = world.step();
+  REQUIRE_FALSE(result.blocked);
+  const auto impacts = instant_facts(collect(result.facts));
+  REQUIRE(impacts.size() == 1);
+  CHECK(impacts.front().first.craft == target);
+  CHECK(impacts.front().second.craft == striker);
+  const auto warning = std::ranges::find_if(result.facts, [&](const TickFact &fact) {
+    const auto *item = std::get_if<CollisionWarning>(&fact);
+    return item && item->first == target && item->second == controlled;
+  });
+  if (creates_encounter) {
+    REQUIRE(warning != result.facts.end());
+    CHECK(std::get<CollisionWarning>(*warning).enforced);
+    CHECK(world.ut_sec() == impacts.front().ut_sec);
+    CHECK_FALSE(world.warp().rails_only);
+  } else {
+    CHECK(warning == result.facts.end());
+    CHECK(world.ut_sec() == Approx(duration));
+    CHECK(world.warp().rails_only);
+  }
+  REQUIRE(counts.evaluated.size() == 1);
+  CHECK(counts.evaluated.front().dt_sec == Approx(duration));
+  REQUIRE(counts.settled.size() == 1);
+  CHECK(counts.settled.front() == Approx(world.ut_sec()));
+}
+
 TEST_CASE("Instant contact preserves plugin evaluation and settlement cadence") {
   Scene scene;
   constexpr double speed = 1.2 * flop::physics::INSTANT_FULL_SPEED_M_PER_S;

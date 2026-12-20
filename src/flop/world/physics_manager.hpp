@@ -174,7 +174,7 @@ public:
   [[nodiscard]] std::optional<InstantEvent> next_instant_event(
       Universe &universe, double end_ut_sec, std::vector<TickFact> &facts
   );
-  void resolve_instant_event(
+  [[nodiscard]] bool resolve_instant_event(
       Universe &universe, const InstantEvent &event, std::vector<TickFact> &facts
   );
 

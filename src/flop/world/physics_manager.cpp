@@ -1737,11 +1737,11 @@ bool PhysicsManager::split_instant_pair(Universe &universe, const Pair &pair) {
   return true;
 }
 
-void PhysicsManager::resolve_instant_event(
+bool PhysicsManager::resolve_instant_event(
     Universe &universe, const InstantEvent &event, std::vector<TickFact> &facts
 ) {
   const auto found = instant_plans_.find(event.pair);
-  if (found == instant_plans_.end()) return;
+  if (found == instant_plans_.end()) return false;
   auto &plan = found->second;
   const double now = universe.ut_sec();
   std::optional<bool> split_result;
@@ -1777,9 +1777,9 @@ void PhysicsManager::resolve_instant_event(
   };
   if (plan.kind == InstantPlan::Kind::unsafe_pass) {
     if (!plan.diagnostic_published) publish_diagnostic(plan.reason);
-    return;
+    return false;
   }
-  if (plan.kind != InstantPlan::Kind::impact) return;
+  if (plan.kind != InstantPlan::Kind::impact) return false;
   // Revalidate at the resolve epoch after any changes during the prefix.
   // Known limitation (audit spec finding 2). This recast starts at the
   // committed epoch and does not recheck the rapid-pass threshold. A hit
@@ -1788,7 +1788,7 @@ void PhysicsManager::resolve_instant_event(
   if (universe.craft_is_frozen(event.pair.first) ||
       universe.craft_is_frozen(event.pair.second)) {
     publish_diagnostic(InstantDiagnosticReason::inconclusive_localization);
-    return;
+    return false;
   }
   try {
     const auto origin = universe.craft_.at(event.pair.first).published_seed.origin_id;
@@ -1799,28 +1799,28 @@ void PhysicsManager::resolve_instant_event(
     );
     if (cast.state == physics::InstantCastState::ordinary_contact) {
       plan.kind = InstantPlan::Kind::ordinary_handoff;
-      return;
+      return false;
     }
     if (cast.state == physics::InstantCastState::clear) {
       plan.kind = InstantPlan::Kind::clear_pass;
       plan.approach_ut_sec = now;
       plan.contact_ut_sec = now;
-      return;
+      return false;
     }
     if (cast.state == physics::InstantCastState::inconclusive) {
       publish_diagnostic(InstantDiagnosticReason::inconclusive_localization);
-      return;
+      return false;
     }
     plan.contact = cast.contact;
   } catch (const std::domain_error &) {
     publish_diagnostic(InstantDiagnosticReason::inconclusive_localization);
-    return;
+    return false;
   } catch (const std::runtime_error &) {
     publish_diagnostic(InstantDiagnosticReason::inconclusive_localization);
-    return;
+    return false;
   } catch (const std::invalid_argument &) {
     publish_diagnostic(InstantDiagnosticReason::inconclusive_localization);
-    return;
+    return false;
   }
 
   const auto origin = universe.craft_.at(event.pair.first).published_seed.origin_id;
@@ -1842,11 +1842,11 @@ void PhysicsManager::resolve_instant_event(
   const auto impulse = physics::instant_impulse(first_state, second_state, plan.contact);
   if (impulse.status == physics::InstantImpulseStatus::unreachable_separation) {
     publish_diagnostic(InstantDiagnosticReason::unreachable_separation);
-    return;
+    return false;
   }
   if (impulse.status == physics::InstantImpulseStatus::invalid) {
     publish_diagnostic(InstantDiagnosticReason::inconclusive_localization);
-    return;
+    return false;
   }
   if (impulse.status == physics::InstantImpulseStatus::separating) {
     // The pass no longer closes at the localized contact; ordinary
@@ -1854,13 +1854,13 @@ void PhysicsManager::resolve_instant_event(
     plan.kind = InstantPlan::Kind::clear_pass;
     plan.approach_ut_sec = now;
     plan.contact_ut_sec = now;
-    return;
+    return false;
   }
   // Only a committed, still-closing pass can change authority here. In
   // particular, a blocked prefix or a clear recast leaves its contacts in place.
   if (!split_authority()) {
     publish_diagnostic(InstantDiagnosticReason::world_capacity);
-    return;
+    return false;
   }
   struct Application {
     CraftId id;
@@ -1904,12 +1904,12 @@ void PhysicsManager::resolve_instant_event(
     if (!is_finite(application.delta_velocity) || !std::isfinite(application.delta_spin) ||
         !std::isfinite(momentum) || !std::isfinite(spin)) {
       publish_diagnostic(InstantDiagnosticReason::inconclusive_localization);
-      return;
+      return false;
     }
     if (auto *local = find(application.id)) {
       if (!local->members.contains(application.id) || craft.parts().empty()) {
         publish_diagnostic(InstantDiagnosticReason::inconclusive_localization);
-        return;
+        return false;
       }
       const auto motion = local->world.assembly_motion(application.id);
       auto seed = local->world.snapshot().from_local(
@@ -1926,14 +1926,14 @@ void PhysicsManager::resolve_instant_event(
       if (!is_finite(seed.state.position) || !is_finite(seed.state.velocity) ||
           !std::isfinite(heading.pose.angle_rad)) {
         publish_diagnostic(InstantDiagnosticReason::inconclusive_localization);
-        return;
+        return false;
       }
       auto increment = local->world.prepare_rigid_increment(
           application.id, application.delta_velocity, application.delta_spin
       );
       if (!increment) {
         publish_diagnostic(InstantDiagnosticReason::velocity_cap);
-        return;
+        return false;
       }
       prepared[i].emplace(
           Prepared{
@@ -1955,7 +1955,7 @@ void PhysicsManager::resolve_instant_event(
       if (!is_finite(state.position) || !is_finite(state.velocity) ||
           !std::isfinite(craft.newtonian().angle_rad())) {
         publish_diagnostic(InstantDiagnosticReason::inconclusive_localization);
-        return;
+        return false;
       }
       prepared[i].emplace(
           Prepared{
@@ -2037,6 +2037,7 @@ void PhysicsManager::resolve_instant_event(
   reported.first->second = true;
   plan.kind = InstantPlan::Kind::resolved;
   plan.contact_ut_sec = now;
+  return true;
 }
 
 PhysicsManager::Subdivision PhysicsManager::subdivision(const WarpStatus &warp) const {
