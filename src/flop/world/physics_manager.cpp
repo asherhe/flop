@@ -1371,6 +1371,24 @@ bool PhysicsManager::instant_participant(CraftId id, double now_ut_sec) const {
   });
 }
 
+orbit::StateVectors PhysicsManager::instant_trajectory_state(
+    Universe &universe, CraftId id, double at, orbit::OriginId origin_id
+) {
+  auto &craft = *universe.craft_.at(id).craft;
+  const auto &patches =
+      craft.predict_patches(universe.ut_sec(), at).segments;
+  const auto sample = patches.sample_at(at, universe.origins_);
+  if (!sample) throw std::domain_error("Rapid-pass forecast does not reach the sample epoch");
+  auto state = sample->state;
+  if (sample->native_origin_id != origin_id) {
+    const auto shift =
+        universe.origins_.offset(sample->native_origin_id, origin_id, at);
+    state.position += shift.position;
+    state.velocity += shift.velocity;
+  }
+  return state;
+}
+
 physics::InstantCraftState PhysicsManager::instant_state(
     Universe &universe, CraftId id, double approach_ut_sec, orbit::OriginId origin_id
 ) {
@@ -1381,17 +1399,7 @@ physics::InstantCraftState PhysicsManager::instant_state(
                           ? craft.newtonian().angular_momentum_kg_m2_per_s() /
                                 mass.moment_of_inertia_kg_m2
                           : 0;
-  const auto &patches =
-      craft.predict_patches(universe.ut_sec(), approach_ut_sec).segments;
-  const auto sample = patches.sample_at(approach_ut_sec, universe.origins_);
-  if (!sample) throw std::domain_error("Rapid-pass forecast does not reach closest approach");
-  auto state = sample->state;
-  if (sample->native_origin_id != origin_id) {
-    const auto shift =
-        universe.origins_.offset(sample->native_origin_id, origin_id, approach_ut_sec);
-    state.position += shift.position;
-    state.velocity += shift.velocity;
-  }
+  const auto state = instant_trajectory_state(universe, id, approach_ut_sec, origin_id);
   physics::InstantCraftState result;
   result.center_meters = state.position;
   result.velocity_m_per_s = state.velocity;
@@ -1586,12 +1594,8 @@ void PhysicsManager::scan_instant_encounters(
         if (plan != instant_plans_.end()) instant_plans_.erase(plan);
         continue;
       }
-      const double relative_speed =
-          (second.state.velocity - first.state.velocity).length();
-      if (relative_speed < physics::INSTANT_FULL_SPEED_M_PER_S) {
-        if (plan != instant_plans_.end()) instant_plans_.erase(plan);
-        continue;
-      }
+      double relative_speed = (second.state.velocity - first.state.velocity).length();
+      constexpr double threshold = physics::INSTANT_FULL_SPEED_M_PER_S;
       const auto *resident = find(first.id);
       const bool touching = resident && resident == find(second.id) &&
                             resident->world.has_touching_contacts(first.id, second.id);
@@ -1618,14 +1622,23 @@ void PhysicsManager::scan_instant_encounters(
 
       double approach = now;
       double cast_epoch = now;
-      auto cast = touching ? current_contact() : std::nullopt;
+      auto cast = touching && relative_speed >= threshold ? current_contact() : std::nullopt;
       if (!cast) {
         const double forecast_end =
-            std::max(horizon_ut_sec, now + ADMISSION_LEAD_SEC + combined / relative_speed);
+            std::max(horizon_ut_sec, now + ADMISSION_LEAD_SEC + combined / threshold);
         std::optional<CraftInteraction> forecast;
         try {
-          forecast =
-              universe.predict_craft_interaction(first.id, second.id, combined, forecast_end);
+          auto prediction = universe.predict_craft_interaction(first.id, second.id, combined, forecast_end);
+          // The incoming ballistic speed can cross the threshold before the
+          // interaction radius is entered, even with unchanged orbit seeds.
+          const auto entry = first_entry(universe, first.id, second.id, combined, prediction);
+          if (entry && *entry > now) {
+            const auto origin = universe.craft_.at(first.id).published_seed.origin_id;
+            relative_speed =
+                (instant_trajectory_state(universe, second.id, *entry, origin).velocity -
+                 instant_trajectory_state(universe, first.id, *entry, origin).velocity).length();
+          }
+          forecast = std::move(prediction);
         } catch (const std::domain_error &) {
         } catch (const std::runtime_error &) {
         } catch (const std::invalid_argument &) {}
@@ -1644,6 +1657,10 @@ void PhysicsManager::scan_instant_encounters(
         if (approach > forecast_end) continue;
         if (plan != instant_plans_.end() && std::abs(approach - plan->second.approach_ut_sec) < 0.001)
           continue;
+        if (relative_speed < threshold) {
+          if (plan != instant_plans_.end()) instant_plans_.erase(plan);
+          continue;
+        }
         if (!touching && approach <= now) cast = current_contact();
         if (!cast) {
           cast = cast_at(approach, false);

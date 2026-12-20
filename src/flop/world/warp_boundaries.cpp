@@ -32,8 +32,21 @@ bool needs_physics_now(const CraftInteraction &pair) {
          (pair.time_to_impact_sec && *pair.time_to_impact_sec <= ADMISSION_LEAD_SEC);
 }
 
+// Bound the distance traveled while radius stays above half its initial value.
+// Meeting the displacement bound proves that the arc cannot leave that region.
+std::optional<double> travel_bound(const orbit::StateVectors &start, double mu, double dt) {
+  const double half_radius = start.position.length() / 2;
+  if (!(half_radius > 0) || !std::isfinite(half_radius)) return {};
+  const double acceleration = (mu / half_radius) / half_radius;
+  const double distance = (start.velocity.length() + 0.5 * acceleration * dt) * dt;
+  if (!(distance < half_radius)) return {};
+  return distance;
+}
+
+} // namespace
+
 // The orbit search returns a qualifying minimum or an overlapping endpoint.
-std::optional<double> first_entry(
+std::optional<double> PhysicsManager::first_entry(
     Universe &universe,
     CraftId first,
     CraftId second,
@@ -51,19 +64,6 @@ std::optional<double> first_entry(
     else outside = mid;
   }
 }
-
-// Bound the distance traveled while radius stays above half its initial value.
-// Meeting the displacement bound proves that the arc cannot leave that region.
-std::optional<double> travel_bound(const orbit::StateVectors &start, double mu, double dt) {
-  const double half_radius = start.position.length() / 2;
-  if (!(half_radius > 0) || !std::isfinite(half_radius)) return {};
-  const double acceleration = (mu / half_radius) / half_radius;
-  const double distance = (start.velocity.length() + 0.5 * acceleration * dt) * dt;
-  if (!(distance < half_radius)) return {};
-  return distance;
-}
-
-} // namespace
 
 const PhysicsManager::EnvelopeRow &PhysicsManager::prepare_envelope_row(
     Universe &universe, double end_ut

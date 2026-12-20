@@ -47,10 +47,11 @@ private:
 };
 
 struct Scene {
-  Universe universe{
-      {.bodies = {{"Root", 3e6, 9.8, 86400, {}}},
-       .physics = {.enabled = true, .recenter = {100, 10}}}
-  };
+  explicit Scene(double surface_gravity = 9.8)
+      : universe({.bodies = {{"Root", 3e6, surface_gravity, 86400, {}}},
+                  .physics = {.enabled = true, .recenter = {100, 10}}}) {}
+
+  Universe universe;
 
   CraftId add(
       std::string_view name,
@@ -326,7 +327,11 @@ TEST_CASE("Ordinary response owns passes below the instant speed and instant own
     CAPTURE(speed);
     Scene scene;
     const auto target = scene.add("target", {}, {});
-    const auto striker = scene.add("striker", {2 + speed * 0.02, 0}, {-speed, 0});
+    // Start the exact-threshold pair inside the interaction radius with a
+    // gap between its polygons, so entry speed is set without propagation.
+    const double separation =
+        speed == flop::physics::INSTANT_FULL_SPEED_M_PER_S ? 2.5 : 2 + speed * 0.02;
+    const auto striker = scene.add("striker", {separation, 0}, {-speed, 0});
     const auto outcome = run_steps(scene, 12);
     REQUIRE_FALSE(outcome.collisions.empty());
     const auto &first = outcome.collisions.front();
@@ -342,6 +347,43 @@ TEST_CASE("Ordinary response owns passes below the instant speed and instant own
     const auto relative_velocity = scene.velocity(striker) - scene.velocity(target);
     CHECK(relative_velocity.x > 0);
   }
+}
+
+TEST_CASE("Differential gravity selects the response at interaction entry") {
+  Scene scene(300000);
+  auto &world = scene.universe;
+  constexpr double threshold = flop::physics::INSTANT_FULL_SPEED_M_PER_S;
+  constexpr double near_threshold = threshold / 1000;
+  constexpr double approach_time = 0.2;
+  const auto target = scene.add("target", {}, {});
+  Vec2d axis;
+  double initial_speed;
+  CollisionResponse expected;
+  SECTION("a radial approach slows below the cutoff") {
+    axis = {1, 0};
+    initial_speed = threshold + near_threshold;
+    expected = CollisionResponse::ordinary;
+  }
+  SECTION("a transverse approach accelerates above the cutoff") {
+    axis = {0, 1};
+    initial_speed = threshold - near_threshold;
+    expected = CollisionResponse::instant;
+  }
+  const auto striker = scene.add("striker", (2 + initial_speed * approach_time) * axis, -initial_speed * axis);
+  const double before_entry = approach_time - 0.01;
+  const double incoming_speed =
+      (world.craft(striker).state_at(before_entry).velocity -
+       world.craft(target).state_at(before_entry).velocity).length();
+  REQUIRE((incoming_speed >= threshold) == (expected == CollisionResponse::instant));
+
+  const auto result = UniverseTickAccess::tick(world, approach_time + NOMINAL_STEP_SEC);
+  REQUIRE_FALSE(result.blocked);
+  const auto outcome = collect(result.facts);
+  CHECK(outcome.diagnostics.empty());
+  REQUIRE_FALSE(outcome.collisions.empty());
+  CHECK(outcome.collisions.front().first.craft == target);
+  CHECK(outcome.collisions.front().second.craft == striker);
+  CHECK(outcome.collisions.front().response == expected);
 }
 
 // Known limitation (audit f95efb7, finding 6). Counting impact facts and

@@ -368,6 +368,16 @@ private:
   [[nodiscard]] bool instant_suppressed(const Pair &pair) const;
   [[nodiscard]] bool instant_participant(CraftId id, double now_ut_sec) const;
   [[nodiscard]] bool split_instant_pair(Universe &universe, const Pair &pair);
+  [[nodiscard]] static std::optional<double> first_entry(
+      Universe &universe,
+      CraftId first,
+      CraftId second,
+      double radius,
+      const CraftInteraction &prediction
+  );
+  [[nodiscard]] static orbit::StateVectors instant_trajectory_state(
+      Universe &universe, CraftId id, double at, orbit::OriginId origin_id
+  );
   [[nodiscard]] physics::InstantCraftState instant_state(
       Universe &universe, CraftId id, double approach_ut_sec, orbit::OriginId origin_id
   );
