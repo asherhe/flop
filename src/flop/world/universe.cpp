@@ -789,21 +789,66 @@ TickResult Universe::advance_motion(
     return result;
   }
 
-  const double start = ut_sec_;
-  try {
-    result.blocked =
-        advance_motion_segment(dt_sec, pilot_locked, apply_held, recover, result.facts);
-  } catch (const std::exception &error) {
+  MotionInterval interval{ut_sec_, dt_sec, pilot_locked, apply_held, recover};
+  if (prepared_plugins_ && prepared_plugins_->start_ut_sec == interval.start &&
+      prepared_plugins_->dt_sec == dt_sec && prepared_plugins_->pilot_locked == pilot_locked)
+    interval.subdivided = prepared_plugins_->subdivided;
+  const auto record_advance_failure = [&](const std::exception &error) {
     const bool committed_impact = std::ranges::any_of(result.facts, [](const TickFact &fact) {
       const auto *collision = std::get_if<PartCollision>(&fact);
-      return collision && collision->response == CollisionResponse::instant;
+      return (collision && collision->response == CollisionResponse::instant) ||
+             std::holds_alternative<InstantCollisionDiagnostic>(fact);
     });
-    if (ut_sec_ == start && !committed_impact) throw;
+    if (ut_sec_ == interval.start && !committed_impact) throw;
     std::erase_if(result.facts, [&](const TickFact &fact) {
       return std::visit([&](const auto &item) { return item.ut_sec > ut_sec_; }, fact);
     });
     result.blocked =
         BlockedTick{{}, next_ut_sec, ut_sec_, TickBlockReason::invalid_trajectory, error.what()};
+  };
+  try {
+    for (;;) {
+      const auto event = physics_manager_->next_instant_event(*this, next_ut_sec, result.facts);
+      if (!event) {
+        if (ut_sec_ < next_ut_sec)
+          result.blocked = advance_motion_segment(next_ut_sec, interval, result.facts);
+        break;
+      }
+
+      // Finish the physics prefix with the same prepared actuation that the
+      // remainder will use, even if the impact changes assembly membership.
+      interval.subdivided = true;
+      physics_manager_->prepare_instant_event(*this, *event);
+      if (event->ut_sec > ut_sec_) {
+        result.blocked = advance_motion_segment(event->ut_sec, interval, result.facts);
+        if (result.blocked) break;
+      } else {
+        prepare_subdivided_actuation(interval, result.facts);
+      }
+      physics_manager_->resolve_instant_event(*this, *event, result.facts);
+    }
+  } catch (const std::exception &error) {
+    record_advance_failure(error);
+  }
+  if (interval.subdivided && interval.actuation_prepared && ut_sec_ > interval.start) {
+    try {
+      const double committed =
+          ut_sec_ == next_ut_sec ? interval.duration : ut_sec_ - interval.start;
+      std::set<CraftId> settled;
+      for (const auto &[id, evaluation] : prepared_plugins_->neighborhoods) {
+        auto &craft = *craft_.at(id).craft;
+        craft.settle_prepared(committed);
+        craft.newtonian().clear_part_loads();
+        settled.insert(id);
+      }
+      PhysicsManager::Step committed_step;
+      physics_manager_->synchronize_committed_masses(*this, committed_step, settled);
+      prepared_plugins_.reset();
+      publish_tick(ut_sec_);
+      finish_motion_effects(committed, result.facts);
+    } catch (const std::exception &error) {
+      record_advance_failure(error);
+    }
   }
   std::ranges::stable_sort(result.facts, {}, [](const TickFact &fact) {
     return std::visit([](const auto &item) { return item.ut_sec; }, fact);
@@ -811,34 +856,62 @@ TickResult Universe::advance_motion(
   return result;
 }
 
-std::optional<BlockedTick> Universe::advance_motion_segment(
-    double dt_sec,
-    bool pilot_locked,
-    bool apply_held,
-    bool recover,
-    std::vector<TickFact> &facts,
-    const std::pair<CraftId, CraftId> *instant_prefix_pair
-) {
-  const double next_ut_sec = ut_sec_ + dt_sec;
-  const double start_ut_sec = ut_sec_;
-  if (const auto event =
-          physics_manager_->next_instant_event(*this, next_ut_sec, facts, instant_prefix_pair)) {
-    physics_manager_->prepare_instant_event(*this, *event);
-    if (event->ut_sec > ut_sec_) {
-      if (auto blocked = advance_motion_segment(
-              event->ut_sec - ut_sec_, pilot_locked, apply_held, recover, facts, &event->pair
-          ))
-        return blocked;
+void Universe::prepare_plugin_interval(double duration, bool pilot_locked, bool subdivided) {
+  if (prepared_plugins_ && prepared_plugins_->start_ut_sec == ut_sec_ &&
+      prepared_plugins_->dt_sec == duration && prepared_plugins_->pilot_locked == pilot_locked &&
+      prepared_plugins_->subdivided == subdivided)
+    return;
+  if (prepared_plugins_) {
+    for (const auto &[id, evaluation] : prepared_plugins_->neighborhoods) {
+      const auto found = craft_.find(id);
+      if (found != craft_.end()) found->second.craft->newtonian().discard_prepared_part_loads();
     }
-    physics_manager_->resolve_instant_event(*this, *event, facts);
-    const double remaining = next_ut_sec - ut_sec_;
-    if (remaining > 0)
-      return advance_motion_segment(
-          remaining, pilot_locked, event->ut_sec <= start_ut_sec && apply_held, recover, facts
-      );
-    return {};
   }
+  prepared_plugins_ = PreparedPluginInterval{ut_sec_, duration, pilot_locked, subdivided, {}, {}};
+}
 
+void Universe::apply_interval_input(MotionInterval &interval, std::vector<TickFact> &facts) {
+  if (interval.apply_held) {
+    for (const auto id : craft_order_) {
+      const auto *session = control(session_for_craft(id));
+      if (session && session->attached() && !craft_is_frozen(id))
+        (void)apply_held_input(session->id());
+    }
+    interval.apply_held = false;
+  }
+  reconcile_actuation(facts);
+}
+
+void Universe::prepare_subdivided_actuation(
+    MotionInterval &interval, std::vector<TickFact> &facts
+) {
+  if (interval.actuation_prepared) return;
+  prepare_plugin_interval(interval.duration, interval.pilot_locked, true);
+  apply_interval_input(interval, facts);
+  for (const auto id : craft_order_) {
+    if (craft_is_frozen(id) || prepared_plugins_->neighborhoods.contains(id)) continue;
+    auto &craft = *craft_.at(id).craft;
+    const auto state = craft.state_at(interval.start);
+    const auto inertia = craft.mass_properties().moment_of_inertia_kg_m2;
+    craft.tick_part_plugins({
+        interval.start,
+        interval.duration,
+        craft.origin_id(),
+        state,
+        interval.pilot_locked,
+        orbit::orbital_orientation(state),
+    });
+    prepared_plugins_->neighborhoods.try_emplace(id, inertia);
+  }
+  interval.actuation_prepared = true;
+}
+
+std::optional<BlockedTick> Universe::advance_motion_segment(
+    double next_ut_sec, MotionInterval &interval, std::vector<TickFact> &facts
+) {
+  const double dt_sec = interval.subdivided ? next_ut_sec - ut_sec_ : interval.duration;
+  const bool pilot_locked = interval.pilot_locked;
+  const bool recover = interval.recover;
   std::vector<PreparedCraftStep> steps;
   std::vector<PreparedCrossing> crossings;
   steps.reserve(craft_order_.size());
@@ -973,16 +1046,7 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
   }
 
   const double interval_start_ut_sec = ut_sec_;
-  if (!prepared_plugins_ || prepared_plugins_->start_ut_sec != interval_start_ut_sec ||
-      prepared_plugins_->dt_sec != dt_sec || prepared_plugins_->pilot_locked != pilot_locked) {
-    if (prepared_plugins_) {
-      for (const auto &[id, evaluation] : prepared_plugins_->neighborhoods) {
-        const auto found = craft_.find(id);
-        if (found != craft_.end()) found->second.craft->newtonian().discard_prepared_part_loads();
-      }
-    }
-    prepared_plugins_ = PreparedPluginInterval{interval_start_ut_sec, dt_sec, pilot_locked, {}, {}};
-  }
+  if (!interval.subdivided) prepare_plugin_interval(dt_sec, pilot_locked, false);
 
   // Validate all rails endpoints before changing shared solver membership.
   PhysicsManager::Step physics_step;
@@ -1009,14 +1073,8 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
     facts.emplace_back(RecoveredCraft{id, next_ut_sec});
   }
   const auto last_recovery_fact = facts.size();
-  if (apply_held) {
-    for (const auto id : craft_order_) {
-      const auto *session = control(session_for_craft(id));
-      if (session && session->attached() && !craft_is_frozen(id))
-        (void)apply_held_input(session->id());
-    }
-  }
-  reconcile_actuation(facts);
+  if (interval.subdivided) prepare_subdivided_actuation(interval, facts);
+  else apply_interval_input(interval, facts);
 
   std::set<CraftId> initially_local;
   for (auto &[local, prepared] : physics_step.neighborhoods) {
@@ -1024,7 +1082,7 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
       initially_local.insert(id);
       auto &registered = *craft_.at(id).craft;
       auto evaluation = prepared_plugins_->neighborhoods.find(id);
-      if (evaluation == prepared_plugins_->neighborhoods.end()) {
+      if (evaluation == prepared_plugins_->neighborhoods.end() && !interval.subdivided) {
         const auto start_inertia = registered.mass_properties().moment_of_inertia_kg_m2;
         const auto start_state = registered.state_at(ut_sec_);
         registered.tick_part_plugins({
@@ -1037,17 +1095,30 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
         });
         evaluation = prepared_plugins_->neighborhoods.try_emplace(id, start_inertia).first;
       }
-      if (!member.authoritative)
-        prepared.outcomes[id].rails_start_inertia = evaluation->second.start_inertia;
+      if (!member.authoritative) {
+        prepared.outcomes[id].rails_start_inertia =
+            evaluation != prepared_plugins_->neighborhoods.end()
+                ? evaluation->second.start_inertia
+                : registered.mass_properties().moment_of_inertia_kg_m2;
+      }
     }
   }
   physics_manager_->collect_inputs(*this, physics_step);
+  if (interval.subdivided) {
+    for (auto &[local, segment] : physics_step.neighborhoods) {
+      if (!segment.certified_coast.empty() &&
+          std::ranges::any_of(segment.outcomes, [](const auto &entry) {
+            return entry.second.physics_event;
+          }))
+        segment.certified_coast.clear();
+    }
+  }
   auto blocked = physics_manager_->solve(*this, physics_step, next_ut_sec, facts);
 
   // Only the common committed prefix can consume the prepared fuel. The
   // remainder gets fresh plugin outputs when it is requested again.
   const double committed_dt = blocked ? ut_sec_ - interval_start_ut_sec : dt_sec;
-  if (committed_dt > 0) {
+  if (!interval.subdivided && committed_dt > 0) {
     for (const auto id : initially_local) {
       auto &evaluation = prepared_plugins_->neighborhoods.at(id);
       if (evaluation.settled) continue;
@@ -1066,13 +1137,16 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
   }
 
   for (const auto &step : steps) {
-    if (initially_local.contains(step.id) || prepared_plugins_->settled_rails.contains(step.id))
-      continue;
+    if (initially_local.contains(step.id)) continue;
     auto &registered = *craft_.at(step.id).craft;
-    registered.coast_rails_motion(dt_sec);
-    registered.tick_part_plugins(step.endpoint);
-    registered.settle_prepared(dt_sec);
-    prepared_plugins_->settled_rails.insert(step.id);
+    if (interval.subdivided) {
+      registered.coast_rails_motion(dt_sec);
+    } else if (!prepared_plugins_->settled_rails.contains(step.id)) {
+      registered.coast_rails_motion(dt_sec);
+      registered.tick_part_plugins(step.endpoint);
+      registered.settle_prepared(dt_sec);
+      prepared_plugins_->settled_rails.insert(step.id);
+    }
   }
 
   // Preserve each same-UT chain and insertion order across craft for ties.
@@ -1098,13 +1172,23 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
     if (outcome) {
       outcome->coast_if_needed(craft, dt_sec);
     } else {
-      (void)craft.commit_rails_motion(step.endpoint);
+      (void)craft.commit_rails_motion(step.endpoint, interval.subdivided);
     }
     craft_.at(step.id).last_valid =
         orbit::OrbitState{next_ut_sec, step.endpoint.state, step.endpoint.origin_id};
   }
   physics_manager_->finish(*this, physics_step, next_ut_sec, facts);
+  if (!interval.subdivided) {
+    for (const auto &[local, prepared] : physics_step.neighborhoods)
+      for (const auto &[id, member] : local->members)
+        craft_.at(id).craft->newtonian().clear_part_loads();
+  }
   publish_tick(next_ut_sec);
+  if (!interval.subdivided) finish_motion_effects(dt_sec, facts);
+  return {};
+}
+
+void Universe::finish_motion_effects(double dt_sec, std::vector<TickFact> &facts) {
   for (const auto id : craft_order_) {
     auto &frame = craft_.at(id).craft->effect_frame_;
     if (!frame) continue;
@@ -1126,7 +1210,6 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
   reconcile_actuation(facts);
   expire_detached_controls();
   physics_manager_->relieve_world_pressure(*this);
-  return {};
 }
 
 } // namespace flop::world

@@ -353,14 +353,22 @@ private:
       bool apply_held = false,
       bool recover = false
   );
+  struct MotionInterval {
+    double start;
+    double duration;
+    bool pilot_locked;
+    bool apply_held;
+    bool recover;
+    bool subdivided{};
+    bool actuation_prepared{};
+  };
   std::optional<BlockedTick> advance_motion_segment(
-      double dt_sec,
-      bool pilot_locked,
-      bool apply_held,
-      bool recover,
-      std::vector<TickFact> &facts,
-      const std::pair<CraftId, CraftId> *instant_prefix_pair = nullptr
+      double end_ut_sec, MotionInterval &interval, std::vector<TickFact> &facts
   );
+  void prepare_plugin_interval(double duration, bool pilot_locked, bool subdivided);
+  void prepare_subdivided_actuation(MotionInterval &interval, std::vector<TickFact> &facts);
+  void apply_interval_input(MotionInterval &interval, std::vector<TickFact> &facts);
+  void finish_motion_effects(double dt_sec, std::vector<TickFact> &facts);
 
   // drain commands in submission order. zero duration applies commands only.
   // positive duration preflights motion, advances craft, and publishes the new UT.
@@ -426,6 +434,7 @@ private:
     double start_ut_sec;
     double dt_sec;
     bool pilot_locked;
+    bool subdivided;
     struct NeighborhoodActuation {
       double start_inertia;
       bool settled{};

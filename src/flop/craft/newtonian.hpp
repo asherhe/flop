@@ -60,9 +60,14 @@ public:
   void coast(double moment_of_inertia_kg_m2, double dt_sec) noexcept;
 
   // Apply the accumulated loads using the post-draw mass and coasted attitude.
-  // Returns the actual change to velocity and clears the loads.
+  // Returns the change to velocity. A subdivided interval can retain the
+  // forces and torques for application over its remaining duration.
   Vec2d apply_impulse(
-      std::span<const Part> parts, const MassProperties &mass, Vec2d &velocity, double dt_sec
+      std::span<const Part> parts,
+      const MassProperties &mass,
+      Vec2d &velocity,
+      double dt_sec,
+      bool retain_loads = false
   );
 
 private:

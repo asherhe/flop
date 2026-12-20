@@ -1197,6 +1197,7 @@ std::optional<BlockedTick> PhysicsManager::solve(
         const auto inertia = craft.mass_properties().moment_of_inertia_kg_m2;
         craft.newtonian().coast(inertia, checkpoint - start_ut);
         physics::AssemblyStep input;
+        input.loads = craft.newtonian().pending_part_loads();
         for (const auto &part : craft.parts()) input.part_masses_kg.push_back(craft.resources().part_mass_kg(part));
         inputs.try_emplace(id, PreparedCraft{std::move(input), inertia, checkpoint - start_ut});
         step.admitted_during_solve.insert(id);
@@ -1269,7 +1270,6 @@ void PhysicsManager::finish(
     if (prepared.frame_step->used_numerical_fallback())
       facts.emplace_back(NumericalFallback{local->anchor_id, next_ut_sec, true});
     local->finish(universe, prepared, next_ut_sec);
-    for (const auto &[id, member] : local->members) universe.craft_.at(id).craft->newtonian().clear_part_loads();
   }
   for (auto &[local, prepared] : step.neighborhoods) {
     publish_collisions(prepared, facts);
@@ -1649,12 +1649,11 @@ void PhysicsManager::scan_instant_encounters(
 }
 
 std::optional<PhysicsManager::InstantEvent> PhysicsManager::next_instant_event(
-    Universe &universe, double end_ut_sec, std::vector<TickFact> &facts, const Pair *exclude
+    Universe &universe, double end_ut_sec, std::vector<TickFact> &facts
 ) {
   scan_instant_encounters(universe, end_ut_sec, &facts);
   std::optional<InstantEvent> earliest;
   for (const auto &[pair, plan] : instant_plans_) {
-    if (exclude && pair == *exclude) continue;
     const bool pending = plan.kind == InstantPlan::Kind::impact ||
                          (plan.kind == InstantPlan::Kind::unsafe_pass &&
                           !plan.diagnostic_published);

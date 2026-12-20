@@ -168,10 +168,7 @@ public:
     double ut_sec;
   };
   [[nodiscard]] std::optional<InstantEvent> next_instant_event(
-      Universe &universe,
-      double end_ut_sec,
-      std::vector<TickFact> &facts,
-      const Pair *exclude = nullptr
+      Universe &universe, double end_ut_sec, std::vector<TickFact> &facts
   );
   void prepare_instant_event(Universe &universe, const InstantEvent &event);
   void resolve_instant_event(

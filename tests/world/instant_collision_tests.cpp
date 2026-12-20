@@ -1,6 +1,6 @@
 #include <algorithm>
-#include <format>
 #include <cmath>
+#include <format>
 #include <limits>
 #include <optional>
 #include <ranges>
@@ -12,7 +12,9 @@
 
 #include "flop/config/decode/craft.hpp"
 #include "flop/world/universe.hpp"
+#include "flop/world/warp_manager.hpp"
 
+#include "support/part_plugin_access.hpp"
 #include "support/universe_physics_access.hpp"
 #include "support/universe_tick_access.hpp"
 
@@ -23,6 +25,22 @@ using flop::Vec2d;
 using namespace flop::world;
 using flop::world::test::UniversePhysicsAccess;
 using flop::world::test::UniverseTickAccess;
+
+class CountEvaluations final : public flop::craft::plugin::PartPlugin {
+public:
+  CountEvaluations() : PartPlugin(true) {}
+
+  void tick(flop::craft::CraftContext &, const flop::craft::plugin::StepState &step) override {
+    evaluated.push_back(step);
+  }
+
+  void settle_prepared(flop::craft::CraftContext &, double duration) override {
+    settled.push_back(duration);
+  }
+
+  std::vector<flop::craft::plugin::StepState> evaluated;
+  std::vector<double> settled;
+};
 
 struct Scene {
   Universe universe{
@@ -399,45 +417,57 @@ TEST_CASE("An unreachable instant separation floor leaves the trajectories intac
   CHECK(scene.velocity(target).x == Approx(0).margin(2));
 }
 
-TEST_CASE("An instant event splits one interval without changing outer cadence") {
+TEST_CASE("Instant contact preserves plugin evaluation and settlement cadence") {
   Scene scene;
+  constexpr double speed = 1.2 * flop::physics::INSTANT_FULL_SPEED_M_PER_S;
   const auto target = scene.add("target", {}, {});
-  const auto striker = scene.add("striker", {8, 0}, {-600, 0});
+  const auto striker = scene.add("striker", {8, 0}, {-speed, 0});
+  REQUIRE(scene.universe.open_control(target));
+  std::vector<CountEvaluations *> counters;
+  for (auto &craft : scene.universe.crafts()) {
+    auto counter = std::make_unique<CountEvaluations>();
+    counters.push_back(counter.get());
+    flop::craft::test::PartPluginAccess::install(craft.part("pod"), std::move(counter));
+  }
   scene.universe.submit(StepWarp{4});
   REQUIRE_FALSE(scene.universe.step(StepRequest::service).blocked);
-  REQUIRE(scene.universe.warp().warp == Approx(20));
-  const Vec2d momentum_before =
-      10 * (scene.velocity(target) + scene.velocity(striker));
+  const double warp = scene.universe.warp().warp;
+  REQUIRE(warp == Approx(CONTROLLABLE_WARP_LIMIT));
   const double start = scene.universe.ut_sec();
-  Outcome outcome;
-  double previous = start;
-  for (int step = 0; step < 6 && instant_facts(outcome).empty(); ++step) {
-    // Count outer intervals: the instant split happens inside one interval
-    // and must not change how many intervals a step is subdivided into.
-    static int intervals = 0;
-    intervals = 0;
-    const auto result = UniverseTickAccess::step(
-        scene.universe,
-        +[](Universe &world, double dt, bool locked, bool held) -> TickResult {
-          ++intervals;
-          return UniverseTickAccess::interval(world, dt, locked, held);
-        }
-    );
-    REQUIRE_FALSE(result.blocked);
-    CHECK(intervals == 8);
-    outcome = collect(result.facts, std::move(outcome));
-    CHECK(scene.universe.ut_sec() - previous == Approx(20 * NOMINAL_STEP_SEC));
-    previous = scene.universe.ut_sec();
-  }
-  REQUIRE(instant_facts(outcome).size() == 1);
-  CHECK(scene.universe.warp().warp == Approx(20));
-  CHECK(instant_facts(outcome).front().ut_sec == Approx(start + 0.01).margin(1e-3));
-  const auto relative_velocity = scene.velocity(striker) - scene.velocity(target);
-  CHECK(relative_velocity.x > 0);
-  const Vec2d momentum_after = 10 * (scene.velocity(target) + scene.velocity(striker));
-  // Gravity acts over the warp steps; the impulse itself conserves momentum.
+  const auto momentum = [&] {
+    return scene.universe.craft(target).mass_properties().total_mass_kg * scene.velocity(target) +
+           scene.universe.craft(striker).mass_properties().total_mass_kg * scene.velocity(striker);
+  };
+  const Vec2d momentum_before = momentum();
+
+  const auto result = scene.universe.step();
+  REQUIRE_FALSE(result.blocked);
+  REQUIRE(result.advanced);
+  const auto expected_ticks = std::min(static_cast<int>(warp), PhysicsSettings{}.step_cap);
+  const double duration = warp * NOMINAL_STEP_SEC;
+  const double interval = duration / expected_ticks;
+  const auto impacts = instant_facts(collect(result.facts));
+  REQUIRE(impacts.size() == 1);
+  CHECK(impacts.front().first.craft == target);
+  CHECK(impacts.front().second.craft == striker);
+  CHECK(impacts.front().ut_sec == Approx(start + (8 - 2) / speed).margin(1e-3));
+  CHECK(impacts.front().ut_sec > start);
+  CHECK(impacts.front().ut_sec < start + interval);
+  CHECK(scene.universe.ut_sec() - start == Approx(duration));
+  CHECK((scene.velocity(striker) - scene.velocity(target)).x > 0);
+  // Gravity acts over the warp step.
+  const auto momentum_after = momentum();
   CHECK(momentum_after.x == Approx(momentum_before.x).margin(100));
   CHECK(momentum_after.y == Approx(momentum_before.y).margin(1));
+  for (const auto *counter : counters) {
+    REQUIRE(counter->evaluated.size() == expected_ticks);
+    REQUIRE(counter->settled.size() == expected_ticks);
+    CHECK(counter->evaluated.front().ut_sec == start);
+    for (std::size_t i = 0; i < counter->evaluated.size(); ++i) {
+      CHECK(counter->evaluated[i].dt_sec == Approx(interval));
+      CHECK(counter->settled[i] == Approx(interval));
+    }
+  }
 }
 
 TEST_CASE("Instant plans are derived again after a save is loaded") {

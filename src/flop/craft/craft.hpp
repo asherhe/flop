@@ -130,7 +130,7 @@ private:
   // analytical rotational coast for one rails interval; plugin evaluation is
   // the caller's responsibility
   void coast_rails_motion(double dt_sec);
-  Vec2d commit_rails_motion(const plugin::StepState &step);
+  Vec2d commit_rails_motion(const plugin::StepState &step, bool retain_loads = false);
   void tick_part_plugins(const plugin::StepState &step);
   // settle prepared consumption for a committed duration, exactly once
   void settle_prepared(double committed_dt_sec);

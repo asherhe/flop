@@ -37,7 +37,11 @@ void CraftNewtonian::coast(double moment_of_inertia_kg_m2, double dt_sec) noexce
 }
 
 Vec2d CraftNewtonian::apply_impulse(
-    std::span<const Part> parts, const MassProperties &mass, Vec2d &velocity, double dt_sec
+    std::span<const Part> parts,
+    const MassProperties &mass,
+    Vec2d &velocity,
+    double dt_sec,
+    bool retain_loads
 ) {
   Vec2d net_force_N{};
   double net_torque_N_m{};
@@ -63,7 +67,7 @@ Vec2d CraftNewtonian::apply_impulse(
     velocity += net_force_N.rotate(angle_rad_) / mass.total_mass_kg * dt_sec;
   }
 
-  clear_part_loads();
+  if (!retain_loads) clear_part_loads();
   return velocity - before;
 }
 

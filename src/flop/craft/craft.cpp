@@ -299,10 +299,11 @@ void Craft::coast_rails_motion(double dt_sec) {
   newtonian_.coast(mass_properties().moment_of_inertia_kg_m2, dt_sec);
 }
 
-Vec2d Craft::commit_rails_motion(const plugin::StepState &step) {
+Vec2d Craft::commit_rails_motion(const plugin::StepState &step, bool retain_loads) {
   auto state = step.state;
-  const Vec2d delta_v =
-      newtonian_.apply_impulse(parts_, mass_properties(), state.velocity, step.dt_sec);
+  const Vec2d delta_v = newtonian_.apply_impulse(
+      parts_, mass_properties(), state.velocity, step.dt_sec, retain_loads
+  );
   if (delta_v != Vec2d{}) {
     install_orbit_seed({step.ut_sec, state, step.origin_id});
   }
