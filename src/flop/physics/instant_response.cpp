@@ -6,15 +6,12 @@
 #include <box2d/constants.h>
 #include <cmath>
 #include <limits>
-#include <numeric>
 #include <optional>
-#include <queue>
 
 namespace flop::physics {
 namespace {
 
 constexpr double MANIFOLD_TIE = 1e-6;
-constexpr double ROTATING_SEPARATION_ACCURACY_METERS = 0.001;
 constexpr int DISTANCE_ITERATION_LIMIT = 20;
 
 // Box2D's TOI target plus its convergence tolerance.
@@ -185,59 +182,6 @@ double closing_speed(
   return (point_velocity(first, contact.first_lever_meters) -
           point_velocity(second, contact.second_lever_meters))
       .dot(contact.normal);
-}
-
-// On a translation the distance between convex sets is convex in time.
-double linear_minimum(const ShapePair &pair, double start, double end) {
-  for (int i = 0; i < 40; ++i) {
-    const auto a = std::lerp(start, end, 1.0 / 3);
-    const auto b = std::lerp(start, end, 2.0 / 3);
-    const auto left = pair.distance(a);
-    const auto right = pair.distance(b);
-    if (!std::isfinite(left) || !std::isfinite(right))
-      return std::numeric_limits<double>::quiet_NaN();
-    if (left <= right) end = b;
-    else start = a;
-  }
-  return pair.distance(std::midpoint(start, end));
-}
-
-// Rotation can introduce several local minima. Bound each interval by the
-// maximum travel from its midpoint, and refine only intervals that could
-// improve the best measured separation.
-double rotating_minimum(const ShapePair &pair, double start, double end) {
-  double best = std::numeric_limits<double>::infinity();
-  constexpr int SAMPLE_LIMIT = 4096;
-  struct Interval {
-    double start;
-    double end;
-    double lower_bound;
-  };
-  const auto compare = [](const Interval &a, const Interval &b) {
-    return a.lower_bound > b.lower_bound;
-  };
-  std::priority_queue<Interval, std::vector<Interval>, decltype(compare)> pending(compare);
-  const double speed = pair.speed_bound();
-  const auto sample = [&](double a, double b) {
-    const double distance = pair.distance(std::midpoint(a, b));
-    if (!std::isfinite(distance)) return false;
-    best = std::min(best, distance);
-    const double lower = distance - speed * (b - a) / 2;
-    if (lower < best - ROTATING_SEPARATION_ACCURACY_METERS) pending.push({a, b, lower});
-    return true;
-  };
-  if (!sample(start, end)) return std::numeric_limits<double>::quiet_NaN();
-  for (int i = 0;
-       !pending.empty() && pending.top().lower_bound < best - ROTATING_SEPARATION_ACCURACY_METERS;
-       ++i) {
-    if (i == SAMPLE_LIMIT) return std::numeric_limits<double>::quiet_NaN();
-    const auto interval = pending.top();
-    pending.pop();
-    const auto middle = std::midpoint(interval.start, interval.end);
-    if (!sample(interval.start, middle) || !sample(middle, interval.end))
-      return std::numeric_limits<double>::quiet_NaN();
-  }
-  return best;
 }
 
 double separation_floor(double closing) {
@@ -431,24 +375,7 @@ InstantCast cast_instant_contact(
     result.state = InstantCastState::ordinary_contact;
     return result;
   }
-  double margin = std::numeric_limits<double>::infinity();
-  for (const auto &a : first_shapes) {
-    for (const auto &b : second_shapes) {
-      if (center_clearance - a.radius - b.radius >= margin) continue;
-      const ShapePair pair{a, b, first_motion, second_motion};
-      const auto distance = rotating ? rotating_minimum(pair, window_start, half_window)
-                                     : linear_minimum(pair, window_start, half_window);
-      if (!std::isfinite(distance)) return result;
-      // A rotating TOI miss with an unresolved geometric minimum cannot
-      // certify separation. A departing contact can start within the band.
-      if (rotating && distance <= ROTATING_SEPARATION_ACCURACY_METERS &&
-          pair.distance(window_start) > contact_band())
-        return result;
-      margin = std::min(margin, distance);
-    }
-  }
   result.state = InstantCastState::clear;
-  result.clear_margin_meters = margin;
   return result;
 }
 

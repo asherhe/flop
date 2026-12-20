@@ -66,7 +66,8 @@ TEST_CASE("An instant cast localizes first polygon contact before closest approa
     const auto miss = box({0, 2.05}, {-RAPID_SPEED, 0});
     const auto clear = cast_instant_contact(first, miss);
     CHECK(clear.state == InstantCastState::clear);
-    CHECK(clear.clear_margin_meters == Approx(0.05).margin(1e-5));
+    const auto grazing = box({0, 1.95}, {-RAPID_SPEED, 0});
+    CHECK(cast_instant_contact(first, grazing).state == InstantCastState::hit);
   }
   SECTION("a thin part is still localized") {
     const auto thin = box({0, 0}, {-1000, 0}, 0.075);
@@ -142,13 +143,16 @@ TEST_CASE("The deepest entry points determine the sign of the spin impulse") {
   CHECK(instant_impulse(first, second, cast.contact).first_delta_spin_rad_per_s > 0);
 }
 
-TEST_CASE("Instant clearance measures the full pass of offset polygons") {
+TEST_CASE("An instant cast covers offset polygons beyond the center approach") {
   const auto first = box({}, {});
   auto second = box({0, 2.05}, {-RAPID_SPEED, 0});
   second.parts.front().position_meters.x = 20;
-  const auto cast = cast_instant_contact(first, second);
-  REQUIRE(cast.state == InstantCastState::clear);
-  CHECK(cast.clear_margin_meters == Approx(0.05).margin(1e-5));
+  CHECK(cast_instant_contact(first, second).state == InstantCastState::clear);
+
+  second.center_meters.y = 1.95;
+  const auto hit = cast_instant_contact(first, second);
+  REQUIRE(hit.state == InstantCastState::hit);
+  CHECK(hit.contact.offset_sec > 0);
 }
 
 TEST_CASE("A rapid instant cast handles the sub-slop gap at the start") {
@@ -190,6 +194,14 @@ TEST_CASE("A rotating rapid cast localizes contact during the sweep") {
   const auto cast = cast_instant_contact(first, second);
   REQUIRE(cast.state == InstantCastState::hit);
   CHECK(cast.contact.offset_sec < -2 / RAPID_SPEED);
+}
+
+TEST_CASE("Rotating time of impact clears a long parallel pass with a lateral gap") {
+  const auto first = box({}, {}, 10);
+  auto second = box({0, 2.05}, {-RAPID_SPEED, 0}, 10);
+  second.spin_rad_per_s = 1e-4;
+
+  CHECK(cast_instant_contact(first, second).state == InstantCastState::clear);
 }
 
 TEST_CASE("The instant response combines simultaneous contacts into one rigid increment") {

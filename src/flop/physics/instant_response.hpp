@@ -56,8 +56,6 @@ struct InstantContact : InstantContactPoint {
 struct InstantCast {
   InstantCastState state{InstantCastState::clear};
   InstantContact contact;
-  // Minimum polygon separation over the cast window, within 1 mm for rotation.
-  double clear_margin_meters{};
 };
 
 // Sweep linearly translating centers with the sampled angular velocities.
