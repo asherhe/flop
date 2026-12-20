@@ -1664,10 +1664,10 @@ std::optional<PhysicsManager::InstantEvent> PhysicsManager::next_instant_event(
   return earliest;
 }
 
-void PhysicsManager::split_instant_pair(Universe &universe, const Pair &pair) {
+bool PhysicsManager::split_instant_pair(Universe &universe, const Pair &pair) {
   auto *local = find(pair.first);
-  if (!local || local != find(pair.second)) return;
-  if (local->world.has_touching_contacts(pair.first, pair.second)) return;
+  if (!local || local != find(pair.second)) return true;
+  if (local->world.has_touching_contacts(pair.first, pair.second)) return true;
   CraftId mover = pair.second;
   if (controlled(universe, pair.second) && !controlled(universe, pair.first))
     mover = pair.first;
@@ -1675,9 +1675,10 @@ void PhysicsManager::split_instant_pair(Universe &universe, const Pair &pair) {
   if (!controlled(universe, mover) && member.managed &&
       member.policy == LocalPhysicsPolicy::event_driven) {
     release_craft(universe, mover);
-    return;
+    return true;
   }
-  if (physics::PhysicsNeighborhood::at_world_capacity()) return;
+  if (physics::PhysicsNeighborhood::at_world_capacity()) return false;
+  active_.reserve(active_.size() + 1);
   auto separated = std::make_unique<Active>(
       *local, universe.origins_, local->world.representation()
   );
@@ -1687,11 +1688,8 @@ void PhysicsManager::split_instant_pair(Universe &universe, const Pair &pair) {
   local->world.remove_craft(mover);
   separated->members.insert(std::move(node));
   active_.push_back(std::move(separated));
-  if (!local->members.empty() && local->anchor_id == mover) choose_anchor(universe, *local);
-}
-
-void PhysicsManager::prepare_instant_event(Universe &universe, const InstantEvent &event) {
-  split_instant_pair(universe, event.pair);
+  if (local->anchor_id == mover) choose_anchor(universe, *local);
+  return true;
 }
 
 void PhysicsManager::resolve_instant_event(
@@ -1701,12 +1699,24 @@ void PhysicsManager::resolve_instant_event(
   if (found == instant_plans_.end()) return;
   auto &plan = found->second;
   const double now = universe.ut_sec();
+  std::optional<bool> split_result;
+  const auto split_authority = [&] {
+    if (!split_result) {
+      facts.reserve(facts.size() + 1);
+      split_result = split_instant_pair(universe, event.pair);
+    }
+    return *split_result;
+  };
   const auto publish_diagnostic = [&](InstantDiagnosticReason reason) {
-    facts.reserve(facts.size() + 1);
-    split_instant_pair(universe, event.pair);
+    const bool capacity_blocked = !split_authority();
     facts.emplace_back(
         InstantCollisionDiagnostic{
-            event.pair.first, event.pair.second, now, reason, plan.relative_speed_m_per_s
+            event.pair.first,
+            event.pair.second,
+            now,
+            reason,
+            plan.relative_speed_m_per_s,
+            capacity_blocked
         }
     );
     plan.kind = InstantPlan::Kind::unsafe_pass;
@@ -1791,6 +1801,12 @@ void PhysicsManager::resolve_instant_event(
     plan.kind = InstantPlan::Kind::clear_pass;
     plan.approach_ut_sec = now;
     plan.contact_ut_sec = now;
+    return;
+  }
+  // Only a committed, still-closing pass can change authority here. In
+  // particular, a blocked prefix or a clear recast leaves its contacts in place.
+  if (!split_authority()) {
+    publish_diagnostic(InstantDiagnosticReason::world_capacity);
     return;
   }
   struct Application {
@@ -1924,7 +1940,6 @@ void PhysicsManager::resolve_instant_event(
   fact.second_representation = prepared[1]->representation;
   fact.response = CollisionResponse::instant;
   fact.approximate_frame = true;
-  facts.reserve(facts.size() + 1);
   auto reported = reported_physics_.try_emplace(event.pair, false);
   auto episode = collision_episodes_.find(event.pair);
   if (episode == collision_episodes_.end() ||

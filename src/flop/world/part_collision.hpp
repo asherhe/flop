@@ -66,6 +66,7 @@ enum class InstantDiagnosticReason {
   velocity_cap,
   unreachable_separation,
   inconclusive_localization,
+  world_capacity,
 };
 
 struct InstantCollisionDiagnostic {
@@ -74,6 +75,7 @@ struct InstantCollisionDiagnostic {
   double ut_sec;
   InstantDiagnosticReason reason;
   double relative_speed_m_per_s{};
+  bool authority_split_blocked{};
 };
 
 // An input could not be sampled before the scan could classify the pass.

@@ -170,7 +170,6 @@ public:
   [[nodiscard]] std::optional<InstantEvent> next_instant_event(
       Universe &universe, double end_ut_sec, std::vector<TickFact> &facts
   );
-  void prepare_instant_event(Universe &universe, const InstantEvent &event);
   void resolve_instant_event(
       Universe &universe, const InstantEvent &event, std::vector<TickFact> &facts
   );
@@ -359,7 +358,7 @@ private:
   );
   [[nodiscard]] bool instant_suppressed(const Pair &pair) const;
   [[nodiscard]] bool instant_participant(CraftId id, double now_ut_sec) const;
-  void split_instant_pair(Universe &universe, const Pair &pair);
+  [[nodiscard]] bool split_instant_pair(Universe &universe, const Pair &pair);
   [[nodiscard]] physics::InstantCraftState instant_state(
       Universe &universe, CraftId id, double approach_ut_sec, orbit::OriginId origin_id
   );

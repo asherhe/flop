@@ -818,7 +818,6 @@ TickResult Universe::advance_motion(
       // Finish the physics prefix with the same prepared actuation that the
       // remainder will use, even if the impact changes assembly membership.
       interval.subdivided = true;
-      physics_manager_->prepare_instant_event(*this, *event);
       if (event->ut_sec > ut_sec_) {
         result.blocked = advance_motion_segment(event->ut_sec, interval, result.facts);
         if (result.blocked) break;

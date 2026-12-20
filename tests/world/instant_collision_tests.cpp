@@ -368,6 +368,85 @@ TEST_CASE("Every authority pairing applies the instant impulse exactly once") {
   }
 }
 
+TEST_CASE("Checkpoint admission precedes a later instant authority split") {
+  Scene scene;
+  auto &world = scene.universe;
+  const auto target = scene.add("ordinary target", {}, {});
+  const auto striker = scene.add(
+      "ordinary striker", {4.5, 1.4}, {-0.6 * flop::physics::INSTANT_FULL_SPEED_M_PER_S, 0}
+  );
+  const auto downstream = scene.add("downstream", {-69.7933, -28.8144}, {});
+  constexpr double speed = 1.2 * flop::physics::INSTANT_FULL_SPEED_M_PER_S;
+  constexpr double instant_time = 0.7;
+  const auto first = scene.add("rapid target", {0, 1000}, {});
+  const auto second = scene.add("rapid striker", {2 + speed * instant_time, 1000}, {-speed, 0});
+
+  REQUIRE_FALSE(UniversePhysicsAccess::admit_encounter(world, first, second).blocked);
+  const auto *rapid_neighborhood = UniversePhysicsAccess::neighborhood(world, first);
+  REQUIRE(rapid_neighborhood);
+  REQUIRE(rapid_neighborhood->contains(second));
+  const auto geometry = world.craft(downstream).part_colliders();
+  UniversePhysicsAccess::enable(world, downstream, downstream, geometry, {}, {100, 10}, 4);
+  REQUIRE_FALSE(world.step(StepRequest::service).blocked);
+  const auto *ordinary_neighborhood = UniversePhysicsAccess::neighborhood(world, target);
+  REQUIRE(ordinary_neighborhood);
+  REQUIRE(ordinary_neighborhood->contains(striker));
+
+  using flop::physics::PhysicsNeighborhood;
+  std::vector<std::unique_ptr<PhysicsNeighborhood>> occupied;
+  while (!PhysicsNeighborhood::at_world_capacity()) {
+    occupied.push_back(
+        std::make_unique<PhysicsNeighborhood>(
+            world.orbital_origins(), rapid_neighborhood->snapshot()
+        )
+    );
+  }
+
+  constexpr double end = instant_time + NOMINAL_STEP_SEC;
+  const auto blocked = UniverseTickAccess::tick(world, end);
+  REQUIRE(blocked.blocked);
+  CHECK(blocked.blocked->reason == TickBlockReason::world_capacity);
+  REQUIRE(world.ut_sec() > 0);
+  CHECK(world.ut_sec() < instant_time - NOMINAL_STEP_SEC);
+  CHECK(std::ranges::any_of(blocked.facts, [&](const TickFact &fact) {
+    const auto *checkpoint = std::get_if<EncounterReforecast>(&fact);
+    return checkpoint && checkpoint->ut_sec == world.ut_sec();
+  }));
+  CHECK(instant_facts(collect(blocked.facts)).empty());
+  CHECK(UniversePhysicsAccess::neighborhood(world, first) == rapid_neighborhood);
+  CHECK(UniversePhysicsAccess::neighborhood(world, second) == rapid_neighborhood);
+}
+
+TEST_CASE("A capacity-limited instant authority split reports the failure") {
+  Scene scene;
+  auto &world = scene.universe;
+  constexpr double speed = 1.2 * flop::physics::INSTANT_FULL_SPEED_M_PER_S;
+  const auto first = scene.add("rapid target", {}, {});
+  const auto second = scene.add("rapid striker", {1.99, 0}, {-speed, 0});
+  const auto geometry = world.craft(first).part_colliders();
+  UniversePhysicsAccess::enable(world, first, first, geometry, {}, {100, 10}, 4);
+  UniversePhysicsAccess::add(world, second, geometry, {});
+
+  using flop::physics::PhysicsNeighborhood;
+  std::vector<std::unique_ptr<PhysicsNeighborhood>> occupied;
+  const auto &frame = UniversePhysicsAccess::neighborhood(world, first)->snapshot();
+  while (!PhysicsNeighborhood::at_world_capacity())
+    occupied.push_back(std::make_unique<PhysicsNeighborhood>(world.orbital_origins(), frame));
+
+  const auto result = UniverseTickAccess::tick(world, NOMINAL_STEP_SEC);
+  REQUIRE_FALSE(result.blocked);
+  const auto outcome = collect(result.facts);
+  CHECK(instant_facts(outcome).empty());
+  REQUIRE(outcome.diagnostics.size() == 1);
+  const auto &diagnostic = outcome.diagnostics.front();
+  CHECK(diagnostic.first == first);
+  CHECK(diagnostic.second == second);
+  CHECK(diagnostic.reason == InstantDiagnosticReason::world_capacity);
+  CHECK(diagnostic.authority_split_blocked);
+  CHECK(diagnostic.ut_sec == 0);
+  CHECK(diagnostic.ut_sec < world.ut_sec());
+}
+
 TEST_CASE("Unsafe rapid passes record a diagnostic and leave trajectories intact") {
   SECTION("predicted velocity beyond the neighborhood cap") {
     Scene scene;
