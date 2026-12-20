@@ -464,6 +464,48 @@ TEST_CASE("A pending instant contact keeps a resident pair together after cooldo
   CHECK(UniversePhysicsAccess::neighborhood(world, second) == shared);
 }
 
+TEST_CASE("A resident touching pair resolves a closing face while its centers recede") {
+  Scene scene;
+  auto &world = scene.universe;
+  constexpr double half_width = 4;
+  const auto first = scene.add("target", {}, {}, 10, half_width);
+  const auto second = scene.add("striker", {2 * half_width - 0.002, 0.2}, {}, 10, half_width);
+  const auto geometry = world.craft(first).part_colliders();
+  UniversePhysicsAccess::enable(world, first, first, geometry, {}, {100, 10}, 4);
+  UniversePhysicsAccess::add(world, second, geometry, {});
+  REQUIRE_FALSE(UniverseTickAccess::tick(world, NOMINAL_STEP_SEC).blocked);
+  auto &resident = const_cast<flop::physics::PhysicsNeighborhood &>(
+      *UniversePhysicsAccess::neighborhood(world, first)
+  );
+  REQUIRE(resident.has_touching_contacts(first, second));
+
+  // Set the solver and its published orbit to the same incoming velocity.
+  const Vec2d velocity{
+      -100 * flop::physics::INSTANT_TOUCHING_CLOSING_M_PER_S,
+      1.2 * flop::physics::INSTANT_FULL_SPEED_M_PER_S
+  };
+  auto increment = resident.prepare_rigid_increment(second, velocity, 0);
+  REQUIRE(increment);
+  resident.apply_rigid_increment(std::move(*increment));
+  const auto sample = world.sample_live_craft(second).value();
+  UniverseTickAccess::install_seed(
+      world, second, {world.ut_sec(), {sample.state.position, sample.state.velocity + velocity}, sample.output_origin_id}
+  );
+  UniverseTickAccess::publish_at_current_ut(world);
+  REQUIRE((scene.position(second) - scene.position(first)).dot(scene.velocity(second) - scene.velocity(first)) > 0);
+
+  const double contact_ut = world.ut_sec();
+  const auto tick = UniverseTickAccess::tick(world, NOMINAL_STEP_SEC);
+  REQUIRE_FALSE(tick.blocked);
+  const auto outcome = collect(tick.facts);
+  CHECK(outcome.diagnostics.empty());
+  const auto impacts = instant_facts(outcome);
+  REQUIRE(impacts.size() == 1);
+  CHECK(impacts.front().first.craft == first);
+  CHECK(impacts.front().second.craft == second);
+  CHECK(impacts.front().ut_sec == contact_ut);
+}
+
 TEST_CASE("A capacity-limited instant authority split reports the failure") {
   Scene scene;
   auto &world = scene.universe;

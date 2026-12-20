@@ -1561,33 +1561,64 @@ void PhysicsManager::scan_instant_encounters(
         if (plan != instant_plans_.end()) instant_plans_.erase(plan);
         continue;
       }
-      const double forecast_end =
-          std::max(horizon_ut_sec, now + ADMISSION_LEAD_SEC + combined / relative_speed);
-      std::optional<CraftInteraction> forecast;
-      try {
-        forecast =
-            universe.predict_craft_interaction(first.id, second.id, combined, forecast_end);
-      } catch (const std::domain_error &) {
-      } catch (const std::runtime_error &) {
-      } catch (const std::invalid_argument &) {}
-      if (!forecast) {
-        report_skip(first.id, second.id);
-        continue;
-      }
-      if (!forecast->encounter) {
-        if (!forecast->complete) report_skip(first.id, second.id);
-        // An incomplete forecast stays a correctness block for ordinary
-        // admission; it never certifies this pair clear of a rapid pass.
-        if (forecast->complete && plan != instant_plans_.end()) instant_plans_.erase(plan);
-        continue;
-      }
-      const double approach = forecast->encounter->ut_sec;
-      if (approach > forecast_end) continue;
-      if (plan != instant_plans_.end() && std::abs(approach - plan->second.approach_ut_sec) < 0.001)
-        continue;
       const auto *resident = find(first.id);
       const bool touching = resident && resident == find(second.id) &&
                             resident->world.has_touching_contacts(first.id, second.id);
+      const auto cast_at = [&](double at, bool start_at_sample) {
+        try {
+          const auto origin = universe.craft_.at(first.id).published_seed.origin_id;
+          return physics::cast_instant_contact(
+              instant_state(universe, first.id, at, origin),
+              instant_state(universe, second.id, at, origin),
+              start_at_sample
+          );
+        } catch (const std::domain_error &) {
+        } catch (const std::runtime_error &) {
+        } catch (const std::invalid_argument &) {}
+        return physics::InstantCast{physics::InstantCastState::inconclusive, {}};
+      };
+      const auto current_contact = [&]() -> std::optional<physics::InstantCast> {
+        auto cast = cast_at(now, true);
+        if (cast.state == physics::InstantCastState::ordinary_contact ||
+            (cast.state == physics::InstantCastState::hit && cast.contact.at_window_start))
+          return cast;
+        return {};
+      };
+
+      double approach = now;
+      double cast_epoch = now;
+      auto cast = touching ? current_contact() : std::nullopt;
+      if (!cast) {
+        const double forecast_end =
+            std::max(horizon_ut_sec, now + ADMISSION_LEAD_SEC + combined / relative_speed);
+        std::optional<CraftInteraction> forecast;
+        try {
+          forecast =
+              universe.predict_craft_interaction(first.id, second.id, combined, forecast_end);
+        } catch (const std::domain_error &) {
+        } catch (const std::runtime_error &) {
+        } catch (const std::invalid_argument &) {}
+        if (!forecast) {
+          report_skip(first.id, second.id);
+          continue;
+        }
+        if (!forecast->encounter) {
+          if (!forecast->complete) report_skip(first.id, second.id);
+          // An incomplete forecast stays a correctness block for ordinary
+          // admission; it never certifies this pair clear of a rapid pass.
+          if (forecast->complete && plan != instant_plans_.end()) instant_plans_.erase(plan);
+          continue;
+        }
+        approach = forecast->encounter->ut_sec;
+        if (approach > forecast_end) continue;
+        if (plan != instant_plans_.end() && std::abs(approach - plan->second.approach_ut_sec) < 0.001)
+          continue;
+        if (!touching && approach <= now) cast = current_contact();
+        if (!cast) {
+          cast = cast_at(approach, false);
+          cast_epoch = approach;
+        }
+      }
       InstantPlan next;
       next.approach_ut_sec = approach;
       next.contact_ut_sec = approach;
@@ -1599,63 +1630,35 @@ void PhysicsManager::scan_instant_encounters(
       // Known limitation (audit c2aa72c, finding 11). A later replan beyond
       // the suppression window can report the diagnostic again.
       next.diagnostic_published = diagnostic_published;
-      try {
-        const auto origin = universe.craft_.at(first.id).published_seed.origin_id;
-        const auto first_state = instant_state(universe, first.id, approach, origin);
-        const auto second_state = instant_state(universe, second.id, approach, origin);
-        auto cast = physics::cast_instant_contact(first_state, second_state);
-        double cast_epoch = approach;
-        if (touching || approach <= now) {
-          const auto current = physics::cast_instant_contact(
-              instant_state(universe, first.id, now, origin),
-              instant_state(universe, second.id, now, origin),
-              true
-          );
-          if (current.state == physics::InstantCastState::ordinary_contact ||
-              (current.state == physics::InstantCastState::hit && current.contact.at_window_start)) {
-            cast = current;
-            cast_epoch = now;
-          }
-        }
-        switch (cast.state) {
-        case physics::InstantCastState::hit: {
-          next.contact = cast.contact;
-          const double contact_ut = cast_epoch + cast.contact.offset_sec;
-          next.contact_ut_sec = std::max(now, contact_ut);
-          if (contact_ut < now - 1e-9 && approach <= now && !cast.contact.at_window_start) {
-            // First contact is already in the past at scan time, the
-            // centers are no longer closing, and the pair was not
-            // overlapping at the cast window start; the response epoch
-            // cannot be localized from committed state. A pair still
-            // closing while overlapping resolves at once instead.
-            next.kind = InstantPlan::Kind::unsafe_pass;
-            next.reason = InstantDiagnosticReason::inconclusive_localization;
-            next.contact_ut_sec = now;
-          } else {
-            next.kind = InstantPlan::Kind::impact;
-          }
-          break;
-        }
-        case physics::InstantCastState::inconclusive:
+      switch (cast->state) {
+      case physics::InstantCastState::hit: {
+        next.contact = cast->contact;
+        const double contact_ut = cast_epoch + cast->contact.offset_sec;
+        next.contact_ut_sec = std::max(now, contact_ut);
+        if (contact_ut < now - 1e-9 && approach <= now && !cast->contact.at_window_start) {
+          // First contact is already in the past at scan time, the
+          // centers are no longer closing, and the pair was not
+          // overlapping at the cast window start; the response epoch
+          // cannot be localized from committed state. A pair still
+          // closing while overlapping resolves at once instead.
           next.kind = InstantPlan::Kind::unsafe_pass;
           next.reason = InstantDiagnosticReason::inconclusive_localization;
-          break;
-        case physics::InstantCastState::ordinary_contact:
-          next.kind = InstantPlan::Kind::ordinary_handoff;
-          break;
-        case physics::InstantCastState::clear:
-          next.kind = InstantPlan::Kind::clear_pass;
-          break;
+          next.contact_ut_sec = now;
+        } else {
+          next.kind = InstantPlan::Kind::impact;
         }
-      } catch (const std::domain_error &) {
+        break;
+      }
+      case physics::InstantCastState::inconclusive:
         next.kind = InstantPlan::Kind::unsafe_pass;
         next.reason = InstantDiagnosticReason::inconclusive_localization;
-      } catch (const std::runtime_error &) {
-        next.kind = InstantPlan::Kind::unsafe_pass;
-        next.reason = InstantDiagnosticReason::inconclusive_localization;
-      } catch (const std::invalid_argument &) {
-        next.kind = InstantPlan::Kind::unsafe_pass;
-        next.reason = InstantDiagnosticReason::inconclusive_localization;
+        break;
+      case physics::InstantCastState::ordinary_contact:
+        next.kind = InstantPlan::Kind::ordinary_handoff;
+        break;
+      case physics::InstantCastState::clear:
+        next.kind = InstantPlan::Kind::clear_pass;
+        break;
       }
       instant_plans_.insert_or_assign(pair, next);
     }
