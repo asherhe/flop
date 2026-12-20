@@ -785,22 +785,17 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
           radii[a] + radii[b] + BASELINE_MARGIN_METERS + (resident ? RELEASE_MARGIN_METERS : 0);
       const Pair pair{ids[a], ids[b]};
       bool linked = touching || forced;
-      // A planned rapid pass keeps each participant in its own authority;
-      // ordinary admission resumes after resolution or clearance. A forced
-      // admission involving either participant regroups the whole episode.
-      const bool forced_participant = std::ranges::any_of(forced_links, [&](const Pair &link) {
-        return link.first == ids[a] || link.second == ids[a] || link.first == ids[b] ||
-               link.second == ids[b];
-      });
-      if (instant_suppressed(pair) && !touching && !forced_participant) linked = false;
-      if (instant_suppressed(pair) && forced_participant) {
-        // Known limitation (audit c2aa72c, finding 3). A forced admission
-        // involving either craft can release suppression for a resolved pair.
-        // Maintaining suppression across forced regrouping is deferred.
-        if (const auto plan = instant_plans_.find(pair);
-            plan != instant_plans_.end() && plan->second.kind == InstantPlan::Kind::resolved)
-          plan->second.kind = InstantPlan::Kind::ordinary_handoff;
-      }
+      const auto plan = instant_plans_.find(pair);
+      const bool retain_shared = resident && plan != instant_plans_.end() && plan->second.pending_event();
+      // Known limitation (audit c2aa72c, finding 3). A forced admission
+      // involving either craft can release suppression for a resolved pair.
+      // Maintaining suppression across forced regrouping is deferred.
+      if (plan != instant_plans_.end() && plan->second.kind == InstantPlan::Kind::resolved &&
+          std::ranges::any_of(forced_links, [&](const Pair &link) {
+            return link.first == ids[a] || link.second == ids[a] || link.first == ids[b] ||
+                   link.second == ids[b];
+          }))
+        plan->second.kind = InstantPlan::Kind::ordinary_handoff;
       if (!pinned && !linked && !instant_suppressed(pair) && radii[a] > 0 && radii[b] > 0) {
         auto *&row = resident ? resident_row : other_row;
         if (!row) row = &prepare_envelope_row(universe, forecast_end);
@@ -836,7 +831,7 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
         const auto last = linked_until_.find(pair);
         if (last != linked_until_.end() && last->second > now) linked_until[pair] = last->second;
       }
-      if (pinned || linked_until.contains(pair)) parent[root(b)] = root(a);
+      if (pinned || retain_shared || linked_until.contains(pair)) parent[root(b)] = root(a);
     }
   }
 
@@ -1673,10 +1668,7 @@ std::optional<PhysicsManager::InstantEvent> PhysicsManager::next_instant_event(
   scan_instant_encounters(universe, end_ut_sec, &facts);
   std::optional<InstantEvent> earliest;
   for (const auto &[pair, plan] : instant_plans_) {
-    const bool pending = plan.kind == InstantPlan::Kind::impact ||
-                         (plan.kind == InstantPlan::Kind::unsafe_pass &&
-                          !plan.diagnostic_published);
-    if (!pending || plan.contact_ut_sec > end_ut_sec) continue;
+    if (!plan.pending_event() || plan.contact_ut_sec > end_ut_sec) continue;
     const double ut = std::max(universe.ut_sec(), plan.contact_ut_sec);
     if (!earliest || ut < earliest->ut_sec) earliest = InstantEvent{pair, ut};
   }

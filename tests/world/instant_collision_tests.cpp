@@ -426,6 +426,44 @@ TEST_CASE("Checkpoint admission precedes a later instant authority split") {
   CHECK(UniversePhysicsAccess::neighborhood(world, second) == rapid_neighborhood);
 }
 
+TEST_CASE("A pending instant contact keeps a resident pair together after cooldown") {
+  Scene scene;
+  auto &world = scene.universe;
+  constexpr double speed = 1.2 * flop::physics::INSTANT_FULL_SPEED_M_PER_S;
+  constexpr double contact_time = 0.35;
+  const auto first = scene.add("target", {}, {});
+  const auto second = scene.add("striker", {2 + speed * contact_time, 0}, {-speed, 0});
+  REQUIRE_FALSE(UniversePhysicsAccess::admit_encounter(world, first, second).blocked);
+  const auto *shared = UniversePhysicsAccess::neighborhood(world, first);
+  REQUIRE(shared);
+  REQUIRE(shared->contains(second));
+
+  // Let the initial admission cooldown expire while contact is still ahead.
+  constexpr double elapsed = 0.15;
+  const auto coast = UniverseTickAccess::tick(world, elapsed);
+  REQUIRE_FALSE(coast.blocked);
+  REQUIRE(instant_facts(collect(coast.facts)).empty());
+
+  using flop::physics::PhysicsNeighborhood;
+  std::vector<std::unique_ptr<PhysicsNeighborhood>> occupied;
+  SECTION("capacity remains available") {
+    REQUIRE_FALSE(PhysicsNeighborhood::at_world_capacity());
+  }
+  SECTION("every other world is occupied") {
+    while (!PhysicsNeighborhood::at_world_capacity()) {
+      occupied.push_back(std::make_unique<PhysicsNeighborhood>(world.orbital_origins(), shared->snapshot()));
+    }
+  }
+
+  const auto prefix = UniverseTickAccess::tick(world, NOMINAL_STEP_SEC);
+  CAPTURE(world.ut_sec());
+  REQUIRE_FALSE(prefix.blocked);
+  CHECK(world.ut_sec() == Approx(elapsed + NOMINAL_STEP_SEC));
+  CHECK(instant_facts(collect(prefix.facts)).empty());
+  CHECK(UniversePhysicsAccess::neighborhood(world, first) == shared);
+  CHECK(UniversePhysicsAccess::neighborhood(world, second) == shared);
+}
+
 TEST_CASE("A capacity-limited instant authority split reports the failure") {
   Scene scene;
   auto &world = scene.universe;

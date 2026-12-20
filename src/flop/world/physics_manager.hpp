@@ -328,8 +328,8 @@ private:
   void publish_collisions(NeighborhoodStep &step, std::vector<TickFact> &facts);
 
   // Derived rapid-pass state, never persisted. A plan suppresses ordinary
-  // admission for its pair so each participant keeps its own authority until
-  // the pass resolves, passes clear, or is recorded as unsafe.
+  // admission for its pair until the pass resolves, passes clear, or is
+  // recorded as unsafe. A pending event keeps a resident pair together.
   struct InstantPlanInput {
     std::uint64_t seed_revision;
     double angle_rad;
@@ -351,6 +351,10 @@ private:
     bool diagnostic_published{};
     double cast_ut_sec{};
     std::array<InstantPlanInput, 2> inputs{};
+
+    [[nodiscard]] bool pending_event() const {
+      return kind == Kind::impact || (kind == Kind::unsafe_pass && !diagnostic_published);
+    }
   };
   std::map<Pair, InstantPlan> instant_plans_;
   void scan_instant_encounters(
