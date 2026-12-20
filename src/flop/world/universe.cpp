@@ -1076,43 +1076,54 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
   else apply_interval_input(interval, facts);
 
   std::set<CraftId> initially_local;
-  for (auto &[local, prepared] : physics_step.neighborhoods) {
-    for (const auto &[id, member] : local->members) {
-      initially_local.insert(id);
-      auto &registered = *craft_.at(id).craft;
-      auto evaluation = prepared_plugins_->neighborhoods.find(id);
-      if (evaluation == prepared_plugins_->neighborhoods.end() && !interval.subdivided) {
-        const auto start_inertia = registered.mass_properties().moment_of_inertia_kg_m2;
-        const auto start_state = registered.state_at(ut_sec_);
-        registered.tick_part_plugins({
-            ut_sec_,
-            dt_sec,
-            registered.origin_id(),
-            start_state,
-            pilot_locked,
-            orbit::orbital_orientation(start_state),
-        });
-        evaluation = prepared_plugins_->neighborhoods.try_emplace(id, start_inertia).first;
-      }
-      if (!member.authoritative) {
-        prepared.outcomes[id].rails_start_inertia =
-            evaluation != prepared_plugins_->neighborhoods.end()
-                ? evaluation->second.start_inertia
-                : registered.mass_properties().moment_of_inertia_kg_m2;
+  std::optional<BlockedTick> blocked;
+  for (;;) {
+    for (auto &[local, prepared] : physics_step.neighborhoods) {
+      for (const auto &[id, member] : local->members) {
+        initially_local.insert(id);
+        auto &registered = *craft_.at(id).craft;
+        auto evaluation = prepared_plugins_->neighborhoods.find(id);
+        if (evaluation == prepared_plugins_->neighborhoods.end() && !interval.subdivided) {
+          const auto start_inertia = registered.mass_properties().moment_of_inertia_kg_m2;
+          const auto start_state = registered.state_at(ut_sec_);
+          registered.tick_part_plugins({
+              ut_sec_,
+              dt_sec,
+              registered.origin_id(),
+              start_state,
+              pilot_locked,
+              orbit::orbital_orientation(start_state),
+          });
+          evaluation = prepared_plugins_->neighborhoods.try_emplace(id, start_inertia).first;
+        }
+        if (!member.authoritative) {
+          prepared.outcomes[id].rails_start_inertia =
+              evaluation != prepared_plugins_->neighborhoods.end()
+                  ? evaluation->second.start_inertia
+                  : registered.mass_properties().moment_of_inertia_kg_m2;
+        }
       }
     }
+    const auto links = physics_manager_->prepared_clear_pass_links(*this);
+    if (links.empty()) break;
+    PhysicsManager::Step regrouped;
+    blocked = physics_manager_->prepare(*this, regrouped, next_ut_sec, recover, excluded, waking, {}, false, links);
+    if (blocked) break;
+    physics_step = std::move(regrouped);
   }
-  physics_manager_->collect_inputs(*this, physics_step);
-  if (interval.subdivided) {
-    for (auto &[local, segment] : physics_step.neighborhoods) {
-      if (!segment.certified_coast.empty() &&
-          std::ranges::any_of(segment.outcomes, [](const auto &entry) {
-            return entry.second.physics_event;
-          }))
-        segment.certified_coast.clear();
+  if (!blocked) {
+    physics_manager_->collect_inputs(*this, physics_step);
+    if (interval.subdivided) {
+      for (auto &[local, segment] : physics_step.neighborhoods) {
+        if (!segment.certified_coast.empty() &&
+            std::ranges::any_of(segment.outcomes, [](const auto &entry) {
+              return entry.second.physics_event;
+            }))
+          segment.certified_coast.clear();
+      }
     }
+    blocked = physics_manager_->solve(*this, physics_step, next_ut_sec, facts);
   }
-  auto blocked = physics_manager_->solve(*this, physics_step, next_ut_sec, facts);
 
   // Only the common committed prefix can consume the prepared fuel. The
   // remainder gets fresh plugin outputs when it is requested again.

@@ -54,6 +54,12 @@ std::size_t geometry_hash(
   return digest;
 }
 
+bool has_actuation(std::span<const craft::PartLoad> loads) {
+  return std::ranges::any_of(loads, [](const craft::PartLoad &load) {
+    return load.force_in_part_newtons != Vec2d{} || load.torque_newton_meters != 0;
+  });
+}
+
 bool fits_rails_motion(
     const craft::Craft &craft,
     const physics::PhysicsNeighborhood &world,
@@ -195,9 +201,7 @@ void PhysicsManager::Active::collect_inputs(Universe &universe, NeighborhoodStep
     }
 
     input.loads = registered.newtonian().pending_part_loads();
-    outcome.physics_event = std::ranges::any_of(input.loads, [](const craft::PartLoad &load) {
-      return load.force_in_part_newtons != Vec2d{} || load.torque_newton_meters != 0;
-    });
+    outcome.physics_event = has_actuation(input.loads);
   }
 }
 
@@ -622,7 +626,9 @@ std::optional<BlockedTick> PhysicsManager::prepare(
     bool retry,
     std::span<const CraftId> excluded,
     const std::map<CraftId, orbit::OrbitState> &waking,
-    std::span<const Pair> forced_links, bool checkpoint
+    std::span<const Pair> forced_links,
+    bool checkpoint,
+    std::span<const Pair> prepared_links
 ) {
   const auto original_size = active_.size();
   const bool advances = next_ut_sec > universe.ut_sec();
@@ -663,7 +669,9 @@ std::optional<BlockedTick> PhysicsManager::prepare(
               excluded,
               waking,
               forced_links,
-              linked_until, checkpoint
+              linked_until,
+              checkpoint,
+              prepared_links
           )) {
         rollback();
         return blocked;
@@ -712,7 +720,9 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
     std::span<const CraftId> excluded,
     const std::map<CraftId, orbit::OrbitState> &waking,
     std::span<const Pair> forced_links,
-    std::map<Pair, double> &linked_until, bool checkpoint
+    std::map<Pair, double> &linked_until,
+    bool checkpoint,
+    std::span<const Pair> prepared_links
 ) {
   const auto now = universe.ut_sec();
   const bool advances = next_ut_sec > now;
@@ -784,7 +794,7 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
       const double radius =
           radii[a] + radii[b] + BASELINE_MARGIN_METERS + (resident ? RELEASE_MARGIN_METERS : 0);
       const Pair pair{ids[a], ids[b]};
-      bool linked = touching || forced;
+      bool linked = touching || forced || std::ranges::binary_search(prepared_links, pair);
       const auto plan = instant_plans_.find(pair);
       const bool retain_shared = resident && plan != instant_plans_.end() && plan->second.pending_event();
       // Known limitation (audit c2aa72c, finding 3). A forced admission
@@ -1051,6 +1061,27 @@ void PhysicsManager::commit_transfers(
 
 void PhysicsManager::collect_inputs(Universe &universe, Step &step) {
   for (auto &[local, prepared] : step.neighborhoods) local->collect_inputs(universe, prepared);
+}
+
+std::vector<PhysicsManager::Pair> PhysicsManager::prepared_clear_pass_links(
+    const Universe &universe
+) const {
+  std::vector<Pair> links;
+  for (const auto &[pair, plan] : instant_plans_) {
+    if (plan.kind != InstantPlan::Kind::clear_pass || universe.craft_is_frozen(pair.first) ||
+        universe.craft_is_frozen(pair.second))
+      continue;
+    const auto *first = find(pair.first);
+    const auto *second = find(pair.second);
+    if (first == second) continue;
+    // The cast used ballistic motion. A load integrated in a local solver
+    // can change the pass before the next scan, so let ordinary physics
+    // cover the pair for this interval.
+    if ((first && has_actuation(universe.craft(pair.first).newtonian().pending_part_loads())) ||
+        (second && has_actuation(universe.craft(pair.second).newtonian().pending_part_loads())))
+      links.push_back(pair);
+  }
+  return links;
 }
 
 std::optional<BlockedTick> PhysicsManager::solve(

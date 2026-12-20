@@ -28,10 +28,11 @@ using flop::world::test::UniverseTickAccess;
 
 class CountEvaluations final : public flop::craft::plugin::PartPlugin {
 public:
-  CountEvaluations() : PartPlugin(true) {}
+  explicit CountEvaluations(Vec2d force = {}) : PartPlugin(true), force_(force) {}
 
-  void tick(flop::craft::CraftContext &, const flop::craft::plugin::StepState &step) override {
+  void tick(flop::craft::CraftContext &craft, const flop::craft::plugin::StepState &step) override {
     evaluated.push_back(step);
+    if (force_ != Vec2d{}) craft.newtonian().apply_force_at_part(0, {}, force_);
   }
 
   void settle_prepared(flop::craft::CraftContext &, double duration) override {
@@ -40,6 +41,9 @@ public:
 
   std::vector<flop::craft::plugin::StepState> evaluated;
   std::vector<double> settled;
+
+private:
+  Vec2d force_;
 };
 
 struct Scene {
@@ -161,6 +165,37 @@ std::vector<PartCollision> instant_facts(const Outcome &outcome) {
 }
 
 } // namespace
+
+TEST_CASE("Prepared lateral thrust turns a ballistic clearance into contact in the same interval") {
+  Scene scene;
+  auto &world = scene.universe;
+  constexpr double speed = 1.2 * flop::physics::INSTANT_FULL_SPEED_M_PER_S;
+  constexpr double mass = 10;
+  const auto target = scene.add("target", {}, {});
+  const auto striker = scene.add("striker", {speed * 0.013, 2.01}, {-speed, 0}, mass);
+  REQUIRE(world.open_control(striker));
+  REQUIRE_FALSE(world.step(StepRequest::service).blocked);
+  REQUIRE(UniversePhysicsAccess::has_clear_instant_plan(world, target, striker));
+
+  auto &craft = *static_cast<CraftAccess &>(world).mutable_craft(striker);
+  auto burner = std::make_unique<CountEvaluations>(Vec2d{0, -200 * mass});
+  const auto &counts = *burner;
+  flop::craft::test::PartPluginAccess::install(craft.part("pod"), std::move(burner));
+
+  const auto result = world.step();
+  REQUIRE_FALSE(result.blocked);
+  CHECK(world.ut_sec() == Approx(NOMINAL_STEP_SEC));
+  const auto outcome = collect(result.facts);
+  REQUIRE_FALSE(outcome.collisions.empty());
+  CHECK(outcome.collisions.front().first.craft == target);
+  CHECK(outcome.collisions.front().second.craft == striker);
+  CHECK(outcome.collisions.front().response == CollisionResponse::ordinary);
+  CHECK(outcome.collisions.front().ut_sec > 0);
+  CHECK(outcome.collisions.front().ut_sec < world.ut_sec());
+  CHECK(counts.evaluated.size() == 1);
+  REQUIRE(counts.settled.size() == 1);
+  CHECK(counts.settled.front() == Approx(world.ut_sec()));
+}
 
 TEST_CASE("A velocity change invalidates a clear instant plan") {
   Scene scene;

@@ -130,6 +130,9 @@ public:
   [[nodiscard]] bool authoritative(CraftId id) const noexcept;
   [[nodiscard]] const physics::PhysicsNeighborhood *neighborhood(CraftId id) const noexcept;
   void collect_inputs(Universe &universe, Step &step);
+  [[nodiscard]] std::vector<std::pair<CraftId, CraftId>> prepared_clear_pass_links(
+      const Universe &universe
+  ) const;
   [[nodiscard]] std::optional<double> interaction_radius(
       const Universe &universe, CraftId id
   ) const;
@@ -141,7 +144,8 @@ public:
       std::span<const CraftId> excluded,
       const std::map<CraftId, orbit::OrbitState> &waking,
       std::span<const std::pair<CraftId, CraftId>> forced_links = {},
-      bool checkpoint = false
+      bool checkpoint = false,
+      std::span<const std::pair<CraftId, CraftId>> prepared_links = {}
   );
   [[nodiscard]] std::optional<BlockedTick> solve(
       Universe &universe, Step &step, double end_ut_sec, std::vector<TickFact> &facts
@@ -218,7 +222,8 @@ private:
       const std::map<CraftId, orbit::OrbitState> &waking,
       std::span<const Pair> forced_links,
       std::map<Pair, double> &linked_until,
-      bool checkpoint
+      bool checkpoint,
+      std::span<const Pair> prepared_links
   );
   void commit_transfers(Universe &universe, Step &step, std::span<Transfer> transfers);
   void certify_coast(
