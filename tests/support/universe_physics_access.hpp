@@ -22,6 +22,13 @@ struct UniversePhysicsAccess {
     return universe.physics_manager_->envelope_rows_.size();
   }
 
+  static bool has_clear_instant_plan(const Universe &universe, CraftId first, CraftId second) {
+    const auto &plans = universe.physics_manager_->instant_plans_;
+    const auto plan = plans.find(std::minmax(first, second));
+    return plan != plans.end() &&
+           plan->second.kind == PhysicsManager::InstantPlan::Kind::clear_pass;
+  }
+
   static auto encounter_boundaries(Universe &universe, double horizon) {
     return universe.physics_manager_->boundaries(universe, horizon);
   }

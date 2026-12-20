@@ -844,7 +844,9 @@ TickResult Universe::advance_motion(
       physics_manager_->synchronize_committed_masses(*this, committed_step, settled);
       prepared_plugins_.reset();
       publish_tick(ut_sec_);
-      finish_motion_effects(committed, result.facts);
+      // A blocked checkpoint can leave unrelated detailed worlds at the
+      // start of the remainder. Effects require all frames at the same UT.
+      if (!result.blocked) finish_motion_effects(committed, result.facts);
     } catch (const std::exception &error) {
       record_advance_failure(error);
     }

@@ -1850,10 +1850,13 @@ TEST_CASE("Retrying an evaluated interval does not re-evaluate craft plugins") {
 }
 
 
-TEST_CASE("A blocked collision checkpoint consumes fuel and loads only for its committed prefix") {
+TEST_CASE("A blocked instant remainder preserves the impact and settles the committed duration") {
   using flop::physics::PartColliders;
   using flop::physics::PhysicsNeighborhood;
   using flop::world::CollisionRepresentation;
+  using flop::world::CollisionResponse;
+  using flop::world::PartCollision;
+  using flop::world::TickFact;
   const std::vector<PartColliders> box{{.polygons = {{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}}}};
   Universe universe({.bodies = {root_body()}, .resources = resource_types(),
                      .physics = {.enabled = true}});
@@ -1865,8 +1868,11 @@ TEST_CASE("A blocked collision checkpoint consumes fuel and loads only for its c
     );
   };
   const auto target = add_pod({}, {});
-  (void)add_pod({4.5, 1.4}, {-300, 0});
+  constexpr double instant_threshold = flop::physics::INSTANT_FULL_SPEED_M_PER_S;
+  (void)add_pod({4.5, 1.4}, {-0.6 * instant_threshold, 0});
   const auto downstream = add_pod({-69.7933, -28.8144}, {});
+  const auto rapid_target = add_pod({0, 2000}, {});
+  const auto rapid_striker = add_pod({3.2, 2000}, {-1.2 * instant_threshold, 0});
   UniversePhysicsAccess::enable(universe, downstream, downstream, box, {5, 4, 0.6f, 0.6f},
                                 {100, 10}, 4);
 
@@ -1902,12 +1908,25 @@ TEST_CASE("A blocked collision checkpoint consumes fuel and loads only for its c
   const auto committed = universe.ut_sec();
   REQUIRE(committed > 0);
   REQUIRE(committed < requested);
+  const auto instant = [](const TickFact &fact) {
+    const auto *collision = std::get_if<PartCollision>(&fact);
+    return collision && collision->response == CollisionResponse::instant;
+  };
+  REQUIRE(std::ranges::count_if(blocked.facts, instant) == 1);
+  const auto &impact = std::get<PartCollision>(*std::ranges::find_if(blocked.facts, instant));
+  CHECK(impact.first.craft == rapid_target);
+  CHECK(impact.second.craft == rapid_striker);
+  CHECK(impact.ut_sec > 0);
+  CHECK(impact.ut_sec < committed);
+  CHECK(blocked.blocked->requested_ut_sec > impact.ut_sec);
   CHECK(tank_fuel(registered) == Approx(initial_fuel - fuel_per_second * committed).epsilon(1e-11));
   CHECK(registered.newtonian().pending_part_loads().empty());
 
   REQUIRE_FALSE(occupied.empty());
   occupied.pop_back();
-  REQUIRE_FALSE(UniverseTickAccess::tick(universe, requested - committed).blocked);
+  const auto retry = UniverseTickAccess::tick(universe, requested - committed);
+  REQUIRE_FALSE(retry.blocked);
+  CHECK(std::ranges::none_of(retry.facts, instant));
   CHECK(universe.ut_sec() == Approx(requested));
   CHECK(tank_fuel(registered) == Approx(initial_fuel - fuel_per_second * requested).epsilon(1e-11));
   CHECK(registered.newtonian().pending_part_loads().empty());

@@ -160,38 +160,6 @@ std::vector<PartCollision> instant_facts(const Outcome &outcome) {
 
 } // namespace
 
-TEST_CASE("A blocked remainder preserves the committed instant impact fact") {
-  Scene scene;
-  const auto target = scene.add("target", {}, {});
-  const auto striker = scene.add("striker", {8, 0}, {-600, 0});
-  scene.universe.submit(StepWarp{1});
-  REQUIRE_FALSE(scene.universe.step(StepRequest::service).blocked);
-
-  const auto result = UniverseTickAccess::step(
-      scene.universe,
-      +[](Universe &world, double dt, bool locked, bool held) -> TickResult {
-        if (world.ut_sec() > 0)
-          return {
-              {},
-              BlockedTick{
-                  world.craft_ids().front(),
-                  world.ut_sec() + dt,
-                  {},
-                  TickBlockReason::incomplete_coverage,
-                  "test interval exhausted its search"
-              }
-          };
-        return UniverseTickAccess::interval(world, dt, locked, held);
-      }
-  );
-  REQUIRE(result.blocked);
-  CHECK(result.advanced);
-  const auto outcome = collect(result.facts);
-  REQUIRE(instant_facts(outcome).size() == 1);
-  CHECK(instant_facts(outcome).front().first.craft == target);
-  CHECK(instant_facts(outcome).front().second.craft == striker);
-}
-
 TEST_CASE("A velocity change invalidates a clear instant plan") {
   Scene scene;
   const auto target = scene.add("target", {}, {});
@@ -212,6 +180,42 @@ TEST_CASE("A velocity change invalidates a clear instant plan") {
   CHECK(outcome.diagnostics.empty());
   const auto relative_velocity = scene.velocity(striker) - scene.velocity(target);
   CHECK(relative_velocity.x > 0);
+}
+
+TEST_CASE("Angular momentum and mass changes invalidate a proven clear instant plan") {
+  Scene scene;
+  constexpr double speed = 1.2 * flop::physics::INSTANT_FULL_SPEED_M_PER_S;
+  constexpr double initial_mass = 10;
+  const auto target = scene.add("target", {}, {});
+  const auto striker = scene.add("striker", {30, 2.1}, {-speed, 0}, initial_mass, 4, 0.25);
+
+  REQUIRE_FALSE(UniverseTickAccess::tick(scene.universe, NOMINAL_STEP_SEC).blocked);
+  REQUIRE(UniversePhysicsAccess::has_clear_instant_plan(scene.universe, target, striker));
+  auto &craft = *static_cast<CraftAccess &>(scene.universe).mutable_craft(striker);
+  const auto revision = craft.seed_revision();
+  const auto mass = craft.mass_properties();
+  const double angular_momentum = craft.newtonian().angular_momentum_kg_m2_per_s();
+  const double angle = craft.newtonian().angle_rad();
+  constexpr double spin_multiplier = 16;
+
+  SECTION("the angular momentum changes at constant mass") {
+    const double spin = spin_multiplier * angular_momentum / mass.moment_of_inertia_kg_m2;
+    craft.newtonian().set_solved_attitude(angle, spin, spin * mass.moment_of_inertia_kg_m2);
+    REQUIRE(craft.mass_properties().total_mass_kg == mass.total_mass_kg);
+  }
+  SECTION("the mass changes at constant angular momentum") {
+    craft.part("pod").dry_mass_kg = initial_mass / spin_multiplier;
+    REQUIRE(craft.mass_properties().total_mass_kg < mass.total_mass_kg);
+    REQUIRE(craft.newtonian().angular_momentum_kg_m2_per_s() == angular_momentum);
+  }
+  REQUIRE(craft.seed_revision() == revision);
+  REQUIRE(craft.newtonian().angle_rad() == angle);
+
+  const auto outcome = run_steps(scene, 6);
+  const auto impacts = instant_facts(outcome);
+  REQUIRE(impacts.size() == 1);
+  CHECK(impacts.front().first.craft == target);
+  CHECK(impacts.front().second.craft == striker);
 }
 
 TEST_CASE("Rapid passes resolve once at controllable and rails warp without interrupting warp") {
