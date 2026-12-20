@@ -323,7 +323,8 @@ TEST_CASE("Rapid passes resolve once at controllable and rails warp without inte
 }
 
 TEST_CASE("Ordinary response owns passes below the instant speed and instant owns at and above it") {
-  for (const double speed : {100.0, 250.0, 499.0, 500.0, 1000.0}) {
+  constexpr double threshold = flop::physics::INSTANT_FULL_SPEED_M_PER_S;
+  for (const double speed : {0.2 * threshold, 0.5 * threshold, 0.998 * threshold, threshold, 2 * threshold}) {
     CAPTURE(speed);
     Scene scene;
     const auto target = scene.add("target", {}, {});
@@ -336,7 +337,7 @@ TEST_CASE("Ordinary response owns passes below the instant speed and instant own
     REQUIRE_FALSE(outcome.collisions.empty());
     const auto &first = outcome.collisions.front();
     CHECK(first.contact_phase == ContactPhase::first_impact);
-    if (speed < 500) {
+    if (speed < threshold) {
       CHECK(first.response == CollisionResponse::ordinary);
       CHECK(instant_facts(outcome).empty());
     } else {
@@ -613,6 +614,27 @@ TEST_CASE("A capacity-limited instant authority split reports the failure") {
   CHECK(diagnostic.ut_sec < world.ut_sec());
 }
 
+TEST_CASE("Encounter scanning publishes a diagnostic for an unsampleable craft") {
+  Scene scene;
+  auto &world = scene.universe;
+  const auto id = scene.add("invalid trajectory", {}, {});
+  auto seed = world.craft(id).orbit_state();
+  seed.state.position = {};
+  UniverseTickAccess::install_seed(world, id, seed);
+  UniverseTickAccess::publish_at_current_ut(world);
+
+  const auto result = world.step(StepRequest::service);
+  REQUIRE_FALSE(result.blocked);
+  const auto is_scan_diagnostic = [](const TickFact &fact) {
+    return std::holds_alternative<InstantScanDiagnostic>(fact);
+  };
+  REQUIRE(std::ranges::count_if(result.facts, is_scan_diagnostic) == 1);
+  const auto &diagnostic = std::get<InstantScanDiagnostic>(*std::ranges::find_if(result.facts, is_scan_diagnostic));
+  CHECK(diagnostic.craft == id);
+  CHECK_FALSE(diagnostic.peer.has_value());
+  CHECK(diagnostic.ut_sec == world.ut_sec());
+}
+
 TEST_CASE("Unsafe rapid passes record a diagnostic and leave trajectories intact") {
   SECTION("predicted velocity beyond the neighborhood cap") {
     Scene scene;
@@ -628,6 +650,19 @@ TEST_CASE("Unsafe rapid passes record a diagnostic and leave trajectories intact
     // The striker passes through; neither trajectory receives an impulse.
     CHECK(scene.position(striker).x < scene.position(target).x);
     CHECK(scene.velocity(target).x == Approx(0).margin(1));
+  }
+  SECTION("the angular sweep budget cannot localize the rapid pass") {
+    Scene scene;
+    const auto target = scene.add("target", {}, {});
+    constexpr double speed = 1.2 * flop::physics::INSTANT_FULL_SPEED_M_PER_S;
+    const auto striker = scene.add("spinning striker", {18, 2.1}, {-speed, 0}, 10, 1, 1e6);
+    const auto outcome = run_steps(scene, 4);
+    CHECK(outcome.collisions.empty());
+    REQUIRE(outcome.diagnostics.size() == 1);
+    CHECK(outcome.diagnostics.front().reason == InstantDiagnosticReason::inconclusive_localization);
+    CHECK(outcome.diagnostics.front().first == target);
+    CHECK(outcome.diagnostics.front().second == striker);
+    CHECK(scene.position(striker).x < scene.position(target).x);
   }
   SECTION("an already-overlapping closing pass resolves at once") {
     Scene scene;
@@ -729,11 +764,13 @@ TEST_CASE("An instant impulse refreshes a controlled third craft's warning bound
   CHECK(counts.settled.front() == Approx(world.ut_sec()));
 }
 
-TEST_CASE("Instant contact preserves plugin evaluation and settlement cadence") {
+TEST_CASE("Two instant contacts in one interval preserve cadence and publish chronologically") {
   Scene scene;
   constexpr double speed = 1.2 * flop::physics::INSTANT_FULL_SPEED_M_PER_S;
   const auto target = scene.add("target", {}, {});
   const auto striker = scene.add("striker", {8, 0}, {-speed, 0});
+  const auto second_target = scene.add("second target", {0, 2000}, {});
+  const auto second_striker = scene.add("second striker", {17, 2000}, {-speed, 0});
   REQUIRE(scene.universe.open_control(target));
   std::vector<CountEvaluations *> counters;
   for (auto &craft : scene.universe.crafts()) {
@@ -759,10 +796,14 @@ TEST_CASE("Instant contact preserves plugin evaluation and settlement cadence") 
   const double duration = warp * NOMINAL_STEP_SEC;
   const double interval = duration / expected_ticks;
   const auto impacts = instant_facts(collect(result.facts));
-  REQUIRE(impacts.size() == 1);
+  REQUIRE(impacts.size() == 2);
   CHECK(impacts.front().first.craft == target);
   CHECK(impacts.front().second.craft == striker);
+  CHECK(impacts.back().first.craft == second_target);
+  CHECK(impacts.back().second.craft == second_striker);
   CHECK(impacts.front().ut_sec == Approx(start + (8 - 2) / speed).margin(1e-3));
+  CHECK(impacts.front().ut_sec < impacts.back().ut_sec);
+  CHECK(impacts.back().ut_sec < start + interval);
   CHECK(impacts.front().ut_sec > start);
   CHECK(impacts.front().ut_sec < start + interval);
   CHECK(scene.universe.ut_sec() - start == Approx(duration));

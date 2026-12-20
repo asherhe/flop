@@ -550,6 +550,9 @@ TEST_CASE("Detailed encounters deliver committed part impulses across controllab
           const auto [entry, inserted] =
               episodes.try_emplace({impact->first.craft, impact->second.craft}, impact->episode);
           if (inserted) {
+            const auto expected_response =
+                kind == Kind::thin ? CollisionResponse::instant : CollisionResponse::ordinary;
+            CHECK(impact->response == expected_response);
             CHECK(impact->contact_phase == ContactPhase::first_impact);
             ++impacts;
           } else if (impact->episode == entry->second) {

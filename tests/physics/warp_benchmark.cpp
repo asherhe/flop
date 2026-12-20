@@ -635,7 +635,7 @@ void measure_instant_rapid_passes() {
   constexpr int samples = 24;
   std::cout << "speed_mps,warp,response,normal_impulse_ns,relative_vx_mps,diagnostics,"
                "mean_encounter_us,p95_encounter_us\n";
-  for (const double speed : {100.0, 250.0, 500.0, 1000.0}) {
+  for (const double speed : {100.0, 250.0, flop::physics::INSTANT_FULL_SPEED_M_PER_S, 1000.0}) {
     for (const int warp_steps : {0, 4, 5}) {
       std::vector<double> wall;
       std::string response = "none";

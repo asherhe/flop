@@ -109,8 +109,12 @@ energy, and time to reach 0.1 mm clearance after reversing the acceleration.
 
 Run `flop_physics_benchmark --instant-rapid-passes` to replay the uneven
 64-craft orbital fixture with an injected rapid pass at 100, 250, 500 and
-1,000 m/s relative speed at 1x, 20x and 50x warp. The CSV reports the
-response owner, first normal impulse, post-impact relative velocity,
-unsafe-path diagnostics, and encounter wall time. The speeds span the
-provisional instant threshold for discontinuity and cost comparison; they
-do not establish a correct threshold.
+1,000 m/s relative speed at 1x, 20x and 50x warp. Each replay uses the first
+collision fact from any pair. The CSV reports the final replay's response owner
+and the mean first-fact normal impulse across replays. Relative X velocity is
+for the injected pair at the end of the final replay's impact-containing step.
+The diagnostic column gives the mean count of instant collision diagnostic facts
+per replay. Each replay's time sums the wall time of its steps through the first
+collision fact. The CSV reports the mean and 95th percentile of those times.
+Different speeds take different numbers of steps to reach contact, so the elapsed
+times cannot compare response cost across speeds.

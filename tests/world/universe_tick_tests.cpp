@@ -1813,7 +1813,7 @@ TEST_CASE("Pilot announcements retain both first impacts alongside a warp stop")
   CHECK(announced == std::vector{fixture.ids[1], fixture.ids[2]});
 }
 
-TEST_CASE("Retrying an evaluated interval does not re-evaluate craft plugins") {
+TEST_CASE("Revisiting an evaluated interval preserves its plugin outputs and settlement") {
   Universe universe({.bodies = {root_body()}, .resources = resource_types()});
   auto config = steering_burn_craft();
   config.parts.front().plugins.front().values = CommandConfig{true};
@@ -1836,10 +1836,8 @@ TEST_CASE("Retrying an evaluated interval does not re-evaluate craft plugins") {
   REQUIRE(braking);
   const double mass_after_interval = craft.mass_properties().total_mass_kg;
 
-  // a blocked interval retries from the same committed state: Universe does
-  // not evaluate the interval's plugins again, so the braking command stands
-  // and propellant is not charged a second time
-  REQUIRE_FALSE(UniverseTickAccess::retry_interval(universe, dt).blocked);
+  // The guard preserves the braking command and the first propellant charge.
+  REQUIRE_FALSE(UniverseTickAccess::revisit_interval(universe, dt).blocked);
   CHECK(craft.control().steering() == -1.0);
   CHECK(craft.mass_properties().total_mass_kg == Approx(mass_after_interval));
 

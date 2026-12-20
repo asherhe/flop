@@ -1539,7 +1539,6 @@ void PhysicsManager::scan_instant_encounters(
       const double distance = (second.state.position - first.state.position).length();
       auto plan = instant_plans_.find(pair);
       bool diagnostic_published = false;
-      double diagnostic_approach_ut_sec = 0;
       if (plan != instant_plans_.end()) {
         auto &existing = plan->second;
         const bool passed = now > existing.approach_ut_sec &&
@@ -1574,7 +1573,6 @@ void PhysicsManager::scan_instant_encounters(
               existing.diagnostic_published &&
               now <= existing.approach_ut_sec +
                          combined / std::max(existing.relative_speed_m_per_s, 1.0);
-          diagnostic_approach_ut_sec = existing.approach_ut_sec;
           instant_plans_.erase(plan);
           plan = instant_plans_.end();
         } else if (
@@ -1680,7 +1678,6 @@ void PhysicsManager::scan_instant_encounters(
       next.diagnostic_published = diagnostic_published;
       switch (cast->state) {
       case physics::InstantCastState::hit: {
-        next.contact = cast->contact;
         const double contact_ut = cast_epoch + cast->contact.offset_sec;
         next.contact_ut_sec = std::max(now, contact_ut);
         if (contact_ut < now - 1e-9 && approach <= now && !cast->contact.at_window_start) {
@@ -1695,6 +1692,7 @@ void PhysicsManager::scan_instant_encounters(
         } else {
           next.kind = InstantPlan::Kind::impact;
         }
+        next.contact = std::move(cast->contact);
         break;
       }
       case physics::InstantCastState::inconclusive:
@@ -1708,7 +1706,7 @@ void PhysicsManager::scan_instant_encounters(
         next.kind = InstantPlan::Kind::clear_pass;
         break;
       }
-      instant_plans_.insert_or_assign(pair, next);
+      instant_plans_.insert_or_assign(pair, std::move(next));
     }
   }
 }

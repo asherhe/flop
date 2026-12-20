@@ -27,12 +27,9 @@ struct UniverseTickAccess {
     return universe.advance_motion(dt_sec, locked, false, held);
   }
 
-  // re-present the last interval as a blocked retry would: UT is rewound to
-  // the interval start (a blocked interval never advanced it) and
-  // advance_motion runs again over the same interval, ending back at the
-  // committed UT. The guard must skip plugin evaluation; prepared outputs
-  // stand and settlement is not charged again.
-  static TickResult retry_interval(Universe &universe, double dt_sec) {
+  // Rewind UT while retaining the committed craft state to exercise the
+  // interval identity guard.
+  static TickResult revisit_interval(Universe &universe, double dt_sec) {
     universe.ut_sec_ -= dt_sec;
     return universe.advance_motion(dt_sec, false, false, false);
   }
