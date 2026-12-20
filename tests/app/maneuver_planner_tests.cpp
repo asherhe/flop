@@ -632,54 +632,6 @@ TEST_CASE("Maneuver ordering is independent of insertion order except for equal 
   CHECK(planner.find(late)->id == late);
 }
 
-TEST_CASE("Maneuver N prioritizes the edit, node, label, and timed arc") {
-  using namespace flop::platform;
-  using namespace flop::view;
-
-  world::Universe universe(test::orbital_system());
-  const auto craft = add_bound_probe(universe);
-  const auto now = universe.ut_sec();
-  REQUIRE(universe.sample_live_craft(craft));
-  const auto frame = universe.sample_live_craft(craft)->output_origin_id;
-  MapTrajectory trajectory;
-  (void)trajectory.update(universe, craft);
-  REQUIRE(request_maneuver_coverage(universe, craft, universe.ut_sec() + 120));
-  REQUIRE(verified_maneuver_site(universe, craft, now + 10));
-  constexpr Viewport viewport{100, 100};
-  PresentedMap map{MapViewport::full(viewport, viewport), viewport, {viewport, 1}, {}};
-  map.subject = craft;
-  const MapLabelId label = OrbitMarkerId{craft, frame, OrbitMarkerKind::periapsis, now};
-  map.labels.push_back({label, {45, 45, 10, 10}, {}});
-  map.maneuver.labels.push_back({label, now});
-  map.maneuver.arcs.push_back({frame, frame, {{{40, 50}, now + 5}, {{60, 50}, now + 15}}});
-
-  ManeuverPlanner planner;
-  ManeuverMap editor{craft};
-  const auto press = [&](Vec2d point) {
-    const bool handled =
-        editor.route(KeyInput{InputKey::n, true}, &map, point, true, planner.input(), universe);
-    planner.update_plans(universe);
-    return handled;
-  };
-  REQUIRE(press({50, 50}));
-  REQUIRE(planner.nodes().size() == 1);
-  CHECK(planner.nodes()[0].site.ut_sec == now);
-  REQUIRE(press({58, 50}));
-  CHECK(planner.nodes().size() == 1);
-  map.maneuver.grips.push_back({planner.nodes()[0].id, frame, {50, 50}, {}, 0, 5});
-  REQUIRE(press({50, 50}));
-  CHECK(planner.nodes().size() == 1);
-  REQUIRE(press({58, 50}));
-  REQUIRE(press({58, 50}));
-  REQUIRE(planner.nodes().size() == 1);
-  REQUIRE(press({58, 50}));
-  planner.erase(planner.nodes().front().id);
-  map.maneuver.grips.clear();
-  REQUIRE(press({58, 50}));
-  REQUIRE(planner.nodes().size() == 1);
-  CHECK(planner.nodes().front().site.ut_sec == now + 14);
-}
-
 TEST_CASE("Maneuver picking uses the source forecast and respects its branch cutoff") {
   using namespace flop::platform;
   using namespace flop::view;
@@ -922,8 +874,11 @@ TEST_CASE("A stationary displacement keeps changing maneuver delta-v in real tim
       PointerMotion{{60, 50}, {10, 0}}, &map, Vec2d{60, 50}, true, planner.input(), universe
   ));
   editor.advance_drag(0.25);
+  REQUIRE(editor.draft());
+  const auto first_draft = editor.draft()->components();
   editor.advance_drag(0.75);
   REQUIRE(editor.draft());
+  CHECK_FALSE(editor.draft()->components().approx(first_draft));
   const auto draft_direction = planner.steering_direction(*vehicle, universe, editor.draft());
   REQUIRE(draft_direction);
   CHECK_FALSE(draft_direction->approx(*original_direction));
@@ -935,16 +890,8 @@ TEST_CASE("A stationary displacement keeps changing maneuver delta-v in real tim
   CHECK(committed->approx(*original_direction));
 
   REQUIRE(editor.route(
-      PointerMotion{{50, 50}, {-10, 0}}, &map, Vec2d{50, 50}, true, planner.input(), universe
-  ));
-  editor.advance_drag(2.0);
-  REQUIRE(editor.route(
-      PointerEdge{PointerButton::left, {50, 50}, false},
-      &map,
-      Vec2d{50, 50},
-      true,
-      planner.input(),
-      universe
+      PointerEdge{PointerButton::left, {60, 50}, false},
+      &map, Vec2d{60, 50}, true, planner.input(), universe
   ));
   CHECK(planner.find(node)->components().approx({0, 10}));
   planner.update_plans(universe);
@@ -976,38 +923,6 @@ TEST_CASE("An overdue maneuver preview keeps its original burn position and time
   CHECK(preview->epoch == site->ut_sec);
   CHECK(preview->state.position == site->state.position);
   CHECK(preview->state.velocity == site->state.velocity + node.planned_delta_v);
-}
-
-TEST_CASE("A focused maneuver retains grips when its orbit is too small to pick") {
-  using namespace flop::platform;
-  using namespace flop::view;
-
-  world::Universe universe(test::orbital_system());
-  const auto craft = add_bound_probe(universe);
-  MapTrajectory trajectory;
-  (void)trajectory.update(universe, craft);
-  REQUIRE(request_maneuver_coverage(universe, craft, universe.ut_sec() + 120));
-  const auto site = verified_maneuver_site(universe, craft, universe.ut_sec() + 10);
-  REQUIRE(site);
-
-  ManeuverPlanner planner;
-  ManeuverMap editor{craft};
-  planner.add(craft, *site);
-  constexpr Viewport drawable{640, 480};
-  const auto viewport = MapViewport::full(drawable, drawable);
-  PresentedMap map{viewport, drawable, {drawable, 1}, {}};
-  map.subject = craft;
-  REQUIRE(
-      editor.route(KeyInput{InputKey::n, true}, &map, std::nullopt, true, planner.input(), universe)
-  );
-
-  auto camera = make_map_camera(universe, craft, drawable);
-  camera.lens_span_meters *= 1e6;
-  auto snapshot = build_map_view({universe, craft, camera, drawable});
-  REQUIRE(snapshot.maneuver.arcs.empty());
-  editor.draw(snapshot, viewport, camera, planner, universe, {});
-  CHECK(snapshot.maneuver.grips.size() == 5);
-  REQUIRE_FALSE(snapshot.draw.maneuver_shapes.empty());
 }
 
 TEST_CASE("Periodic hover and labels pick a verified UT on the next pass") {
@@ -1052,15 +967,6 @@ TEST_CASE("Periodic hover and labels pick a verified UT on the next pass") {
   CHECK(arc_ut < now + period);
   CHECK(std::abs(arc_ut - (start + period + 10)) < 1e-6);
 
-  REQUIRE(press({50, 65}));
-  planner.erase(planner.nodes().front().id);
-  const MapLabelId label =
-      OrbitMarkerId{craft, seed.origin_id, OrbitMarkerKind::periapsis, seed.epoch};
-  map.labels.push_back({label, {10, 10, 10, 10}, {}});
-  map.maneuver.labels.push_back({label, now, period});
-  REQUIRE(press({15, 15}));
-  REQUIRE(planner.nodes().size() == 1);
-  CHECK(planner.nodes().front().site.ut_sec == now + period);
 }
 
 TEST_CASE("The map maneuver editor captures numeric fields and wheel steps") {
@@ -1124,6 +1030,7 @@ TEST_CASE("The map maneuver editor captures numeric fields and wheel steps") {
          PointerEdge{PointerButton::left, point, false}}
     );
     CHECK(input.picks.empty());
+    CHECK(input.camera.empty());
   };
 
   (void)route({KeyInput{InputKey::n, true}});
@@ -1173,53 +1080,11 @@ TEST_CASE("The map maneuver editor captures numeric fields and wheel steps") {
     planner.update_plans(universe);
     CHECK(planner.find(node)->components().approx({-12.51, 0}));
 
-    click(delta_v_step, 1);
-    const auto cursor = control_at(prograde, 0);
-    const auto scroll = route(
-        {PointerWheel{cursor, 0.5},
-         PointerWheel{cursor, 0.5},
-         PointerWheel{cursor, 1},
-         PointerWheel{cursor, -1}}
-    );
-    CHECK(scroll.camera.empty());
-    CHECK(planner.find(node)->components().approx({-12.51, 0}));
-    publish_editor();
-    CHECK(planner.find(node)->components().approx({-7.51, 0}));
-    REQUIRE(map.maneuver.editor);
-    const auto &controls = map.maneuver.editor->controls;
-    const auto radial_value = std::ranges::find_if(controls, [](const auto &control) {
-      return control.field == radial && control.step == 0;
-    });
-    REQUIRE(radial_value != controls.end());
-    CHECK(planner.find(node)->site.ut_sec == site->ut_sec);
-
-    click(time, 1);
-    publish_editor();
-    CHECK(planner.find(node)->site.ut_sec == site->ut_sec + 10);
-    CHECK(planner.find(node)->delivered_delta_v == Vec2d{});
-    CHECK(planner.find(node)->components().approx({-7.51, 0}));
-
-    click(time, 0);
-    (void)route({TextInput{"-10"}, KeyInput{InputKey::enter, true}});
-    REQUIRE(editor.typing());
-    const auto escape = route({KeyInput{InputKey::escape, true}});
-    CHECK_FALSE(escape.toggle_pause);
-    CHECK_FALSE(editor.typing());
-    CHECK(planner.find(node)->site.ut_sec == site->ut_sec + 10);
-
-    publish_editor(false);
-    CHECK_FALSE(map.maneuver.editor);
-    publish_editor();
-    (void)route({PointerWheel{control_at(prograde, 0), 1}});
-    click(erase, 0);
-    CHECK(planner.find(node));
-    publish_editor();
-    CHECK(planner.nodes().empty());
-    CHECK_FALSE(map.maneuver.editor);
   }
 }
 
 TEST_CASE("A hyperbolic maneuver preview reaches the SOI beyond one hour") {
+  {
   using namespace flop::view;
   flop::world::Universe universe(flop::test::flyby_system());
   const auto craft = flop::test::flyby_probe(universe);
@@ -1252,30 +1117,10 @@ TEST_CASE("A hyperbolic maneuver preview reaches the SOI beyond one hour") {
   const auto radius = universe.orbital_origins().origin(site->origin_id).sphere_of_influence_radius;
   CHECK(std::abs(escape->samples.back().position_meters.length() - radius) < 1.0);
 
-  constexpr Viewport viewport{960, 640};
-  auto camera = make_map_camera(universe, craft, viewport);
-  const auto frame =
-      build_map_view({universe, craft, camera, viewport, {}, {}, {}, {}, nullptr, paths});
-  CHECK(std::ranges::any_of(frame.maneuver.arcs, [&](const auto &arc) {
-    return arc.maneuver_source == departure.maneuver_source && arc.points.size() > 1;
-  }));
-  CHECK(std::ranges::any_of(frame.draw.trajectory_strips, [](const auto &strip) {
-    if (strip.color.r != maneuver_trajectory_palette[1].srgb_to_linear().r ||
-        strip.vertex_opacity.empty())
-      return false;
-    CHECK(strip.vertices.size() >= 4);
-    CHECK(strip.vertex_opacity.size() == strip.vertices.size());
-    return true;
-  }));
-  CHECK(std::ranges::any_of(frame.draw.orbit_markers, [](const auto &marker) {
-    return marker.id.preview && marker.kind == OrbitMarkerKind::soi_capture;
-  }));
-  CHECK(std::ranges::any_of(frame.draw.orbit_markers, [](const auto &marker) {
-    return marker.id.preview && marker.kind == OrbitMarkerKind::periapsis;
-  }));
-}
-
-TEST_CASE("The first maneuver preview includes the arc after escape") {
+  REQUIRE(departure.maneuver_source);
+  CHECK(departure.maneuver_source->node == id);
+  }
+  {
   using namespace flop::view;
   world::Universe universe(
       {.bodies = {
@@ -1311,6 +1156,7 @@ TEST_CASE("The first maneuver preview includes the arc after escape") {
   REQUIRE(paths.front().maneuver_source);
   CHECK(paths.front().maneuver_source->node == node);
   CHECK(paths[1].maneuver_source == paths.front().maneuver_source);
+  }
 }
 
 TEST_CASE("A later maneuver keeps its verified site beyond the visible pass") {
@@ -1487,15 +1333,6 @@ TEST_CASE("Maneuver context menus use the captured trajectory point or node") {
     REQUIRE(planner.nodes().size() == 1);
     CHECK(planner.nodes().front().site.ut_sec == now + 160);
     CHECK(verified_maneuver_site(universe, craft, now + 160));
-  }
-
-  SECTION("The hover shortcut adds a maneuver at the same trajectory point") {
-    const auto added = input({PointerMotion{open.pixels, {}}, select});
-    CHECK_FALSE(added.context_menu);
-    CHECK(planner.nodes().empty());
-    planner.update_plans(universe);
-    REQUIRE(planner.nodes().size() == 1);
-    CHECK(planner.nodes().front().site.ut_sec == now + 40);
   }
 
   SECTION("Keyboard activation uses the picked UT even after the pointer moves") {

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <limits>
 #include <numbers>
 
@@ -22,7 +23,9 @@
 #include "flop/math/utils.hpp"
 #include "flop/physics/physics_neighborhood.hpp"
 #include "flop/world/control_session.hpp"
+#include "flop/world/warp_manager.hpp"
 
+#include "support/temp_directory.hpp"
 #include "support/universe_physics_access.hpp"
 #include "support/universe_tick_access.hpp"
 
@@ -650,74 +653,104 @@ TEST_CASE("A close pair selected during rails warp forces 1x even on a warp incr
   CHECK_FALSE(scene.universe->warp().rails_only);
 }
 
-TEST_CASE("The first scene assembles bodies, visuals, and the saved craft") {
-  const std::filesystem::path asset_root(FLOP_FIXTURES "/flight-v1");
-  const AssetResolver resolver(asset_root);
-  const auto scene = load_game_scene(resolver);
-
-  REQUIRE(scene.universe != nullptr);
-  CHECK_FALSE(UniversePhysicsAccess::neighborhood(*scene.universe));
-  const auto bodies = scene.universe->bodies();
-  const auto folder_count = std::ranges::count_if(
-      std::filesystem::directory_iterator(asset_root / "celestialbodies"),
-      [](const auto &entry) { return entry.is_directory(); }
-  );
-  REQUIRE(bodies.size() == static_cast<std::size_t>(folder_count));
-  REQUIRE(scene.body_visuals.size() == bodies.size());
-  REQUIRE_FALSE(bodies.empty());
-  CHECK(std::ranges::is_sorted(bodies.subspan(1), {}, &flop::world::CelestialBody::name));
-  for (std::size_t index = 0; index < bodies.size(); ++index) {
-    CHECK(scene.body_visuals[index].name == bodies[index].name());
-  }
-  // This moon's folder sorts before its parent's. Frame links must resolve by name.
-  const auto moon = scene.universe->origin_id("Cratos");
-  const auto parent = scene.universe->origin_id("Discus");
-  CHECK(scene.universe->orbital_origins().origin(moon).parent == parent);
-
-  REQUIRE_FALSE(scene.craft.empty());
-  CHECK(scene.universe->craft_count() == scene.craft.size());
-  CHECK_FALSE(scene.universe->craft(scene.craft.front()).parts().empty());
-}
-
 TEST_CASE("The flight scene runs thrust in local physics with installed inertia") {
-  const AssetResolver resolver{std::filesystem::path(FLOP_FIXTURES "/flight-v1")};
-  auto scene = load_game_scene(resolver, {.enabled = true});
+  const flop::test::TempDirectory temp;
+  const auto write = [&](const std::filesystem::path &relative, std::string_view text) {
+    const auto path = temp.path() / relative;
+    std::filesystem::create_directories(path.parent_path());
+    std::ofstream file(path, std::ios::binary);
+    file << text;
+    file.close();
+    REQUIRE(file.good());
+  };
+  write("celestialbodies/Root/Root.yaml", R"(
+name: Root
+color: '#ffffff'
+radius: 1000
+surface_gravity: 100
+day_length: 24
+surface_material: {path: synthetic.mat}
+atmosphere: false
+orbit: false
+)");
+  write("celestialbodies/Child/Child.yaml", R"(
+name: Child
+color: '#0088ff'
+radius: 10
+surface_gravity: 1
+day_length: 24
+surface_material: {path: synthetic.mat}
+atmosphere: false
+orbit: {parent: Root, semimajor_axis: 10000, eccentricity: 0, longitude_periapsis: 0, epoch_mean_anom: 0, epoch_time: 0}
+)");
+  write("resources.yaml", R"(- {type: Fuel, name: Fuel, density: 1, flow: Stage}
+)");
+  write("parts/Probe/Probe.yaml", R"(
+name: Probe
+mass: 0.1
+crossfeed: true
+colliders: [[[-1, -1], [1, -1], [1, 1], [-1, 1]]]
+attachment_nodes: []
+plugins:
+  - {id: command, type: CommandPlugin, auto_steerable: true}
+  - {id: tank, type: ResourceContainerPlugin, max_amount: {Fuel: 20}}
+  - {id: engine, type: EnginePlugin, isp: 1000, thrust: 20, thrust_dir: {x: 0, y: 1}, propellant_ratio: {Fuel: 1}}
+)");
+  const auto save = flop::app::scene_save_path().address().substr(std::string("assets/").size());
+  write(save, R"(
+craft:
+  - name: Synthetic Probe
+    orbit: {parent: Root, pos: {x: 2000000, y: 0}, vel: {x: 0, y: 7000}, t0: 0}
+    rotation: {angle: 0, momentum: 0}
+    parts:
+      - type: Probe
+        id: probe
+        name: Probe
+        transform: {pos: {x: 0, y: 0}, rot: 0}
+        attachments: []
+        plugins:
+          - {id: pilot, definition: command, enabled: true}
+          - {id: tank, definition: tank, enabled: true, amount: {Fuel: 20}, priority: {Fuel: 0}}
+          - {id: motor, definition: engine, enabled: true}
+)");
+  auto scene = load_game_scene(AssetResolver{temp.path()}, {.enabled = true});
+  REQUIRE(scene.universe);
   auto &universe = *scene.universe;
+  const auto bodies = universe.bodies();
+  REQUIRE(bodies.size() == 2);
+  REQUIRE(scene.body_visuals.size() == bodies.size());
+  for (std::size_t i = 0; i < bodies.size(); ++i)
+    CHECK(scene.body_visuals[i].name == bodies[i].name());
+  CHECK(universe.orbital_origins().origin(universe.origin_id("Child")).parent == universe.origin_id("Root"));
   REQUIRE(scene.craft.size() == 1);
   const auto id = scene.craft.front();
+  const auto &craft = universe.craft(id);
+  REQUIRE(craft.parts().size() == 1);
   CHECK_FALSE(UniversePhysicsAccess::neighborhood(universe));
   REQUIRE(universe.open_control(id));
-  const auto initial = universe.sample_live_craft(id).value();
-  REQUIRE_FALSE(universe.step(StepRequest::service).advanced);
-  CHECK_FALSE(UniversePhysicsAccess::neighborhood(universe));
-  CHECK(universe.sample_live_craft(id)->state == initial.state);
-  universe.submit(StepWarp{5});
-  CHECK_FALSE(universe.step(StepRequest::service).blocked);
-  CHECK(universe.warp().rails_only);
-  universe.submit(flop::world::CancelWarp{});
-  CHECK_FALSE(universe.step(StepRequest::service).blocked);
-  CHECK_FALSE(UniversePhysicsAccess::neighborhood(universe));
-  const auto &craft = universe.craft(id);
+  const auto before = universe.sample_live_craft(id).value();
+  const double initial_inertia = craft.mass_properties().moment_of_inertia_kg_m2;
   submit_craft(universe, id, flop::world::SetThrottle{1});
   REQUIRE_FALSE(universe.step(StepRequest::service).blocked);
-  const double starting_inertia = craft.mass_properties().moment_of_inertia_kg_m2;
   REQUIRE_FALSE(universe.step().blocked);
-  const auto *physics = UniversePhysicsAccess::neighborhood(universe);
+  const auto *physics = UniversePhysicsAccess::neighborhood(universe, id);
   REQUIRE(physics);
-  REQUIRE(physics->part_states(id).size() == 3);
+  REQUIRE(physics->part_states(id).size() == craft.parts().size());
   CHECK(physics->snapshot().origin.epoch == universe.ut_sec());
   CHECK(UniversePhysicsAccess::authoritative(universe, id));
   CHECK(physics->assembly_motion(id).center_of_mass.velocity.length() > 0.001);
-
   const auto loaded = craft.mass_properties();
-  double expected_inertia{};
-  for (std::size_t index = 0; index < craft.parts().size(); ++index) {
-    const auto offset = craft.parts()[index].position_meters - loaded.center_of_mass_meters;
-    expected_inertia += physics->part_inertia_kg_m2(id, index) +
-                        physics->part_mass_kg(id, index) * offset.dot(offset);
+  double expected{};
+  for (std::size_t i = 0; i < craft.parts().size(); ++i) {
+    const auto offset = craft.parts()[i].position_meters - loaded.center_of_mass_meters;
+    expected += physics->part_inertia_kg_m2(id, i) + physics->part_mass_kg(id, i) * offset.dot(offset);
   }
-  CHECK(loaded.moment_of_inertia_kg_m2 < starting_inertia);
-  CHECK(loaded.moment_of_inertia_kg_m2 == Catch::Approx(expected_inertia).margin(0.001));
+  // The single collider is a two-metre square; its centroidal inertia is m*(w²+h²)/12.
+  const double geometry_inertia = loaded.total_mass_kg * (2.0 * 2.0 + 2.0 * 2.0) / 12.0;
+  CHECK(loaded.moment_of_inertia_kg_m2 < initial_inertia);
+  CHECK(loaded.moment_of_inertia_kg_m2 == Catch::Approx(expected).margin(0.001));
+  CHECK(loaded.moment_of_inertia_kg_m2 == Catch::Approx(geometry_inertia).margin(0.001));
+  CHECK(universe.ut_sec() > before.ut_sec);
 }
 
 TEST_CASE("Universe rejects invalid physics settings at construction") {
@@ -856,56 +889,64 @@ TEST_CASE("The 20x warp gate uses current physical commands and the rails entry 
   }
 }
 
-TEST_CASE("Autosteer remains stable at controllable warp") {
+TEST_CASE("Autosteer settles and holds at controllable warp under committed steps") {
   using namespace flop;
-  using namespace flop::app;
   auto normal = flop::test::orbital_scene(true);
   auto fast = flop::test::orbital_scene(true);
   const auto id = normal.craft.front();
-  constexpr auto dt = TickScheduler::REAL_TIME_STEP_SEC;
-  const double start_heading = normal.universe->craft(id).newtonian().angle_rad();
-  const double requested_heading = start_heading + 0.5;
+  const double start = normal.universe->craft(id).newtonian().angle_rad();
+  const double first_target = start + 0.5;
   for (auto *scene : {&normal, &fast}) {
     submit_craft(*scene->universe, id, world::ToggleAutoSteer{});
-    submit_craft(*scene->universe, id, world::AimAutoSteer{requested_heading});
-    REQUIRE_FALSE(UniverseTickAccess::tick(*scene->universe, 0).blocked);
-    REQUIRE(scene->universe->craft(id).find_auto_steer_command()->auto_steer_enabled());
+    submit_craft(*scene->universe, id, world::AimAutoSteer{first_target});
+    REQUIRE_FALSE(scene->universe->step(world::StepRequest::service).blocked);
+    const auto *command = scene->universe->craft(id).find_auto_steer_command();
+    REQUIRE(command);
+    REQUIRE(command->auto_steer_enabled());
+    CHECK(command->auto_steer_target_rad() == Catch::Approx(first_target));
   }
-
-  fast.universe->submit(world::StepWarp{4});
+  fast.universe->submit(world::StepWarp{static_cast<int>(world::CONTROLLABLE_WARP_INDEX)});
   REQUIRE_FALSE(fast.universe->step(world::StepRequest::service).blocked);
-  REQUIRE(fast.universe->warp().warp == 20);
+  REQUIRE(fast.universe->warp().warp == world::CONTROLLABLE_WARP_LIMIT);
   CHECK_FALSE(fast.universe->warp().rails_only);
-  for (int tick = 0; tick < 5; ++tick)
-    REQUIRE_FALSE(fast.universe->step().blocked);
-  for (int tick = 0; tick < 100; ++tick)
-    REQUIRE_FALSE(UniverseTickAccess::tick(*normal.universe, dt).blocked);
-
-  const double next_heading = start_heading - 0.5;
-  for (auto *scene : {&normal, &fast})
-    submit_craft(*scene->universe, id, world::AimAutoSteer{next_heading});
-  for (int tick = 0; tick < 18; ++tick)
-    REQUIRE_FALSE(fast.universe->step().blocked);
-  for (int tick = 0; tick < 360; ++tick)
-    REQUIRE_FALSE(UniverseTickAccess::tick(*normal.universe, dt).blocked);
-  // After settling, the craft must hold the new heading throughout a further second.
+  const int ratio = static_cast<int>(world::CONTROLLABLE_WARP_LIMIT);
+  const auto advance = [&](int fast_steps) {
+    for (int i = 0; i < fast_steps; ++i) REQUIRE_FALSE(fast.universe->step().blocked);
+    for (int i = 0; i < fast_steps * ratio; ++i) REQUIRE_FALSE(normal.universe->step().blocked);
+    CHECK(fast.universe->ut_sec() == Catch::Approx(normal.universe->ut_sec()).margin(1e-9));
+    CHECK(fast.universe->warp().warp == world::CONTROLLABLE_WARP_LIMIT);
+    CHECK_FALSE(fast.universe->warp().rails_only);
+  };
+  advance(5);
+  CHECK(fast.universe->ut_sec() == Catch::Approx(5 * world::CONTROLLABLE_WARP_LIMIT * world::NOMINAL_STEP_SEC));
+  const double target = start - 0.5;
+  for (auto *scene : {&normal, &fast}) {
+    submit_craft(*scene->universe, id, world::AimAutoSteer{target});
+    REQUIRE_FALSE(scene->universe->step(world::StepRequest::service).blocked);
+    CHECK(scene->universe->craft(id).find_auto_steer_command()->auto_steer_target_rad() == Catch::Approx(target));
+  }
+  advance(18);
   for (int sample = 0; sample < 4; ++sample) {
+    const auto &normal_attitude = normal.universe->craft(id).newtonian();
+    const auto &fast_attitude = fast.universe->craft(id).newtonian();
+    const auto error = [&](double angle) { return std::remainder(angle - target, 2 * std::numbers::pi); };
+    CHECK(std::abs(error(normal_attitude.angle_rad()) - error(fast_attitude.angle_rad())) < 0.1);
+    CHECK(std::abs(normal_attitude.angular_velocity_rad_per_s() - fast_attitude.angular_velocity_rad_per_s()) < 0.1);
     for (const auto *scene : {&normal, &fast}) {
       const auto &attitude = scene->universe->craft(id).newtonian();
-      CHECK(std::abs(attitude.angle_rad() - next_heading) < 0.05);
+      CHECK(std::abs(error(attitude.angle_rad())) < 0.05);
       CHECK(std::abs(attitude.angular_velocity_rad_per_s()) < 0.05);
-      const auto welds =
-          UniversePhysicsAccess::neighborhood(*scene->universe)->weld_separations(id);
+      const auto *physics = UniversePhysicsAccess::neighborhood(*scene->universe, id);
+      REQUIRE(physics);
+      REQUIRE(physics->contains(id));
+      const auto welds = physics->weld_separations(id);
       REQUIRE_FALSE(welds.empty());
       for (const auto &weld : welds) {
         CHECK(weld.linear_meters < 0.01);
         CHECK(weld.angular_rad < 0.01);
       }
     }
-    if (sample == 3) break;
-    REQUIRE_FALSE(fast.universe->step().blocked);
-    for (int tick = 0; tick < 20; ++tick)
-      REQUIRE_FALSE(UniverseTickAccess::tick(*normal.universe, dt).blocked);
+    if (sample != 3) advance(1);
   }
 }
 
