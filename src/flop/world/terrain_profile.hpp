@@ -1,0 +1,77 @@
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+#include "flop/math/vec2.hpp"
+
+namespace flop::world {
+
+// Version 1 is a fixed profile definition. Changing it changes terrain everywhere.
+namespace terrain_profile_definition {
+inline constexpr int version = 1;
+// noise_seed applies its stable FNV-style byte mixing to the authored body name.
+inline constexpr std::uint64_t seed_basis = 14695981039346656037ULL;
+inline constexpr int octaves = 3;
+inline constexpr double base_amplitude_m = 4.0;
+inline constexpr double fundamental_period_m = 10.0;
+inline constexpr double gain = 0.5;
+inline constexpr double lacunarity = 2.0;
+inline constexpr double embedding_scale_per_m = 1.0 / fundamental_period_m;
+inline constexpr double target_spacing_m = 2.0;
+inline constexpr double maximum_elevation_m = base_amplitude_m * (1.0 + gain + gain * gain);
+} // namespace terrain_profile_definition
+
+// Indices are canonical around the body. A chunk includes one neighbor on each side.
+struct TerrainChunk {
+  std::int64_t first_segment;
+  std::vector<double> elevations;
+};
+
+struct TerrainBounds {
+  double minimum_m;
+  double maximum_m;
+};
+
+// An unwrapped counterclockwise interval; end may exceed one revolution.
+struct TerrainInterval {
+  double begin_rad;
+  double end_rad;
+};
+
+class TerrainProfile {
+public:
+  static constexpr std::int64_t segments_per_chunk = 256;
+  static constexpr double maximum_elevation_m = terrain_profile_definition::maximum_elevation_m;
+
+  // Body name is the authored, stable identity, not its runtime BodyId.
+  TerrainProfile(std::string_view body_name, double radius_m);
+
+  [[nodiscard]] double radius_m() const noexcept { return radius_m_; }
+  [[nodiscard]] std::int64_t sample_count() const noexcept { return sample_count_; }
+  [[nodiscard]] double spacing_m() const noexcept;
+  [[nodiscard]] std::int64_t chunk_count() const noexcept;
+  [[nodiscard]] double sample(std::int64_t index) const;
+  [[nodiscard]] std::shared_ptr<const TerrainChunk> chunk(std::int64_t index);
+  void evict(std::int64_t index);
+  void evict();
+
+  // The ground is the straight physical segment between curved, radial samples.
+  [[nodiscard]] double elevation(double longitude_rad);
+  [[nodiscard]] TerrainBounds bounds(TerrainInterval interval);
+
+  // Capsule swept by a linearly moving body-relative center. The radius must include
+  // craft rotation, acceleration uncertainty and any desired margin.
+  [[nodiscard]] static TerrainInterval swept_coverage(Vec2d from, Vec2d to, double radius_m);
+
+private:
+  double radius_m_;
+  std::int64_t sample_count_;
+  std::uint64_t seed_;
+  std::unordered_map<std::int64_t, std::shared_ptr<const TerrainChunk>> chunks_;
+};
+
+} // namespace flop::world

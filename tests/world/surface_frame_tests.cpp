@@ -9,6 +9,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "flop/math/utils.hpp"
+#include "flop/world/terrain_profile.hpp"
 
 #include "support/universe_physics_access.hpp"
 #include "support/universe_tick_access.hpp"
@@ -32,6 +33,7 @@ struct Flight {
   double longitude_rad{0.37};
   double altitude_m{1500};
   double elevation_m{};
+  bool generated_terrain{false};
   double horizontal_m_per_s{80};
   double vertical_m_per_s{6};
   double angle_rad{0.25};
@@ -39,6 +41,7 @@ struct Flight {
 };
 
 struct SurfaceFlight {
+  TerrainProfile terrain{"Planet", RADIUS_M};
   Universe universe;
   CraftId anchor;
   std::optional<CraftId> distant;
@@ -66,7 +69,10 @@ struct SurfaceFlight {
     const double prime_meridian = START_UT * ROTATION_RATE;
     const double angle = prime_meridian + start.longitude_rad;
     const auto outward = Vec2d{std::cos(angle), std::sin(angle)};
-    const double radius = RADIUS_M + start.elevation_m + start.altitude_m;
+    const double radius =
+        RADIUS_M +
+        (start.generated_terrain ? terrain.elevation(start.longitude_rad) : start.elevation_m) +
+        start.altitude_m;
     const auto position = radius * outward;
     const auto velocity =
         start.vertical_m_per_s * outward +
@@ -373,4 +379,56 @@ TEST_CASE(
       part = into_parallel.transform_state(part);
     check_parts(solved, surface.parts(id), 0.00002, 0.00002, 0.000002, 0.000002);
   }
+}
+
+TEST_CASE("Body-relative flight fixture starts above generated terrain", "[terrain]") {
+  Flight start;
+  start.longitude_rad = 0.37;
+  start.altitude_m = 45;
+  start.generated_terrain = true;
+  start.horizontal_m_per_s = 12;
+  start.vertical_m_per_s = -3;
+  start.angle_rad = 0.4;
+  start.spin_rad_per_s = -0.2;
+  SurfaceFlight scenario(start, 6, true, 4);
+  const auto motion = scenario.universe.sample_live_craft(scenario.anchor).value().state;
+  const double radius = motion.position.length();
+  CHECK(
+      radius - RADIUS_M - scenario.terrain.elevation(start.longitude_rad) ==
+      Catch::Approx(start.altitude_m).margin(1e-8)
+  );
+  const auto outward = motion.position / radius;
+  CHECK(motion.velocity.dot(outward) == Catch::Approx(start.vertical_m_per_s).margin(1e-8));
+  CHECK(
+      motion.velocity.dot(outward.perpendicular()) - radius * ROTATION_RATE ==
+      Catch::Approx(start.horizontal_m_per_s).margin(1e-8)
+  );
+  const auto &attitude = scenario.universe.craft(scenario.anchor).newtonian();
+  CHECK(
+      attitude.angle_rad() ==
+      Catch::Approx(start.angle_rad + START_UT * ROTATION_RATE + start.longitude_rad)
+  );
+  CHECK(
+      attitude.angular_velocity_rad_per_s() == Catch::Approx(start.spin_rad_per_s + ROTATION_RATE)
+  );
+  bool found_valley = false;
+  for (int i = 0; i < 1000; ++i) {
+    const double candidate = i * 0.00002;
+    if (scenario.terrain.elevation(candidate) < -0.1) {
+      start.longitude_rad = candidate;
+      start.altitude_m = 0.01;
+      SurfaceFlight valley(start, 6, false, 0);
+      const auto valley_motion = valley.universe.sample_live_craft(valley.anchor).value().state;
+      CHECK(valley_motion.position.length() < RADIUS_M);
+      CHECK(
+          valley_motion.position.length() - RADIUS_M - valley.terrain.elevation(candidate) ==
+          Catch::Approx(start.altitude_m).margin(1e-8)
+      );
+      found_valley = true;
+      break;
+    }
+  }
+  CHECK(found_valley);
+  CHECK(scenario.universe.session_for_craft(scenario.anchor));
+  CHECK(scenario.universe.warp().warp == 20);
 }
