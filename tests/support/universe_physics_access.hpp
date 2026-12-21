@@ -104,10 +104,11 @@ struct UniversePhysicsAccess {
     auto &manager = *universe.physics_manager_;
     const auto *local = manager.find(id);
     if (!local || local->members.size() != 1 || !local->members.at(id).managed ||
-        local->members.at(id).authoritative || !universe.control(universe.session_for_craft(id)) ||
+        universe.craft_.at(id).solver_owns_motion() ||
+        !universe.control(universe.session_for_craft(id)) ||
         manager.requires_physics(universe, id, true))
       return false;
-    manager.mark_dormant(universe, id);
+    manager.remember_released_shadow(universe, id);
     manager.release_craft(universe, id);
     return true;
   }
@@ -118,7 +119,8 @@ struct UniversePhysicsAccess {
   }
 
   [[nodiscard]] static bool authoritative(const Universe &universe, CraftId id) {
-    return universe.physics_manager_->authoritative(id);
+    const auto entry = universe.craft_.find(id);
+    return entry != universe.craft_.end() && entry->second.solver_owns_motion();
   }
 
   [[nodiscard]] static const physics::PhysicsNeighborhood *neighborhood(

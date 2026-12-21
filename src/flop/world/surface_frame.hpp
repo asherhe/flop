@@ -28,6 +28,8 @@ public:
 
   // center is expressed relative to the selected body in parallel axes.
   SurfaceFrame(BodyRotation rotation, const orbit::OrbitState &center);
+  SurfaceFrame(const SurfaceFrame &source);
+  SurfaceFrame(SurfaceFrame &&) noexcept = default;
 
   [[nodiscard]] CoordFrameSnapshot snapshot() const override { return snapshot_; }
   [[nodiscard]] std::shared_ptr<const CoordFrameStep> last_step() const override {
@@ -39,6 +41,8 @@ public:
   );
 
 private:
+  struct Identity {};
+  std::shared_ptr<const Identity> identity_ = std::make_shared<const Identity>();
   BodyRotation rotation_;
   Vec2d fixed_offset_meters_;
   CoordFrameSnapshot snapshot_;

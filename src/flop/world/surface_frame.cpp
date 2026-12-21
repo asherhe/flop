@@ -20,8 +20,8 @@ CoordFrameSnapshot surface_snapshot(
 class SurfaceFrame::Step final : public CoordFrameStep {
 public:
   Step(const SurfaceFrame &owner, double ut) :
-      owner(&owner), rotation(owner.rotation_), fixed_offset(owner.fixed_offset_meters_),
-      first(owner.snapshot_), last(sample(ut)) {}
+      identity(owner.identity_), rotation(owner.rotation_),
+      fixed_offset(owner.fixed_offset_meters_), first(owner.snapshot_), last(sample(ut)) {}
 
   [[nodiscard]] CoordFrameSnapshot sample(double ut) const {
     return surface_snapshot(rotation, first.origin.origin_id, ut, fixed_offset);
@@ -47,7 +47,7 @@ public:
            2 * omega * local.velocity.perpendicular();
   }
 
-  const SurfaceFrame *owner;
+  std::shared_ptr<const Identity> identity;
   BodyRotation rotation;
   Vec2d fixed_offset;
   CoordFrameSnapshot first, last;
@@ -80,6 +80,10 @@ SurfaceFrame::SurfaceFrame(BodyRotation rotation, const orbit::OrbitState &cente
     throw std::invalid_argument("Surface frame needs a finite epoch and center");
 }
 
+SurfaceFrame::SurfaceFrame(const SurfaceFrame &source) :
+    rotation_(source.rotation_), fixed_offset_meters_(source.fixed_offset_meters_),
+    snapshot_(source.snapshot_), last_step_(source.last_step_) {}
+
 SurfaceFrame::PreparedStep SurfaceFrame::prepare_step(double ut) const {
   if (!std::isfinite(ut) || ut <= snapshot_.origin.epoch)
     throw std::invalid_argument("Surface frame advance requires a later committed UT");
@@ -89,9 +93,10 @@ SurfaceFrame::PreparedStep SurfaceFrame::prepare_step(double ut) const {
 std::shared_ptr<const CoordFrameStep> SurfaceFrame::finish_step(
     PreparedStep prepared, const orbit::OriginHierarchy &origins, Vec2d recenter_meters
 ) {
-  auto &step = *prepared.step_;
-  if (step.owner != this || step.first.origin.epoch != snapshot_.origin.epoch)
+  if (!prepared.step_ || prepared.step_->identity != identity_ ||
+      prepared.step_->first.origin.epoch != snapshot_.origin.epoch)
     throw std::invalid_argument("Prepared surface frame step must match the current interval");
+  auto &step = *prepared.step_;
   if (recenter_meters != Vec2d{}) {
     const auto offset = fixed_offset_meters_ + recenter_meters;
     const auto next =

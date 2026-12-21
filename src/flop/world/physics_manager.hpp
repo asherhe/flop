@@ -78,7 +78,6 @@ public:
   struct Member {
     physics::WeldSettings weld;
     LocalPhysicsPolicy policy;
-    bool authoritative;
     std::optional<double> quiet_since_ut{};
     bool managed{};
   };
@@ -152,7 +151,6 @@ public:
     );
   };
 
-  [[nodiscard]] bool authoritative(CraftId id) const noexcept;
   [[nodiscard]] const physics::PhysicsNeighborhood *neighborhood(CraftId id) const noexcept;
   void collect_inputs(Universe &universe, Step &step);
   [[nodiscard]] std::vector<std::pair<CraftId, CraftId>> prepared_clear_pass_links(
@@ -313,8 +311,8 @@ private:
       physics::PhysicsNeighborhood &destination
   );
   void release_craft(Universe &universe, CraftId id);
-  void transfer_to_rails(Universe &universe, CraftId id);
-  void publish_rails_motion(Universe &universe, CraftId id);
+  void handoff_to_rails(Universe &universe, CraftId id);
+  static void assign_solver_authority(Universe::CraftEntry &entry, const Active &local);
   struct PhysicsSetup {
     CraftId anchor;
     int substeps;
@@ -346,12 +344,14 @@ private:
   std::optional<double> envelope_epoch_;
   std::map<Pair, double> warned_entries_;
   std::map<Pair, double> linked_until_;
-  struct DormantShadow {
+  // Observed when a shadow is released or deferred, for detecting a new attach request.
+  // The session itself is owned by Universe and is unaffected by solver lifetime.
+  struct ReleasedShadow {
     ControlSessionId session;
     bool attached;
   };
-  std::map<CraftId, DormantShadow> dormant_;
-  void mark_dormant(const Universe &universe, CraftId id);
+  std::map<CraftId, ReleasedShadow> released_shadows_;
+  void remember_released_shadow(const Universe &universe, CraftId id);
   std::map<Pair, bool> reported_physics_;
   struct CollisionEpisode {
     CollisionEpisodeId id;

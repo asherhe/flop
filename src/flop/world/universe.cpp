@@ -974,7 +974,7 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
   for (const auto id : craft_order_) {
     const auto &entry = craft_.at(id);
     const auto &craft = *entry.craft;
-    const bool live = physics_manager_->authoritative(id);
+    const bool live = entry.solver_owns_motion();
     if (live && !recover) continue;
 
     auto working_seed = craft.orbit_state();
@@ -1145,7 +1145,7 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
           });
           evaluation = prepared_plugins_->neighborhoods.try_emplace(id, start_inertia).first;
         }
-        if (!member.authoritative) {
+        if (!craft_.at(id).solver_owns_motion()) {
           prepared.outcomes[id].rails_start_inertia =
               evaluation != prepared_plugins_->neighborhoods.end()
                   ? evaluation->second.start_inertia

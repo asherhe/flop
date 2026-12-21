@@ -301,6 +301,31 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "A replacement surface frame rejects the previous frame's prepared step", "[surface-frame]"
+) {
+  SurfaceFlight flight;
+  flight.transfer("Planet");
+  const auto prepare = [&] {
+    auto &local = UniversePhysicsAccess::resident(flight.universe, flight.anchor);
+    return std::get<SurfaceFrame>(local.frame).prepare_step(START_UT + 0.1);
+  };
+  auto stale = prepare();
+  flight.transfer({});
+  flight.transfer("Planet");
+
+  auto &replacement =
+      std::get<SurfaceFrame>(UniversePhysicsAccess::resident(flight.universe, flight.anchor).frame);
+  REQUIRE(replacement.snapshot().origin.epoch == START_UT);
+  CHECK_THROWS_AS(
+      (void)replacement.finish_step(std::move(stale), flight.universe.orbital_origins(), {}),
+      std::invalid_argument
+  );
+  CHECK(replacement.snapshot().origin.epoch == START_UT);
+  REQUIRE_FALSE(UniverseTickAccess::tick(flight.universe, 0.1).blocked);
+  CHECK(flight.frame().origin.epoch == Catch::Approx(START_UT + 0.1));
+}
+
+TEST_CASE(
     "An out-of-range surface transfer leaves the whole neighborhood intact", "[surface-frame]"
 ) {
   SurfaceFlight flight(

@@ -387,6 +387,8 @@ private:
     std::optional<orbit::OrbitState> last_valid;
     std::uint64_t seed_revision;
   };
+  enum class MotionAuthority : std::uint8_t { rails, neighborhood, compound };
+
   struct CraftEntry {
     std::unique_ptr<craft::Craft> craft;
     orbit::OrbitState published_seed;
@@ -394,6 +396,11 @@ private:
     std::vector<physics::PartColliders> colliders{};
     std::optional<orbit::OrbitState> last_valid;
     std::optional<FrozenState> frozen;
+    MotionAuthority motion_authority{MotionAuthority::rails};
+
+    [[nodiscard]] bool solver_owns_motion() const noexcept {
+      return motion_authority != MotionAuthority::rails;
+    }
   };
 
   [[nodiscard]] LiveOrbitSample sample_craft_orbit(

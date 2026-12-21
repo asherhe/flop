@@ -133,8 +133,7 @@ void PhysicsManager::Active::add(
   auto &craft = *entry.craft;
   const auto id = static_cast<CraftId>(craft.runtime_id());
   std::vector<physics::PartColliders> geometry(colliders.begin(), colliders.end());
-  const auto [it, inserted] =
-      members.try_emplace(id, Member{weld, policy, policy == LocalPhysicsPolicy::manual});
+  const auto [it, inserted] = members.try_emplace(id, Member{weld, policy});
   if (!inserted) throw std::invalid_argument("Craft is already in local physics");
   try {
     world.add_craft(craft, center, colliders, weld);
@@ -279,7 +278,7 @@ std::set<CraftId> PhysicsManager::Active::solve(
   }
   for (auto &[id, outcome] : step.outcomes) {
     outcome.physics_event = outcome.physics_event || world.had_contact_impulse(id);
-    if (members.at(id).authoritative || outcome.physics_event) {
+    if (universe.craft_.at(id).solver_owns_motion() || outcome.physics_event) {
       const auto assembly = world.assembly_motion(id);
       outcome.motion = SolvedLocalMotion{
           candidate.from_local(
@@ -363,7 +362,8 @@ void PhysicsManager::Active::commit(
     }
   }
 
-  member.authoritative = stays_authoritative;
+  if (stays_authoritative) assign_solver_authority(entry, *this);
+  else entry.motion_authority = Universe::MotionAuthority::rails;
 }
 
 std::vector<CoordState> Universe::sample_craft_parts(
@@ -373,7 +373,7 @@ std::vector<CoordState> Universe::sample_craft_parts(
     throw std::invalid_argument("Part sampling requires a frame at committed UT");
   }
   const auto &registered = craft(id);
-  if (physics_manager_->authoritative(id)) {
+  if (craft_.at(id).solver_owns_motion()) {
     const auto &world = *physics_manager_->neighborhood(id);
     const auto transform = CoordTransform::between(origins_, world.snapshot(), frame);
     auto states = world.part_states(id);
@@ -411,6 +411,7 @@ void PhysicsManager::start(
   radius_cache_.erase(craft_id);
   local->add(entry, center_state, colliders, weld, policy);
   active_.push_back(std::move(local));
+  if (policy == LocalPhysicsPolicy::manual) assign_solver_authority(entry, *active_.back());
 }
 
 void PhysicsManager::add_craft(
@@ -428,6 +429,7 @@ void PhysicsManager::add_craft(
   primary()->add(
       entry, {universe.ut_sec_, center.state, center.output_origin_id}, colliders, weld, policy
   );
+  if (policy == LocalPhysicsPolicy::manual) assign_solver_authority(entry, *primary());
 }
 
 void PhysicsManager::install_geometry(
@@ -445,7 +447,7 @@ bool PhysicsManager::can_return_to_rails(const Universe &universe, CraftId craft
   if (!local || local->world.snapshot().origin.epoch != universe.ut_sec_) return false;
   const auto found = local->members.find(craft_id);
   const auto &member = found->second;
-  if (member.authoritative &&
+  if (universe.craft_.at(craft_id).solver_owns_motion() &&
       (!member.quiet_since_ut || universe.ut_sec_ - *member.quiet_since_ut < RAILS_QUIET_SEC)) {
     return false;
   }
@@ -457,6 +459,7 @@ bool PhysicsManager::can_return_to_rails(const Universe &universe, CraftId craft
 
 bool PhysicsManager::return_to_rails(Universe &universe, CraftId craft_id) {
   if (!can_return_to_rails(universe, craft_id)) return false;
+  handoff_to_rails(universe, craft_id);
   release_craft(universe, craft_id);
   return true;
 }
@@ -469,15 +472,15 @@ bool PhysicsManager::return_to_rails_for_warp(Universe &universe) {
   for (const auto &local : active_) {
     if (local->compound()) continue;
     for (const auto &[id, member] : local->members)
-      publish_rails_motion(universe, id);
+      handoff_to_rails(universe, id);
   }
   std::erase_if(active_, [](const auto &local) { return !local->compound(); });
   return true;
 }
 
-void PhysicsManager::publish_rails_motion(Universe &universe, CraftId craft_id) {
-  if (authoritative(craft_id)) {
-    auto &entry = universe.craft_.at(craft_id);
+void PhysicsManager::handoff_to_rails(Universe &universe, CraftId craft_id) {
+  auto &entry = universe.craft_.at(craft_id);
+  if (entry.solver_owns_motion()) {
     auto &craft = *entry.craft;
     auto &newtonian = craft.newtonian();
 
@@ -493,6 +496,7 @@ void PhysicsManager::publish_rails_motion(Universe &universe, CraftId craft_id) 
     newtonian.coast(inertia, 0);
     entry.published_seed = craft.orbit_state();
     entry.published_seed_revision = craft.seed_revision();
+    entry.motion_authority = Universe::MotionAuthority::rails;
     invalidate_encounter_envelopes();
   }
 }
@@ -558,14 +562,10 @@ void PhysicsManager::transfer_assembly(
   }
 }
 
-void PhysicsManager::transfer_to_rails(Universe &universe, CraftId craft_id) {
-  publish_rails_motion(universe, craft_id);
-  find(craft_id)->world.remove_craft(craft_id);
-}
-
 void PhysicsManager::release_craft(Universe &universe, CraftId craft_id) {
   auto *local = find(craft_id);
-  transfer_to_rails(universe, craft_id);
+  assert(!universe.craft_.at(craft_id).solver_owns_motion());
+  local->world.remove_craft(craft_id);
   local->members.erase(craft_id);
   if (craft_id == local->anchor_id) {
     if (!local->members.empty()) choose_anchor(universe, *local);
@@ -609,9 +609,9 @@ const physics::PhysicsNeighborhood *PhysicsManager::neighborhood(CraftId id) con
   return local ? &local->world : nullptr;
 }
 
-bool PhysicsManager::authoritative(CraftId craft_id) const noexcept {
-  const auto *local = find(craft_id);
-  return local && local->members.at(craft_id).authoritative;
+void PhysicsManager::assign_solver_authority(Universe::CraftEntry &entry, const Active &local) {
+  entry.motion_authority = local.compound() ? Universe::MotionAuthority::compound
+                                            : Universe::MotionAuthority::neighborhood;
 }
 
 double interaction_radius_meters(
@@ -755,14 +755,15 @@ std::optional<BlockedTick> PhysicsManager::prepare(
   commit_transfers(universe, step, transfers);
   linked_until_ = std::move(linked_until);
   for (const auto id : deferred)
-    if (!find(id)) mark_dormant(universe, id);
-  std::erase_if(dormant_, [&](const auto &entry) {
+    if (!find(id)) remember_released_shadow(universe, id);
+  std::erase_if(released_shadows_, [&](const auto &entry) {
     return find(entry.first) || !controlled(universe, entry.first);
   });
   for (const auto id : excluded) {
     auto *local = find(id);
     if (!local) continue;
     // The frozen checkpoint is already staged.
+    universe.craft_.at(id).motion_authority = Universe::MotionAuthority::rails;
     local->world.remove_craft(id);
     local->members.erase(id);
     if (!local->members.empty() && local->anchor_id == id) choose_anchor(universe, *local);
@@ -1046,9 +1047,7 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
         move.geometry = entry.colliders.empty() ? entry.craft->part_colliders() : entry.colliders;
         destination->world.add_craft(*entry.craft, sample(current), move.geometry, settings_.weld);
         std::map<CraftId, Member> staged;
-        staged.emplace(
-            current, Member{settings_.weld, LocalPhysicsPolicy::event_driven, false, {}, true}
-        );
+        staged.emplace(current, Member{settings_.weld, LocalPhysicsPolicy::event_driven, {}, true});
         move.incoming = staged.extract(current);
       }
       if (advances) {
@@ -1106,7 +1105,9 @@ void PhysicsManager::commit_transfers(
       universe.craft_.at(id).colliders = std::move(geometry);
       continue;
     }
-    if (!destination) publish_rails_motion(universe, id);
+    auto &entry = universe.craft_.at(id);
+    if (!destination) handoff_to_rails(universe, id);
+    else if (entry.solver_owns_motion()) assign_solver_authority(entry, *destination);
     source->world.remove_craft(id);
     auto member = source->members.extract(id);
     if (destination) destination->members.insert(std::move(member));
@@ -1355,7 +1356,7 @@ void PhysicsManager::synchronize_committed_masses(
     if (pending != step.neighborhoods.end()) {
       auto &outcome = pending->second.outcomes.at(id);
       if (outcome.motion) outcome.motion = motion;
-    } else if (local->members.at(id).authoritative) {
+    } else if (universe.craft_.at(id).solver_owns_motion()) {
       // A blocked solve already finished the frame at its common checkpoint.
       auto &attitude = registered.newtonian();
       attitude.set_solved_attitude(
@@ -1802,6 +1803,7 @@ bool PhysicsManager::split_instant_pair(Universe &universe, const Pair &pair) {
   const auto &member = local->members.at(mover);
   if (!controlled(universe, mover) && member.managed &&
       member.policy == LocalPhysicsPolicy::event_driven) {
+    handoff_to_rails(universe, mover);
     release_craft(universe, mover);
     return true;
   }
@@ -2107,7 +2109,7 @@ bool PhysicsManager::resolve_instant_event(
     auto &craft = *entry.craft;
     if (outcome.increment) {
       outcome.local->world.apply_rigid_increment(std::move(*outcome.increment));
-      outcome.member->authoritative = true;
+      assign_solver_authority(entry, *outcome.local);
       outcome.member->quiet_since_ut.reset();
     }
     craft.newtonian().set_solved_attitude(outcome.angle_rad, outcome.spin, outcome.momentum);
@@ -2198,9 +2200,10 @@ void PhysicsManager::ensure_members(
     const auto session_id = universe.session_for_craft(id);
     const auto *session = universe.control(session_id);
     bool needed = requires_physics(universe, id, true);
-    if (const auto dormant = dormant_.find(id); dormant != dormant_.end() && session) {
-      needed |= session_id != dormant->second.session ||
-                (session->attached() && !dormant->second.attached);
+    if (const auto released = released_shadows_.find(id);
+        released != released_shadows_.end() && session) {
+      needed |= session_id != released->second.session ||
+                (session->attached() && !released->second.attached);
       if (!needed) continue;
     }
     if (needed || session) requests.emplace_back(id, needed);
@@ -2244,14 +2247,14 @@ void PhysicsManager::ensure_members(
   }
 }
 
-void PhysicsManager::mark_dormant(const Universe &universe, CraftId id) {
+void PhysicsManager::remember_released_shadow(const Universe &universe, CraftId id) {
   const auto session_id = universe.session_for_craft(id);
   if (const auto *session = universe.control(session_id))
-    dormant_.insert_or_assign(id, DormantShadow{session_id, session->attached()});
+    released_shadows_.insert_or_assign(id, ReleasedShadow{session_id, session->attached()});
 }
 
 void PhysicsManager::session_expired(Universe &universe, CraftId id) {
-  dormant_.erase(id);
+  released_shadows_.erase(id);
   const auto *local = find(id);
   // Linked craft are left to regrouping. A quiet singleton can leave immediately at
   // committed UT, including a service boundary that does not advance the solver.
@@ -2264,6 +2267,7 @@ void PhysicsManager::session_expired(Universe &universe, CraftId id) {
                (boundary.pair.first == id || boundary.pair.second == id);
       }))
     return;
+  handoff_to_rails(universe, id);
   release_craft(universe, id);
 }
 
@@ -2276,7 +2280,8 @@ void PhysicsManager::relieve_world_pressure(Universe &universe) {
     const auto id = local->members.begin()->first;
     const auto &member = local->members.begin()->second;
     const auto *session = universe.control(universe.session_for_craft(id));
-    if (!session || !member.managed || member.authoritative || requires_physics(universe, id, true))
+    if (!session || !member.managed || universe.craft_.at(id).solver_owns_motion() ||
+        requires_physics(universe, id, true))
       continue;
     if (std::ranges::any_of(urgent, [&](const Boundary &boundary) {
           return boundary.pair.first == id || boundary.pair.second == id;
@@ -2289,7 +2294,7 @@ void PhysicsManager::relieve_world_pressure(Universe &universe) {
   // release of a quiet shadow, separate from speculative solver transfers.
   if (candidate) {
     const auto id = candidate->second;
-    mark_dormant(universe, id);
+    remember_released_shadow(universe, id);
     release_craft(universe, id);
   }
 }
@@ -2357,7 +2362,7 @@ std::optional<WarpLimitReason> PhysicsManager::mandatory_reason(
   if (local->world.has_touching_contacts(id) || local->world.had_contact_impulse(id))
     return WarpLimitReason::contact;
   const auto &member = local->members.at(id);
-  if (member.authoritative &&
+  if (universe.craft_.at(id).solver_owns_motion() &&
       (!member.quiet_since_ut || universe.ut_sec() - *member.quiet_since_ut < RAILS_QUIET_SEC))
     return WarpLimitReason::settling;
   return {};
@@ -2365,7 +2370,7 @@ std::optional<WarpLimitReason> PhysicsManager::mandatory_reason(
 
 void PhysicsManager::select_regime(Universe &universe, bool rails_only) {
   if (rails_only && !rails_only_) {
-    dormant_.clear();
+    released_shadows_.clear();
   }
   if (rails_only && !rails_only_ && !active_.empty()) {
     for (const auto &local : active_) {
@@ -2398,6 +2403,7 @@ void PhysicsManager::select_regime(Universe &universe, bool rails_only) {
             member.weld,
             member.policy
         );
+        if (member.policy == LocalPhysicsPolicy::manual) assign_solver_authority(entry, *local);
       }
       active_.push_back(std::move(local));
     }
