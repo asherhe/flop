@@ -206,7 +206,8 @@ public:
       const orbit::OriginHierarchy &origins,
       const FrameSample &sample,
       int substeps,
-      bool stop_at_impulse = false
+      bool stop_at_impulse = false,
+      bool allow_analytic_coast = true
   );
 
   // States describe the center of mass and attitude at the certified endpoint.

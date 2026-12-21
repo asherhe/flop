@@ -618,6 +618,7 @@ struct CompoundInterval {
   const world::GravityField &gravity;
   const orbit::OriginHierarchy &origins;
   const PhysicsNeighborhood::FrameSample &sample;
+  bool allow_analytic_coast;
 };
 
 bool arc_pair_clear(
@@ -841,7 +842,9 @@ void PhysicsNeighborhood::Solver::advance(
   while (elapsed < duration) {
     if (elapsed == window_end) {
       if (compound_interval && elapsed > 0) {
-        if (coast(*compound_interval, begin_ut + elapsed, begin_ut + duration)) break;
+        if (compound_interval->allow_analytic_coast &&
+            coast(*compound_interval, begin_ut + elapsed, begin_ut + duration))
+          break;
         refreshed = sample_gravity(*compound_interval, begin_ut + elapsed);
         inputs = &refreshed;
         for (std::size_t i = 0; i < bodies.size(); ++i) {
@@ -1370,7 +1373,8 @@ std::set<world::CraftId> PhysicsNeighborhood::step_compound(
     const orbit::OriginHierarchy &origins,
     const FrameSample &sample,
     int substeps,
-    bool stop_at_impulse
+    bool stop_at_impulse,
+    bool allow_analytic_coast
 ) {
   assert(representation() == world::CollisionRepresentation::compound && !awaiting_frame_finish_);
   const auto end = motion.end();
@@ -1378,7 +1382,7 @@ std::set<world::CraftId> PhysicsNeighborhood::step_compound(
   checked_step_duration(duration, substeps);
   std::set<world::CraftId> reforecast;
   double stopped_ut = end.origin.epoch;
-  const CompoundInterval interval{inputs, motion, gravity, origins, sample};
+  const CompoundInterval interval{inputs, motion, gravity, origins, sample, allow_analytic_coast};
   auto batch = solver_->sample_gravity(interval, frame_.origin.epoch);
   for (auto &[id, assembly] : solver_->assemblies)
     assembly->part_masses_kg = inputs.at(id).part_masses_kg;

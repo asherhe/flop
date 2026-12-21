@@ -30,7 +30,7 @@ using flop::world::Universe;
 
 // a single infinite-SOI root body the craft can orbit
 BodyConfig root_body() {
-  return {"Hamswell", 3.0e6, 9.8, 86400, {}};
+  return {"Hamswell", 1.5e6, 4 * 9.8, 86400, {}};
 }
 
 std::vector<ResourceTypeConfig> resource_types() {

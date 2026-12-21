@@ -4,8 +4,8 @@
 #include <map>
 #include <memory>
 #include <optional>
-#include <set>
 #include <ranges>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -24,10 +24,11 @@
 #include "flop/world/coord_frame.hpp"
 #include "flop/world/craft_access.hpp"
 #include "flop/world/craft_id.hpp"
-#include "flop/world/part_collision.hpp"
 #include "flop/world/craft_interaction.hpp"
+#include "flop/world/part_collision.hpp"
 #include "flop/world/particle_manager.hpp"
 #include "flop/world/physics_settings.hpp"
+#include "flop/world/terrain_forecast.hpp"
 #include "flop/world/universe_context.hpp"
 
 namespace flop::physics {
@@ -126,6 +127,7 @@ enum class TickBlockReason : std::uint8_t {
   unresolved_endpoint,
   invalid_trajectory,
   world_capacity,
+  terrain_unresolved,
 };
 
 struct BlockedTick {
@@ -177,9 +179,26 @@ using TickFact = std::variant<
     InstantCollisionDiagnostic,
     InstantScanDiagnostic>;
 
+enum class TimedEventReason {
+  admission_opportunity,
+  coverage_limit,
+  localized_collision,
+  policy_stop
+};
+
+struct TimedEventCandidate {
+  double ut_sec;
+  TimedEventReason reason;
+  CraftId craft_id;
+  std::optional<CraftId> peer;
+  std::optional<BodyId> body;
+  std::optional<TerrainForecast::Contact> terrain_contact;
+};
+
 struct TickResult {
   std::vector<TickFact> facts; // Chronological facts from the committed tick.
   std::optional<BlockedTick> blocked;
+  std::vector<TimedEventCandidate> candidates;
 };
 
 enum class StepRequest { due, service, paused };
@@ -189,6 +208,7 @@ struct StepResult {
   std::vector<TickFact> facts;
   std::optional<BlockedTick> blocked;
   bool advanced{};
+  std::vector<TimedEventCandidate> candidates;
 };
 
 // Groups the parameters for constructing a Universe.
@@ -365,6 +385,7 @@ private:
     bool subdivided{};
     bool actuation_prepared{};
     std::set<CraftId> changed;
+    std::vector<TimedEventCandidate> terrain_candidates;
   };
   std::optional<BlockedTick> advance_motion_segment(
       double end_ut_sec, MotionInterval &interval, std::vector<TickFact> &facts

@@ -13,6 +13,7 @@
 #include "flop/physics/physics_neighborhood.hpp"
 #include "flop/world/comoving_frame.hpp"
 #include "flop/world/surface_frame.hpp"
+#include "flop/world/terrain_forecast.hpp"
 #include "flop/world/universe.hpp"
 
 namespace flop::world {
@@ -66,6 +67,7 @@ public:
     std::map<CraftId, orbit::OrbitState> certified_coast;
     std::map<CraftId, Outcome> outcomes;
     std::vector<physics::NeighborhoodContactSample> contacts;
+    bool ground_certified{};
   };
 
   struct Step {
@@ -158,6 +160,9 @@ public:
 
   [[nodiscard]] const physics::PhysicsNeighborhood *neighborhood(CraftId id) const noexcept;
   void collect_inputs(Universe &universe, Step &step);
+  [[nodiscard]] std::vector<std::pair<CraftId, TerrainForecast>> forecast_ground(
+      Universe &universe, const Step &step, double end_ut
+  );
   [[nodiscard]] std::vector<std::pair<CraftId, CraftId>> prepared_clear_pass_links(
       const Universe &universe
   ) const;
@@ -179,6 +184,7 @@ public:
       Universe &universe,
       Step &step,
       double end_ut_sec,
+      double limit,
       const std::function<std::optional<BlockedTick>(double)> &prepare_prefix
   );
   [[nodiscard]] std::optional<BlockedTick> reconsider_checkpoint(
@@ -213,7 +219,7 @@ public:
     Pair pair;
     double ut_sec;
   };
-  [[nodiscard]] std::optional<InstantEvent> next_instant_event(
+  [[nodiscard]] std::vector<InstantEvent> next_instant_events(
       Universe &universe, double end_ut_sec, std::vector<TickFact> &facts
   );
   [[nodiscard]] bool resolve_instant_event(
@@ -351,6 +357,8 @@ private:
     std::map<CraftId, Member> members;
   };
   PhysicsSettings settings_;
+  std::map<BodyId, TerrainProfile> terrain_profiles_;
+  std::map<std::pair<CraftId, BodyId>, TerrainForecast> terrain_plans_;
   [[nodiscard]] Active *primary() const noexcept;
   [[nodiscard]] Active *find(CraftId id) const noexcept;
   std::vector<std::unique_ptr<Active>> active_;

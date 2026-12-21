@@ -272,7 +272,9 @@ std::set<CraftId> PhysicsManager::Active::solve(
         universe,
         universe.origins_,
         [&](double ut) { return step.frame_step->snapshot_at(ut); },
-        substeps, checkpoint
+        substeps,
+        checkpoint,
+        !step.ground_certified
     );
   } else {
     std::map<CraftId, CoordState> states;
@@ -1213,18 +1215,397 @@ std::vector<PhysicsManager::Pair> PhysicsManager::prepared_clear_pass_links(
   return links;
 }
 
+
+std::vector<std::pair<CraftId, TerrainForecast>> PhysicsManager::forecast_ground(
+    Universe &universe, const Step &step, double end_ut
+) {
+  const double now = universe.ut_sec();
+  const auto &origins = universe.origins_;
+  std::vector<std::pair<CraftId, TerrainForecast>> pending;
+  const auto arc_acceleration =
+      [](const orbit::OrbitState &seed, double mu, double lo, double hi) -> std::optional<double> {
+    const auto shape = orbit::geometry(mu, seed);
+    if (shape.periapsis > 0) {
+      const double gravity = (mu / shape.periapsis) / shape.periapsis;
+      if (std::isfinite(gravity)) return 1.000001 * gravity;
+    }
+    const auto state = orbit::UniversalPropagator(mu, seed).state_at(lo);
+    const double half = state.position.length() / 2;
+    const double bound = (mu / half) / half;
+    const double dt = hi - lo;
+    if (dt * (state.velocity.length() + 0.5 * bound * dt) < half) return bound;
+    return {};
+  };
+  for (const auto id : universe.craft_order()) {
+    auto &entry = universe.craft_.at(id);
+    if (entry.frozen) continue;
+    auto &craft = *entry.craft;
+    const auto *local = find(id);
+    const NeighborhoodStep *prepared = nullptr;
+    if (local) {
+      const auto found = std::ranges::find_if(step.neighborhoods, [&](const auto &item) {
+        return item.first == local;
+      });
+      if (found != step.neighborhoods.end()) prepared = &found->second;
+    }
+    const bool integrates = prepared && prepared->certified_coast.empty();
+    const bool sample_world = local && (integrates || end_ut == now);
+    TerrainForecast::Motion assumptions;
+    assumptions.trajectory = craft.orbit_state();
+    assumptions.attitude_ut_sec = now;
+    assumptions.attitude_rad = craft.newtonian().angle_rad();
+    const auto mass = craft.mass_properties();
+    assumptions.spin_rad_per_s =
+        mass.moment_of_inertia_kg_m2 > 0
+            ? craft.newtonian().angular_momentum_kg_m2_per_s() / mass.moment_of_inertia_kg_m2
+            : 0;
+    const auto loads = craft.newtonian().pending_part_loads();
+    assumptions.prepared_loads.assign(loads.begin(), loads.end());
+    auto seed = craft.orbit_state();
+    const bool surface = sample_world && std::holds_alternative<SurfaceFrame>(local->frame);
+    Vec2d local_center, local_velocity, local_acceleration;
+    double shape_turn_extent = 0;
+    if (sample_world) {
+      const auto &start = local->world.snapshot();
+      const auto motion = local->world.assembly_motion(id).center_of_mass;
+      seed = start.origin;
+      local_center = motion.position;
+      local_velocity = motion.velocity;
+      if (integrates) {
+        const auto &input = prepared->inputs.at(id);
+        Vec2d force;
+        for (std::size_t i = 0; i < input.accelerations_m_per_s2.size(); ++i)
+          force += input.part_masses_kg[i] * input.accelerations_m_per_s2[i];
+        for (const auto &load : input.loads)
+          force += load.force_in_part_newtons.rotate(
+              local->world.part_state(id, load.part_index).pose.angle_rad
+          );
+        if (mass.total_mass_kg > 0) local_acceleration = force / mass.total_mass_kg;
+      }
+      assumptions.spin_rad_per_s = start.angular_velocity_rad_per_s;
+    }
+    for (std::size_t i = 0; i < craft.parts().size(); ++i) {
+      const auto &part = craft.parts()[i];
+      auto position = part.position_meters - mass.center_of_mass_meters;
+      auto angle = part.angle_rad;
+      if (sample_world) {
+        const auto pose = local->world.part_state(id, i).pose;
+        const auto &frame = local->world.snapshot();
+        position = (pose.position_meters - local_center)
+                       .rotate(frame.orientation_rad - assumptions.attitude_rad);
+        angle = pose.angle_rad + frame.orientation_rad - assumptions.attitude_rad;
+      }
+      const auto &polygons =
+          entry.colliders.empty() ? part.colliders.polygons : entry.colliders[i].polygons;
+      for (const auto &poly : polygons) {
+        for (const auto vertex : poly) {
+          assumptions.extent_m =
+              std::max(assumptions.extent_m, (position + vertex.rotate(angle)).length());
+          if (integrates)
+            shape_turn_extent = std::max(
+                shape_turn_extent,
+                local->compound() ? (position + vertex.rotate(angle)).length() : vertex.length()
+            );
+        }
+      }
+      assumptions.parts.push_back({part.part_id(), position, angle, polygons});
+    }
+
+    // Bound the anchor before switching primaries. While all body-relative
+    // distances stay above half their initial values, each possible gravity
+    // source has a known acceleration bound.
+    if (!surface && end_ut > now) {
+      try {
+        const auto frame = sample_world ? local->world.snapshot() : CoordFrameSnapshot{};
+        const auto native = sample_world ? frame.origin.origin_id : craft.origin_id();
+        const auto start = sample_world ? frame.origin.state : craft.state_at(now);
+        const double duration = end_ut - now;
+        std::vector<std::tuple<double, double, double>> separation;
+        separation.reserve(universe.bodies_.size());
+        double acceleration = 0;
+        for (const auto &body : universe.bodies_) {
+          const auto target =
+              universe.body_origin_ids_.at(static_cast<std::uint32_t>(body.id()) - 1);
+          double body_acceleration = 0;
+          for (auto origin = target; origins.origin(origin).parent;) {
+            const auto &arc = origins.origin(origin);
+            const auto parent = *arc.parent;
+            const auto bound = arc_acceleration(
+                *arc.orbit_about_parent, origins.origin(parent).gravitational_parameter, now, end_ut
+            );
+            if (!bound) {
+              body_acceleration = std::numeric_limits<double>::infinity();
+              break;
+            }
+            body_acceleration += *bound;
+            origin = parent;
+          }
+          const auto relative = origins.offset(native, target, now);
+          const double radius = (start.position + relative.position).length();
+          const double speed = (start.velocity + relative.velocity).length();
+          acceleration = std::max(
+              acceleration,
+              body_acceleration + (4 * body.gravitational_parameter() / radius) / radius
+          );
+          separation.emplace_back(radius, speed, body_acceleration);
+        }
+        const double solver_extent =
+            sample_world
+                ? frame.origin_offset_meters.length() + local_center.length() +
+                      2 * shape_turn_extent +
+                      1.00001 * physics::NEIGHBORHOOD_MAXIMUM_LINEAR_SPEED_M_PER_S * duration
+                : 0;
+        std::size_t index = 0;
+        const bool clear = std::ranges::all_of(universe.bodies_, [&](const auto &body) {
+          const auto [radius, speed, body_acceleration] = separation[index++];
+          const double travel =
+              duration * (speed + 0.5 * (acceleration + body_acceleration) * duration);
+          return travel < radius / 2 &&
+                 radius - travel - solver_extent - assumptions.extent_m >
+                     body.config().radius_meters + TerrainProfile::maximum_elevation_m;
+        });
+        if (clear) {
+          if (!sample_world && loads.empty()) {
+            for (const auto &body : universe.bodies_) {
+              auto accepted = assumptions;
+              accepted.body = body.id();
+              accepted.rotation = body.rotation();
+              terrain_plans_.insert_or_assign(
+                  std::pair{id, body.id()},
+                  TerrainForecast{
+                      std::move(accepted),
+                      TerrainForecast::State::clear,
+                      end_ut,
+                      end_ut,
+                      TerrainForecast::Clearance::global_radial_separation,
+                      {}
+                  }
+              );
+            }
+          }
+          continue;
+        }
+      } catch (const std::domain_error &) {
+      } catch (const std::runtime_error &) {
+      } catch (const std::invalid_argument &) {}
+    }
+
+    orbit::OrbitPatchSegments patches;
+    try {
+      if (surface || end_ut == now) patches = {{{seed, now, end_ut}}, end_ut, true};
+      else
+        patches = integrates ? orbit::build_step_patches(origins, seed, now, end_ut)
+                             : orbit::build_step_patches(origins, craft.orbit_state(), now, end_ut);
+    } catch (const std::domain_error &) {
+    } catch (const std::runtime_error &) {
+    } catch (const std::invalid_argument &) {}
+
+    for (const auto &body : universe.bodies_) {
+      const auto target = universe.body_origin_ids_.at(static_cast<std::uint32_t>(body.id()) - 1);
+      auto motion = assumptions;
+      motion.body = body.id();
+      motion.rotation = body.rotation();
+      const auto key = std::pair{id, body.id()};
+      const auto previous = terrain_plans_.find(key);
+      if (!integrates && loads.empty() && previous != terrain_plans_.end()) {
+        const auto &forecast = previous->second;
+        const auto &prior = forecast.motion;
+        if (forecast.certified_through_ut_sec >= end_ut && prior.trajectory == motion.trajectory &&
+            prior.prepared_loads.empty() && prior.extent_m == motion.extent_m &&
+            prior.spin_rad_per_s == motion.spin_rad_per_s &&
+            std::abs(shortest_angle_delta(
+                motion.attitude_rad,
+                prior.attitude_rad + prior.spin_rad_per_s * (now - prior.attitude_ut_sec)
+            )) < 1e-9 &&
+            std::ranges::equal(prior.parts, motion.parts, [](const auto &a, const auto &b) {
+              return a.part == b.part && a.position_meters == b.position_meters &&
+                     a.angle_rad == b.angle_rad && a.polygons == b.polygons;
+            }))
+          continue;
+      }
+      terrain_plans_.erase(key);
+      auto clearance = TerrainForecast::Clearance::global_radial_separation;
+      const auto make_unresolved = [&](double certified) {
+        return TerrainForecast{
+            motion,
+            certified > now ? TerrainForecast::State::certified_prefix
+                            : TerrainForecast::State::current_attention,
+            certified,
+            certified,
+            {},
+            {}
+        };
+      };
+      const auto radius_m = body.config().radius_meters;
+      double certified = now;
+      try {
+        // A numerical fallback supplies endpoints only. Use its enclosing
+        // displacement proof before asking for interior samples.
+        if (!sample_world && origins.origins().size() == 1) {
+          const auto start = craft.state_at(now);
+          const double r = start.position.length();
+          const double dt = end_ut - now;
+          const double mu = origins.origin(craft.origin_id()).gravitational_parameter;
+          if (dt * (start.velocity.length() + (2 * mu / r / r) * dt) < r / 2 &&
+              r / 2 > radius_m + TerrainProfile::maximum_elevation_m + motion.extent_m)
+            continue;
+        }
+        if (patches.patches.empty()) {
+          const auto ordinary = integrates ? prepared->frame_step->snapshot_at(now)
+                                           : std::optional<CoordFrameSnapshot>{};
+          const auto start_native = ordinary ? ordinary->origin.state : craft.state_at(now);
+          const auto native = ordinary ? ordinary->origin.origin_id : craft.origin_id();
+          const double r = start_native.position.length();
+          const double dt = end_ut - now;
+          const double mu = origins.origin(native).gravitational_parameter;
+          const double speed = start_native.velocity.length();
+          if (target == native && !integrates && dt * (speed + (2 * mu / r / r) * dt) < r / 2 &&
+              r / 2 > radius_m + TerrainProfile::maximum_elevation_m + motion.extent_m)
+            continue;
+          pending.emplace_back(id, make_unresolved(now));
+          continue;
+        }
+
+        for (const auto &patch : patches.patches) {
+          const double begin = std::max(now, patch.begin_ut);
+          const double end = std::min(end_ut, patch.end_ut);
+          if (end < begin || (end <= certified && end_ut != now)) continue;
+          if (begin > certified) break;
+          const auto &arc = patch.orbit;
+          const auto mu = origins.origin(arc.origin_id).gravitational_parameter;
+          std::optional<orbit::UniversalPropagator> propagator;
+          if (!surface) propagator.emplace(mu, arc);
+          std::set<orbit::OriginId> relative_arcs;
+          for (auto origin : {arc.origin_id, target}) {
+            while (const auto parent = origins.origin(origin).parent) {
+              if (!relative_arcs.erase(origin)) relative_arcs.insert(origin);
+              origin = *parent;
+            }
+          }
+          const auto frame_at_start = sample_world ? local->world.snapshot() : CoordFrameSnapshot{};
+          const auto spin = frame_at_start.angular_velocity_rad_per_s;
+          const auto offset = frame_at_start.origin_offset_meters +
+                              local_center.rotate(frame_at_start.orientation_rad);
+          const auto sample = [&](double ut) -> std::optional<CoordState> {
+            try {
+              auto state = propagator ? propagator->state_at(ut) : arc.state;
+              const auto offset_to_body = origins.offset(arc.origin_id, target, ut);
+              state.position += offset_to_body.position;
+              state.velocity += offset_to_body.velocity;
+              const auto dt = ut - now;
+              const auto delta = (dt * local_velocity + (0.5 * dt * dt) * local_acceleration)
+                                     .rotate(frame_at_start.orientation_rad);
+              const auto frame_offset = (offset + delta).rotate(spin * dt);
+              const auto solver_velocity = (local_velocity + dt * local_acceleration)
+                                               .rotate(frame_at_start.orientation_rad + spin * dt);
+              return CoordState{
+                  {state.position + frame_offset,
+                   motion.attitude_rad + motion.spin_rad_per_s * (ut - now)},
+                  state.velocity + solver_velocity + spin * frame_offset.perpendicular(),
+                  motion.spin_rad_per_s
+              };
+            } catch (const std::domain_error &) {
+              return {};
+            } catch (const std::runtime_error &) {
+              return {};
+            }
+          };
+          const auto bound = [&](double lo, double hi) -> std::optional<double> {
+            try {
+              auto gravity = surface ? std::optional{0.0} : arc_acceleration(arc, mu, lo, hi);
+              if (!gravity) return {};
+              const auto dt = hi - now;
+              const auto speed = local_velocity.length() + dt * local_acceleration.length();
+              *gravity += local_acceleration.length() + 2 * std::abs(spin) * speed +
+                          spin * spin * (offset.length() + dt * speed);
+              for (const auto origin : relative_arcs) {
+                const auto &body_arc = origins.origin(origin);
+                const auto extra = arc_acceleration(
+                    *body_arc.orbit_about_parent,
+                    origins.origin(*body_arc.parent).gravitational_parameter,
+                    lo,
+                    hi
+                );
+                if (!extra) return {};
+                *gravity += *extra;
+              }
+              return gravity;
+            } catch (const std::domain_error &) {
+              return {};
+            } catch (const std::runtime_error &) {
+              return {};
+            }
+          };
+
+          auto limit = end;
+          for (int attempt = 0; attempt < 24; ++attempt) {
+            // Box2D caps center displacement on each integration step.
+            // Within a step each fixture can rotate around its solver center.
+            const auto dt = limit - now;
+            motion.position_uncertainty_m =
+                integrates ? (1.00001 * physics::NEIGHBORHOOD_MAXIMUM_LINEAR_SPEED_M_PER_S +
+                              local_velocity.length() + 0.5 * dt * local_acceleration.length()) *
+                                     dt +
+                                 2 * shape_turn_extent
+                           : 0;
+            const auto start = sample(begin);
+            const auto accel = bound(begin, limit);
+            if (start && accel) {
+              const double span = limit - begin;
+              const double travel = span * (start->velocity_m_per_s.length() + 0.5 * *accel * span);
+              if (start->pose.position_meters.length() - travel - motion.position_uncertainty_m >
+                  radius_m + TerrainProfile::maximum_elevation_m + motion.extent_m) {
+                certified = limit;
+                break;
+              }
+            }
+            auto &profile =
+                terrain_profiles_.try_emplace(body.id(), body.name(), radius_m).first->second;
+            auto forecast = forecast_terrain(profile, motion, begin, limit, sample, bound);
+            if (forecast.state == TerrainForecast::State::clear) {
+              certified = limit;
+              clearance = std::max(clearance, *forecast.clearance);
+              break;
+            }
+            if (!integrates || forecast.contact || limit - begin <= 1e-6) {
+              pending.emplace_back(id, std::move(forecast));
+              certified = now;
+              break;
+            }
+            limit = std::midpoint(begin, limit);
+          }
+          if (certified < end) break;
+        }
+      } catch (const std::domain_error &) {
+      } catch (const std::runtime_error &) {
+      } catch (const std::invalid_argument &) {}
+      if (certified < end_ut && (pending.empty() || pending.back().first != id ||
+                                 pending.back().second.motion.body != body.id()))
+        pending.emplace_back(id, make_unresolved(certified));
+      if (certified == end_ut && end_ut > now && !integrates && loads.empty())
+        terrain_plans_.insert_or_assign(
+            key,
+            TerrainForecast{
+                std::move(motion), TerrainForecast::State::clear, end_ut, end_ut, clearance, {}
+            }
+        );
+    }
+  }
+  return pending;
+}
 std::optional<BlockedTick> PhysicsManager::solve(
     Universe &universe,
     Step &step,
     double end_ut,
+    double limit,
     const std::function<std::optional<BlockedTick>(double)> &prepare_prefix
 ) {
   const auto can_shorten = [](const auto &entry) {
     return entry.first->compound() ? entry.second.certified_coast.empty()
                                    : entry.first->members.size() > 1;
   };
-  step.reached_ut = end_ut;
-  if (std::ranges::none_of(step.neighborhoods, can_shorten)) {
+  step.reached_ut = limit;
+  if (limit == end_ut && std::ranges::none_of(step.neighborhoods, can_shorten)) {
     for (auto &[local, prepared] : step.neighborhoods) (void)local->solve(universe, prepared);
     return {};
   }
@@ -1253,6 +1634,7 @@ std::optional<BlockedTick> PhysicsManager::solve(
     slice.inputs = original.inputs;
     slice.certified_coast = original.certified_coast;
     slice.outcomes = original.outcomes;
+    slice.ground_certified = original.ground_certified;
     if (step.reached_ut < end_ut) {
       for (auto &[id, input] : slice.inputs) {
         if (local.compound()) continue;
@@ -1772,15 +2154,17 @@ void PhysicsManager::scan_instant_encounters(
   }
 }
 
-std::optional<PhysicsManager::InstantEvent> PhysicsManager::next_instant_event(
+std::vector<PhysicsManager::InstantEvent> PhysicsManager::next_instant_events(
     Universe &universe, double end_ut_sec, std::vector<TickFact> &facts
 ) {
   scan_instant_encounters(universe, end_ut_sec, &facts);
-  std::optional<InstantEvent> earliest;
+  std::vector<InstantEvent> earliest;
   for (const auto &[pair, plan] : instant_plans_) {
     if (!plan.pending_event() || plan.contact_ut_sec > end_ut_sec) continue;
     const double ut = std::max(universe.ut_sec(), plan.contact_ut_sec);
-    if (!earliest || ut < earliest->ut_sec) earliest = InstantEvent{pair, ut};
+    if (!earliest.empty() && ut > earliest.front().ut_sec) continue;
+    if (!earliest.empty() && ut < earliest.front().ut_sec) earliest.clear();
+    earliest.push_back({pair, ut});
   }
   return earliest;
 }

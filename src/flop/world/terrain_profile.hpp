@@ -51,6 +51,9 @@ public:
   TerrainProfile(std::string_view body_name, double radius_m);
 
   [[nodiscard]] double radius_m() const noexcept { return radius_m_; }
+  [[nodiscard]] double maximum_relief_m() const noexcept {
+    return radius_m_ <= maximum_elevation_m ? radius_m_ / 4 : maximum_elevation_m;
+  }
   [[nodiscard]] std::int64_t sample_count() const noexcept { return sample_count_; }
   [[nodiscard]] double spacing_m() const noexcept;
   [[nodiscard]] std::int64_t chunk_count() const noexcept;

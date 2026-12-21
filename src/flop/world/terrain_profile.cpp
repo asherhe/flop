@@ -28,10 +28,10 @@ double longitude(double angle) {
 
 TerrainProfile::TerrainProfile(std::string_view body_name, double radius_m) :
     radius_m_(radius_m), sample_count_(0), seed_(noise_seed(definition::seed_basis, body_name)) {
-  const double count = std::round(tau * radius_m / definition::target_spacing_m);
+  const double count = std::max(4.0, std::round(tau * radius_m / definition::target_spacing_m));
   // Both the datum and every generated ground radius must be positive.
-  if (body_name.empty() || !std::isfinite(radius_m) || radius_m <= maximum_elevation_m ||
-      !std::isfinite(count) || count < 4 || count > 4503599627370496.0) {
+  if (body_name.empty() || !std::isfinite(radius_m) || radius_m <= 0 || !std::isfinite(count) ||
+      count < 4 || count > 4503599627370496.0) {
     throw std::invalid_argument("invalid terrain body identity or radius");
   }
   sample_count_ = static_cast<std::int64_t>(count);
@@ -51,7 +51,7 @@ double TerrainProfile::sample(std::int64_t index) const {
   const double y = (radius_m_ * definition::embedding_scale_per_m) * std::sin(angle);
   double result = 0;
   double scale = 1.0;
-  double amplitude = definition::base_amplitude_m;
+  double amplitude = definition::base_amplitude_m * (maximum_relief_m() / maximum_elevation_m);
   for (int octave = 0; octave < definition::octaves; ++octave) {
     result += amplitude * (2.0 * perlin_noise(x * scale, y * scale, seed_) - 1.0);
     scale *= definition::lacunarity;
@@ -103,18 +103,18 @@ TerrainBounds TerrainProfile::bounds(TerrainInterval interval) {
   // exceed the larger endpoint radius, nor fall below the smaller radius times
   // cos(half a sample angle). Widen for floating point arithmetic.
   const double padding = 64 * std::numeric_limits<double>::epsilon() * radius_m_;
-  const double sag = (radius_m_ + maximum_elevation_m) *
+  const double sag = (radius_m_ + maximum_relief_m()) *
                      (2 * std::pow(std::sin(std::numbers::pi / (2 * sample_count_)), 2));
-  double low = -maximum_elevation_m;
-  double high = maximum_elevation_m;
+  double low = -maximum_relief_m();
+  double high = maximum_relief_m();
   const double span = interval.end_rad - interval.begin_rad;
   const double count = span / tau * sample_count_;
   if (std::isfinite(count) && count < 4096) {
     const auto begin = longitude(interval.begin_rad) / tau * sample_count_;
     const auto first = static_cast<std::int64_t>(std::floor(begin));
     const auto last = first + static_cast<std::int64_t>(std::ceil(count)) + 1;
-    low = maximum_elevation_m;
-    high = -maximum_elevation_m;
+    low = maximum_relief_m();
+    high = -maximum_relief_m();
     for (auto i = first; i <= last; ++i) {
       const double value = sample(i);
       low = std::min(low, value);

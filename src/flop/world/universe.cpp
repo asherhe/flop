@@ -34,6 +34,11 @@ struct PreparedCrossing {
   orbit::OrbitState destination;
 };
 
+double event_limit(std::span<const TimedEventCandidate> candidates, double end_ut) {
+  const auto first = std::ranges::min_element(candidates, {}, &TimedEventCandidate::ut_sec);
+  return first == candidates.end() ? end_ut : std::min(end_ut, first->ut_sec);
+}
+
 double valid_ut(double value) {
   if (!std::isfinite(value)) {
     throw std::invalid_argument("Universe UT must be finite");
@@ -792,6 +797,11 @@ StepResult Universe::step(StepRequest request, AdvanceInterval advance_interval)
         result.facts.push_back(std::move(fact));
       }
       if (tick.blocked) result.blocked = std::move(tick.blocked);
+      result.candidates.insert(
+          result.candidates.end(),
+          std::make_move_iterator(tick.candidates.begin()),
+          std::make_move_iterator(tick.candidates.end())
+      );
       if (!result.blocked && discard_locked_held) {
         discard_held_input();
         discard_locked_held = false;
@@ -850,7 +860,7 @@ TickResult Universe::advance_motion(
     return result;
   }
 
-  MotionInterval interval{ut_sec_, dt_sec, pilot_locked, apply_held, recover, false, false, {}};
+  MotionInterval interval{ut_sec_, dt_sec, pilot_locked, apply_held, recover, false, false, {}, {}};
   if (prepared_plugins_ && prepared_plugins_->start_ut_sec == interval.start &&
       prepared_plugins_->dt_sec == dt_sec && prepared_plugins_->pilot_locked == pilot_locked)
     interval.subdivided = prepared_plugins_->subdivided;
@@ -867,34 +877,113 @@ TickResult Universe::advance_motion(
     result.blocked =
         BlockedTick{{}, next_ut_sec, ut_sec_, TickBlockReason::invalid_trajectory, error.what()};
   };
+  int coverage_prefixes = 0;
   try {
     for (;;) {
       if (!interval.changed.empty() && boundaries) {
         boundaries->refresh(*this, interval.changed, result.facts);
         next_ut_sec = std::max(ut_sec_, boundaries->limit(*this));
       }
-      const auto event = physics_manager_->next_instant_event(*this, next_ut_sec, result.facts);
-      const double limit = event ? event->ut_sec : next_ut_sec;
+      const auto contacts = physics_manager_->next_instant_events(*this, next_ut_sec, result.facts);
+      std::vector<TimedEventCandidate> candidates;
+      for (const auto &event : contacts)
+        candidates.push_back(
+            {event.ut_sec,
+             TimedEventReason::localized_collision,
+             event.pair.first,
+             event.pair.second,
+             {},
+             {}}
+        );
+      if (boundaries) {
+        for (const auto &boundary : boundaries->due) {
+          if (boundary.ut_sec < ut_sec_ || boundary.ut_sec > next_ut_sec ||
+              !physics_manager_->boundary_stops(*this, boundary))
+            continue;
+          candidates.push_back(
+              {boundary.ut_sec,
+               TimedEventReason::policy_stop,
+               boundary.pair.first,
+               boundary.pair.second,
+               {},
+               {}}
+          );
+        }
+      }
+      const double limit = event_limit(candidates, next_ut_sec);
       if (!interval.changed.empty()) {
         result.blocked = physics_manager_->reconsider_checkpoint(
             *this, std::exchange(interval.changed, {}), limit, result.facts
         );
         if (result.blocked) break;
       }
-      if (event) {
-        // Preserve the prepared output across both sides of the impact.
+      if (!contacts.empty()) {
         if (!interval.subdivided && boundaries) interval.duration = boundaries->duration;
         interval.subdivided = true;
       }
+      interval.terrain_candidates.clear();
       if (ut_sec_ < limit) {
         result.blocked = advance_motion_segment(limit, interval, result.facts);
-        if (result.blocked) break;
-        if (ut_sec_ < limit || !interval.changed.empty()) continue;
+      } else if (!contacts.empty() && contacts.front().ut_sec == ut_sec_) {
+        const PhysicsManager::Step current;
+        for (const auto &[id, forecast] :
+             physics_manager_->forecast_ground(*this, current, ut_sec_)) {
+          if (!result.blocked)
+            result.blocked = BlockedTick{
+                id,
+                next_ut_sec,
+                ut_sec_,
+                TickBlockReason::terrain_unresolved,
+                "Terrain requires attention at the current epoch"
+            };
+          interval.terrain_candidates.push_back(
+              {ut_sec_,
+               forecast.contact ? TimedEventReason::localized_collision
+                                : TimedEventReason::coverage_limit,
+               id,
+               {},
+               forecast.motion.body,
+               forecast.contact}
+          );
+        }
       }
-      if (!event) break;
+      for (const auto &candidate : candidates) {
+        const bool simultaneous = std::ranges::any_of(
+            interval.terrain_candidates, [&](const TimedEventCandidate &ground) {
+              return std::abs(ground.ut_sec - candidate.ut_sec) <= 1e-7;
+            }
+        );
+        if ((ut_sec_ == limit && candidate.ut_sec == limit) || (result.blocked && simultaneous))
+          result.candidates.push_back(candidate);
+      }
+      result.candidates.insert(
+          result.candidates.end(),
+          interval.terrain_candidates.begin(),
+          interval.terrain_candidates.end()
+      );
+      if (result.blocked) break;
+      if (!interval.terrain_candidates.empty() && ++coverage_prefixes == 64) {
+        result.blocked = BlockedTick{
+            interval.terrain_candidates.front().craft_id,
+            next_ut_sec,
+            ut_sec_,
+            TickBlockReason::terrain_unresolved,
+            "Terrain clearance search exhausted its prefixes"
+        };
+        break;
+      }
+      if (ut_sec_ < limit || !interval.changed.empty()) continue;
+      if (contacts.empty() || contacts.front().ut_sec != limit) break;
       prepare_subdivided_actuation(interval, result.facts);
-      if (physics_manager_->resolve_instant_event(*this, *event, result.facts) && boundaries) {
-        boundaries->refresh(*this, {event->pair.first, event->pair.second}, result.facts);
+      std::set<CraftId> impacted;
+      for (const auto &event : contacts) {
+        if (physics_manager_->resolve_instant_event(*this, event, result.facts)) {
+          impacted.insert(event.pair.first);
+          impacted.insert(event.pair.second);
+        }
+      }
+      if (!impacted.empty() && boundaries) {
+        boundaries->refresh(*this, impacted, result.facts);
         next_ut_sec = std::max(ut_sec_, boundaries->limit(*this));
       }
     }
@@ -921,6 +1010,11 @@ TickResult Universe::advance_motion(
       record_advance_failure(error);
     }
   }
+  std::ranges::stable_sort(result.candidates, {}, [](const TimedEventCandidate &candidate) {
+    return std::tuple{
+        candidate.ut_sec, candidate.reason, candidate.craft_id, candidate.peer, candidate.body
+    };
+  });
   std::ranges::stable_sort(result.facts, {}, [](const TickFact &fact) {
     return std::visit([](const auto &item) { return item.ut_sec; }, fact);
   });
@@ -1207,8 +1301,52 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
           segment.certified_coast.clear();
       }
     }
+    const auto ground = physics_manager_->forecast_ground(*this, physics_step, next_ut_sec);
+    for (const auto &[id, forecast] : ground) {
+      interval.terrain_candidates.push_back(
+          {forecast.certified_through_ut_sec,
+           TimedEventReason::coverage_limit,
+           id,
+           {},
+           forecast.motion.body,
+           {}}
+      );
+      if (forecast.contact)
+        interval.terrain_candidates.push_back(
+            {forecast.ut_sec,
+             TimedEventReason::localized_collision,
+             id,
+             {},
+             forecast.motion.body,
+             forecast.contact}
+        );
+    }
+    const auto terrain_limit = event_limit(interval.terrain_candidates, next_ut_sec);
+    std::erase_if(interval.terrain_candidates, [&](const TimedEventCandidate &candidate) {
+      return candidate.reason == TimedEventReason::coverage_limit
+                 ? candidate.ut_sec != terrain_limit
+                 : candidate.ut_sec - terrain_limit > 1e-7;
+    });
+    if (terrain_limit == ut_sec_ && !interval.terrain_candidates.empty()) {
+      const auto id = interval.terrain_candidates.front().craft_id;
+      for (auto i = first_recovery_fact; i < last_recovery_fact; ++i)
+        std::visit([&](auto &fact) { fact.ut_sec = ut_sec_; }, facts[i]);
+      return BlockedTick{
+          id,
+          next_ut_sec,
+          ut_sec_,
+          TickBlockReason::terrain_unresolved,
+          "Terrain requires clearance or contact handling before motion can continue"
+      };
+    }
+    for (auto &[local, neighborhood] : physics_step.neighborhoods)
+      neighborhood.ground_certified = true;
     blocked = physics_manager_->solve(
-        *this, physics_step, next_ut_sec, [&](double reached) -> std::optional<BlockedTick> {
+        *this,
+        physics_step,
+        next_ut_sec,
+        terrain_limit,
+        [&](double reached) -> std::optional<BlockedTick> {
           std::erase_if(crossings, [&](const PreparedCrossing &crossing) {
             return crossing.destination.epoch > reached;
           });
@@ -1246,6 +1384,7 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
           return {};
         }
     );
+    if (!blocked && physics_step.reached_ut < terrain_limit) interval.terrain_candidates.clear();
     if (!blocked && physics_step.reached_ut < next_ut_sec) {
       next_ut_sec = physics_step.reached_ut;
       dt_sec = next_ut_sec - interval_start_ut_sec;

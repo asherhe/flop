@@ -300,14 +300,13 @@ std::optional<BlockedTick> PhysicsManager::rebound_links(
           universe.craft_is_frozen(other) || (source && source == find(other))) continue;
       const auto other_radius = interaction_radius(universe, other);
       if (!other_radius) continue;
+      if (instant_suppressed(std::minmax(id, other))) continue;
       ++diagnostic.candidate_pairs;
       const double combined = *radius + *other_radius;
       if (clearly_separated(bounds[index], bounds[i], combined + BASELINE_MARGIN_METERS)) continue;
       ++diagnostic.searched_pairs;
       const auto forecast = forecast_pair(universe, id, other, combined, end_ut);
       if (forecast && (needs_physics_now(*forecast) || forecast->encounter)) {
-        // Known limitation (audit c2aa72c, finding 3). Rebound admission can
-        // relink an instant-suppressed pair. Suppression checks are deferred.
         links.emplace_back(std::minmax(id, other));
       } else if (!forecast || !forecast->complete) {
         facts.emplace_back(diagnostic);

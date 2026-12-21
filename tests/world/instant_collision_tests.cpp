@@ -47,9 +47,11 @@ private:
 };
 
 struct Scene {
-  explicit Scene(double surface_gravity = 9.8)
-      : universe({.bodies = {{"Root", 3e6, surface_gravity, 86400, {}}},
-                  .physics = {.enabled = true, .recenter = {100, 10}}}) {}
+  explicit Scene(double surface_gravity = 9.8) :
+      universe(
+          {.bodies = {{"Root", 1.5e6, 4 * surface_gravity, 86400, {}}},
+           .physics = {.enabled = true, .recenter = {100, 10}}}
+      ) {}
 
   Universe universe;
 

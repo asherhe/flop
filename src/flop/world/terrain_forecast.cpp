@@ -230,7 +230,7 @@ TerrainForecast forecast_terrain(
       const double chord_error = *bound * chord_scale;
       const double radial_floor =
           closest_point(from, to, {}).length() - chord_error - extent - uncertainty;
-      if (radial_floor > terrain.radius_m() + TerrainProfile::maximum_elevation_m + rounding)
+      if (radial_floor > terrain.radius_m() + terrain.maximum_relief_m() + rounding)
         return accept(hi, Clearance::global_radial_separation);
 
       const auto start = fixed(*left, lo);
@@ -299,7 +299,7 @@ TerrainForecast forecast_terrain(
   const auto initial = valid_sample(begin_ut);
   if (!initial) return result;
   if (initial->pose.position_meters.length() <=
-          terrain.radius_m() + TerrainProfile::maximum_elevation_m + extent + rounding &&
+          terrain.radius_m() + terrain.maximum_relief_m() + extent + rounding &&
       contact_at(fixed(*initial, begin_ut), begin_ut))
     return result;
 

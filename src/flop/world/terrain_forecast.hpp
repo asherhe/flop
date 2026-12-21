@@ -27,6 +27,7 @@ struct TerrainForecast {
     BodyRotation rotation{};
     orbit::OrbitState trajectory{};
     double attitude_rad{};
+    double attitude_ut_sec{};
     double spin_rad_per_s{};
     double max_angular_acceleration{};
     double extent_m{};

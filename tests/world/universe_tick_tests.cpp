@@ -63,7 +63,7 @@ using flop::world::Universe;
 using flop::world::UniverseConfig;
 
 flop::world::BodyConfig root_body() {
-  return {"Hamswell", 3.0e6, 9.8, 86400, {}};
+  return {"Hamswell", 1.5e6, 4 * 9.8, 86400, {}};
 }
 
 std::vector<ResourceTypeConfig> resource_types() {
@@ -1358,10 +1358,10 @@ TEST_CASE("A grazing flyby commits the same crossing with split ticks and a warm
   constexpr double axis = 4.0 / 7;
   const double target_gravity = std::pow((2 - 1e-10) / axis, 2.5);
   const std::vector<BodyConfig> bodies{
-      {"Root", 1, 1, 86400, {}},
+      {"Root", 0.5, 4, 86400, {}},
       {"Target",
-       1,
-       target_gravity,
+       0.5,
+       4 * target_gravity,
        86400,
        BodyOrbitConfig{"Root", axis, 0.75, 0, std::numbers::pi, 0}},
   };

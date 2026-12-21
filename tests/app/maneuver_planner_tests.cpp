@@ -162,7 +162,7 @@ TEST_CASE("Only committed impulses in the scheduled burn window change the remai
   // A non-torquing craft already pointed prograde burns straight, so burn progress is
   // deterministic. Progress is the remaining velocity to the planned post-burn orbit,
   // measured at the maneuver's scheduled UT; a far-future node never picks it up.
-  std::vector<world::BodyConfig> bodies{{"Hamswell", 3.0e6, 9.8, 86400, {}}};
+  std::vector<world::BodyConfig> bodies{{"Hamswell", 1.5e6, 4 * 9.8, 86400, {}}};
   world::Universe universe({.bodies = bodies, .resources = aligned_resources()});
   const auto craft = universe.add_craft(aligned_burn_craft(), aligned_part_types());
   const auto site = verified_maneuver_site(universe, craft, universe.ut_sec());
@@ -224,7 +224,7 @@ TEST_CASE("Only committed impulses in the scheduled burn window change the remai
 TEST_CASE("A nominal step ending outside the burn window logs no delta-v") {
   Game game;
   game.scene.universe = std::make_unique<world::Universe>(world::UniverseConfig{
-      .bodies = {{"Hamswell", 3.0e6, 9.8, 86400, {}}}, .resources = aligned_resources()
+      .bodies = {{"Hamswell", 1.5e6, 4 * 9.8, 86400, {}}}, .resources = aligned_resources()
   });
   auto &universe = *game.scene.universe;
   const auto craft = universe.add_craft(aligned_burn_craft(), aligned_part_types());
@@ -265,7 +265,7 @@ TEST_CASE("Burn progress measures remaining-to-target regardless of thrust direc
   // delivered is derived as planned minus the remaining velocity to the target orbit at
   // the scheduled UT, so progress is defined relative to the target. An off-axis burn
   // still reports delivered == planned - remaining exactly.
-  std::vector<world::BodyConfig> bodies{{"Hamswell", 3.0e6, 9.8, 86400, {}}};
+  std::vector<world::BodyConfig> bodies{{"Hamswell", 1.5e6, 4 * 9.8, 86400, {}}};
   world::Universe universe({.bodies = bodies, .resources = aligned_resources()});
   // Rotate the craft a quarter turn so its straight burn is not along the planned vector.
   const auto craft =
@@ -435,7 +435,7 @@ TEST_CASE("Burn completion clamps the remaining delta-v tolerance across burn si
 TEST_CASE("A satisfied burn hands off only after applied delta-v goes quiet") {
   // A non-torquing craft already pointed prograde burns straight, so the planner can
   // observe the burn to completion from committed state without steering transients.
-  std::vector<world::BodyConfig> bodies{{"Hamswell", 3.0e6, 9.8, 86400, {}}};
+  std::vector<world::BodyConfig> bodies{{"Hamswell", 1.5e6, 4 * 9.8, 86400, {}}};
   world::Universe universe({.bodies = bodies, .resources = aligned_resources()});
   const auto craft = universe.add_craft(aligned_burn_craft(), aligned_part_types());
   const auto site = verified_maneuver_site(universe, craft, universe.ut_sec());
@@ -475,7 +475,7 @@ TEST_CASE("A satisfied burn hands off only after applied delta-v goes quiet") {
 TEST_CASE("A burn completes after thrust goes quiet at controllable warp") {
   Game game;
   game.scene.universe = std::make_unique<world::Universe>(world::UniverseConfig{
-      .bodies = {{"Hamswell", 3.0e6, 9.8, 86400, {}}}, .resources = aligned_resources()
+      .bodies = {{"Hamswell", 1.5e6, 4 * 9.8, 86400, {}}}, .resources = aligned_resources()
   });
   auto &universe = *game.scene.universe;
   auto config = aligned_burn_craft();
@@ -1637,7 +1637,7 @@ TEST_CASE("Game keeps detached guidance until the owned session loses its plan")
 
 TEST_CASE("An unavailable pre-step observation cannot become a burn execution entry") {
   const world::UniverseConfig system{
-      .bodies = {{"Hamswell", 3.0e6, 9.8, 86400, {}}},
+      .bodies = {{"Hamswell", 1.5e6, 4 * 9.8, 86400, {}}},
       .resources = aligned_resources(),
       .initial_ut_sec = 1
   };
@@ -1675,7 +1675,7 @@ TEST_CASE("An unavailable pre-step observation cannot become a burn execution en
 
 TEST_CASE("Failed post-step propagation cannot settle a burn using stale evidence") {
   world::Universe universe(
-      {.bodies = {{"Hamswell", 3.0e6, 9.8, 86400, {}}}, .resources = aligned_resources()}
+      {.bodies = {{"Hamswell", 1.5e6, 4 * 9.8, 86400, {}}}, .resources = aligned_resources()}
   );
   const auto craft = universe.add_craft(aligned_burn_craft(), aligned_part_types());
   ManeuverPlanner planner;

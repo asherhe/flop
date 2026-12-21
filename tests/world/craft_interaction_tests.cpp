@@ -52,7 +52,7 @@ CraftId add(Universe &universe, CraftConfig config) {
 }
 
 struct Pair {
-  Universe universe{flop::world::UniverseConfig{.bodies = {{"Root", 3e6, 9.8, 86400, {}}}}};
+  Universe universe{flop::world::UniverseConfig{.bodies = {{"Root", 1.5e6, 4 * 9.8, 86400, {}}}}};
   CraftId first = add(universe, pod({3e6, 0}, {0, 5000}));
   CraftId second;
 
@@ -82,7 +82,7 @@ struct Pair {
 } // namespace
 
 TEST_CASE("interaction radius encloses every rotated polygon about the orbital center") {
-  Universe universe({.bodies = {{"Root", 3e6, 9.8, 86400, {}}}});
+  Universe universe({.bodies = {{"Root", 1.5e6, 4 * 9.8, 86400, {}}}});
   auto config = pod({3e6, 0}, {0, 5000});
   config.parts.front().position_meters = {10, 1};
   config.parts.push_back({"Pod", "other", "Other", {14, 1}, std::numbers::pi / 2, {}, {}});
@@ -351,7 +351,9 @@ TEST_CASE("a craft outside the baseline links only when impact is within the adm
 
 TEST_CASE("A forecast encounter retains an isolated controlled shadow") {
   using namespace flop::world;
-  Universe universe({.bodies = {{"Root", 3e6, 9.8, 86400, {}}}, .physics = {.enabled = true}});
+  Universe universe(
+      {.bodies = {{"Root", 1.5e6, 4 * 9.8, 86400, {}}}, .physics = {.enabled = true}}
+  );
   auto controlled = pod({3e6, 0}, {0, 5000});
   controlled.parts.front().plugins.push_back(
       {"CommandPlugin", true, flop::craft::plugin::CommandConfig{}}
@@ -375,7 +377,9 @@ TEST_CASE("A forecast encounter retains an isolated controlled shadow") {
 
 TEST_CASE("Touching craft retain their controlled neighborhood through a quiet interval") {
   using namespace flop::world;
-  Universe universe({.bodies = {{"Root", 3e6, 9.8, 86400, {}}}, .physics = {.enabled = true}});
+  Universe universe(
+      {.bodies = {{"Root", 1.5e6, 4 * 9.8, 86400, {}}}, .physics = {.enabled = true}}
+  );
   auto controlled = pod({3e6, 0}, {0, 5000});
   controlled.parts.front().plugins.push_back(
       {"CommandPlugin", true, flop::craft::plugin::CommandConfig{}}
@@ -403,7 +407,8 @@ TEST_CASE("An approaching craft is admitted against the current dormant controll
   using namespace flop::world;
   const auto setup = [](bool cold) {
     auto universe = std::make_unique<Universe>(UniverseConfig{
-        .bodies = {{"Root", 3e6, 9.8, 86400, {}}}, .physics = {.enabled = true}});
+        .bodies = {{"Root", 1.5e6, 4 * 9.8, 86400, {}}}, .physics = {.enabled = true}
+    });
     auto controlled = pod({3e6, 0}, {0, 5000});
     controlled.parts.front().plugins.push_back(
         {"CommandPlugin", true, flop::craft::plugin::CommandConfig{}}
@@ -490,7 +495,9 @@ TEST_CASE("An admitted encounter does not stop again while the craft share a sol
 }
 
 TEST_CASE("A newcomer linked to two active groups joins them in one transaction") {
-  Universe universe({.bodies = {{"Root", 3e6, 9.8, 86400, {}}}, .physics = {.enabled = true}});
+  Universe universe(
+      {.bodies = {{"Root", 1.5e6, 4 * 9.8, 86400, {}}}, .physics = {.enabled = true}}
+  );
   const auto first = add(universe, pod({3e6, 0}, {0, 5000}));
   const auto second = add(universe, pod({3e6 + 4, 0}, {0, 5000}));
   const auto third = add(universe, pod({3e6 + 12, 0}, {0, 5000}));
@@ -535,7 +542,9 @@ TEST_CASE("A newcomer linked to two active groups joins them in one transaction"
 }
 
 TEST_CASE("Two internally linked pairs drifting apart keep separate solvers") {
-  Universe universe({.bodies = {{"Root", 3e6, 9.8, 86400, {}}}, .physics = {.enabled = true}});
+  Universe universe(
+      {.bodies = {{"Root", 1.5e6, 4 * 9.8, 86400, {}}}, .physics = {.enabled = true}}
+  );
   const auto first = add(universe, pod({3e6, 0}, {0, 5000}));
   const auto second = add(universe, pod({3e6 + 4, 0}, {0, 5000}));
   const auto third = add(universe, pod({3e6 + 8, 0}, {20, 5000}));
@@ -555,7 +564,9 @@ TEST_CASE("Two internally linked pairs drifting apart keep separate solvers") {
 }
 
 TEST_CASE("An uncontrolled separated pair releases its last neighborhood") {
-  Universe universe({.bodies = {{"Root", 3e6, 9.8, 86400, {}}}, .physics = {.enabled = true}});
+  Universe universe(
+      {.bodies = {{"Root", 1.5e6, 4 * 9.8, 86400, {}}}, .physics = {.enabled = true}}
+  );
   const auto first = add(universe, pod({3e6, 0}, {0, 5000}));
   const auto second = add(universe, pod({3e6 + 4, 0}, {20, 5000}));
   REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
@@ -592,7 +603,10 @@ TEST_CASE("A slow pair joins across different primaries during sequential SOI cr
   bool first_entered = false;
   bool second_entered = false;
   for (int tick = 0; tick < 100 && !second_entered; ++tick) {
-    REQUIRE_FALSE(universe.step().blocked);
+    const auto result = universe.step();
+    INFO((result.blocked ? result.blocked->detail : ""));
+    CAPTURE(universe.ut_sec(), tick);
+    REQUIRE_FALSE(result.blocked);
     const auto first_origin = universe.craft(first).origin_id();
     const auto second_origin = universe.craft(second).origin_id();
     if (first_origin == moon && second_origin == root) {
@@ -859,7 +873,9 @@ TEST_CASE("A passive encounter preserves warp until a pilot opens a control sess
 
 TEST_CASE("A retained encounter coasts analytically through certified clearance") {
   using namespace flop::world;
-  Universe universe({.bodies = {{"Root", 3e6, 9.8, 86400, {}}}, .physics = {.enabled = true}});
+  Universe universe(
+      {.bodies = {{"Root", 1.5e6, 4 * 9.8, 86400, {}}}, .physics = {.enabled = true}}
+  );
   const auto a = add(universe, pod({3e6, 0}, {0, 5000}));
   const auto b = add(universe, pod({3e6 + 4, 0}, {0, 5000}));
   const auto seed = universe.craft(b).orbit_state();

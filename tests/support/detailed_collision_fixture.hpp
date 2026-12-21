@@ -72,7 +72,7 @@ struct CollisionFixture {
 
   CollisionFixture(Kind kind, int warp, double recenter_speed = 10, bool controlled = true) :
       universe(
-          {.bodies = {{"Root", 3e6, 9.8, 86400, {}}},
+          {.bodies = {{"Root", 1.5e6, 4 * 9.8, 86400, {}}},
            .physics = {.enabled = true, .recenter = {100, recenter_speed}}}
       ),
       outer_duration(NOMINAL_STEP_SEC * (warp == 20 ? 2.5 : 1.0)) {
