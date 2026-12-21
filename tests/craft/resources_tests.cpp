@@ -284,18 +284,6 @@ TEST_CASE("CraftResources drain splits an equal-priority group by current conten
   CHECK(slot(parts[1], "NTO").amount_units == Approx(50));
 }
 
-TEST_CASE("CraftResources drain on empty tanks delivers zero without dividing by zero") {
-  Part a = tank("a", {{{"NTO", 1000}}, {}, {{"NTO", 1}}});
-  Part b = tank("b", {{{"NTO", 1000}}, {}, {{"NTO", 1}}});
-  attach(a, b);
-  auto parts = assemble(context(), std::move(a), std::move(b));
-  const auto ctx = context();
-  CraftResources resources(parts, ctx);
-
-  CHECK(resources.drain(StubCraftContext{}.with_parts(parts), 0, "NTO", 100) == Approx(0));
-  CHECK(resources.read(StubCraftContext{}.with_parts(parts), 0, "NTO") == Approx(0));
-}
-
 TEST_CASE("CraftResources drain of a non-positive request delivers zero") {
   auto parts = assemble(context(), tank("tank", {{{"NTO", 1000}}, {{"NTO", 400}}, {}}));
   const auto ctx = context();

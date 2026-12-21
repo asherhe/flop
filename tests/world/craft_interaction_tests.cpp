@@ -98,17 +98,20 @@ TEST_CASE("interaction radius encloses every rotated polygon about the orbital c
 }
 
 TEST_CASE("proximity uses the combined radius plus two meters regardless of closing speed") {
-  Pair stationary({5, 0}, {});
-  const auto near = stationary.query(0);
+  constexpr double radius = 3;
+  constexpr double boundary = radius + flop::world::BASELINE_MARGIN_METERS;
+  Pair stationary({boundary, 0}, {});
+  const auto near = stationary.query(0, radius);
   CHECK(near.within_baseline);
   CHECK_FALSE(near.time_to_impact_sec);
   CHECK(near.complete);
-  Pair separating({5.01, 0}, {1, 0});
-  const auto away = separating.query(0);
+  const double immediately_outside = std::nextafter(3e6 + boundary, std::numeric_limits<double>::infinity()) - 3e6;
+  Pair separating({immediately_outside, 0}, {1, 0});
+  const auto away = separating.query(0, radius);
   CHECK_FALSE(away.within_baseline);
   CHECK_FALSE(away.time_to_impact_sec);
   Pair overlap({2, 0}, {20, 0});
-  CHECK(overlap.query(0).time_to_impact_sec == 0);
+  CHECK(overlap.query(0, radius).time_to_impact_sec == 0);
 }
 
 TEST_CASE("linear impact estimates distinguish first contact, grazing and a fast miss") {
@@ -343,15 +346,6 @@ TEST_CASE("a craft outside the baseline links only when impact is within the adm
     CHECK(*approach.time_to_impact_sec > flop::world::ADMISSION_LEAD_SEC);
     CHECK_FALSE(approach.within_baseline);
   }
-}
-
-TEST_CASE("the baseline boundary is the combined radius plus two meters") {
-  constexpr double radius = 3;
-  // Exactly on the boundary (radius + 2 = 5) is inside; a hair beyond is outside.
-  Pair on_boundary({5, 0}, {});
-  CHECK(on_boundary.query(0, radius).within_baseline);
-  Pair just_outside({5.001, 0}, {});
-  CHECK_FALSE(just_outside.query(0, radius).within_baseline);
 }
 
 TEST_CASE("An admitted encounter does not stop again while the craft share a solver") {

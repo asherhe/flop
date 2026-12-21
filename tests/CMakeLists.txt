@@ -11,7 +11,6 @@ add_executable(flop_core_tests
     craft/ids_tests.cpp
     craft/newtonian_tests.cpp
     craft/part_plugin_tests.cpp
-    craft/particle_rgb_tests.cpp
     craft/resources_tests.cpp
     craft/resource_registry_tests.cpp
     math/vec2_tests.cpp

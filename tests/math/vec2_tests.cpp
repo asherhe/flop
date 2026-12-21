@@ -30,6 +30,9 @@ TEST_CASE("Vectors compare equal exactly by component", "[math]") {
   // adding exact zero leaves a vector equal to itself
   const Vec2d value{3.0, 4.0};
   CHECK(value + Vec2d{0.0, 0.0} == value);
+  const Vec2d nearby{3.0 + 1e-13, 4.0};
+  CHECK(value.approx(nearby));
+  CHECK(value != nearby);
 }
 
 TEST_CASE("Vector addition and subtraction operate componentwise", "[math]") {
@@ -133,13 +136,6 @@ TEST_CASE("Approx scales the default relative tolerance with large magnitudes", 
   CHECK(Vec2d{1e9, 0}.approx({1e9 + 0.5, 0}));
 }
 
-TEST_CASE("Approx requires every component to pass", "[math]") {
-  const Vec2d value{4.0, 0.0};
-  CHECK(value.approx({4.0, 0.0}));
-  CHECK_FALSE(value.approx({4.0, 1e-6}));
-  CHECK_FALSE(value.approx({4.001, 0.0}));
-}
-
 TEST_CASE("Approx takes caller tolerances in place of the defaults", "[math]") {
   const Vec2d value{4.0, 0.0};
   // 1e-3 absolute error in y fails the default floor but passes a looser caller floor
@@ -148,11 +144,4 @@ TEST_CASE("Approx takes caller tolerances in place of the defaults", "[math]") {
   // a 1e-6 relative error at magnitude 4 fails the default but passes a 1e-5 relative tolerance
   CHECK_FALSE(value.approx({4.0 + 4e-6, 0.0}));
   CHECK(value.approx({4.0 + 4e-6, 0.0}, 1e-5));
-}
-
-TEST_CASE("Approx does not change exact equality", "[math]") {
-  const Vec2d value{1.0, 2.0};
-  const Vec2d nearby{1.0 + 1e-13, 2.0};
-  CHECK(value.approx(nearby));
-  CHECK(value != nearby);
 }

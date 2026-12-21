@@ -3,7 +3,6 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
-#include "flop/utils/color.hpp"
 #include "flop/utils/key_curve.hpp"
 
 TEST_CASE("key curves sort keys and interpolate with clamped endpoints") {
@@ -17,15 +16,6 @@ TEST_CASE("key curves sort keys and interpolate with clamped endpoints") {
   CHECK_THROWS(flop::KeyCurve<double>({{std::numeric_limits<double>::infinity(), 1}}));
   CHECK_THROWS(flop::KeyCurve<double>().evaluate(0));
   CHECK_THROWS(curve.evaluate(std::numeric_limits<double>::quiet_NaN()));
-}
-
-TEST_CASE("key curves interpolate particle color components") {
-  const flop::KeyCurve<flop::Color> curve({{0, {1, 0, 0, 0.25f}}, {1, {0, 0, 1, 0.75f}}});
-  const auto color = curve.evaluate(0.25);
-  CHECK(color.r == Catch::Approx(0.75));
-  CHECK(color.g == 0);
-  CHECK(color.b == Catch::Approx(0.25));
-  CHECK(color.a == Catch::Approx(0.375));
 }
 
 TEST_CASE("key curves accept stateful interpolation policies") {

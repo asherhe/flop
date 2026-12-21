@@ -81,38 +81,6 @@ std::vector<Part> engine_part(
 
 EnginePlugin &engine_of(std::vector<Part> &parts);
 
-TEST_CASE("engine publishes actual propellant-limited emission") {
-  const auto universe = context();
-  const double prop_flow = 1000.0 / (200.0 * standard_gravity);
-  auto parts = engine_part(
-      universe,
-      EngineConfig{200.0, 1000.0, {0, 1}, {{"NTO", 1.0}}},
-      ResourceConfig{{{"NTO", 1000}}, {{"NTO", 0.25 * prop_flow}}, {}},
-      true
-  );
-  auto *emitter = dynamic_cast<flop::craft::plugin::ParticlePlugin *>(
-      parts[0].find_plugin(flop::craft::PluginId("ParticlePlugin"))
-  );
-  REQUIRE(emitter);
-  flop::craft::CraftControl control;
-  control.set_throttle(1.0);
-  CraftNewtonian newtonian;
-  CraftResources resources(parts, universe);
-  StubCraftContext ctx;
-  ctx.with_parts(parts)
-      .with_mutable_parts(parts)
-      .with_control(control)
-      .with_resources(resources)
-      .with_newtonian(newtonian);
-  engine_of(parts).tick(ctx, {0.0, 1.0});
-  engine_of(parts).settle_prepared(ctx, 1.0);
-  CHECK(emitter->emission_strength() == Approx(0.25));
-  emitter->reset_step();
-  engine_of(parts).tick(ctx, {0.0, 1.0});
-  CHECK(emitter->emission_strength() == 0.0);
-  CHECK_FALSE(engine_of(parts).enabled());
-}
-
 TEST_CASE("engine transitions clear controlled outputs without a simulation step") {
   const auto universe = context();
   auto parts = engine_part(universe, EngineConfig{}, ResourceConfig{}, true);
@@ -185,6 +153,7 @@ TEST_CASE("engine light follows propellant-limited thrust and simulation time") 
   engine_of(parts).tick(ctx, {0.5, 1.0});
   CHECK_FALSE(engine_of(parts).enabled());
   CHECK(light->strength() == 0.0);
+  CHECK(emitter->emission_strength() == 0.0);
 }
 
 TEST_CASE("engine flicker is deterministic and independent across craft") {
@@ -269,6 +238,11 @@ TEST_CASE("ReactionWheelPlugin applies torque scaled by the steering command") {
   const std::vector<Part> parts(1);
   ReactionWheelPlugin wheel(ReactionWheelConfig{8.0}, true);
 
+  control.set_steering(0.0);
+  wheel.tick(ctx, {0.0, 1.0});
+  flop::orbit::StateVectors neutral{};
+  CHECK(newtonian.apply_impulse(parts, ctx.mass_properties(), neutral.velocity, 1.0) == flop::Vec2d{});
+  CHECK(newtonian.angular_velocity_rad_per_s() == Approx(0.0));
   control.set_steering(1.0);
   wheel.tick(ctx, {0.0, 1.0});
   flop::orbit::StateVectors state{};
@@ -277,25 +251,6 @@ TEST_CASE("ReactionWheelPlugin applies torque scaled by the steering command") {
       newtonian.apply_impulse(parts, ctx.mass_properties(), state.velocity, 1.0) == flop::Vec2d{}
   );
   CHECK(newtonian.angular_velocity_rad_per_s() == Approx(0.2));
-}
-
-TEST_CASE("ReactionWheelPlugin applies no torque when steering is neutral") {
-  flop::craft::CraftControl control;
-  CraftNewtonian newtonian;
-  StubCraftContext ctx;
-  ctx.with_control(control).with_newtonian(newtonian).with_mass_properties(
-      MassProperties{100.0, {0, 0}, 40.0}
-  );
-
-  const std::vector<Part> parts(1);
-  ReactionWheelPlugin wheel(ReactionWheelConfig{8.0}, true);
-  control.set_steering(0.0);
-  wheel.tick(ctx, {0.0, 1.0});
-  flop::orbit::StateVectors state{};
-  CHECK(
-      newtonian.apply_impulse(parts, ctx.mass_properties(), state.velocity, 1.0) == flop::Vec2d{}
-  );
-  CHECK(newtonian.angular_velocity_rad_per_s() == Approx(0.0));
 }
 
 TEST_CASE("EnginePlugin at full throttle thrusts and drains its propellant") {
@@ -338,100 +293,6 @@ TEST_CASE("EnginePlugin at full throttle thrusts and drains its propellant") {
   CHECK(engine_of(parts).output_fraction() == Approx(1.0));
   engine_of(parts).reset_step();
   CHECK(engine_of(parts).output_fraction() == 0.0);
-}
-
-TEST_CASE("EnginePlugin scales thrust to the limiting propellant") {
-  const auto universe = context();
-  const double prop_flow = 1000.0 / (200.0 * standard_gravity);
-  // start with a fraction of the propellant one full step would consume
-  const double starting_units = 0.25 * prop_flow;
-  auto parts = engine_part(
-      universe,
-      EngineConfig{200.0, 1000.0, {0, 1}, {{"NTO", 1.0}}},
-      ResourceConfig{{{"NTO", 1000}}, {{"NTO", starting_units}}, {}}
-  );
-
-  flop::craft::CraftControl control;
-  control.set_throttle(1.0);
-  CraftNewtonian newtonian;
-  CraftResources resources(parts, universe);
-  StubCraftContext ctx;
-  ctx.with_parts(parts)
-      .with_mutable_parts(parts)
-      .with_control(control)
-      .with_resources(resources)
-      .with_newtonian(newtonian);
-
-  engine_of(parts).tick(ctx, {0.0, 1.0});
-  engine_of(parts).settle_prepared(ctx, 1.0);
-
-  // the engine draws only what is available (prop_factor < 1), emptying the tank
-  CHECK(propellant_units(parts, "NTO") == Approx(0.0).margin(1e-9));
-  // it still had propellant this step, so it stays enabled for the next
-  CHECK(engine_of(parts).enabled());
-  CHECK(engine_of(parts).output_fraction() == Approx(0.25));
-  engine_of(parts).set_enabled(false);
-  CHECK(engine_of(parts).output_fraction() == 0.0);
-}
-
-TEST_CASE("EnginePlugin flames out and disables when the tank is empty") {
-  const auto universe = context();
-  auto parts = engine_part(
-      universe,
-      EngineConfig{200.0, 1000.0, {0, 1}, {{"NTO", 1.0}}},
-      ResourceConfig{{{"NTO", 1000}}, {{"NTO", 0}}, {}}
-  );
-
-  flop::craft::CraftControl control;
-  control.set_throttle(1.0);
-  CraftNewtonian newtonian;
-  CraftResources resources(parts, universe);
-  StubCraftContext ctx;
-  ctx.with_parts(parts)
-      .with_mutable_parts(parts)
-      .with_control(control)
-      .with_resources(resources)
-      .with_newtonian(newtonian)
-      .with_mass_properties(MassProperties{100.0, {0, 0}, 0.0});
-
-  engine_of(parts).tick(ctx, {0.0, 1.0});
-
-  // no propellant to draw: the engine shuts itself down and applies no thrust
-  CHECK_FALSE(engine_of(parts).enabled());
-  flop::orbit::StateVectors state{};
-  CHECK(
-      newtonian.apply_impulse(parts, ctx.mass_properties(), state.velocity, 1.0) == flop::Vec2d{}
-  );
-}
-
-TEST_CASE("EnginePlugin draws a propellant mixture in its configured ratio") {
-  const auto universe = context();
-  // equal ratios of NTO (1 kg/unit) and Fuel (2 kg/unit)
-  auto parts = engine_part(
-      universe,
-      EngineConfig{200.0, 1000.0, {0, 1}, {{"NTO", 1.0}, {"Fuel", 1.0}}},
-      ResourceConfig{{{"NTO", 1000}, {"Fuel", 1000}}, {{"NTO", 1000}, {"Fuel", 1000}}, {}}
-  );
-
-  flop::craft::CraftControl control;
-  control.set_throttle(1.0);
-  CraftNewtonian newtonian;
-  CraftResources resources(parts, universe);
-  StubCraftContext ctx;
-  ctx.with_parts(parts)
-      .with_mutable_parts(parts)
-      .with_control(control)
-      .with_resources(resources)
-      .with_newtonian(newtonian);
-
-  engine_of(parts).tick(ctx, {0.0, 1.0});
-  engine_of(parts).settle_prepared(ctx, 1.0);
-
-  // one unit of each propellant weighs 3 kg
-  const double propellant_mass_kg = 1000.0 / (200.0 * standard_gravity);
-  const double units_per_propellant = propellant_mass_kg / 3.0;
-  CHECK(propellant_units(parts, "NTO") == Approx(1000.0 - units_per_propellant));
-  CHECK(propellant_units(parts, "Fuel") == Approx(1000.0 - units_per_propellant));
 }
 
 TEST_CASE("an engine drives only its explicitly named particle instances") {

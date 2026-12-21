@@ -184,9 +184,7 @@ TEST_CASE("Universe rejects invalid body identities and topology") {
     child.orbit.reset();
   }
   CHECK_THROWS_AS(Universe({.bodies = {ROOT, child}}), std::invalid_argument);
-}
-
-TEST_CASE("Universe reports missing parents and rejects multi-body cycles") {
+  {
   auto orphan = CHILD;
   orphan.orbit->parent_name = "missing";
   CHECK_THROWS_WITH(
@@ -203,6 +201,7 @@ TEST_CASE("Universe reports missing parents and rejects multi-body cycles") {
   CHECK_THROWS_WITH(
       Universe({.bodies = {ROOT, first, second}}), ContainsSubstring("Cyclic origin hierarchy")
   );
+  }
 }
 
 TEST_CASE("Universe rejects invalid body physics and orbit data") {

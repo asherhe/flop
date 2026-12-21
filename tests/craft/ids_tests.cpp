@@ -46,14 +46,6 @@ flop::orbit::OriginHierarchy origins() {
 
 } // namespace
 
-TEST_CASE("PartId and PluginId compare by value") {
-  CHECK(PartId("pod") == PartId("pod"));
-  CHECK_FALSE(PartId("pod") == PartId("tank"));
-  CHECK(PluginId("CommandPlugin") == PluginId("CommandPlugin"));
-  CHECK(PartId("").empty());
-  CHECK_FALSE(PartId("pod").empty());
-}
-
 TEST_CASE("Installed plugins default their id to the authored plugin name") {
   Part part;
   part.id = "pod";

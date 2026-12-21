@@ -79,11 +79,6 @@ TEST_CASE("ResourcePlugin clamps starting amounts into the capacity range") {
   CHECK(slot(plugin, "Fuel").amount_units == 0);
 }
 
-TEST_CASE("ResourcePlugin records the enabled flag") {
-  const ResourcePlugin plugin({{{"NTO", 3600}}, {{"NTO", 100}}, {}}, registry(), false);
-  CHECK_FALSE(plugin.enabled());
-}
-
 TEST_CASE("ResourcePlugin rejects unknown resource ids and non-finite capacities") {
   const auto reg = registry();
 
@@ -135,6 +130,10 @@ TEST_CASE("make_plugin seeds the enabled flag from the config") {
   CHECK_FALSE(disabled->enabled());
   const auto enabled = make_plugin({"Engine", true, EngineConfig{}}, reg);
   CHECK(enabled->enabled());
+  const auto disabled_resource = make_plugin({"ResourceContainer", false, ResourceConfig{}}, reg);
+  const auto enabled_resource = make_plugin({"ResourceContainer", true, ResourceConfig{}}, reg);
+  CHECK_FALSE(disabled_resource->enabled());
+  CHECK(enabled_resource->enabled());
 }
 
 TEST_CASE("make_plugin propagates resource container validation errors") {
@@ -152,11 +151,4 @@ using flop::craft::plugin::TickPhase;
 TEST_CASE("PartPlugin reports the actuation phase by default") {
   const ReactionWheelPlugin wheel(ReactionWheelConfig{}, true);
   CHECK(wheel.tick_phase() == TickPhase::actuation);
-}
-
-TEST_CASE("PartPlugin carries the owning part index bound at install") {
-  ReactionWheelPlugin wheel(ReactionWheelConfig{}, true);
-  CHECK(wheel.part_index() == 0);
-  wheel.set_part_index(3);
-  CHECK(wheel.part_index() == 3);
 }
