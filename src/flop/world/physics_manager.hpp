@@ -247,11 +247,12 @@ private:
   [[nodiscard]] bool needs_detail(Universe &universe, CraftId id) const;
   [[nodiscard]] bool pair_needs_detail(Universe &universe, const Pair &pair) const;
   static bool has_geometry(const craft::Craft &craft);
-  [[nodiscard]] std::optional<WarpLimitReason> mandatory_reason(
+  enum class MandatoryReason { actuation, autosteer, pending_part_load, contact, settling };
+  [[nodiscard]] std::vector<MandatoryReason> mandatory_reasons(
       Universe &universe, CraftId id, bool preview_held
   ) const;
   [[nodiscard]] bool requires_physics(Universe &universe, CraftId id, bool preview_held) const {
-    return mandatory_reason(universe, id, preview_held).has_value();
+    return !mandatory_reasons(universe, id, preview_held).empty();
   }
   void start(
       Universe &universe,

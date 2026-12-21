@@ -103,6 +103,28 @@ ControlSession &open(Universe &universe, CraftId craft) {
 
 } // namespace
 
+TEST_CASE("Pilot can switch away from and back to craft with autosteer enabled") {
+  using namespace flop::world;
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
+  auto config = pod_craft("First");
+  config.parts.front().plugins.front().values = CommandConfig{true};
+  const auto first = universe.add_craft(config, pod_types());
+  config.name = "Second";
+  config.orbit->state.position.x += 40000;
+  const auto second = universe.add_craft(config, pod_types());
+  flop::input::PilotController pilot;
+  REQUIRE(pilot.assign(universe, first));
+  universe.control(pilot.session())->submit(ToggleAutoSteer{});
+  REQUIRE_FALSE(universe.step(StepRequest::service).blocked);
+  REQUIRE(pilot.assign(universe, second));
+  universe.control(pilot.session())->submit(ToggleAutoSteer{});
+  REQUIRE_FALSE(universe.step(StepRequest::service).blocked);
+  REQUIRE(pilot.assign(universe, first));
+  CHECK(universe.craft(first).find_auto_steer_command()->auto_steer_enabled());
+  CHECK(universe.craft(second).find_auto_steer_command()->auto_steer_enabled());
+  REQUIRE(pilot.assign(universe, second));
+}
+
 TEST_CASE("A queued command keeps its craft after the pilot reassigns") {
   Universe universe({.bodies = {root_body()}, .resources = resource_types()});
   const CraftId first = universe.add_craft(pod_craft("First"), pod_types());
@@ -431,6 +453,7 @@ TEST_CASE("A locked pilot cannot apply autosteer torque through the world tick")
   REQUIRE_FALSE(universe.step(flop::world::StepRequest::service).blocked);
   REQUIRE_FALSE(UniverseTickAccess::tick(universe, 1.0).blocked);
   CHECK(craft.control().steering() == 0.0);
+  CHECK(command->auto_steer_enabled());
   CHECK(craft.control().throttle() == 0.5);
   CHECK(craft.newtonian().angular_momentum_kg_m2_per_s() == 0.0);
 
@@ -471,10 +494,11 @@ TEST_CASE("Autosteer configuration remains available with the pilot locked") {
   const auto *command = universe.craft(id).find_auto_steer_command();
   REQUIRE(command);
   CHECK(command->auto_steer_enabled());
-  // Selecting a hold switches the mode immediately; the next physics step samples its direction.
   CHECK(command->auto_steer_mode() == AutoSteerMode::prograde);
 
-  // Re-selecting the active hold returns to manual; aiming sets an explicit target.
+  universe.submit(flop::world::StepWarp{-1});
+  (void)universe.step(flop::world::StepRequest::service);
+  CHECK(command->auto_steer_enabled());
   session.submit(flop::world::SelectAutoSteerHold{AutoSteerMode::prograde, -0.4});
   (void)universe.step(flop::world::StepRequest::service).commands;
   CHECK(command->auto_steer_mode() == AutoSteerMode::manual);

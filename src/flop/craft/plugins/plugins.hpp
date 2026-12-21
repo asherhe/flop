@@ -27,6 +27,7 @@ public:
   void preview_steering(
       const CraftContext &ctx, CraftControl &control, const StepState &step
   ) const;
+  void suspend_steering() noexcept;
 
   [[nodiscard]] const CommandConfig &config() const noexcept { return config_; }
   [[nodiscard]] bool auto_steer_enabled() const noexcept { return auto_steer_enabled_; }

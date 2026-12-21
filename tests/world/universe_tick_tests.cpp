@@ -1467,6 +1467,50 @@ TEST_CASE("Universe clamps warp against post-command throttle and held input") {
   CHECK(universe.craft(id).control().throttle() == Approx(0.6));
 }
 
+TEST_CASE("Interactions and contacts still limit warp with autosteer enabled") {
+  using namespace flop::world;
+  Universe universe({.bodies = {root_body()}, .resources = resource_types(),
+                     .physics = {.enabled = true}});
+  auto config = burn_craft();
+  config.parts.front().plugins.front().values = CommandConfig{true};
+  config.parts.front().plugins.push_back(
+      {"ReactionWheelPlugin", true, flop::craft::plugin::ReactionWheelConfig{40}}
+  );
+  const flop::physics::PartColliders square{{{{-.5, -.5}, {.5, -.5}, {.5, .5}, {-.5, .5}}}};
+  auto types = craft_types();
+  for (auto &type : types) type.colliders = square;
+  const auto first = universe.add_craft(config, types);
+  bool contact = false;
+  SECTION("predicted interaction") { config.orbit->state.position.x += 5; }
+  SECTION("contact") {
+    config.orbit->state.position.x += 1.1;
+    config.orbit->state.velocity.x -= 10;
+    contact = true;
+  }
+  const auto second = universe.add_craft(config, types);
+  const auto session = universe.open_control(first).value();
+  universe.control(session)->submit(ToggleAutoSteer{});
+  universe.control(session)->submit(AimAutoSteer{0.5});
+  if (contact) {
+    bool advanced = false;
+    for (int attempt = 0; attempt < 4 && !advanced; ++attempt) {
+      const auto result = universe.step();
+      REQUIRE_FALSE(result.blocked);
+      advanced = result.advanced;
+    }
+    REQUIRE(advanced);
+  }
+  universe.submit(StepWarp{5});
+  REQUIRE_FALSE(universe.step(StepRequest::service).blocked);
+  CHECK(universe.warp().warp == 20);
+  CHECK(universe.craft(first).find_auto_steer_command()->auto_steer_enabled());
+  CHECK(std::ranges::any_of(universe.warp().limits, [=](const auto &limit) {
+    return contact ? limit.first == first && limit.reason == WarpLimitReason::contact
+                   : limit.first == first && limit.second == second &&
+                         limit.reason == WarpLimitReason::interaction;
+  }));
+}
+
 TEST_CASE("Universe uses the entry lock on descent and discards locked held pulses") {
   using namespace flop::world;
   Universe universe({.bodies = {root_body()}, .resources = resource_types()});
@@ -1505,6 +1549,66 @@ TEST_CASE("Universe uses the entry lock on descent and discards locked held puls
   CHECK(universe.craft(id).control().throttle() == Approx(0.405));
 }
 
+TEST_CASE("Manual warp suspends active autosteer without waiting for settling") {
+  using namespace flop::world;
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
+  auto config = burn_craft();
+  config.parts.front().plugins.front().values = CommandConfig{true};
+  config.parts.front().plugins.push_back(
+      {"ReactionWheelPlugin", true, flop::craft::plugin::ReactionWheelConfig{40}}
+  );
+  const flop::physics::PartColliders square{{{{-.5, -.5}, {.5, -.5}, {.5, .5}, {-.5, .5}}}};
+  auto types = craft_types();
+  for (auto &type : types)
+    type.colliders = square;
+  const auto id = universe.add_craft(config, std::move(types));
+  const std::array colliders{square, square};
+  UniversePhysicsAccess::enable(
+      universe, id, id, colliders, {}, {100, 10}, 4, LocalPhysicsPolicy::event_driven
+  );
+  const auto session = universe.open_control(id).value();
+  universe.control(session)->submit(ToggleAutoSteer{});
+  universe.control(session)->submit(AimAutoSteer{0.5});
+  REQUIRE(universe.step().advanced);
+  REQUIRE(universe.craft(id).control().steering() != 0.0);
+  const auto before = universe.sample_live_craft(id).value();
+  const auto &craft = universe.craft(id);
+  const auto momentum = craft.newtonian().angular_momentum_kg_m2_per_s();
+  const auto heading = craft.newtonian().angle_rad();
+  const auto target = craft.find_auto_steer_command()->auto_steer_target_rad();
+  SECTION("a pending load still blocks while the craft is settling") {
+    auto *mutable_craft = static_cast<CraftAccess &>(universe).mutable_craft(id);
+    mutable_craft->newtonian().apply_torque_at_part(0, 1);
+    universe.submit(StepWarp{5});
+    REQUIRE_FALSE(universe.step(StepRequest::service).blocked);
+    CHECK(universe.warp().warp == 20);
+    REQUIRE_FALSE(universe.warp().limits.empty());
+    CHECK(universe.warp().limits.front().reason == WarpLimitReason::pending_part_load);
+    CHECK(craft.find_auto_steer_command()->auto_steer_enabled());
+    return;
+  }
+  SECTION("settling alone does not block the handoff") {
+    universe.submit(StepWarp{5});
+    REQUIRE_FALSE(universe.step(StepRequest::service).blocked);
+    REQUIRE(universe.warp().warp == 50);
+    CHECK_FALSE(universe.autosteer_actuation_permitted(id));
+    CHECK(craft.find_auto_steer_command()->auto_steer_enabled());
+    CHECK(craft.find_auto_steer_command()->auto_steer_target_rad() == target);
+    CHECK(craft.control().steering() == 0);
+    CHECK(craft.newtonian().angle_rad() == Approx(heading));
+    CHECK(craft.newtonian().angular_momentum_kg_m2_per_s() == Approx(momentum));
+    CHECK(universe.sample_live_craft(id)->state == before.state);
+    REQUIRE(universe.step().advanced);
+    CHECK(craft.control().steering() == 0);
+    universe.submit(StepWarp{-1});
+    REQUIRE_FALSE(universe.step(StepRequest::service).blocked);
+    CHECK(universe.autosteer_actuation_permitted(id));
+    CHECK(craft.find_auto_steer_command()->auto_steer_enabled());
+    REQUIRE(universe.step().advanced);
+    CHECK(craft.control().steering() != 0);
+  }
+}
+
 TEST_CASE("Universe limits warp for realizable steering and restores the single solver on return") {
   using namespace flop::world;
   Universe universe({.bodies = {root_body()}, .resources = resource_types()});
@@ -1525,12 +1629,13 @@ TEST_CASE("Universe limits warp for realizable steering and restores the single 
   const auto session = universe.open_control(id).value();
   universe.control(session)->submit(ToggleAutoSteer{});
   bool should_clamp = false;
+  bool should_remain_enabled = true;
   SECTION("an aligned passive hold permits rails") {}
-  SECTION("an enabled wheel realizes automatic torque") {
+  SECTION("automatic torque does not limit warp") {
     universe.control(session)->submit(AimAutoSteer{0.5});
-    should_clamp = true;
   }
   SECTION("a disabled wheel cannot realize automatic torque") {
+    should_remain_enabled = false;
     universe.control(session)->submit(AimAutoSteer{0.5});
     universe.control(session)->submit(
         SetPluginEnabled{
@@ -1542,6 +1647,10 @@ TEST_CASE("Universe limits warp for realizable steering and restores the single 
     universe.control(session)->hold({std::nullopt, 0, 0.25});
     should_clamp = true;
   }
+  SECTION("throttle still limits warp with autosteer enabled") {
+    universe.control(session)->submit(SetThrottle{0.5});
+    should_clamp = true;
+  }
 
   universe.submit(StepWarp{5});
   const auto service = universe.step(StepRequest::service);
@@ -1550,11 +1659,17 @@ TEST_CASE("Universe limits warp for realizable steering and restores the single 
   CHECK(universe.craft(id).control().manual_steering() == 0);
   CHECK(universe.craft(id).newtonian().angular_momentum_kg_m2_per_s() == 0);
   CHECK(universe.warp().warp == (should_clamp ? 20 : 50));
+  CHECK(
+      universe.craft(id).find_auto_steer_command()->auto_steer_enabled() == should_remain_enabled
+  );
   CHECK((UniversePhysicsAccess::neighborhood(universe) != nullptr) == should_clamp);
   if (!should_clamp) {
     universe.submit(StepWarp{-1});
     CHECK_FALSE(universe.step(StepRequest::service).advanced);
     CHECK(universe.warp().warp == 20);
+    CHECK(
+        universe.craft(id).find_auto_steer_command()->auto_steer_enabled() == should_remain_enabled
+    );
     CHECK(UniversePhysicsAccess::neighborhood(universe)->contains(id));
     CHECK(universe.ut_sec() == 0);
   }
