@@ -2233,7 +2233,21 @@ TEST_CASE("An independent 20x burn follows the same cadence while another world 
   };
   const auto solitary = run(false);
   const auto alongside = run(true);
-  CHECK(solitary == alongside);
+  const auto &[solitary_seed, solitary_fuel, solitary_angle] = solitary;
+  const auto &[alongside_seed, alongside_fuel, alongside_angle] = alongside;
+  CHECK(solitary_fuel == alongside_fuel);
+  CHECK(solitary_seed.epoch == alongside_seed.epoch);
+  CHECK(solitary_seed.origin_id == alongside_seed.origin_id);
+  CAPTURE(
+      (solitary_seed.state.position - alongside_seed.state.position).length(),
+      (solitary_seed.state.velocity - alongside_seed.state.velocity).length(),
+      solitary_angle - alongside_angle
+  );
+  // Synchronizing an independent solver at a system-wide checkpoint can
+  // shorten its integration steps, while preserving the prepared burn.
+  CHECK((solitary_seed.state.position - alongside_seed.state.position).length() < 0.01);
+  CHECK((solitary_seed.state.velocity - alongside_seed.state.velocity).length() < 0.01);
+  CHECK(solitary_angle == Approx(alongside_angle).margin(0.001));
 }
 
 

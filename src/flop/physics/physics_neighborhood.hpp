@@ -187,14 +187,18 @@ public:
   [[nodiscard]] std::vector<Vec2d> effective_accelerations(
       world::CraftId id, const world::CoordFrameStep &motion, const world::GravityField &gravity
   ) const;
-  void step_in_frame(
-      const AssemblySteps &inputs, const world::CoordFrameSnapshot &end_before_rebase, int substeps
+  using FrameSample = std::function<std::optional<world::CoordFrameSnapshot>(double)>;
+  [[nodiscard]] std::set<world::CraftId> step_in_frame(
+      const AssemblySteps &inputs,
+      const world::CoordFrameSnapshot &end_before_rebase,
+      const FrameSample &sample,
+      int substeps,
+      bool stop_at_impulse
   );
   void finish_frame_step(const world::CoordFrameStep &step);
   [[nodiscard]] Rollback save_for_rollback() const;
   void restore(const Rollback &state);
 
-  using FrameSample = std::function<std::optional<world::CoordFrameSnapshot>(double)>;
   [[nodiscard]] std::set<world::CraftId> step_compound(
       const AssemblySteps &inputs,
       const world::CoordFrameStep &motion,
@@ -224,7 +228,13 @@ public:
   );
 
 private:
-  void solve(const AssemblySteps &inputs, double dt_sec, int substeps);
+  void solve(
+      const AssemblySteps &inputs,
+      double dt_sec,
+      int substeps,
+      std::set<world::CraftId> *changed = nullptr,
+      double *stopped_ut = nullptr
+  );
   void advance_coasting_frame(double dt_sec);
   struct Solver;
   world::CoordFrameSnapshot frame_;

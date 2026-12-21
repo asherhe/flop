@@ -618,8 +618,6 @@ struct CompoundInterval {
   const world::GravityField &gravity;
   const orbit::OriginHierarchy &origins;
   const PhysicsNeighborhood::FrameSample &sample;
-  std::set<world::CraftId> *reforecast;
-  double *stopped_ut;
 };
 
 bool arc_pair_clear(
@@ -696,7 +694,9 @@ struct PhysicsNeighborhood::Solver {
       int substeps,
       const SolverInputs *inputs,
       const CompoundInterval *compound_interval = nullptr,
-      double frame_spin = 0
+      double frame_spin = 0,
+      std::set<world::CraftId> *changed = nullptr,
+      double *stopped_ut = nullptr
   );
   [[nodiscard]] bool coast(const CompoundInterval &interval, double begin, double end) const;
   [[nodiscard]] SolverInputs sample_gravity(const CompoundInterval &interval, double ut) const;
@@ -803,7 +803,9 @@ void PhysicsNeighborhood::Solver::advance(
     int substeps,
     const SolverInputs *inputs,
     const CompoundInterval *compound_interval,
-    double frame_spin
+    double frame_spin,
+    std::set<world::CraftId> *changed,
+    double *stopped_ut
 ) {
   world_steps = 0;
   contact_stats = {};
@@ -895,25 +897,28 @@ void PhysicsNeighborhood::Solver::advance(
       impacted_craft.insert(impulse.first.craft);
       impacted_craft.insert(impulse.second.craft);
     }
-    if (compound_interval && compound_interval->reforecast && !sample.impulses.empty()) {
+    if (changed && begin_ut + elapsed > begin_ut && !sample.impulses.empty()) {
       std::map<ContactPair, double> impulses;
       for (const auto &impulse : sample.impulses)
         impulses[{impulse.first.craft, impulse.second.craft}] += impulse.normal_impulse_newton_sec;
       for (const auto &[pair, impulse] : impulses) {
-        const auto first = assemblies.at(pair.first)->bodies.front();
-        const auto second = assemblies.at(pair.second)->bodies.front();
-        const auto mass = std::min(b2Body_GetMass(first), b2Body_GetMass(second));
-        if (impulse >= mass * REFORECAST_SPEED_CHANGE_M_PER_S) {
-          compound_interval->reforecast->insert(pair.first);
-          compound_interval->reforecast->insert(pair.second);
+        const auto mass = [&](world::CraftId id) {
+          double total = 0;
+          for (const auto body : assemblies.at(id)->bodies)
+            total += b2Body_GetMass(body);
+          return total;
+        };
+        if (impulse >=
+            std::min(mass(pair.first), mass(pair.second)) * REFORECAST_SPEED_CHANGE_M_PER_S) {
+          changed->insert(pair.first);
+          changed->insert(pair.second);
         }
       }
     }
     if (!sample.nearby.empty() || !sample.impulses.empty())
       contact_samples.push_back(std::move(sample));
-    if (compound_interval && compound_interval->reforecast &&
-        !compound_interval->reforecast->empty()) {
-      *compound_interval->stopped_ut = begin_ut + elapsed;
+    if (changed && !changed->empty()) {
+      *stopped_ut = begin_ut + elapsed;
       break;
     }
   }
@@ -1287,14 +1292,27 @@ Vec2d PhysicsNeighborhood::recenter_offset(double threshold_meters) const {
   return {};
 }
 
-void PhysicsNeighborhood::step_in_frame(
-    const AssemblySteps &inputs, const world::CoordFrameSnapshot &end, int substeps
+std::set<world::CraftId> PhysicsNeighborhood::step_in_frame(
+    const AssemblySteps &inputs,
+    const world::CoordFrameSnapshot &end,
+    const FrameSample &sample,
+    int substeps,
+    bool stop_at_impulse
 ) {
   if (!std::isfinite(end.orientation_rad) || !std::isfinite(end.angular_velocity_rad_per_s))
     throw std::invalid_argument("Frame step requires finite rotation");
-  solve(inputs, end.origin.epoch - frame_.origin.epoch, substeps);
-  frame_ = end;
+  std::set<world::CraftId> changed;
+  double stopped_ut = end.origin.epoch;
+  solve(
+      inputs,
+      end.origin.epoch - frame_.origin.epoch,
+      substeps,
+      stop_at_impulse ? &changed : nullptr,
+      &stopped_ut
+  );
+  frame_ = stopped_ut < end.origin.epoch ? sample(stopped_ut).value() : end;
   awaiting_frame_finish_ = true;
+  return changed;
 }
 
 struct PhysicsNeighborhood::Rollback::State {
@@ -1360,15 +1378,22 @@ std::set<world::CraftId> PhysicsNeighborhood::step_compound(
   checked_step_duration(duration, substeps);
   std::set<world::CraftId> reforecast;
   double stopped_ut = end.origin.epoch;
-  const CompoundInterval interval{
-      inputs, motion, gravity, origins, sample, stop_at_impulse ? &reforecast : nullptr, &stopped_ut
-  };
+  const CompoundInterval interval{inputs, motion, gravity, origins, sample};
   auto batch = solver_->sample_gravity(interval, frame_.origin.epoch);
   for (auto &[id, assembly] : solver_->assemblies)
     assembly->part_masses_kg = inputs.at(id).part_masses_kg;
   batch.apply();
-  solver_->advance(frame_.origin.epoch, duration, substeps, &batch, &interval);
-  frame_ = stopped_ut == end.origin.epoch ? end : sample(stopped_ut).value();
+  solver_->advance(
+      frame_.origin.epoch,
+      duration,
+      substeps,
+      &batch,
+      &interval,
+      0,
+      stop_at_impulse ? &reforecast : nullptr,
+      &stopped_ut
+  );
+  frame_ = stopped_ut < end.origin.epoch ? sample(stopped_ut).value() : end;
   awaiting_frame_finish_ = true;
   return reforecast;
 }
@@ -1531,7 +1556,13 @@ void PhysicsNeighborhood::reseed(
   );
 }
 
-void PhysicsNeighborhood::solve(const AssemblySteps &inputs, double dt_sec, int substeps) {
+void PhysicsNeighborhood::solve(
+    const AssemblySteps &inputs,
+    double dt_sec,
+    int substeps,
+    std::set<world::CraftId> *changed,
+    double *stopped_ut
+) {
   if (awaiting_frame_finish_) throw std::logic_error("Finish the preceding physics frame step");
   checked_step_duration(dt_sec, substeps);
   if (inputs.size() != solver_->assemblies.size()) {
@@ -1549,7 +1580,14 @@ void PhysicsNeighborhood::solve(const AssemblySteps &inputs, double dt_sec, int 
   }
   batch.apply();
   solver_->advance(
-      frame_.origin.epoch, dt_sec, substeps, &batch, nullptr, frame_.angular_velocity_rad_per_s
+      frame_.origin.epoch,
+      dt_sec,
+      substeps,
+      &batch,
+      nullptr,
+      frame_.angular_velocity_rad_per_s,
+      changed,
+      stopped_ut
   );
 }
 

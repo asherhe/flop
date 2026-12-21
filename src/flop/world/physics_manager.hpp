@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <span>
@@ -33,7 +34,6 @@ public:
 
   struct Outcome {
     double rails_start_inertia{};
-    double coasted_sec{};
     bool physics_event{};
     std::optional<SolvedLocalMotion> motion;
 
@@ -70,7 +70,8 @@ public:
 
   struct Step {
     std::vector<std::pair<Active *, NeighborhoodStep>> neighborhoods;
-    std::set<CraftId> admitted_during_solve;
+    double reached_ut{};
+    std::set<CraftId> changed;
 
     [[nodiscard]] bool contains(CraftId id) const;
     [[nodiscard]] const Outcome *outcome(CraftId id) const;
@@ -175,7 +176,16 @@ public:
       std::span<const std::pair<CraftId, CraftId>> prepared_links = {}
   );
   [[nodiscard]] std::optional<BlockedTick> solve(
-      Universe &universe, Step &step, double end_ut_sec, std::vector<TickFact> &facts
+      Universe &universe,
+      Step &step,
+      double end_ut_sec,
+      const std::function<std::optional<BlockedTick>(double)> &prepare_prefix
+  );
+  [[nodiscard]] std::optional<BlockedTick> reconsider_checkpoint(
+      Universe &universe,
+      const std::set<CraftId> &changed,
+      double end_ut,
+      std::vector<TickFact> &facts
   );
   void synchronize_committed_masses(Universe &universe, Step &step, const std::set<CraftId> &craft);
   void finish(Universe &universe, Step &step, double next_ut_sec, std::vector<TickFact> &facts);

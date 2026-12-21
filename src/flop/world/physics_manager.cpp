@@ -167,7 +167,7 @@ const PhysicsManager::Outcome *PhysicsManager::Step::outcome(CraftId id) const {
 void PhysicsManager::Outcome::coast_if_needed(craft::Craft &craft, double dt_sec) const {
   if (motion) return;
   // plugins already ran during the solve, so only the analytical coast remains
-  craft.newtonian().coast(rails_start_inertia, dt_sec - coasted_sec);
+  craft.newtonian().coast(rails_start_inertia, dt_sec);
   craft.newtonian().coast(craft.mass_properties().moment_of_inertia_kg_m2, 0);
 }
 
@@ -222,7 +222,32 @@ void PhysicsManager::Active::collect_inputs(Universe &universe, NeighborhoodStep
       part_masses_kg.push_back(registered.resources().part_mass_kg(part));
     }
 
-    input.loads = registered.newtonian().pending_part_loads();
+    const auto loads = registered.newtonian().pending_part_loads();
+    input.loads = loads;
+    if (!loads.empty()) {
+      auto &prepared = universe.prepared_plugins_->neighborhoods.at(id);
+      auto &angles = prepared.load_angles;
+      const auto part_angle = [&](std::size_t index) {
+        return world.part_state(id, index).pose.angle_rad + world.snapshot().orientation_rad;
+      };
+      if (angles.empty()) {
+        angles.reserve(registered.parts().size());
+        for (std::size_t i = 0; i < registered.parts().size(); ++i)
+          angles.push_back(part_angle(i));
+      } else {
+        // The solve integrates the prepared force in inertial axes. Keep the
+        // same force and moment when a checkpoint changes the part frame.
+        auto &rotated = prepared.rotated_loads;
+        rotated.assign(loads.begin(), loads.end());
+        for (auto &load : rotated) {
+          const auto angle = angles.at(load.part_index) - part_angle(load.part_index);
+          if (angle == 0) continue;
+          load.force_in_part_newtons = load.force_in_part_newtons.rotate(angle);
+          load.point_in_part_meters = load.point_in_part_meters.rotate(angle);
+        }
+        input.loads = rotated;
+      }
+    }
     outcome.physics_event = has_actuation(input.loads);
   }
 }
@@ -233,7 +258,13 @@ std::set<CraftId> PhysicsManager::Active::solve(
   const auto requested = step.frame_step->motion().end();
   std::set<CraftId> changed;
   if (!compound()) {
-    world.step_in_frame(step.inputs, requested, substeps);
+    changed = world.step_in_frame(
+        step.inputs,
+        requested,
+        [&](double ut) { return step.frame_step->snapshot_at(ut); },
+        substeps,
+        checkpoint
+    );
   } else if (step.certified_coast.empty()) {
     changed = world.step_compound(
         step.inputs,
@@ -1183,182 +1214,112 @@ std::vector<PhysicsManager::Pair> PhysicsManager::prepared_clear_pass_links(
 }
 
 std::optional<BlockedTick> PhysicsManager::solve(
-    Universe &universe, Step &step, double end_ut, std::vector<TickFact> &facts
+    Universe &universe,
+    Step &step,
+    double end_ut,
+    const std::function<std::optional<BlockedTick>(double)> &prepare_prefix
 ) {
-  if (std::ranges::none_of(step.neighborhoods, [](const auto &item) {
-        return item.first->compound() && item.second.certified_coast.empty();
-      })) {
+  const auto can_shorten = [](const auto &entry) {
+    return entry.first->compound() ? entry.second.certified_coast.empty()
+                                   : entry.first->members.size() > 1;
+  };
+  step.reached_ut = end_ut;
+  if (std::ranges::none_of(step.neighborhoods, can_shorten)) {
     for (auto &[local, prepared] : step.neighborhoods) (void)local->solve(universe, prepared);
     return {};
   }
 
-  const double start_ut = universe.ut_sec();
-  struct PreparedCraft {
-    physics::AssemblyStep inputs;
-    double rails_inertia{};
-    double coasted_sec{};
-  };
-  std::map<CraftId, PreparedCraft> inputs;
-  for (const auto &[local, entry] : step.neighborhoods) {
-    for (const auto &[id, input] : entry.inputs) {
-      inputs.emplace(id, PreparedCraft{input, entry.outcomes.at(id).rails_start_inertia, 0});
-    }
-  }
-
-  auto entries = std::move(step.neighborhoods);
-  const auto make_slice = [&](Active &local, double limit, const NeighborhoodStep &original) {
-    NeighborhoodStep slice;
-    slice.frame_step = local.prepare_frame(universe.origins_, limit, true);
-    if (!slice.frame_step) throw std::domain_error("Cannot sample the local frame at the checkpoint");
-    for (const auto &[id, member] : local.members) {
-      auto &saved = inputs.at(id);
-      auto &input = slice.inputs[id];
-      input = saved.inputs;
-      if (input.accelerations_m_per_s2.empty() ||
-          std::holds_alternative<SurfaceFrame>(local.frame)) {
-        input.accelerations_m_per_s2 = local.world.effective_accelerations(id, slice.frame_step->motion(), universe);
-      }
-      slice.outcomes[id] = Outcome{saved.rails_inertia, saved.coasted_sec, !input.loads.empty(), {}};
-      if (!original.certified_coast.empty()) {
-        const auto &craft = universe.craft(id);
-        const auto &full = original.certified_coast.at(id);
-        if (limit == full.epoch) slice.certified_coast.emplace(id, full);
-        else {
-          auto &editable = *universe.craft_.at(id).craft;
-          const auto &coverage = editable.predict_patches(local.world.snapshot().origin.epoch, limit).segments;
-          const auto sample = coverage.sample_at(limit, universe.origins_);
-          if (sample) slice.certified_coast.emplace(id, orbit::OrbitState{limit, sample->state, sample->native_origin_id});
-        }
-      }
-    }
-    if (slice.certified_coast.size() != slice.inputs.size()) slice.certified_coast.clear();
-    return slice;
-  };
-  const auto commit_slice = [&](Active &local, NeighborhoodStep &slice, double at,
-                                const std::set<CraftId> &changed) {
-    const double duration = at - slice.frame_step->motion().begin().origin.epoch;
-    for (auto &[id, outcome] : slice.outcomes) {
-      if (!outcome.motion) outcome.coast_if_needed(*universe.craft_.at(id).craft, duration + outcome.coasted_sec);
-      inputs.at(id).coasted_sec += duration;
-    }
-    local.finish(universe, slice, at, &changed);
-    publish_collisions(slice, facts);
-    const auto stats = local.world.contact_refinement_stats();
-    if (stats.inconclusive_casts || stats.invalid_motion_queries || stats.budget_enlargements)
-      facts.emplace_back(ContactRefinementDiagnostic{local.anchor_id, at, stats});
-    for (const auto id : changed) {
-      if (!slice.outcomes.contains(id)) continue;
-      auto &entry = universe.craft_.at(id);
-      entry.published_seed = entry.craft->orbit_state();
-      entry.published_seed_revision = entry.craft->seed_revision();
-    }
-  };
-
   struct Probe {
-    Active *local;
-    const NeighborhoodStep *original;
-    std::optional<physics::PhysicsNeighborhood::Rollback> saved;
+    physics::PhysicsNeighborhood::Rollback saved;
     NeighborhoodStep slice;
     std::set<CraftId> changed;
   };
-  while (universe.ut_sec() < end_ut) {
-    std::vector<Probe> probes;
-    for (const auto &[local, entry] : entries) {
-      if (!local->compound()) continue;
-      probes.push_back({local, &entry, {}, {}, {}});
+  std::map<Active *, Probe> probes;
+  const auto restore = [&] {
+    for (const auto &[local, probe] : probes)
+      local->world.restore(probe.saved);
+  };
+  const auto run = [&](Active &local, NeighborhoodStep &original, bool checkpoint) {
+    auto position = probes.find(&local);
+    if (position == probes.end())
+      position = probes.emplace(&local, Probe{local.world.save_for_rollback(), {}, {}}).first;
+    auto &probe = position->second;
+    auto &slice = probe.slice;
+    slice.frame_step = step.reached_ut == end_ut
+                           ? std::move(original.frame_step)
+                           : local.prepare_frame(universe.origins_, step.reached_ut, true);
+    if (!slice.frame_step)
+      throw std::domain_error("Cannot sample the local frame at the checkpoint");
+    slice.inputs = original.inputs;
+    slice.certified_coast = original.certified_coast;
+    slice.outcomes = original.outcomes;
+    if (step.reached_ut < end_ut) {
+      for (auto &[id, input] : slice.inputs) {
+        if (local.compound()) continue;
+        input.accelerations_m_per_s2 =
+            local.world.effective_accelerations(id, slice.frame_step->motion(), universe);
+      }
+      for (auto &[id, endpoint] : slice.certified_coast) {
+        const auto &patches = universe.craft_.at(id)
+                                  .craft->predict_patches(universe.ut_sec(), step.reached_ut)
+                                  .segments;
+        const auto sample = patches.sample_at(step.reached_ut, universe.origins_);
+        if (!sample) throw std::domain_error("Certified coast cannot sample the solver checkpoint");
+        endpoint = {step.reached_ut, sample->state, sample->native_origin_id};
+      }
     }
-    double checkpoint = end_ut;
-    const auto dynamic = std::ranges::count_if(probes, [](const auto &probe) {
-      return probe.original->certified_coast.empty();
-    });
-    for (auto &probe : probes) {
-      if (!probe.original->certified_coast.empty()) continue;
-      if (dynamic > 1) probe.saved.emplace(probe.local->world.save_for_rollback());
-      probe.slice = make_slice(*probe.local, checkpoint, *probe.original);
-      probe.changed = probe.local->solve(universe, probe.slice, true);
-      checkpoint = probe.local->world.snapshot().origin.epoch;
+    probe.changed = local.solve(universe, probe.slice, checkpoint);
+    step.reached_ut = local.world.snapshot().origin.epoch;
+  };
+  try {
+    for (auto &entry : step.neighborhoods) {
+      if (can_shorten(entry)) run(*entry.first, entry.second, true);
     }
-    // A shorter horizon can itself produce a finer cast. Repeat only solves
-    // beyond the earliest staged checkpoint, retaining the original snapshot.
+    // A shorter horizon can produce a finer cast. Replay each overshooting
+    // world from its original snapshot until all reach the same UT.
     for (;;) {
-      const double limit = checkpoint;
-      for (auto &probe : probes) {
-        if (!probe.slice.frame_step || probe.local->world.snapshot().origin.epoch == checkpoint) continue;
-        probe.local->world.restore(*probe.saved);
-        probe.slice = make_slice(*probe.local, checkpoint, *probe.original);
-        probe.changed = probe.local->solve(universe, probe.slice, true);
-        checkpoint = probe.local->world.snapshot().origin.epoch;
+      const auto limit = step.reached_ut;
+      for (auto &[local, original] : step.neighborhoods) {
+        const auto probe = probes.find(local);
+        if (probe == probes.end() || local->world.snapshot().origin.epoch == step.reached_ut)
+          continue;
+        local->world.restore(probe->second.saved);
+        run(*local, original, true);
       }
-      if (checkpoint == limit) break;
+      if (step.reached_ut == limit) break;
     }
-    for (auto &probe : probes) {
-      if (probe.slice.frame_step) continue;
-      probe.slice = make_slice(*probe.local, checkpoint, *probe.original);
-      (void)probe.local->solve(universe, probe.slice);
-    }
-
-    if (checkpoint == end_ut) {
-      for (auto &probe : probes)
-        step.neighborhoods.emplace_back(probe.local, std::move(probe.slice));
-      for (auto &[local, entry] : entries) {
-        if (local->compound()) continue;
-        auto slice = make_slice(*local, end_ut, entry);
-        (void)local->solve(universe, slice);
-        step.neighborhoods.emplace_back(local, std::move(slice));
-      }
-      return {};
-    }
-
-    std::set<CraftId> changed;
-    for (auto &probe : probes) {
-      commit_slice(*probe.local, probe.slice, checkpoint, probe.changed);
-      changed.merge(probe.changed);
-    }
-    universe.ut_sec_ = checkpoint;
-    std::vector<Pair> links;
-    // Known limitation (audit c2aa72c, finding 3). The checkpoint can
-    // create a rapid pass, but solving here does not rescan instant encounters
-    // before rebound admission. This is deferred.
-    auto blocked = rebound_links(universe, changed, end_ut, links, facts);
-    std::set<Active *> join;
-    for (const auto &[first, second] : links) {
-      for (const auto id : {first, second}) {
-        auto *local = find(id);
-        if (local && !local->compound()) join.insert(local);
-        if (local || !step.admitted_during_solve.insert(id).second) continue;
-        auto &craft = *universe.craft_.at(id).craft;
-        const auto inertia = craft.mass_properties().moment_of_inertia_kg_m2;
-        craft.newtonian().coast(inertia, checkpoint - start_ut);
-        physics::AssemblyStep input;
-        input.loads = craft.newtonian().pending_part_loads();
-        for (const auto &part : craft.parts()) input.part_masses_kg.push_back(craft.resources().part_mass_kg(part));
-        inputs.try_emplace(id, PreparedCraft{std::move(input), inertia, checkpoint - start_ut});
+    if (step.reached_ut < end_ut) {
+      if (auto blocked = prepare_prefix(step.reached_ut)) {
+        restore();
+        return blocked;
       }
     }
-    const auto synchronize = [&](Active &local, const NeighborhoodStep &original) {
-      auto slice = make_slice(local, checkpoint, original);
-      (void)local.solve(universe, slice);
-      std::set<CraftId> synchronized;
-      for (const auto &[id, member] : local.members) synchronized.insert(id);
-      commit_slice(local, slice, checkpoint, synchronized);
-    };
-    for (const auto &[local, entry] : entries) {
-      if (join.contains(local)) synchronize(*local, entry);
+    for (auto &entry : step.neighborhoods) {
+      if (!can_shorten(entry)) run(*entry.first, entry.second, false);
     }
-    if (!blocked && !links.empty()) {
-      Step membership;
-      blocked = prepare(universe, membership, checkpoint, true, {}, {}, links, true);
-    }
-    if (blocked) {
-      for (const auto &[local, entry] : entries) {
-        if (local->world.snapshot().origin.epoch < checkpoint) synchronize(*local, entry);
-      }
-      return blocked;
-    }
-    entries.clear();
-    for (const auto &local : active_) entries.emplace_back(local.get(), NeighborhoodStep{});
+  } catch (...) {
+    restore();
+    throw;
+  }
+  for (auto &[local, prepared] : step.neighborhoods) {
+    auto &probe = probes.at(local);
+    prepared = std::move(probe.slice);
+    step.changed.merge(probe.changed);
   }
   return {};
+}
+
+std::optional<BlockedTick> PhysicsManager::reconsider_checkpoint(
+    Universe &universe,
+    const std::set<CraftId> &changed,
+    double end_ut,
+    std::vector<TickFact> &facts
+) {
+  std::vector<Pair> links;
+  if (auto blocked = rebound_links(universe, changed, end_ut, links, facts)) return blocked;
+  if (links.empty()) return {};
+  Step membership;
+  return prepare(universe, membership, universe.ut_sec(), true, {}, {}, links, true);
 }
 
 void PhysicsManager::synchronize_committed_masses(

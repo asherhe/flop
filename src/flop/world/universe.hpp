@@ -364,6 +364,7 @@ private:
     bool recover;
     bool subdivided{};
     bool actuation_prepared{};
+    std::set<CraftId> changed;
   };
   std::optional<BlockedTick> advance_motion_segment(
       double end_ut_sec, MotionInterval &interval, std::vector<TickFact> &facts
@@ -448,6 +449,8 @@ private:
     struct NeighborhoodActuation {
       double start_inertia;
       bool settled{};
+      std::vector<double> load_angles;
+      std::vector<craft::PartLoad> rotated_loads;
     };
     std::map<CraftId, NeighborhoodActuation> neighborhoods;
     std::set<CraftId> settled_rails;

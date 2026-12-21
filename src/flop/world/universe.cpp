@@ -25,6 +25,7 @@ struct PreparedCraftStep {
   CraftId id;
   craft::plugin::StepState endpoint;
   std::optional<orbit::OrbitState> fallback_seed;
+  orbit::OrbitState start;
 };
 
 struct PreparedCrossing {
@@ -686,11 +687,9 @@ struct Universe::MotionBoundaries {
     return stop == due.end() ? end_ut : stop->ut_sec;
   }
 
-  void refresh(Universe &universe, const PhysicsManager::Pair &impact, std::vector<TickFact> &facts) {
+  void refresh(Universe &universe, const std::set<CraftId> &changed, std::vector<TickFact> &facts) {
     const auto affected = [&](const PhysicsManager::Boundary &boundary) {
-      const auto [first, second] = boundary.pair;
-      return first == impact.first || first == impact.second ||
-             second == impact.first || second == impact.second;
+      return changed.contains(boundary.pair.first) || changed.contains(boundary.pair.second);
     };
     auto &physics = *universe.physics_manager_;
     // Publish elapsed, unenforced warnings before retiring the forecasts they came from.
@@ -851,7 +850,7 @@ TickResult Universe::advance_motion(
     return result;
   }
 
-  MotionInterval interval{ut_sec_, dt_sec, pilot_locked, apply_held, recover};
+  MotionInterval interval{ut_sec_, dt_sec, pilot_locked, apply_held, recover, false, false, {}};
   if (prepared_plugins_ && prepared_plugins_->start_ut_sec == interval.start &&
       prepared_plugins_->dt_sec == dt_sec && prepared_plugins_->pilot_locked == pilot_locked)
     interval.subdivided = prepared_plugins_->subdivided;
@@ -870,25 +869,32 @@ TickResult Universe::advance_motion(
   };
   try {
     for (;;) {
+      if (!interval.changed.empty() && boundaries) {
+        boundaries->refresh(*this, interval.changed, result.facts);
+        next_ut_sec = std::max(ut_sec_, boundaries->limit(*this));
+      }
       const auto event = physics_manager_->next_instant_event(*this, next_ut_sec, result.facts);
-      if (!event) {
-        if (ut_sec_ < next_ut_sec)
-          result.blocked = advance_motion_segment(next_ut_sec, interval, result.facts);
-        break;
-      }
-
-      // Finish the physics prefix with the same prepared actuation that the
-      // remainder will use, even if the impact changes assembly membership.
-      interval.subdivided = true;
-      if (boundaries) interval.duration = boundaries->duration;
-      if (event->ut_sec > ut_sec_) {
-        result.blocked = advance_motion_segment(event->ut_sec, interval, result.facts);
+      const double limit = event ? event->ut_sec : next_ut_sec;
+      if (!interval.changed.empty()) {
+        result.blocked = physics_manager_->reconsider_checkpoint(
+            *this, std::exchange(interval.changed, {}), limit, result.facts
+        );
         if (result.blocked) break;
-      } else {
-        prepare_subdivided_actuation(interval, result.facts);
       }
+      if (event) {
+        // Preserve the prepared output across both sides of the impact.
+        if (!interval.subdivided && boundaries) interval.duration = boundaries->duration;
+        interval.subdivided = true;
+      }
+      if (ut_sec_ < limit) {
+        result.blocked = advance_motion_segment(limit, interval, result.facts);
+        if (result.blocked) break;
+        if (ut_sec_ < limit || !interval.changed.empty()) continue;
+      }
+      if (!event) break;
+      prepare_subdivided_actuation(interval, result.facts);
       if (physics_manager_->resolve_instant_event(*this, *event, result.facts) && boundaries) {
-        boundaries->refresh(*this, event->pair, result.facts);
+        boundaries->refresh(*this, {event->pair.first, event->pair.second}, result.facts);
         next_ut_sec = std::max(ut_sec_, boundaries->limit(*this));
       }
     }
@@ -951,7 +957,13 @@ void Universe::prepare_subdivided_actuation(
     MotionInterval &interval, std::vector<TickFact> &facts
 ) {
   if (interval.actuation_prepared) return;
-  prepare_plugin_interval(interval.duration, interval.pilot_locked, true);
+  if (prepared_plugins_ && prepared_plugins_->start_ut_sec == interval.start &&
+      prepared_plugins_->dt_sec == interval.duration &&
+      prepared_plugins_->pilot_locked == interval.pilot_locked) {
+    prepared_plugins_->subdivided = true;
+  } else {
+    prepare_plugin_interval(interval.duration, interval.pilot_locked, true);
+  }
   apply_interval_input(interval, facts);
   for (const auto id : craft_order_) {
     if (craft_is_frozen(id) || prepared_plugins_->neighborhoods.contains(id)) continue;
@@ -975,7 +987,7 @@ void Universe::prepare_subdivided_actuation(
 std::optional<BlockedTick> Universe::advance_motion_segment(
     double next_ut_sec, MotionInterval &interval, std::vector<TickFact> &facts
 ) {
-  const double dt_sec = interval.subdivided ? next_ut_sec - ut_sec_ : interval.duration;
+  double dt_sec = interval.subdivided ? next_ut_sec - ut_sec_ : interval.duration;
   const bool pilot_locked = interval.pilot_locked;
   const bool recover = interval.recover;
   std::vector<PreparedCraftStep> steps;
@@ -1031,6 +1043,7 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
                orbit::orbital_orientation(start.state),
                autosteer_actuation_permitted(id)},
               seed,
+              start,
           });
           return true;
         } catch (const std::domain_error &) {
@@ -1083,7 +1096,9 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
               state,
               pilot_locked,
               orbit::orbital_orientation(seed.state),
-              autosteer_actuation_permitted(id)}}
+              autosteer_actuation_permitted(id)},
+             {},
+             working_seed}
         );
         return {};
       } catch (const std::domain_error &error) {
@@ -1192,7 +1207,54 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
           segment.certified_coast.clear();
       }
     }
-    blocked = physics_manager_->solve(*this, physics_step, next_ut_sec, facts);
+    blocked = physics_manager_->solve(
+        *this, physics_step, next_ut_sec, [&](double reached) -> std::optional<BlockedTick> {
+          std::erase_if(crossings, [&](const PreparedCrossing &crossing) {
+            return crossing.destination.epoch > reached;
+          });
+          for (auto &step : steps) {
+            try {
+              auto seed = step.start;
+              for (const auto &crossing : crossings)
+                if (crossing.id == step.id) seed = crossing.destination;
+              if (step.fallback_seed) {
+                step.fallback_seed = orbit::numerical_coast(origins_, step.start, reached);
+                if (!step.fallback_seed)
+                  return BlockedTick{
+                      step.id,
+                      next_ut_sec,
+                      {},
+                      TickBlockReason::invalid_trajectory,
+                      "Numerical motion cannot reach the solver checkpoint"
+                  };
+                seed = *step.fallback_seed;
+              }
+              const auto mu = origins_.origin(seed.origin_id).gravitational_parameter;
+              step.endpoint.ut_sec = reached;
+              step.endpoint.dt_sec = reached - interval_start_ut_sec;
+              step.endpoint.origin_id = seed.origin_id;
+              step.endpoint.state = seed.epoch == reached
+                                        ? seed.state
+                                        : orbit::UniversalPropagator(mu, seed).state_at(reached);
+              step.endpoint.orbital_orientation = orbit::orbital_orientation(seed.state);
+            } catch (const std::exception &error) {
+              return BlockedTick{
+                  step.id, next_ut_sec, {}, TickBlockReason::invalid_trajectory, error.what()
+              };
+            }
+          }
+          return {};
+        }
+    );
+    if (!blocked && physics_step.reached_ut < next_ut_sec) {
+      next_ut_sec = physics_step.reached_ut;
+      dt_sec = next_ut_sec - interval_start_ut_sec;
+      interval.subdivided = true;
+      prepare_subdivided_actuation(interval, facts);
+      interval.changed = std::move(physics_step.changed);
+      for (auto i = first_recovery_fact; i < last_recovery_fact; ++i)
+        std::visit([&](auto &fact) { fact.ut_sec = next_ut_sec; }, facts[i]);
+    }
   }
 
   // Only the common committed prefix can consume the prepared fuel. The
@@ -1219,11 +1281,10 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
   for (const auto &step : steps) {
     if (initially_local.contains(step.id)) continue;
     auto &registered = *craft_.at(step.id).craft;
-    const bool coasted_in_solver = physics_step.admitted_during_solve.contains(step.id);
     if (interval.subdivided) {
-      if (!coasted_in_solver) registered.coast_rails_motion(dt_sec);
+      registered.coast_rails_motion(dt_sec);
     } else if (!prepared_plugins_->settled_rails.contains(step.id)) {
-      if (!coasted_in_solver) registered.coast_rails_motion(dt_sec);
+      registered.coast_rails_motion(dt_sec);
       registered.tick_part_plugins(step.endpoint);
       registered.settle_prepared(dt_sec);
       prepared_plugins_->settled_rails.insert(step.id);
