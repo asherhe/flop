@@ -161,6 +161,140 @@ void submit_throttle(Universe &universe, CraftId craft, double throttle) {
 
 } // namespace
 
+TEST_CASE("A dormant controlled craft wakes for its first burn without duplicating fuel") {
+  const auto setup = [] {
+    auto world = std::make_unique<Universe>(UniverseConfig{
+        .bodies = {root_body()}, .resources = resource_types(), .physics = {.enabled = true}});
+    auto types = craft_types();
+    for (auto &type : types)
+      type.colliders.polygons = {{{-0.5, -0.5}, {0.5, -0.5}, {0.5, 0.5}, {-0.5, 0.5}}};
+    const auto id = world->add_craft(steering_burn_craft(), types);
+    REQUIRE(world->open_control(id));
+    REQUIRE(world->step().advanced);
+    REQUIRE(UniversePhysicsAccess::neighborhood(*world, id));
+    return world;
+  };
+  auto warm = setup();
+  auto cold = setup();
+  const auto warm_id = warm->craft_ids().front();
+  const auto cold_id = cold->craft_ids().front();
+  const auto session = cold->session_for_craft(cold_id);
+  REQUIRE(UniversePhysicsAccess::release_quiet_shadow(*cold, cold_id));
+  REQUIRE_FALSE(UniversePhysicsAccess::neighborhood(*cold, cold_id));
+  CHECK(cold->session_for_craft(cold_id) == session);
+  const double initial_fuel = tank_fuel(cold->craft(cold_id));
+  submit_throttle(*warm, warm_id, 0.5);
+  submit_throttle(*cold, cold_id, 0.5);
+  REQUIRE(warm->step().advanced);
+  REQUIRE(cold->step().advanced);
+  REQUIRE(UniversePhysicsAccess::neighborhood(*cold, cold_id));
+  CHECK(cold->session_for_craft(cold_id) == session);
+  const auto &a = warm->craft(warm_id);
+  const auto &b = cold->craft(cold_id);
+  CHECK(tank_fuel(b) == Approx(initial_fuel - 0.5 / 60.0).margin(1e-9));
+  CHECK(tank_fuel(b) == Approx(tank_fuel(a)).margin(1e-9));
+  const auto sa = a.state_at(warm->ut_sec());
+  const auto sb = b.state_at(cold->ut_sec());
+  CHECK((sa.position - sb.position).length() < 0.001);
+  CHECK((sa.velocity - sb.velocity).length() < 0.001);
+  CHECK(b.newtonian().angle_rad() == Approx(a.newtonian().angle_rad()).margin(0.001));
+  CHECK(b.newtonian().angular_velocity_rad_per_s() ==
+        Approx(a.newtonian().angular_velocity_rad_per_s()).margin(0.001));
+}
+
+TEST_CASE("Repeated dormant wake preserves steering pulses and session identity") {
+  const auto setup = [] {
+    auto world = std::make_unique<Universe>(UniverseConfig{
+        .bodies = {root_body()}, .resources = resource_types(), .physics = {.enabled = true}});
+    auto config = steering_burn_craft();
+    config.parts.resize(1);
+    auto types = craft_types();
+    types.front().colliders.polygons = {{{-0.5, -0.5}, {0.5, -0.5}, {0.5, 0.5}, {-0.5, 0.5}}};
+    const auto id = world->add_craft(std::move(config), types);
+    REQUIRE(world->open_control(id));
+    REQUIRE(world->step().advanced);
+    return world;
+  };
+  auto warm = setup();
+  auto cold = setup();
+  const auto warm_id = warm->craft_ids().front();
+  const auto cold_id = cold->craft_ids().front();
+  const auto session = cold->session_for_craft(cold_id);
+  for (const double steering : {1.0, -1.0, 1.0}) {
+    REQUIRE(UniversePhysicsAccess::release_quiet_shadow(*cold, cold_id));
+    REQUIRE_FALSE(UniversePhysicsAccess::neighborhood(*cold, cold_id));
+    CHECK(cold->session_for_craft(cold_id) == session);
+    hold_input(*warm, warm_id, 0, steering);
+    hold_input(*cold, cold_id, 0, steering);
+    REQUIRE(warm->step().advanced);
+    REQUIRE(cold->step().advanced);
+    REQUIRE(UniversePhysicsAccess::neighborhood(*cold, cold_id));
+    CHECK(cold->craft(cold_id).control().steering() == steering);
+    hold_input(*warm, warm_id, 0, 0);
+    hold_input(*cold, cold_id, 0, 0);
+    for (int i = 0; i < 60; ++i) {
+      REQUIRE(warm->step().advanced);
+      REQUIRE(cold->step().advanced);
+    }
+    CHECK(cold->craft(cold_id).control().steering() == 0);
+    CHECK(cold->craft(cold_id).newtonian().angle_rad() ==
+          Approx(warm->craft(warm_id).newtonian().angle_rad()).margin(0.001));
+    CHECK(cold->craft(cold_id).newtonian().angular_velocity_rad_per_s() ==
+          Approx(warm->craft(warm_id).newtonian().angular_velocity_rad_per_s()).margin(0.001));
+  }
+}
+
+TEST_CASE("Repeated dormant wake applies throttle once on each commanded burn") {
+  const auto setup = [] {
+    auto world = std::make_unique<Universe>(UniverseConfig{
+        .bodies = {root_body()}, .resources = resource_types(), .physics = {.enabled = true}});
+    auto config = steering_burn_craft();
+    for (const auto &plugin : config.parts.back().plugins)
+      config.parts.front().plugins.push_back(plugin);
+    config.parts.resize(1);
+    auto types = craft_types();
+    types.front().colliders.polygons = {{{-0.5, -0.5}, {0.5, -0.5}, {0.5, 0.5}, {-0.5, 0.5}}};
+    const auto id = world->add_craft(std::move(config), types);
+    REQUIRE(world->open_control(id));
+    REQUIRE(world->step().advanced);
+    return world;
+  };
+  const auto fuel = [](const auto &craft) {
+    for (const auto &plugin : craft.part("pod").installed_plugins())
+      if (const auto *tank = dynamic_cast<const ResourcePlugin *>(plugin.get()))
+        return tank->find_slot("NTO")->amount_units;
+    throw std::runtime_error("Missing fuel tank");
+  };
+  auto warm = setup();
+  auto cold = setup();
+  const auto a = warm->craft_ids().front();
+  const auto b = cold->craft_ids().front();
+  const auto session = cold->session_for_craft(b);
+  for (const double throttle : {0.4, 0.7, 0.2}) {
+    REQUIRE(UniversePhysicsAccess::release_quiet_shadow(*cold, b));
+    const double before = fuel(cold->craft(b));
+    submit_throttle(*warm, a, throttle);
+    submit_throttle(*cold, b, throttle);
+    REQUIRE(warm->step().advanced);
+    REQUIRE(cold->step().advanced);
+    REQUIRE(UniversePhysicsAccess::neighborhood(*cold, b));
+    CHECK(cold->session_for_craft(b) == session);
+    CHECK(fuel(cold->craft(b)) == Approx(before - throttle / 60.0).margin(1e-9));
+    CHECK(fuel(cold->craft(b)) == Approx(fuel(warm->craft(a))).margin(1e-9));
+    submit_throttle(*warm, a, 0);
+    submit_throttle(*cold, b, 0);
+    for (int i = 0; i < 60; ++i) {
+      REQUIRE(warm->step().advanced);
+      REQUIRE(cold->step().advanced);
+    }
+    CHECK(fuel(cold->craft(b)) == Approx(before - throttle / 60.0).margin(1e-9));
+    const auto wa = warm->craft(a).state_at(warm->ut_sec());
+    const auto cb = cold->craft(b).state_at(cold->ut_sec());
+    CHECK((wa.position - cb.position).length() < 0.001);
+    CHECK((wa.velocity - cb.velocity).length() < 0.001);
+  }
+}
+
 TEST_CASE("A zero-duration tick drains commands in order without stepping craft") {
   Universe universe(
       {.bodies = {root_body()}, .resources = resource_types(), .initial_ut_sec = 10.0}

@@ -99,6 +99,19 @@ struct UniversePhysicsAccess {
     );
   }
 
+  // Exercise the same quiet-shadow release used under world capacity pressure.
+  static bool release_quiet_shadow(Universe &universe, CraftId id) {
+    auto &manager = *universe.physics_manager_;
+    const auto *local = manager.find(id);
+    if (!local || local->members.size() != 1 || !local->members.at(id).managed ||
+        local->members.at(id).authoritative || !universe.control(universe.session_for_craft(id)) ||
+        manager.requires_physics(universe, id, true))
+      return false;
+    manager.mark_dormant(universe, id);
+    manager.release_craft(universe, id);
+    return true;
+  }
+
   static void reimport_assembly(Universe &universe, CraftId id) {
     auto &world = universe.physics_manager_->find(id)->world;
     PhysicsManager::transfer_assembly(universe, id, world, world);

@@ -62,6 +62,93 @@ pairs per operation. To estimate break-even idle time, add neighborhood and asse
 means, divide by the difference between the one-craft and zero-craft step means, and multiply
 by 1/60 second of real time or warp/60 second of simulation time.
 
+## Controlled residency and wake
+
+Run these retained modes of `flop_physics_benchmark`. Fixtures are frozen in-memory
+scenes, not game saves. Times are wall-clock microseconds; mean and p95 describe
+samples, not confidence intervals. These are Windows measurements on one machine;
+timing varied substantially between runs, especially in the tail.
+
+`--controlled-residency` uses 1 or 16 controlled three-part welded stacks, no passive
+craft, in separate Hamswell neighborhoods. After 40 warm-up steps, the cold arm
+releases quiet shadows through the existing capacity-pressure operations while retaining
+control sessions and craft-level work. It verifies residency and times 600 quiet steps.
+
+| Craft | Warp | Warm mean / p95 (us) | Cold mean / p95 (us) |
+| --- | --- | --- | --- |
+| 1 | 1x | 77.67 / 203.0 | 56.74 / 94.6 |
+| 1 | 20x | 424.74 / 738.9 | 269.85 / 534.9 |
+| 16 | 1x | 1456.56 / 2356.1 | 873.67 / 1615.7 |
+| 16 | 20x | 7625.75 / 10783.2 | 4988.83 / 7521.0 |
+
+These are gross quiet-step savings, not net release-and-wake savings. The fixture has
+independent neighborhoods; the separately timed arms and noise limit precision.
+
+`--controlled-wake-step` compares a resident steering step with the first advancing
+step after release. Each of 160 samples constructs a fresh controlled pod or welded
+stack in one Hamswell neighborhood. Setup is excluded; release is timed separately,
+including the guard and dormant bookkeeping. Both arms receive identical steering.
+
+| Parts | Warp | Warm step mean / p95 (us) | Cold step mean / p95 (us) | Release mean / p95 (us) |
+| --- | --- | --- | --- | --- |
+| 1 | 1x | 37.21 / 52.3 | 58.42 / 105.3 | 9.64 / 15.9 |
+| 1 | 20x | 206.83 / 309.6 | 235.46 / 495.4 | 13.76 / 29.0 |
+| 3 | 1x | 93.00 / 195.7 | 118.42 / 174.4 | 18.45 / 35.0 |
+| 3 | 20x | 429.62 / 849.2 | 522.12 / 1003.2 | 24.45 / 49.3 |
+
+For the three-part singleton, combining these independent runs gives a rough mean
+break-even `(release + cold wake step - warm wake step) / quiet saving` of 2.1 quiet
+steps at 1x and 0.76 at 20x: about 35 ms and 13 ms real time at 60 steps/s, or 35 ms
+and 0.25 s of simulation time. The negative 1x p95 wake-step difference shows why
+subtracting tail percentiles is not meaningful. These unpaired estimates exclude
+contact reconstruction and cannot identify a reliable grace interval for input gaps.
+
+The historical 4.18 ms at 1x and 1.09 ms at 20x used one controlled craft minus zero
+craft as the saving, also subtracting craft-level work retained by a cold controlled
+session and tending to overstate solver-only savings. The historical 15.6 microsecond
+recreation omitted loss of warm contact state. The new illustrative real-time
+break-even is longer on this run, but different workloads, wake accounting, hardware
+and measurement noise preclude a direct numerical comparison.
+
+`--reconstruction-by-parts` times 4,000 assembly add/remove pairs and neighborhood
+plus assembly create/destroy pairs. One part gave means/p95 of 3.37/7.5 and
+49.78/151.1 us; three parts gave 7.03/11.2 and 32.25/69.6 us, respectively. These
+include teardown, omit control-session and Universe wake work, and omit warm contact
+state. The reversal in total means shows this run cannot reliably distinguish world
+creation cost by part count.
+
+`--wake-divergence` compares one controlled three-part stack with resident flight at
+1x for 120 steps (2 s) after a steering pulse. Maximum position, velocity, heading and
+spin differences were 3.63e-7 m, 1.79e-7 m/s, 2.44e-6 rad and 2.53e-6 rad/s. The
+fixture tolerances are 0.001 m, 0.001 m/s, 0.001 rad and 0.001 rad/s. Neither craft
+had external contact and there were no contact-state mismatches.
+
+`--repeated-wake` alternates steering over 20 release/wake cycles separated by 60 quiet
+1x steps, using one controlled pod and no passive craft. Mean warm wake, cold wake and
+release times were 55.21, 224.55 and 95.10 us. Maximum position, velocity, heading and
+spin differences were 2.83e-9 m, 3.86e-12 m/s, 8.95e-4 rad and 0 rad/s; the same
+0.001-unit tolerances apply. This small sample and variation from the fresh-fixture run
+make these timing means unsuitable for break-even estimation.
+
+`--detailed-contact-rebuild` is an isolated detailed-solver experiment, not a production
+release. Two one-part craft are held in weak contact for 8 s; their assembly states are
+imported into a new world without contact state. Before stepping, the warm world has
+contact and the rebuilt world does not. Over 40 subsequent 0.05 s steps under weak
+compression, maximum relative position and velocity differences were 4.97e-7 m and
+1.71e-6 m/s, with zero endpoint contact-state mismatches after the first step. The
+0.001 m and 0.001 m/s tolerances apply only to this fixture. This does not establish
+equivalence for active or high-load contact.
+
+Correctness tests cover first-step fuel settlement, three repeated steering and throttle
+wakes, and an encounter with a controlled target that coasted for two seconds after
+release before a passive craft approached. The encounter compares admission, collision
+time and final motion with resident flight; other geometries remain unmeasured.
+
+**Recommendation:** consider releasing isolated quiet orbital shadows, but retain
+contacts and meaningful residual motion. Investigate a grace interval for intermittent
+control using paired timings and representative populations before choosing a policy.
+No release-policy behavior is changed here.
+
 ## Detailed encounters
 
 Build `flop_physics_benchmark` as above and pass `--detailed-collisions`.

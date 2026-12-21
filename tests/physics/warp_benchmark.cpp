@@ -435,6 +435,41 @@ void measure_distributed_neighborhoods(bool controlled) {
     (void)measure_idle(idle_scene(64, true, controlled), warp_steps, 120);
 }
 
+void compare_controlled_residency() {
+  using namespace flop::world;
+  std::cout << "craft,residency,warp,steps,mean_step_us,p95_step_us\n";
+  for (const int count : {1, 16}) {
+    for (const int warp_steps : {0, 4}) {
+      for (const bool cold : {false, true}) {
+        auto scene = idle_scene(count, false);
+        auto &world = *scene.universe;
+        world.submit(StepWarp{warp_steps});
+        const auto step = [&](int) {
+          const auto result = world.step();
+          if (result.blocked || !result.advanced)
+            throw std::runtime_error("Controlled residency step failed");
+        };
+        for (int i = 0; i < 40; ++i) step(i);
+        if (cold) for (const auto id : world.craft_ids())
+          if (!UniversePhysicsAccess::release_quiet_shadow(world, id))
+            throw std::runtime_error("Could not release quiet controlled shadow");
+        const auto timing = time_samples(600, step);
+        for (const auto id : world.craft_ids()) {
+          const auto *local = UniversePhysicsAccess::neighborhood(world, id);
+          if ((local == nullptr) != cold ||
+              world.session_for_craft(id) == ControlSessionId::invalid)
+            throw std::runtime_error("Unexpected residency or session during measurement");
+          if (local && (local->representation() != CollisionRepresentation::detailed ||
+                        local->last_world_steps() == 0))
+            throw std::runtime_error("Resident controlled assembly did not step in detailed physics");
+        }
+        std::cout << count << ',' << (cold ? "cold" : "warm") << ',' << world.warp().warp
+                  << ",600," << timing.mean_us << ',' << timing.p95_us << '\n';
+      }
+    }
+  }
+}
+
 void measure_world_lifecycle() {
   constexpr int samples = 4000;
   auto scene = idle_scene(1, false);
@@ -464,6 +499,258 @@ void measure_world_lifecycle() {
            assembly_world.add_craft(craft, seed, colliders, settings.weld);
            assembly_world.remove_craft(id);
          }));
+}
+
+void measure_wake_divergence() {
+  using namespace flop::world;
+  auto warm_scene = idle_scene(1, false);
+  auto cold_scene = idle_scene(1, false);
+  auto &warm = *warm_scene.universe;
+  auto &cold = *cold_scene.universe;
+  const auto a = warm.craft_ids().front();
+  const auto b = cold.craft_ids().front();
+  for (int i = 0; i < 40; ++i) {
+    if (!warm.step().advanced || !cold.step().advanced)
+      throw std::runtime_error("Divergence setup failed");
+  }
+  if (!UniversePhysicsAccess::release_quiet_shadow(cold, b))
+    throw std::runtime_error("Divergence fixture was not quiet");
+  const auto warm_session = warm.session_for_craft(a);
+  const auto cold_session = cold.session_for_craft(b);
+  warm.control(warm_session)->hold(HeldInput{std::nullopt, 0, 1});
+  cold.control(cold_session)->hold(HeldInput{std::nullopt, 0, 1});
+  double position{}, velocity{}, angle{}, spin{};
+  int contact_mismatches{};
+  for (int i = 0; i < 120; ++i) {
+    if (!warm.step().advanced || !cold.step().advanced)
+      throw std::runtime_error("Divergence replay failed");
+    if (i == 0) {
+      warm.control(warm_session)->hold(HeldInput{});
+      cold.control(cold_session)->hold(HeldInput{});
+    }
+    const auto &wa = warm.craft(a);
+    const auto &cb = cold.craft(b);
+    const auto ws = wa.state_at(warm.ut_sec());
+    const auto cs = cb.state_at(cold.ut_sec());
+    position = std::max(position, (ws.position - cs.position).length());
+    velocity = std::max(velocity, (ws.velocity - cs.velocity).length());
+    angle = std::max(angle, std::abs(wa.newtonian().angle_rad() - cb.newtonian().angle_rad()));
+    spin = std::max(spin, std::abs(wa.newtonian().angular_velocity_rad_per_s() -
+                                   cb.newtonian().angular_velocity_rad_per_s()));
+    const auto *wl = UniversePhysicsAccess::neighborhood(warm, a);
+    const auto *cl = UniversePhysicsAccess::neighborhood(cold, b);
+    if (!wl || !cl) throw std::runtime_error("Wake replay lost its resident shadow");
+    if (wl->has_touching_contacts(a) != cl->has_touching_contacts(b)) ++contact_mismatches;
+  }
+  std::cout << "steps,warp,max_position_m,max_velocity_mps,max_heading_rad,max_spin_radps,"
+               "contact_mismatches\n";
+  std::cout << 120 << ",1," << position << ',' << velocity << ',' << angle << ',' << spin << ','
+            << contact_mismatches << '\n';
+}
+
+// Normal advancing Universe steps, with release timed separately.
+void measure_controlled_wake_step() {
+  using namespace flop::world;
+  constexpr int samples = 160;
+  std::cout << "parts,warp,residency,samples,mean_step_us,p95_step_us,"
+               "mean_release_us,p95_release_us\n";
+  for (const int parts : {1, 3}) {
+    for (const int warp_steps : {0, 4}) {
+      for (const bool cold : {false, true}) {
+        std::vector<double> elapsed, release;
+        double actual_warp{};
+        for (int i = 0; i < samples; ++i) {
+          auto config = flop::test::orbital_system();
+          config.physics.enabled = true;
+          Universe world(std::move(config));
+          auto fixture = flop::test::powered_stack();
+          if (parts == 1) {
+            fixture.parts.resize(1);
+            fixture.parts.front().attachments.clear();
+          }
+          const auto id = world.add_craft(std::move(fixture), flop::test::stack_types());
+          const auto session = world.open_control(id).value();
+          world.submit(StepWarp{warp_steps});
+          if (!world.step().advanced) throw std::runtime_error("Wake setup failed");
+          if (cold) {
+            const auto start = Clock::now();
+            const bool released = UniversePhysicsAccess::release_quiet_shadow(world, id);
+            release.push_back(std::chrono::duration<double, std::micro>(Clock::now() - start).count());
+            if (!released) throw std::runtime_error("Wake fixture was not a quiet shadow");
+          }
+          world.control(session)->hold(HeldInput{std::nullopt, 0, 1});
+          const auto start = Clock::now();
+          const auto result = world.step();
+          elapsed.push_back(std::chrono::duration<double, std::micro>(Clock::now() - start).count());
+          if (result.blocked || !result.advanced || !UniversePhysicsAccess::neighborhood(world, id))
+            throw std::runtime_error("Controlled craft did not wake");
+          actual_warp = world.warp().warp;
+          if (actual_warp != (warp_steps == 0 ? 1 : 20))
+            throw std::runtime_error("Unexpected wake warp");
+        }
+        const auto report = [](std::vector<double> &values) {
+          const double mean = std::accumulate(values.begin(), values.end(), 0.0) / values.size();
+          std::ranges::sort(values);
+          return Timing{mean, values[(95 * values.size() + 99) / 100 - 1]};
+        };
+        const auto timing = report(elapsed);
+        std::cout << parts << ',' << actual_warp << ',' << (cold ? "cold" : "warm") << ','
+                  << samples << ',' << timing.mean_us << ',' << timing.p95_us << ',';
+        if (cold) {
+          const auto release_timing = report(release);
+          std::cout << release_timing.mean_us << ',' << release_timing.p95_us;
+        } else {
+          std::cout << ',';
+        }
+        std::cout << '\n';
+      }
+    }
+  }
+}
+
+void measure_repeated_wake() {
+  using namespace flop::world;
+  auto make_world = [] {
+    auto config = flop::test::orbital_system();
+    config.physics.enabled = true;
+    auto world = std::make_unique<Universe>(std::move(config));
+    auto fixture = flop::test::powered_stack();
+    fixture.parts.resize(1);
+    fixture.parts.front().attachments.clear();
+    const auto id = world->add_craft(std::move(fixture), flop::test::stack_types());
+    (void)world->open_control(id).value();
+    if (!world->step().advanced) throw std::runtime_error("Repeated wake setup failed");
+    return world;
+  };
+  auto warm = make_world();
+  auto cold = make_world();
+  const auto a = warm->craft_ids().front();
+  const auto b = cold->craft_ids().front();
+  const auto ws = warm->session_for_craft(a);
+  const auto cs = cold->session_for_craft(b);
+  std::vector<double> wt, ct, rt;
+  double max_position{}, max_velocity{}, max_angle{}, max_spin{};
+  for (int cycle = 0; cycle < 20; ++cycle) {
+    const auto release_start = Clock::now();
+    const bool released = UniversePhysicsAccess::release_quiet_shadow(*cold, b);
+    rt.push_back(std::chrono::duration<double, std::micro>(Clock::now() - release_start).count());
+    if (!released) throw std::runtime_error("Repeated wake shadow was not quiet");
+    const double steering = cycle % 2 == 0 ? 1 : -1;
+    warm->control(ws)->hold(HeldInput{std::nullopt, 0, steering});
+    cold->control(cs)->hold(HeldInput{std::nullopt, 0, steering});
+    const auto start_warm = Clock::now();
+    const auto warm_result = warm->step();
+    wt.push_back(std::chrono::duration<double, std::micro>(Clock::now() - start_warm).count());
+    const auto start_cold = Clock::now();
+    const auto cold_result = cold->step();
+    ct.push_back(std::chrono::duration<double, std::micro>(Clock::now() - start_cold).count());
+    if (!warm_result.advanced || !cold_result.advanced ||
+        !UniversePhysicsAccess::neighborhood(*cold, b) || cold->session_for_craft(b) != cs)
+      throw std::runtime_error("Repeated wake failed");
+    warm->control(ws)->hold(HeldInput{});
+    cold->control(cs)->hold(HeldInput{});
+    for (int step = 0; step < 60; ++step) {
+      if (!warm->step().advanced || !cold->step().advanced)
+        throw std::runtime_error("Repeated wake coast failed");
+      const auto &wc = warm->craft(a);
+      const auto &cc = cold->craft(b);
+      const auto w = wc.state_at(warm->ut_sec());
+      const auto c = cc.state_at(cold->ut_sec());
+      max_position = std::max(max_position, (w.position - c.position).length());
+      max_velocity = std::max(max_velocity, (w.velocity - c.velocity).length());
+      max_angle = std::max(max_angle, std::abs(wc.newtonian().angle_rad() - cc.newtonian().angle_rad()));
+      max_spin = std::max(max_spin, std::abs(wc.newtonian().angular_velocity_rad_per_s() -
+                                               cc.newtonian().angular_velocity_rad_per_s()));
+    }
+  }
+  const auto mean = [](const auto &v) { return std::accumulate(v.begin(), v.end(), 0.0) / v.size(); };
+  std::cout << "cycles,quiet_steps,warp,warm_wake_mean_us,cold_wake_mean_us,release_mean_us,"
+               "max_position_m,max_velocity_mps,max_heading_rad,max_spin_radps\n";
+  std::cout << 20 << ",60,1," << mean(wt) << ',' << mean(ct) << ',' << mean(rt) << ','
+            << max_position << ',' << max_velocity << ',' << max_angle << ',' << max_spin << '\n';
+}
+
+// Fixed pod and welded stack fixtures; timings include destruction or removal.
+void measure_reconstruction_by_parts() {
+  using namespace flop::world;
+  constexpr int samples = 4000;
+  std::cout << "parts,operation,samples,mean_us,p95_us\n";
+  for (const int parts : {1, 3}) {
+    auto config = flop::test::orbital_system();
+    config.physics.enabled = true;
+    Universe universe(std::move(config));
+    auto craft_config = flop::test::powered_stack();
+    if (parts == 1) {
+      craft_config.parts.resize(1);
+      craft_config.parts.front().attachments.clear();
+    }
+    const auto id = universe.add_craft(std::move(craft_config), flop::test::stack_types());
+    const auto &craft = universe.craft(id);
+    const auto seed = craft.orbit_state();
+    const auto colliders = craft.part_colliders();
+    const auto &origins = universe.orbital_origins();
+    const CoordFrameSnapshot frame{seed};
+    const PhysicsSettings settings;
+    physics::PhysicsNeighborhood existing(origins, frame);
+    const auto assembly = time_samples(samples, [&](int) {
+      existing.add_craft(craft, seed, colliders, settings.weld);
+      existing.remove_craft(id);
+    });
+    const auto combined = time_samples(samples, [&](int) {
+      physics::PhysicsNeighborhood neighborhood(origins, frame);
+      neighborhood.add_craft(craft, seed, colliders, settings.weld);
+    });
+    std::cout << parts << ",assembly_add_remove," << samples << ',' << assembly.mean_us << ','
+              << assembly.p95_us << '\n';
+    std::cout << parts << ",world_and_assembly_create_destroy," << samples << ','
+              << combined.mean_us << ',' << combined.p95_us << '\n';
+  }
+}
+
+// Contact release is intentionally not a production operation. This isolated
+// solver replay measures the warm-start state lost by reconstructing a touching pair.
+void measure_detailed_contact_rebuild() {
+  using namespace flop::world;
+  using world::test::CollisionFixture;
+  CollisionFixture scene(CollisionFixture::Kind::centered, 1, 10, false);
+  const auto a = scene.ids.front();
+  const auto b = scene.ids.back();
+  const auto &origins = scene.universe.orbital_origins();
+  auto left = scene.universe.craft(a).orbit_state();
+  auto right = left;
+  right.state.position.x += 2;
+  const auto frame = physics::coasting_frame(origins, left);
+  physics::PhysicsNeighborhood warm{origins, frame};
+  const PhysicsSettings settings;
+  warm.add_craft(scene.universe.craft(a), left, scene.universe.craft(a).part_colliders(), settings.weld);
+  warm.add_craft(scene.universe.craft(b), right, scene.universe.craft(b).part_colliders(), settings.weld);
+  const physics::AssemblySteps compression{
+      {a, {{}, {10}, {{1e-4, 0}}}}, {b, {{}, {10}, {{-1e-4, 0}}}},
+  };
+  warm.step(compression, 8, settings.substeps);
+  if (!warm.has_touching_contacts(a, b)) throw std::runtime_error("Contact fixture did not settle");
+  physics::PhysicsNeighborhood cold{origins, warm.snapshot()};
+  const auto identity = CoordTransform::between(origins, warm.snapshot(), warm.snapshot());
+  for (const auto id : scene.ids)
+    cold.import_assembly(scene.universe.craft(id), warm.export_assembly(id), identity);
+  const bool cold_before = cold.has_touching_contacts(a, b);
+  double max_pos{}, max_vel{};
+  int mismatch{};
+  for (int i = 0; i < 40; ++i) {
+    warm.step(compression, 0.05, settings.substeps);
+    cold.step(compression, 0.05, settings.substeps);
+    const auto wp = warm.assembly_motion(b).center_of_mass;
+    const auto wq = warm.assembly_motion(a).center_of_mass;
+    const auto cp = cold.assembly_motion(b).center_of_mass;
+    const auto cq = cold.assembly_motion(a).center_of_mass;
+    max_pos = std::max(max_pos, ((wp.position - wq.position) - (cp.position - cq.position)).length());
+    max_vel = std::max(max_vel, ((wp.velocity - wq.velocity) - (cp.velocity - cq.velocity)).length());
+    if (warm.has_touching_contacts(a, b) != cold.has_touching_contacts(a, b)) ++mismatch;
+  }
+  std::cout << "warm_contact_before,cold_contact_before,steps,step_sec,max_relative_position_m,"
+               "max_relative_velocity_mps,contact_mismatches\n";
+  std::cout << 1 << ',' << cold_before << ",40,0.05," << max_pos << ',' << max_vel << ','
+            << mismatch << '\n';
 }
 
 void compare_quiet_contacts() {
@@ -848,6 +1135,30 @@ int main(int argc, char **argv) try {
     measure_collision_index();
     return 0;
   }
+  if (argc == 2 && std::string_view(argv[1]) == "--controlled-residency") {
+    compare_controlled_residency();
+    return 0;
+  }
+  if (argc == 2 && std::string_view(argv[1]) == "--detailed-contact-rebuild") {
+    measure_detailed_contact_rebuild();
+    return 0;
+  }
+  if (argc == 2 && std::string_view(argv[1]) == "--repeated-wake") {
+    measure_repeated_wake();
+    return 0;
+  }
+  if (argc == 2 && std::string_view(argv[1]) == "--wake-divergence") {
+    measure_wake_divergence();
+    return 0;
+  }
+  if (argc == 2 && std::string_view(argv[1]) == "--controlled-wake-step") {
+    measure_controlled_wake_step();
+    return 0;
+  }
+  if (argc == 2 && std::string_view(argv[1]) == "--reconstruction-by-parts") {
+    measure_reconstruction_by_parts();
+    return 0;
+  }
   if (argc == 2 && std::string_view(argv[1]) == "--world-lifecycle") {
     measure_world_lifecycle();
     return 0;
@@ -855,6 +1166,8 @@ int main(int argc, char **argv) try {
   if (argc > 2 || (argc == 2 && std::string_view(argv[1]) == "--help")) {
     std::cerr << "Usage: flop_physics_benchmark [scenario.yaml | --idle-neighborhoods | "
                  "--distributed-neighborhoods | --distributed-rails | --world-lifecycle |\n"
+                 "--controlled-residency | --controlled-wake-step | --reconstruction-by-parts |\n"
+                 "--wake-divergence | --detailed-contact-rebuild | --repeated-wake |\n"
                  "--detailed-collisions | --compare-encounter-representations | "
                  "--compare-quiet-contacts | --collision-index | --instant-rapid-passes]\n";
     return argc > 2 ? 2 : 0;

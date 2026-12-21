@@ -2,6 +2,7 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <memory>
 #include <numbers>
 #include <stdexcept>
 #include <utility>
@@ -346,6 +347,70 @@ TEST_CASE("a craft outside the baseline links only when impact is within the adm
     CHECK(*approach.time_to_impact_sec > flop::world::ADMISSION_LEAD_SEC);
     CHECK_FALSE(approach.within_baseline);
   }
+}
+
+TEST_CASE("An approaching craft is admitted against the current dormant controlled state") {
+  using namespace flop::world;
+  const auto setup = [](bool cold) {
+    auto universe = std::make_unique<Universe>(UniverseConfig{
+        .bodies = {{"Root", 3e6, 9.8, 86400, {}}}, .physics = {.enabled = true}});
+    auto controlled = pod({3e6, 0}, {0, 5000});
+    controlled.parts.front().plugins.push_back(
+        {"CommandPlugin", true, flop::craft::plugin::CommandConfig{}}
+    );
+    controlled.plugins_resolved = true;
+    const auto target = add(*universe, std::move(controlled));
+    REQUIRE(universe->open_control(target));
+    REQUIRE(universe->step().advanced);
+    REQUIRE(UniversePhysicsAccess::neighborhood(*universe, target));
+    const auto session = universe->session_for_craft(target);
+    if (cold) {
+      REQUIRE(UniversePhysicsAccess::release_quiet_shadow(*universe, target));
+      REQUIRE_FALSE(UniversePhysicsAccess::neighborhood(*universe, target));
+      CHECK(universe->session_for_craft(target) == session);
+    }
+    // Move far from the released solver snapshot before introducing the newcomer.
+    for (int i = 0; i < 120; ++i) REQUIRE(universe->step().advanced);
+    if (cold) REQUIRE_FALSE(UniversePhysicsAccess::neighborhood(*universe, target));
+    const auto state = universe->craft(target).state_at(universe->ut_sec());
+    auto incoming = pod(state.position + Vec2d{6, 0}, state.velocity + Vec2d{-12.5, 0});
+    incoming.orbit->epoch_sec = universe->ut_sec();
+    const auto striker = add(*universe, std::move(incoming));
+    return std::tuple{std::move(universe), target, striker, session};
+  };
+  auto [warm, wa, wb, warm_session] = setup(false);
+  auto [cold, ca, cb, cold_session] = setup(true);
+  bool warm_joined = false, cold_joined = false;
+  std::optional<double> warm_impact, cold_impact;
+  for (int i = 0; i < 40; ++i) {
+    const auto wr = warm->step();
+    const auto cr = cold->step();
+    REQUIRE_FALSE(wr.blocked);
+    REQUIRE_FALSE(cr.blocked);
+    REQUIRE(wr.advanced);
+    REQUIRE(cr.advanced);
+    const auto *wl = UniversePhysicsAccess::neighborhood(*warm, wa);
+    const auto *cl = UniversePhysicsAccess::neighborhood(*cold, ca);
+    warm_joined |= wl && wl->contains(wb);
+    cold_joined |= cl && cl->contains(cb);
+    for (const auto &fact : wr.facts)
+      if (const auto *impact = std::get_if<PartCollision>(&fact); impact && !warm_impact)
+        warm_impact = impact->ut_sec;
+    for (const auto &fact : cr.facts)
+      if (const auto *impact = std::get_if<PartCollision>(&fact); impact && !cold_impact)
+        cold_impact = impact->ut_sec;
+  }
+  CHECK(warm_joined);
+  CHECK(cold_joined);
+  REQUIRE(warm_impact);
+  REQUIRE(cold_impact);
+  CHECK(*cold_impact == Approx(*warm_impact).margin(0.001));
+  CHECK(cold->session_for_craft(ca) == cold_session);
+  CHECK(warm->session_for_craft(wa) == warm_session);
+  const auto ws = warm->craft(wa).state_at(warm->ut_sec());
+  const auto cs = cold->craft(ca).state_at(cold->ut_sec());
+  CHECK((ws.position - cs.position).length() < 0.01);
+  CHECK((ws.velocity - cs.velocity).length() < 0.01);
 }
 
 TEST_CASE("An admitted encounter does not stop again while the craft share a solver") {
