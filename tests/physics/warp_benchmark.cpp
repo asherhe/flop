@@ -407,6 +407,10 @@ Timing measure_idle(IdleScene scene, int warp_steps, int samples) {
   };
   for (int warmup = 0; warmup < 40; ++warmup)
     step(warmup);
+  if (scene.controlled) {
+    for (const auto id : world.craft_ids())
+      UniversePhysicsAccess::keep_resident(world, id);
+  }
   const auto timing = time_samples(samples, step);
   std::set<const physics::PhysicsNeighborhood *> distinct;
   for (const auto id : world.craft_ids()) {
@@ -450,9 +454,11 @@ void compare_controlled_residency() {
             throw std::runtime_error("Controlled residency step failed");
         };
         for (int i = 0; i < 40; ++i) step(i);
-        if (cold) for (const auto id : world.craft_ids())
-          if (!UniversePhysicsAccess::release_quiet_shadow(world, id))
+        for (const auto id : world.craft_ids()) {
+          if (!cold) UniversePhysicsAccess::keep_resident(world, id);
+          else if (!UniversePhysicsAccess::release_quiet_shadow(world, id))
             throw std::runtime_error("Could not release quiet controlled shadow");
+        }
         const auto timing = time_samples(600, step);
         for (const auto id : world.craft_ids()) {
           const auto *local = UniversePhysicsAccess::neighborhood(world, id);
@@ -913,7 +919,7 @@ void compare_encounter_representations() {
 }
 
 
-// Known limitation (audit f95efb7, finding 3). Elapsed wall time until the
+// Known limitation (audit f95efb7, finding 3). Elapsed real time until the
 // first contact includes a different number of intervals at each approach
 // speed. Cross-speed timing comparisons are deferred until event stepping
 // determines the cost profile.

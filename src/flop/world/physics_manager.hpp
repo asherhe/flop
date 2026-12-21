@@ -80,6 +80,8 @@ public:
     LocalPhysicsPolicy policy;
     std::optional<double> quiet_since_ut{};
     bool managed{};
+    double shadow_quiet_real_sec{};
+    bool shadow_quiet_interrupted{};
   };
 
   struct Active {
@@ -97,7 +99,8 @@ public:
         const orbit::OriginHierarchy &origins,
         const orbit::OrbitState &state,
         const RecenterThresholds &thresholds,
-        CollisionRepresentation representation = CollisionRepresentation::detailed
+        CollisionRepresentation representation = CollisionRepresentation::detailed,
+        std::optional<Frame> requested_frame = {}
     );
 
     Active(
@@ -181,7 +184,7 @@ public:
       Universe &universe, CraftId member, std::optional<std::string_view> body
   );
   void select_regime(Universe &universe, bool rails_only);
-  void relieve_world_pressure(Universe &universe);
+  void update_shadow_residency(Universe &universe, double elapsed_real_sec);
   void session_expired(Universe &universe, CraftId id);
   [[nodiscard]] std::vector<WarpLimit> warp_limits(Universe &universe, bool preview_held);
   struct Subdivision {
@@ -232,6 +235,12 @@ private:
     std::vector<physics::PartColliders> geometry{};
     std::map<CraftId, Member>::node_type incoming;
   };
+  [[nodiscard]] std::unique_ptr<Active> make_managed_shadow(
+      Universe &universe,
+      CraftId id,
+      const orbit::OrbitState &center,
+      std::optional<orbit::OriginId> surface_origin
+  );
   void ensure_members(
       Universe &universe,
       CraftId &current,
@@ -348,10 +357,12 @@ private:
   // The session itself is owned by Universe and is unaffected by solver lifetime.
   struct ReleasedShadow {
     ControlSessionId session;
-    bool attached;
+    std::uint64_t attachment_revision;
+    std::optional<orbit::OriginId> surface_origin;
   };
   std::map<CraftId, ReleasedShadow> released_shadows_;
   void remember_released_shadow(const Universe &universe, CraftId id);
+  [[nodiscard]] bool has_predicted_shadow_interaction(Universe &universe, CraftId id);
   std::map<Pair, bool> reported_physics_;
   struct CollisionEpisode {
     CollisionEpisodeId id;

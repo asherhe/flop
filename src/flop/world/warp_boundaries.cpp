@@ -149,6 +149,28 @@ bool PhysicsManager::clearly_separated(
          (first->center - second->center).length() > radius + first->radius + second->radius;
 }
 
+bool PhysicsManager::has_predicted_shadow_interaction(Universe &universe, CraftId id) {
+  const auto order = universe.craft_order();
+  if (order.size() < 2) return false;
+  const auto radius = interaction_radius(universe, id);
+  if (!radius) return true;
+  const auto index = std::ranges::find(order, id) - order.begin();
+  const double end = universe.ut_sec() + WARNING_LEAD_SEC;
+  const auto &bounds = prepare_envelope_row(universe, end);
+  for (std::size_t peer = 0; peer < order.size(); ++peer) {
+    const auto other = order[peer];
+    if (other == id || universe.craft_is_frozen(other)) continue;
+    const auto other_radius = interaction_radius(universe, other);
+    if (!other_radius) continue;
+    const double combined = *radius + *other_radius;
+    if (clearly_separated(bounds[index], bounds[peer], combined + BASELINE_MARGIN_METERS)) continue;
+    const auto forecast = forecast_pair(universe, id, other, combined, end);
+    if (!forecast || !forecast->complete || forecast->within_baseline || forecast->encounter)
+      return true;
+  }
+  return false;
+}
+
 std::vector<PhysicsManager::Boundary> PhysicsManager::boundaries(
     Universe &universe, double end_ut_sec, std::vector<TickFact> *facts
 ) {

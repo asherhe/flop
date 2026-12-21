@@ -56,8 +56,9 @@ Run `build/tests/tests/flop_physics_benchmark.exe` with one of these options.
 - `--distributed-rails` runs the same 64 craft at both rates without opening control sessions and checks that there are zero solver worlds.
 - `--world-lifecycle` measures create/destroy pairs for a raw Box2D world, a neighborhood with no craft, and a craft assembly in an existing neighborhood.
 
-The timing output is CSV in wall-clock microseconds. Step modes discard 40 warm-up steps,
-report mean and p95, and verify both craft and solver counts. The lifecycle fixture runs 4,000
+The timing output is CSV in microseconds of real time. Step modes discard 40 warm-up steps,
+report mean and p95, and verify both craft and solver counts. Controlled step modes hold
+solver residency through the timed interval. The lifecycle fixture runs 4,000
 pairs per operation. To estimate break-even idle time, add neighborhood and assembly lifecycle
 means, divide by the difference between the one-craft and zero-craft step means, and multiply
 by 1/60 second of real time or warp/60 second of simulation time.
@@ -65,14 +66,15 @@ by 1/60 second of real time or warp/60 second of simulation time.
 ## Controlled residency and wake
 
 Run these retained modes of `flop_physics_benchmark`. Fixtures are frozen in-memory
-scenes, not game saves. Times are wall-clock microseconds; mean and p95 describe
+scenes, not game saves. Times are microseconds of real time; mean and p95 describe
 samples, not confidence intervals. These are Windows measurements on one machine;
 timing varied substantially between runs, especially in the tail.
 
 `--controlled-residency` uses 1 or 16 controlled three-part welded stacks, no passive
-craft, in separate Hamswell neighborhoods. After 40 warm-up steps, the cold arm
-releases quiet shadows through the existing capacity-pressure operations while retaining
-control sessions and craft-level work. It verifies residency and times 600 quiet steps.
+craft, in separate Hamswell neighborhoods. After 40 warm-up steps, the warm arm holds
+solver residency and the cold arm releases quiet shadows at committed UT to isolate
+quiet-step cost. Both arms retain control sessions and craft-level work, verify residency
+and time 600 quiet steps.
 
 | Craft | Warp | Warm mean / p95 (us) | Cold mean / p95 (us) |
 | --- | --- | --- | --- |
@@ -160,7 +162,7 @@ The braking fixture starts a thin striker at 96 m/s with a 0.85 m gap and applie
 against its approach for the first outer interval.
 The CSV reports missed target contacts, peak penetration sampled at committed outer endpoints,
 peak positive kinetic-energy gain in the system COM frame, world-step count in the target
-neighborhood, and wall time. It also reports inconclusive casts, invalid queries, steps that
+neighborhood, and elapsed real time. It also reports inconclusive casts, invalid queries, steps that
 advanced beyond an unresolved search, and the number and largest factor of budget-driven step
 enlargements.
 The 100:1 simultaneous encounters fail the ordinary penetration
@@ -201,7 +203,7 @@ collision fact from any pair. The CSV reports the final replay's response owner
 and the mean first-fact normal impulse across replays. Relative X velocity is
 for the injected pair at the end of the final replay's impact-containing step.
 The diagnostic column gives the mean count of instant collision diagnostic facts
-per replay. Each replay's time sums the wall time of its steps through the first
+per replay. Each replay's time sums the real time spent in its steps through the first
 collision fact. The CSV reports the mean and 95th percentile of those times.
 Different speeds take different numbers of steps to reach contact, so the elapsed
 times cannot compare response cost across speeds.

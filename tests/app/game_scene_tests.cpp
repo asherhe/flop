@@ -1479,7 +1479,12 @@ TEST_CASE("At Box2D capacity an idle shadow releases its slot and wakes on deman
     );
   REQUIRE_FALSE(PhysicsNeighborhood::at_world_capacity());
 
-  REQUIRE(universe.step().advanced);
+  for (int i = 0; i < 175; ++i)
+    REQUIRE(universe.step().advanced);
+  REQUIRE(UniversePhysicsAccess::neighborhood(universe, id));
+  CHECK(PhysicsNeighborhood::at_world_capacity());
+  for (int i = 0; i < 15; ++i)
+    REQUIRE(universe.step().advanced);
   CHECK_FALSE(UniversePhysicsAccess::neighborhood(universe, id));
   CHECK_FALSE(PhysicsNeighborhood::at_world_capacity());
   REQUIRE(universe.step().advanced);

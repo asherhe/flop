@@ -21,6 +21,7 @@ namespace {
 constexpr double RELEASE_MARGIN_METERS = 1.0;
 constexpr double ENCOUNTER_COOLDOWN_SEC = 0.125;
 constexpr double CONTACT_EPISODE_RELEASE_SEC = 0.02;
+constexpr double SHADOW_RELEASE_GRACE_REAL_SEC = 3.0;
 constexpr double RAILS_POSITION_ERROR_METERS = 0.001;
 constexpr double RAILS_ANGLE_ERROR_RAD = 0.001;
 constexpr double RAILS_VELOCITY_ERROR_M_PER_S = 0.01;
@@ -93,11 +94,16 @@ PhysicsManager::Active::Active(
     const orbit::OriginHierarchy &origins,
     const orbit::OrbitState &state,
     const RecenterThresholds &thresholds,
-    CollisionRepresentation representation
+    CollisionRepresentation representation,
+    std::optional<Frame> requested_frame
 ) :
     anchor_id(anchor), substeps(count), recenter(thresholds),
-    frame(ComovingFrame(state, thresholds)),
-    world(origins, std::get<ComovingFrame>(frame).snapshot(), representation) {}
+    frame(requested_frame ? std::move(*requested_frame) : Frame{ComovingFrame(state, thresholds)}),
+    world(
+        origins,
+        std::visit([](const auto &value) { return value.snapshot(); }, frame),
+        representation
+    ) {}
 
 PhysicsManager::Active::Active(
     const Active &source,
@@ -323,6 +329,9 @@ void PhysicsManager::Active::commit(
 ) {
   auto &registered = *entry.craft;
   auto &member = members.at(id);
+  member.shadow_quiet_interrupted |= entry.solver_owns_motion() || outcome.physics_event ||
+                                     !registered.newtonian().pending_part_loads().empty() ||
+                                     world.has_touching_contacts(id) || members.size() != 1;
   bool stays_authoritative = outcome.motion.has_value();
   if (outcome.motion) {
     const auto parts = registered.parts();
@@ -358,6 +367,7 @@ void PhysicsManager::Active::commit(
         next_ut_sec, registered.state_at(next_ut_sec), registered.origin_id()
     };
     if (!fits_rails_motion(registered, world, rails_endpoint)) {
+      member.shadow_quiet_interrupted = true;
       world.align_shadow(registered, rails_endpoint);
     }
   }
@@ -521,9 +531,25 @@ bool PhysicsManager::transfer_frame(
     Universe &universe, CraftId member, std::optional<std::string_view> body
 ) {
   auto *source = find(member);
-  if (!source || source->world.snapshot().origin.epoch != universe.ut_sec_ ||
-      physics::PhysicsNeighborhood::at_world_capacity())
-    return false;
+  if (physics::PhysicsNeighborhood::at_world_capacity()) return false;
+  if (!source) {
+    if (!settings_.enabled || rails_only_ || !universe.find_craft(member) ||
+        universe.craft_is_frozen(member))
+      return false;
+    const auto &entry = universe.craft_.at(member);
+    if (entry.colliders.empty() && !has_geometry(*entry.craft)) return false;
+    const auto sample = universe.sample_live_craft(member);
+    if (!sample) return false;
+    const auto surface = body ? std::optional{universe.origin_id(*body)} : std::nullopt;
+    auto awake = make_managed_shadow(
+        universe, member, {sample->ut_sec, sample->state, sample->output_origin_id}, surface
+    );
+    if (!awake->world.rigid_increment_within_cap(member, {}, 0)) return false;
+    active_.push_back(std::move(awake));
+    released_shadows_.erase(member);
+    return true;
+  }
+  if (source->world.snapshot().origin.epoch != universe.ut_sec_) return false;
 
   const auto &current_frame = source->world.snapshot();
   const auto origin =
@@ -544,6 +570,8 @@ bool PhysicsManager::transfer_frame(
   }
   destination->world.inherit_contact_timing(source->world.contact_timing());
   destination->members = std::move(source->members);
+  for (auto &[id, resident] : destination->members)
+    resident.shadow_quiet_real_sec = 0;
   *std::ranges::find(active_, source, &std::unique_ptr<Active>::get) = std::move(destination);
   return true;
 }
@@ -1110,7 +1138,10 @@ void PhysicsManager::commit_transfers(
     else if (entry.solver_owns_motion()) assign_solver_authority(entry, *destination);
     source->world.remove_craft(id);
     auto member = source->members.extract(id);
-    if (destination) destination->members.insert(std::move(member));
+    if (destination) {
+      member.mapped().shadow_quiet_interrupted = true;
+      destination->members.insert(std::move(member));
+    }
   }
   for (auto &[route, timing] : contact_timing)
     route.second->world.inherit_contact_timing(std::move(timing));
@@ -1816,6 +1847,7 @@ bool PhysicsManager::split_instant_pair(Universe &universe, const Pair &pair) {
   copy_assembly(universe, mover, local->world, separated->world);
   auto node = local->members.extract(mover);
   local->world.remove_craft(mover);
+  node.mapped().shadow_quiet_interrupted = true;
   separated->members.insert(std::move(node));
   active_.push_back(std::move(separated));
   if (local->anchor_id == mover) choose_anchor(universe, *local);
@@ -2111,6 +2143,7 @@ bool PhysicsManager::resolve_instant_event(
       outcome.local->world.apply_rigid_increment(std::move(*outcome.increment));
       assign_solver_authority(entry, *outcome.local);
       outcome.member->quiet_since_ut.reset();
+      outcome.member->shadow_quiet_interrupted = true;
     }
     craft.newtonian().set_solved_attitude(outcome.angle_rad, outcome.spin, outcome.momentum);
     craft.install_orbit_seed(outcome.seed);
@@ -2186,6 +2219,38 @@ bool PhysicsManager::pair_needs_detail(Universe &universe, const Pair &pair) con
   return false;
 }
 
+std::unique_ptr<PhysicsManager::Active> PhysicsManager::make_managed_shadow(
+    Universe &universe,
+    CraftId id,
+    const orbit::OrbitState &center,
+    std::optional<orbit::OriginId> surface_origin
+) {
+  std::optional<Active::Frame> frame;
+  if (surface_origin) {
+    auto surface_center = center;
+    const auto offset = universe.origins_.offset(center.origin_id, *surface_origin, center.epoch);
+    surface_center.origin_id = *surface_origin;
+    surface_center.state.position += offset.position;
+    surface_center.state.velocity += offset.velocity;
+    const auto &name = universe.origins_.origin(*surface_origin).name;
+    frame.emplace(std::in_place_type<SurfaceFrame>, universe.body(name).rotation(), surface_center);
+  }
+  auto local = std::make_unique<Active>(
+      id,
+      settings_.substeps,
+      universe.origins_,
+      center,
+      settings_.recenter,
+      CollisionRepresentation::detailed,
+      std::move(frame)
+  );
+  auto &entry = universe.craft_.at(id);
+  const auto colliders = entry.colliders.empty() ? entry.craft->part_colliders() : entry.colliders;
+  local->add(entry, center, colliders, settings_.weld, LocalPhysicsPolicy::event_driven);
+  local->members.at(id).managed = true;
+  return local;
+}
+
 void PhysicsManager::ensure_members(
     Universe &universe,
     CraftId &current,
@@ -2203,7 +2268,7 @@ void PhysicsManager::ensure_members(
     if (const auto released = released_shadows_.find(id);
         released != released_shadows_.end() && session) {
       needed |= session_id != released->second.session ||
-                (session->attached() && !released->second.attached);
+                session->attachment_revision() != released->second.attachment_revision;
       if (!needed) continue;
     }
     if (needed || session) requests.emplace_back(id, needed);
@@ -2221,36 +2286,32 @@ void PhysicsManager::ensure_members(
       if (has_session) throw std::domain_error("Controlled craft has no physics colliders");
       continue;
     }
-    const auto colliders =
-        entry.colliders.empty() ? entry.craft->part_colliders() : entry.colliders;
+    orbit::OrbitState center;
     if (const auto resume = waking.find(id); resume != waking.end()) {
-      auto local = std::make_unique<Active>(
-          id, settings_.substeps, universe.origins_, resume->second, settings_.recenter
-      );
-      local->add(
-          entry, resume->second, colliders, settings_.weld, LocalPhysicsPolicy::event_driven
-      );
-      active_.push_back(std::move(local));
+      center = resume->second;
     } else {
-      start(
-          universe,
-          id,
-          id,
-          colliders,
-          settings_.weld,
-          settings_.recenter,
-          settings_.substeps,
-          LocalPhysicsPolicy::event_driven
-      );
+      const auto sample = universe.sample_live_craft(id);
+      if (!sample) throw std::domain_error("Local physics craft has no committed orbital state");
+      center = {sample->ut_sec, sample->state, sample->output_origin_id};
     }
-    active_.back()->members.at(id).managed = true;
+    const auto released = released_shadows_.find(id);
+    const auto surface =
+        released == released_shadows_.end() ? std::nullopt : released->second.surface_origin;
+    active_.push_back(make_managed_shadow(universe, id, center, surface));
   }
 }
 
 void PhysicsManager::remember_released_shadow(const Universe &universe, CraftId id) {
   const auto session_id = universe.session_for_craft(id);
-  if (const auto *session = universe.control(session_id))
-    released_shadows_.insert_or_assign(id, ReleasedShadow{session_id, session->attached()});
+  const auto *session = universe.control(session_id);
+  if (!session) return;
+  const auto *local = find(id);
+  const auto surface = local && std::holds_alternative<SurfaceFrame>(local->frame)
+                           ? std::optional{local->world.snapshot().origin.origin_id}
+                           : std::nullopt;
+  released_shadows_.insert_or_assign(
+      id, ReleasedShadow{session_id, session->attachment_revision(), surface}
+  );
 }
 
 void PhysicsManager::session_expired(Universe &universe, CraftId id) {
@@ -2271,29 +2332,28 @@ void PhysicsManager::session_expired(Universe &universe, CraftId id) {
   release_craft(universe, id);
 }
 
-void PhysicsManager::relieve_world_pressure(Universe &universe) {
-  if (!physics::PhysicsNeighborhood::at_world_capacity()) return;
-  const auto urgent = boundaries(universe, universe.ut_sec());
-  std::optional<std::pair<bool, CraftId>> candidate;
+void PhysicsManager::update_shadow_residency(Universe &universe, double elapsed_real_sec) {
+  std::vector<CraftId> ready;
   for (const auto &local : active_) {
-    if (local->members.size() != 1) continue;
-    const auto id = local->members.begin()->first;
-    const auto &member = local->members.begin()->second;
-    const auto *session = universe.control(universe.session_for_craft(id));
-    if (!session || !member.managed || universe.craft_.at(id).solver_owns_motion() ||
-        requires_physics(universe, id, true))
+    if (local->members.size() != 1) {
+      for (auto &[id, member] : local->members)
+        member.shadow_quiet_real_sec = 0;
       continue;
-    if (std::ranges::any_of(urgent, [&](const Boundary &boundary) {
-          return boundary.pair.first == id || boundary.pair.second == id;
-        }))
+    }
+    auto &[id, member] = *local->members.begin();
+    if (!member.managed) continue;
+    const auto session = universe.session_for_craft(id);
+    const bool interrupted = std::exchange(member.shadow_quiet_interrupted, false);
+    if (interrupted || session == ControlSessionId::invalid ||
+        universe.craft_.at(id).solver_owns_motion() || universe.craft_is_frozen(id) ||
+        requires_physics(universe, id, true) || has_predicted_shadow_interaction(universe, id)) {
+      member.shadow_quiet_real_sec = 0;
       continue;
-    const auto score = std::pair{session->attached(), id};
-    if (!candidate || score < *candidate) candidate = score;
+    }
+    member.shadow_quiet_real_sec += elapsed_real_sec;
+    if (member.shadow_quiet_real_sec >= SHADOW_RELEASE_GRACE_REAL_SEC) ready.push_back(id);
   }
-  // Leave a slot for the next mandatory encounter. This is a committed-UT
-  // release of a quiet shadow, separate from speculative solver transfers.
-  if (candidate) {
-    const auto id = candidate->second;
+  for (const auto id : ready) {
     remember_released_shadow(universe, id);
     release_craft(universe, id);
   }
@@ -2369,9 +2429,6 @@ std::optional<WarpLimitReason> PhysicsManager::mandatory_reason(
 }
 
 void PhysicsManager::select_regime(Universe &universe, bool rails_only) {
-  if (rails_only && !rails_only_) {
-    released_shadows_.clear();
-  }
   if (rails_only && !rails_only_ && !active_.empty()) {
     for (const auto &local : active_) {
       if (local->compound() ||

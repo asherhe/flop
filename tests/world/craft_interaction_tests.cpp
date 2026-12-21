@@ -349,6 +349,56 @@ TEST_CASE("a craft outside the baseline links only when impact is within the adm
   }
 }
 
+TEST_CASE("A forecast encounter retains an isolated controlled shadow") {
+  using namespace flop::world;
+  Universe universe({.bodies = {{"Root", 3e6, 9.8, 86400, {}}}, .physics = {.enabled = true}});
+  auto controlled = pod({3e6, 0}, {0, 5000});
+  controlled.parts.front().plugins.push_back(
+      {"CommandPlugin", true, flop::craft::plugin::CommandConfig{}}
+  );
+  controlled.plugins_resolved = true;
+  const auto target = add(universe, std::move(controlled));
+  const auto peer = add(universe, pod({3e6 + 30, 0}, {-1, 5000}));
+  REQUIRE(universe.open_control(target));
+  const auto initial = universe.predict_craft_interaction(target, peer, 3, 60);
+  REQUIRE(initial.encounter);
+  CHECK(initial.encounter->ut_sec > 3);
+  for (int i = 0; i < 210; ++i) {
+    const auto step = universe.step();
+    REQUIRE_FALSE(step.blocked);
+    REQUIRE(step.advanced);
+    const auto *local = UniversePhysicsAccess::neighborhood(universe, target);
+    REQUIRE(local);
+    CHECK_FALSE(local->contains(peer));
+  }
+}
+
+TEST_CASE("Touching craft retain their controlled neighborhood through a quiet interval") {
+  using namespace flop::world;
+  Universe universe({.bodies = {{"Root", 3e6, 9.8, 86400, {}}}, .physics = {.enabled = true}});
+  auto controlled = pod({3e6, 0}, {0, 5000});
+  controlled.parts.front().plugins.push_back(
+      {"CommandPlugin", true, flop::craft::plugin::CommandConfig{}}
+  );
+  controlled.plugins_resolved = true;
+  const auto target = add(universe, std::move(controlled));
+  const auto peer = add(universe, pod({3e6, 1.999}, {0, 5000}));
+  REQUIRE(universe.open_control(target));
+  REQUIRE_FALSE(universe.step(StepRequest::service).blocked);
+  REQUIRE(universe.step().advanced);
+  const auto *initial = UniversePhysicsAccess::neighborhood(universe, target);
+  REQUIRE(initial);
+  REQUIRE(initial->has_touching_contacts(target, peer));
+  for (int i = 0; i < 210; ++i) {
+    const auto step = universe.step();
+    REQUIRE_FALSE(step.blocked);
+    REQUIRE(step.advanced);
+    const auto *local = UniversePhysicsAccess::neighborhood(universe, target);
+    REQUIRE(local);
+    CHECK(local->has_touching_contacts(target, peer));
+  }
+}
+
 TEST_CASE("An approaching craft is admitted against the current dormant controlled state") {
   using namespace flop::world;
   const auto setup = [](bool cold) {
@@ -364,14 +414,12 @@ TEST_CASE("An approaching craft is admitted against the current dormant controll
     REQUIRE(universe->step().advanced);
     REQUIRE(UniversePhysicsAccess::neighborhood(*universe, target));
     const auto session = universe->session_for_craft(target);
-    if (cold) {
-      REQUIRE(UniversePhysicsAccess::release_quiet_shadow(*universe, target));
-      REQUIRE_FALSE(UniversePhysicsAccess::neighborhood(*universe, target));
-      CHECK(universe->session_for_craft(target) == session);
-    }
-    // Move far from the released solver snapshot before introducing the newcomer.
-    for (int i = 0; i < 120; ++i) REQUIRE(universe->step().advanced);
-    if (cold) REQUIRE_FALSE(UniversePhysicsAccess::neighborhood(*universe, target));
+    if (!cold) UniversePhysicsAccess::keep_resident(*universe, target);
+    // Let the dormant craft coast beyond its last solver snapshot before the approach.
+    for (int i = 0; i < 310; ++i)
+      REQUIRE(universe->step().advanced);
+    CHECK(static_cast<bool>(UniversePhysicsAccess::neighborhood(*universe, target)) == !cold);
+    CHECK(universe->session_for_craft(target) == session);
     const auto state = universe->craft(target).state_at(universe->ut_sec());
     auto incoming = pod(state.position + Vec2d{6, 0}, state.velocity + Vec2d{-12.5, 0});
     incoming.orbit->epoch_sec = universe->ut_sec();

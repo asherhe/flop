@@ -99,7 +99,11 @@ struct UniversePhysicsAccess {
     );
   }
 
-  // Exercise the same quiet-shadow release used under world capacity pressure.
+  static void keep_resident(Universe &universe, CraftId id) {
+    resident(universe, id).members.at(id).managed = false;
+  }
+
+  // Isolate reconstruction from the quiet interval in short replay fixtures.
   static bool release_quiet_shadow(Universe &universe, CraftId id) {
     auto &manager = *universe.physics_manager_;
     const auto *local = manager.find(id);

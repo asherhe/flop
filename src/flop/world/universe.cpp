@@ -441,6 +441,7 @@ const ControlSession *Universe::control(ControlSessionId id) const noexcept {
 }
 
 void ControlSession::set_attached(bool attached) noexcept {
+  if (attached && !attached_) ++attachment_revision_;
   attached_ = attached;
   if (!attached_) clear_held_input();
 }
@@ -1269,7 +1270,7 @@ void Universe::finish_motion_effects(double dt_sec, std::vector<TickFact> &facts
   // Publish effects from the last firing interval before a dry engine shuts down.
   reconcile_actuation(facts);
   expire_detached_controls();
-  physics_manager_->relieve_world_pressure(*this);
+  physics_manager_->update_shadow_residency(*this, dt_sec / warp().warp);
 }
 
 } // namespace flop::world

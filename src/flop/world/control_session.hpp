@@ -91,6 +91,7 @@ public:
   [[nodiscard]] ControlSessionId id() const noexcept { return id_; }
   [[nodiscard]] CraftId craft() const noexcept { return craft_; }
   [[nodiscard]] bool attached() const noexcept { return attached_; }
+  [[nodiscard]] std::uint64_t attachment_revision() const noexcept { return attachment_revision_; }
   // the latched held input awaiting the next advancing step (read-only; the session owns it)
   [[nodiscard]] const HeldInput &held() const noexcept { return held_; }
 
@@ -112,6 +113,7 @@ private:
   CraftId craft_;
   Universe *universe_;
   bool attached_{true};
+  std::uint64_t attachment_revision_{};
   HeldInput held_{};
 };
 

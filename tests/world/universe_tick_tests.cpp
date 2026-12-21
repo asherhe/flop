@@ -159,7 +159,192 @@ void submit_throttle(Universe &universe, CraftId craft, double throttle) {
   universe.control(id)->submit(flop::world::SetThrottle{throttle});
 }
 
+void advance(Universe &universe, int steps) {
+  for (int i = 0; i < steps; ++i) {
+    const auto result = universe.step();
+    REQUIRE_FALSE(result.blocked);
+    REQUIRE(result.advanced);
+  }
+}
+
+struct ShadowFlight {
+  Universe world{
+      {.bodies = {root_body()}, .resources = resource_types(), .physics = {.enabled = true}}
+  };
+  CraftId id;
+  ControlSessionId session;
+
+  explicit ShadowFlight(double orbital_speed = 5000) {
+    auto config = steering_burn_craft();
+    config.parts.resize(1);
+    config.orbit->state.velocity.y = orbital_speed;
+    config.initial_attitude = {0.2, 0.14};
+    config.parts.front().plugins.front() = {
+        "CommandPlugin", true, CommandConfig{.auto_steerable = true}
+    };
+    auto types = craft_types();
+    types.front().colliders.polygons = {{{-0.5, -0.5}, {0.5, -0.5}, {0.5, 0.5}, {-0.5, 0.5}}};
+    id = world.add_craft(std::move(config), types);
+    REQUIRE(world.open_control(id));
+    session = world.session_for_craft(id);
+  }
+
+  [[nodiscard]] bool resident() const {
+    return UniversePhysicsAccess::neighborhood(world, id) != nullptr;
+  }
+};
+
 } // namespace
+
+TEST_CASE("Quiet orbital shadows use real time at controllable warp") {
+  ShadowFlight flight;
+  SECTION("at normal speed") {
+    CHECK(flight.world.warp().warp == 1);
+  }
+  SECTION("at accelerated speed") {
+    flight.world.submit(flop::world::StepWarp{4});
+    REQUIRE_FALSE(flight.world.step(flop::world::StepRequest::service).blocked);
+    REQUIRE(flight.world.warp().warp == 20);
+  }
+  advance(flight.world, 175);
+  REQUIRE(flight.resident());
+  advance(flight.world, 15);
+  CHECK_FALSE(flight.resident());
+  advance(flight.world, 20);
+  CHECK_FALSE(flight.resident());
+  CHECK(flight.world.session_for_craft(flight.id) == flight.session);
+}
+
+TEST_CASE("Intermittent steering restarts the orbital shadow grace interval") {
+  ShadowFlight flight;
+  advance(flight.world, 175);
+  REQUIRE(flight.resident());
+  hold_input(flight.world, flight.id, 0, 1);
+  advance(flight.world, 1);
+  CHECK(flight.world.craft(flight.id).control().steering() == 1);
+  hold_input(flight.world, flight.id, 0, 0);
+  advance(flight.world, 175);
+  CHECK(flight.resident());
+  advance(flight.world, 45);
+  CHECK_FALSE(flight.resident());
+}
+
+TEST_CASE("Pending part loads and residual motion restart orbital shadow grace") {
+  ShadowFlight flight;
+  advance(flight.world, 175);
+  REQUIRE(flight.resident());
+  auto &world = UniversePhysicsAccess::resident(flight.world, flight.id).world;
+  SECTION("a pending torque") {
+    flight.world.crafts().front().newtonian().apply_torque_at_part(0, 100);
+  }
+  SECTION("a residual translation") {
+    world.apply_rigid_increment(flight.id, {0.1, 0}, 0);
+  }
+  SECTION("a residual spin") {
+    world.apply_rigid_increment(flight.id, {}, 0.1);
+  }
+  advance(flight.world, 20);
+  CHECK(flight.resident());
+  advance(flight.world, 195);
+  CHECK_FALSE(flight.resident());
+}
+
+TEST_CASE("Orbital residency cycling preserves session configuration and committed rails motion") {
+  ShadowFlight warm;
+  ShadowFlight cold;
+  auto &craft = cold.world.crafts().front();
+  auto *pod = craft.find_auto_steer_command();
+  REQUIRE(pod);
+  pod->set_auto_steer_mode(flop::craft::AutoSteerMode::radial_out);
+  pod->set_auto_steer_target(0.75);
+  auto *session = cold.world.control(cold.session);
+  REQUIRE(session);
+
+  advance(warm.world, 1);
+  UniversePhysicsAccess::keep_resident(warm.world, warm.id);
+  advance(warm.world, 189);
+  advance(cold.world, 190);
+  REQUIRE(warm.resident());
+  REQUIRE_FALSE(cold.resident());
+  REQUIRE_FALSE(UniversePhysicsAccess::authoritative(cold.world, cold.id));
+  const auto orbit = craft.orbit_state();
+  const auto angle = craft.newtonian().angle_rad();
+  const auto momentum = craft.newtonian().angular_momentum_kg_m2_per_s();
+  const auto &reference = warm.world.craft(warm.id);
+  CHECK(orbit == reference.orbit_state());
+  CHECK(angle == reference.newtonian().angle_rad());
+  CHECK(momentum == reference.newtonian().angular_momentum_kg_m2_per_s());
+
+  REQUIRE(UniversePhysicsAccess::transfer_frame(cold.world, cold.id, {}));
+  CHECK_FALSE(UniversePhysicsAccess::authoritative(cold.world, cold.id));
+  CHECK(craft.orbit_state() == orbit);
+  CHECK(craft.newtonian().angle_rad() == angle);
+  CHECK(craft.newtonian().angular_momentum_kg_m2_per_s() == momentum);
+  CHECK(cold.world.control(cold.session) == session);
+  CHECK(session->attached());
+  CHECK(craft.control().throttle() == 0);
+  CHECK(craft.control().steering() == 0);
+  CHECK(pod->auto_steer_mode() == flop::craft::AutoSteerMode::radial_out);
+  CHECK(pod->auto_steer_target_rad() == 0.75);
+}
+
+TEST_CASE("Detached session expiry is independent of orbital residency") {
+  ShadowFlight warm;
+  ShadowFlight cold;
+  advance(warm.world, 1);
+  UniversePhysicsAccess::keep_resident(warm.world, warm.id);
+  advance(warm.world, 189);
+  advance(cold.world, 190);
+  REQUIRE(warm.resident());
+  REQUIRE_FALSE(cold.resident());
+
+  for (auto *flight : {&warm, &cold}) {
+    auto *session = flight->world.control(flight->session);
+    REQUIRE(session);
+    session->set_attached(false);
+    session->submit(flop::world::SetThrottle{0});
+    const auto ut = flight->world.ut_sec();
+    CHECK_FALSE(flight->world.step(flop::world::StepRequest::paused).advanced);
+    CHECK(flight->world.control(flight->session) == session);
+    CHECK_FALSE(session->attached());
+    const auto service = flight->world.step(flop::world::StepRequest::service);
+    REQUIRE(service.commands.size() == 1);
+    CHECK(service.commands.front().session == flight->session);
+    CHECK(flight->world.ut_sec() == ut);
+    CHECK(flight->world.session_for_craft(flight->id) == ControlSessionId::invalid);
+  }
+}
+
+TEST_CASE("Cold orbital shadows wake for reattachment, a part load, or a frame request") {
+  ShadowFlight flight(1000);
+  advance(flight.world, 190);
+  REQUIRE_FALSE(flight.resident());
+  auto *session = flight.world.control(flight.session);
+  REQUIRE(session);
+
+  SECTION("reattachment in the same session") {
+    session->set_attached(false);
+    session->set_attached(true);
+    advance(flight.world, 1);
+  }
+  SECTION("a pending one-step torque") {
+    auto &motion = flight.world.crafts().front().newtonian();
+    const auto momentum = motion.angular_momentum_kg_m2_per_s();
+    motion.apply_torque_at_part(0, 60);
+    advance(flight.world, 1);
+    CHECK(motion.angular_momentum_kg_m2_per_s() == Approx(momentum + 1).margin(1e-5));
+    CHECK(motion.pending_part_loads().empty());
+  }
+  SECTION("a requested rotating frame at committed UT") {
+    const auto ut = flight.world.ut_sec();
+    REQUIRE(UniversePhysicsAccess::transfer_frame(flight.world, flight.id, "Hamswell"));
+    const auto &frame = UniversePhysicsAccess::resident(flight.world, flight.id).world.snapshot();
+    CHECK(frame.origin.epoch == ut);
+    CHECK(frame.angular_velocity_rad_per_s == Approx(2 * std::numbers::pi / 86400));
+  }
+  CHECK(flight.resident());
+  CHECK(flight.world.control(flight.session) == session);
+}
 
 TEST_CASE("A dormant controlled craft wakes for its first burn without duplicating fuel") {
   const auto setup = [] {
@@ -179,7 +364,9 @@ TEST_CASE("A dormant controlled craft wakes for its first burn without duplicati
   const auto warm_id = warm->craft_ids().front();
   const auto cold_id = cold->craft_ids().front();
   const auto session = cold->session_for_craft(cold_id);
-  REQUIRE(UniversePhysicsAccess::release_quiet_shadow(*cold, cold_id));
+  UniversePhysicsAccess::keep_resident(*warm, warm_id);
+  advance(*warm, 190);
+  advance(*cold, 190);
   REQUIRE_FALSE(UniversePhysicsAccess::neighborhood(*cold, cold_id));
   CHECK(cold->session_for_craft(cold_id) == session);
   const double initial_fuel = tank_fuel(cold->craft(cold_id));
@@ -220,8 +407,11 @@ TEST_CASE("Repeated dormant wake preserves steering pulses and session identity"
   const auto warm_id = warm->craft_ids().front();
   const auto cold_id = cold->craft_ids().front();
   const auto session = cold->session_for_craft(cold_id);
+  UniversePhysicsAccess::keep_resident(*warm, warm_id);
   for (const double steering : {1.0, -1.0, 1.0}) {
-    REQUIRE(UniversePhysicsAccess::release_quiet_shadow(*cold, cold_id));
+    advance(*warm, 215);
+    advance(*cold, 215);
+    REQUIRE(UniversePhysicsAccess::neighborhood(*warm, warm_id));
     REQUIRE_FALSE(UniversePhysicsAccess::neighborhood(*cold, cold_id));
     CHECK(cold->session_for_craft(cold_id) == session);
     hold_input(*warm, warm_id, 0, steering);
@@ -232,10 +422,12 @@ TEST_CASE("Repeated dormant wake preserves steering pulses and session identity"
     CHECK(cold->craft(cold_id).control().steering() == steering);
     hold_input(*warm, warm_id, 0, 0);
     hold_input(*cold, cold_id, 0, 0);
-    for (int i = 0; i < 60; ++i) {
-      REQUIRE(warm->step().advanced);
-      REQUIRE(cold->step().advanced);
-    }
+    advance(*warm, 60);
+    advance(*cold, 60);
+    const auto a = warm->craft(warm_id).state_at(warm->ut_sec());
+    const auto b = cold->craft(cold_id).state_at(cold->ut_sec());
+    CHECK((a.position - b.position).length() < 0.001);
+    CHECK((a.velocity - b.velocity).length() < 0.001);
     CHECK(cold->craft(cold_id).control().steering() == 0);
     CHECK(cold->craft(cold_id).newtonian().angle_rad() ==
           Approx(warm->craft(warm_id).newtonian().angle_rad()).margin(0.001));
