@@ -2066,15 +2066,16 @@ std::vector<WarpLimit> PhysicsManager::warp_limits(Universe &universe, bool prev
   for (const auto id : universe.craft_ids()) {
     const auto reasons = mandatory_reasons(universe, id, preview_held);
     const auto *local = find(id);
-    for (const auto reason : reasons) {
-      // A player can suspend autosteer and hand off a settling craft to rails.
-      if (reason == MandatoryReason::autosteer || reason == MandatoryReason::settling ||
+    // Autosteer and settling can be handed off to rails; other reasons still cap warp.
+    constexpr std::array warp_reasons{
+        std::pair{MandatoryReason::actuation, WarpLimitReason::actuation},
+        std::pair{MandatoryReason::pending_part_load, WarpLimitReason::pending_part_load},
+        std::pair{MandatoryReason::contact, WarpLimitReason::contact},
+    };
+    for (const auto [reason, limit] : warp_reasons) {
+      if ((reasons & reason_bit(reason)) == 0 ||
           (reason == MandatoryReason::contact && local && local->compound()))
         continue;
-      const auto limit = reason == MandatoryReason::actuation ? WarpLimitReason::actuation
-                         : reason == MandatoryReason::pending_part_load
-                             ? WarpLimitReason::pending_part_load
-                             : WarpLimitReason::contact;
       limits.push_back({id, {}, CONTROLLABLE_WARP_LIMIT, CONTROLLABLE_WARP_INDEX, limit});
     }
   }
@@ -2100,12 +2101,15 @@ bool PhysicsManager::controlled(const Universe &universe, CraftId id) const noex
 
 bool PhysicsManager::needs_detail(Universe &universe, CraftId id) const {
   if (controlled(universe, id)) return true;
-  const auto reasons = mandatory_reasons(universe, id, true);
-  if (reasons.empty()) return false;
+  auto reasons = mandatory_reasons(universe, id, true);
+  if (reasons == 0) return false;
   const auto *local = find(id);
-  return !local || !local->compound() || std::ranges::any_of(reasons, [](MandatoryReason reason) {
-    return reason != MandatoryReason::contact && reason != MandatoryReason::settling;
-  });
+  if (local && local->compound()) {
+    reasons &= static_cast<MandatoryReasons>(
+        ~(reason_bit(MandatoryReason::contact) | reason_bit(MandatoryReason::settling))
+    );
+  }
+  return reasons != 0;
 }
 
 bool PhysicsManager::pair_needs_detail(Universe &universe, const Pair &pair) const {
@@ -2230,11 +2234,11 @@ void PhysicsManager::relieve_world_pressure(Universe &universe) {
   }
 }
 
-std::vector<PhysicsManager::MandatoryReason> PhysicsManager::mandatory_reasons(
+PhysicsManager::MandatoryReasons PhysicsManager::mandatory_reasons(
     Universe &universe, CraftId id, bool preview_held
 ) const {
   if (universe.craft_is_frozen(id)) return {};
-  std::vector<MandatoryReason> reasons;
+  MandatoryReasons reasons{};
   const auto &craft = universe.craft(id);
   const auto capability = craft.actuation_capability();
   auto control = craft.control();
@@ -2254,7 +2258,7 @@ std::vector<PhysicsManager::MandatoryReason> PhysicsManager::mandatory_reasons(
 
   if ((capability.can_actuate_throttle && control.throttle() > 0.0) ||
       (capability.can_actuate_steering && control.manual_steering() != 0.0))
-    reasons.push_back(MandatoryReason::actuation);
+    reasons |= reason_bit(MandatoryReason::actuation);
 
   if (capability.can_actuate_steering && control.manual_steering() == 0.0) {
     for (const auto &part : craft.parts()) {
@@ -2290,18 +2294,18 @@ std::vector<PhysicsManager::MandatoryReason> PhysicsManager::mandatory_reasons(
   }
   if (capability.can_actuate_steering && control.steering() != 0.0 &&
       control.manual_steering() == 0.0)
-    reasons.push_back(MandatoryReason::autosteer);
+    reasons |= reason_bit(MandatoryReason::autosteer);
   if (!craft.newtonian().pending_part_loads().empty())
-    reasons.push_back(MandatoryReason::pending_part_load);
+    reasons |= reason_bit(MandatoryReason::pending_part_load);
 
   const auto *local = find(id);
   if (!local) return reasons;
   if (local->world.has_touching_contacts(id) || local->world.had_contact_impulse(id))
-    reasons.push_back(MandatoryReason::contact);
+    reasons |= reason_bit(MandatoryReason::contact);
   const auto &member = local->members.at(id);
   if (member.authoritative &&
       (!member.quiet_since_ut || universe.ut_sec() - *member.quiet_since_ut < RAILS_QUIET_SEC))
-    reasons.push_back(MandatoryReason::settling);
+    reasons |= reason_bit(MandatoryReason::settling);
   return reasons;
 }
 
