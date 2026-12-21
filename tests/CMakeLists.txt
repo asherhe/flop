@@ -43,6 +43,7 @@ add_executable(flop_app_tests
     support/orbital_scene.cpp
     app/game_scene_tests.cpp
     app/frame_tests.cpp
+    app/visible_terrain_tests.cpp
     app/input_routing_tests.cpp
     app/maneuver_planner_tests.cpp
     app/particle_tests.cpp

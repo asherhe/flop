@@ -29,6 +29,7 @@ add_library(flop_core STATIC
     flop/physics/instant_response.cpp
     flop/view/auto_steer.cpp
     flop/view/flight_view.cpp
+    flop/view/visible_terrain.cpp
     flop/view/screen.cpp
     flop/view/input_router.cpp
     flop/view/lighting.cpp
