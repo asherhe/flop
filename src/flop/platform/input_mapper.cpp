@@ -104,6 +104,11 @@ void InputMapper::handle_event(const SDL_Event &event) {
 }
 
 FrameInput InputMapper::take_frame() {
+  if (SDL_GetMouseFocus()) {
+    float x, y;
+    SDL_GetMouseState(&x, &y);
+    frame_.pointer = Vec2d{x, y};
+  }
   return std::exchange(frame_, FrameInput{});
 }
 

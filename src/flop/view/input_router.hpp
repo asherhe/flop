@@ -6,6 +6,7 @@
 #include <variant>
 #include <vector>
 
+#include "flop/input/gesture.hpp"
 #include "flop/input/pilot_action.hpp"
 #include "flop/input/pilot_controller.hpp"
 #include "flop/platform/frame_input.hpp"
@@ -28,6 +29,10 @@ struct InputRouteContext {
   std::optional<app::ManeuverInput> maneuvers{};
   const world::Universe *universe{};
   world::CraftId pilot{world::CraftId::invalid};
+  double real_elapsed{};
+  std::optional<Vec2d> pilot_pixels{};
+  double camera_orientation_rad{};
+  std::optional<Vec2d> pointer_position{};
 
   [[nodiscard]] bool can_edit_maneuvers() const {
     return maneuver_map && maneuvers && universe && pilot != world::CraftId::invalid &&
@@ -59,12 +64,28 @@ struct PickIntent {
 
 using FieldInput = std::variant<platform::KeyInput, platform::TextInput>;
 
+struct ShowAutoSteerAim {};
+struct BeginAutoSteerAim {
+  double angle_rad;
+};
+struct SetAutoSteerAimDirection {
+  double angle_rad;
+};
+struct CancelAutoSteerAim {};
+using AutoSteerAimAction = std::variant<
+    ShowAutoSteerAim,
+    BeginAutoSteerAim,
+    SetAutoSteerAimDirection,
+    world::CommitAutoSteerAim,
+    CancelAutoSteerAim>;
+
 struct RoutedInput {
   ViewMode active{ViewMode::flight};
   std::vector<input::PilotAction> pilot;
   bool clear_pilot_input{};
   bool toggle_pause{};
   std::vector<world::SimulationCommand> commands;
+  std::vector<AutoSteerAimAction> auto_steer_aim;
   std::vector<CameraGesture> camera;
   std::vector<TonemapGesture> tonemap;
   std::vector<PickIntent> picks;
@@ -112,6 +133,12 @@ private:
 
   void game_key(const platform::KeyInput &key, RoutedInput &result);
 
+  input::GestureRecognizer gestures_;
+  bool gesture_captured_{};
+  std::optional<ViewMode> gesture_view_;
+  bool aiming_{};
+  bool aim_started_{};
+  std::optional<double> aim_direction_;
   std::optional<Vec2d> pointer_;
   PilotKeys held_;
   world::CraftId pilot_{world::CraftId::invalid};

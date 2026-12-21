@@ -2170,13 +2170,20 @@ PhysicsManager::Subdivision PhysicsManager::subdivision(const WarpStatus &warp) 
 std::vector<WarpLimit> PhysicsManager::warp_limits(Universe &universe, bool preview_held) {
   std::vector<WarpLimit> limits;
   for (const auto id : universe.craft_ids()) {
-    const auto reason = mandatory_reason(universe, id, preview_held);
-    if (!reason) continue;
+    const auto reasons = mandatory_reasons(universe, id, preview_held);
     const auto *local = find(id);
-    if (local && local->compound() &&
-        (*reason == WarpLimitReason::contact || *reason == WarpLimitReason::settling))
-      continue;
-    limits.push_back({id, {}, CONTROLLABLE_WARP_LIMIT, CONTROLLABLE_WARP_INDEX, *reason});
+    // Autosteer and settling can be handed off to rails; other reasons still cap warp.
+    constexpr std::array warp_reasons{
+        std::pair{MandatoryReason::actuation, WarpLimitReason::actuation},
+        std::pair{MandatoryReason::pending_part_load, WarpLimitReason::pending_part_load},
+        std::pair{MandatoryReason::contact, WarpLimitReason::contact},
+    };
+    for (const auto [reason, limit] : warp_reasons) {
+      if ((reasons & reason_bit(reason)) == 0 ||
+          (reason == MandatoryReason::contact && local && local->compound()))
+        continue;
+      limits.push_back({id, {}, CONTROLLABLE_WARP_LIMIT, CONTROLLABLE_WARP_INDEX, limit});
+    }
   }
   for (const auto &boundary : boundaries(universe, universe.ut_sec())) {
     if (boundary.kind == BoundaryKind::warning ||
@@ -2200,11 +2207,15 @@ bool PhysicsManager::controlled(const Universe &universe, CraftId id) const noex
 
 bool PhysicsManager::needs_detail(Universe &universe, CraftId id) const {
   if (controlled(universe, id)) return true;
-  const auto reason = mandatory_reason(universe, id, true);
-  if (!reason) return false;
+  auto reasons = mandatory_reasons(universe, id, true);
+  if (reasons == 0) return false;
   const auto *local = find(id);
-  return !local || !local->compound() ||
-         (*reason != WarpLimitReason::contact && *reason != WarpLimitReason::settling);
+  if (local && local->compound()) {
+    reasons &= static_cast<MandatoryReasons>(
+        ~(reason_bit(MandatoryReason::contact) | reason_bit(MandatoryReason::settling))
+    );
+  }
+  return reasons != 0;
 }
 
 bool PhysicsManager::pair_needs_detail(Universe &universe, const Pair &pair) const {
@@ -2359,10 +2370,11 @@ void PhysicsManager::update_shadow_residency(Universe &universe, double elapsed_
   }
 }
 
-std::optional<WarpLimitReason> PhysicsManager::mandatory_reason(
+PhysicsManager::MandatoryReasons PhysicsManager::mandatory_reasons(
     Universe &universe, CraftId id, bool preview_held
 ) const {
   if (universe.craft_is_frozen(id)) return {};
+  MandatoryReasons reasons{};
   const auto &craft = universe.craft(id);
   const auto capability = craft.actuation_capability();
   auto control = craft.control();
@@ -2380,10 +2392,11 @@ std::optional<WarpLimitReason> PhysicsManager::mandatory_reason(
     }
   }
 
-  if (capability.can_actuate_throttle && control.throttle() > 0.0)
-    return WarpLimitReason::actuation;
+  if ((capability.can_actuate_throttle && control.throttle() > 0.0) ||
+      (capability.can_actuate_steering && control.manual_steering() != 0.0))
+    reasons |= reason_bit(MandatoryReason::actuation);
 
-  if (capability.can_actuate_steering) {
+  if (capability.can_actuate_steering && control.manual_steering() == 0.0) {
     for (const auto &part : craft.parts()) {
       for (const auto &plugin : part.installed_plugins()) {
         const auto *pod = dynamic_cast<const craft::plugin::CommandPlugin *>(plugin.get());
@@ -2408,24 +2421,28 @@ std::optional<WarpLimitReason> PhysicsManager::mandatory_reason(
                sample->output_origin_id,
                sample->state,
                false,
-               orbit::orbital_orientation(sample->state)}
+               orbit::orbital_orientation(sample->state),
+               universe.autosteer_actuation_permitted(id)}
           );
         }
       }
     }
-    if (control.steering() != 0.0) return WarpLimitReason::actuation;
   }
-  if (!craft.newtonian().pending_part_loads().empty()) return WarpLimitReason::pending_part_load;
+  if (capability.can_actuate_steering && control.steering() != 0.0 &&
+      control.manual_steering() == 0.0)
+    reasons |= reason_bit(MandatoryReason::autosteer);
+  if (!craft.newtonian().pending_part_loads().empty())
+    reasons |= reason_bit(MandatoryReason::pending_part_load);
 
   const auto *local = find(id);
-  if (!local) return {};
+  if (!local) return reasons;
   if (local->world.has_touching_contacts(id) || local->world.had_contact_impulse(id))
-    return WarpLimitReason::contact;
+    reasons |= reason_bit(MandatoryReason::contact);
   const auto &member = local->members.at(id);
   if (universe.craft_.at(id).solver_owns_motion() &&
       (!member.quiet_since_ut || universe.ut_sec() - *member.quiet_since_ut < RAILS_QUIET_SEC))
-    return WarpLimitReason::settling;
-  return {};
+    reasons |= reason_bit(MandatoryReason::settling);
+  return reasons;
 }
 
 void PhysicsManager::select_regime(Universe &universe, bool rails_only) {

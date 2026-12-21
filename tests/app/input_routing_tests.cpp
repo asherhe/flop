@@ -387,7 +387,8 @@ TEST_CASE("Autosteer exclusively consumes its controls in flight and map") {
   context.pilot = id;
   context.presented_auto_steer = &widget;
   InputRouter router;
-  const auto toggle = route(router, context, {KeyInput{InputKey::e, true}});
+  const auto toggle =
+      route(router, context, {KeyInput{InputKey::e, true}, KeyInput{InputKey::e, false}});
   REQUIRE(toggle.commands.size() == 1);
   CHECK(std::holds_alternative<world::ToggleAutoSteer>(
       std::get<world::CraftCommand>(toggle.commands.front())));
@@ -534,6 +535,7 @@ TEST_CASE("keyboard actions resolve only while a pilot is bound and never follow
   const auto keys = {
       InputEvent{KeyInput{InputKey::z, true}},
       InputEvent{KeyInput{InputKey::e, true}},
+      InputEvent{KeyInput{InputKey::e, false}},
       InputEvent{KeyInput{InputKey::w, true}}
   };
   // With no pilot bound, keyboard piloting resolves to nothing.
@@ -559,4 +561,134 @@ TEST_CASE("keyboard actions resolve only while a pilot is bound and never follow
   CHECK(throttle_set(b) == 0.0);
   CHECK(b.commands.empty());
   CHECK(route(router, context, {WindowInput::focus_lost}).clear_pilot_input);
+}
+
+
+TEST_CASE("Autosteer tap resolves on release without entering aim") {
+  InputRouter router;
+  auto context = flight;
+  const auto down = route(router, context, {KeyInput{InputKey::e, true}});
+  CHECK(down.commands.empty());
+  REQUIRE(down.auto_steer_aim.size() == 1);
+  CHECK(std::holds_alternative<ShowAutoSteerAim>(down.auto_steer_aim[0]));
+  context.real_elapsed = input::gesture_hold_threshold_sec / 2;
+  const auto up = route(router, context, {KeyInput{InputKey::e, false}});
+  REQUIRE(up.commands.size() == 1);
+  CHECK(
+      std::holds_alternative<world::ToggleAutoSteer>(std::get<world::CraftCommand>(up.commands[0]))
+  );
+  REQUIRE(up.auto_steer_aim.size() == 1);
+  CHECK(std::holds_alternative<CancelAutoSteerAim>(up.auto_steer_aim[0]));
+}
+
+TEST_CASE("Autosteer aim follows the pointer relative to the pilot in both views") {
+  const auto mode = GENERATE(ViewMode::flight, ViewMode::map);
+  const bool by_motion = GENERATE(false, true);
+  const Viewport logical{100, 60}, drawable{200, 180};
+  PresentedMap shown{MapViewport::full(drawable, drawable), logical, {drawable, 2.0}, {}};
+  InputRouteContext context{mode, logical, drawable, mode == ViewMode::map ? &shown : nullptr};
+  context.pilot = world::CraftId{1};
+  context.pilot_pixels = Vec2d{80, 90};
+  context.camera_orientation_rad = 0.3;
+  context.pointer_position = Vec2d{60, 20};
+  InputRouter router;
+  const auto down = route(router, context, {KeyInput{InputKey::e, true}});
+  CHECK(down.commands.empty());
+  REQUIRE(down.auto_steer_aim.size() == 1);
+  CHECK(std::holds_alternative<ShowAutoSteerAim>(down.auto_steer_aim[0]));
+  RoutedInput held;
+  if (by_motion) {
+    const auto slight = route(router, context, {PointerMotion{{65, 17.5}, {5, -2.5}}});
+    CHECK(slight.auto_steer_aim.empty());
+    CHECK(slight.commands.empty());
+    held = route(router, context, {PointerMotion{{80, 10}, {15, -7.5}}});
+  } else {
+    context.real_elapsed = input::gesture_hold_threshold_sec;
+    held = route(router, context, {});
+  }
+  REQUIRE(held.auto_steer_aim.size() == 1);
+  const auto begin = std::get<BeginAutoSteerAim>(held.auto_steer_aim[0]);
+  CHECK(begin.angle_rad == Catch::Approx(std::atan2(30.0, 40.0) + 0.3 - std::numbers::pi / 2));
+  REQUIRE(held.commands.size() == 1);
+  CHECK(
+      std::get<world::BeginAutoSteerAim>(std::get<world::CraftCommand>(held.commands[0]))
+          .angle_rad == Catch::Approx(begin.angle_rad)
+  );
+  context.real_elapsed = 0;
+  CHECK(route(router, context, {}).commands.empty());
+  const auto moved = route(router, context, {PointerMotion{{50, 40}, {-10, 20}}});
+  REQUIRE(moved.auto_steer_aim.size() == 1);
+  const auto direction = std::get<SetAutoSteerAimDirection>(moved.auto_steer_aim[0]);
+  const double expected = std::atan2(-30.0, 20.0) + 0.3 - std::numbers::pi / 2;
+  CHECK(direction.angle_rad == Catch::Approx(expected));
+  REQUIRE(moved.commands.size() == 1);
+  CHECK(
+      std::get<world::AimAutoSteer>(std::get<world::CraftCommand>(moved.commands[0])).angle_rad ==
+      Catch::Approx(expected)
+  );
+  const auto released = route(router, context, {KeyInput{InputKey::e, false}});
+  REQUIRE(released.commands.size() == 1);
+  const auto &command = std::get<world::CraftCommand>(released.commands[0]);
+  CHECK(std::get<world::CommitAutoSteerAim>(command).angle_rad == Catch::Approx(expected));
+  REQUIRE(released.auto_steer_aim.size() == 1);
+  CHECK(std::holds_alternative<world::CommitAutoSteerAim>(released.auto_steer_aim[0]));
+}
+
+TEST_CASE("Autosteer aim cancellation consumes escape or right click and restores the target") {
+  const bool escape = GENERATE(true, false);
+  const bool confirmed = GENERATE(true, false);
+  InputRouter router;
+  auto context = flight;
+  context.pilot_pixels = Vec2d{80, 90};
+  (void)route(router, context, {PointerMotion{{60, 20}, {}}, KeyInput{InputKey::e, true}});
+  if (confirmed) {
+    context.real_elapsed = input::gesture_hold_threshold_sec;
+    REQUIRE(route(router, context, {}).commands.size() == 1);
+    context.real_elapsed = 0;
+  }
+  const auto cancelled =
+      escape ? route(router, context, {KeyInput{InputKey::escape, true}})
+             : route(router, context, {PointerEdge{PointerButton::right, {60, 20}, true}});
+  REQUIRE(cancelled.auto_steer_aim.size() == 1);
+  CHECK(std::holds_alternative<CancelAutoSteerAim>(cancelled.auto_steer_aim[0]));
+  if (confirmed) {
+    REQUIRE(cancelled.commands.size() == 1);
+    CHECK(
+        std::holds_alternative<world::CancelAutoSteerAim>(
+            std::get<world::CraftCommand>(cancelled.commands[0])
+        )
+    );
+  } else CHECK(cancelled.commands.empty());
+  CHECK_FALSE(cancelled.toggle_pause);
+  const auto release = route(router, context, {KeyInput{InputKey::e, false}});
+  CHECK(release.commands.empty());
+  CHECK(release.auto_steer_aim.empty());
+}
+
+TEST_CASE("Autosteer gesture ends on focus loss, view switch and widget consumption") {
+  const int scenario = GENERATE(0, 1, 2);
+  InputRouter router;
+  auto context = flight;
+  context.pilot_pixels = Vec2d{80, 90};
+  if (scenario == 2) context.field_focused = true;
+  (void)route(router, context, {PointerMotion{{60, 20}, {}}, KeyInput{InputKey::e, true}});
+  context.real_elapsed = input::gesture_hold_threshold_sec;
+  const auto held = route(router, context, {});
+  if (scenario == 2) CHECK(held.commands.empty());
+  else REQUIRE(held.commands.size() == 1);
+  context.real_elapsed = 0;
+  if (scenario == 0) {
+    const auto lost = route(router, context, {WindowInput::focus_lost});
+    REQUIRE(lost.auto_steer_aim.size() == 1);
+    CHECK(std::holds_alternative<CancelAutoSteerAim>(lost.auto_steer_aim[0]));
+    (void)route(router, context, {WindowInput::focus_gained});
+  } else if (scenario == 1) {
+    const auto switched = route(router, context, {KeyInput{InputKey::m, true}});
+    REQUIRE(switched.auto_steer_aim.size() == 1);
+    CHECK(std::holds_alternative<CancelAutoSteerAim>(switched.auto_steer_aim[0]));
+    context.active = ViewMode::map;
+  } else {
+    context.field_focused = false;
+  }
+  CHECK(route(router, context, {KeyInput{InputKey::e, false}}).commands.empty());
 }

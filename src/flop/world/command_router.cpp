@@ -21,6 +21,9 @@ bool CommandRouter::has_pending(ControlSessionId session) const {
 }
 
 std::vector<CommandRouter::Result> CommandRouter::drain(bool include_world_commands) {
+  std::erase_if(auto_steer_aims_, [&](const auto &entry) {
+    return access_->session_craft(entry.first) == CraftId::invalid;
+  });
   std::vector<CommandRouter::Result> results;
   results.reserve(pending_.size());
   // take the queue so commands submitted during execution (none today) wait for
@@ -52,6 +55,39 @@ std::vector<CommandRouter::Result> CommandRouter::drain(bool include_world_comma
                       pod->set_auto_steer_enabled(
                           !pod->auto_steer_enabled(), recipient->newtonian().angle_rad()
                       );
+                      return Status::applied;
+                    } else if constexpr (
+                        std::is_same_v<T, BeginAutoSteerAim> ||
+                        std::is_same_v<T, CommitAutoSteerAim>
+                    ) {
+                      auto *pod = recipient->find_auto_steer_command();
+                      if (!pod || !std::isfinite(value.angle_rad)) return Status::unsupported;
+                      if constexpr (std::is_same_v<T, BeginAutoSteerAim>) {
+                        auto_steer_aims_.try_emplace(
+                            entry.session,
+                            AutoSteerSnapshot{
+                                pod->auto_steer_enabled(),
+                                pod->auto_steer_mode(),
+                                pod->auto_steer_target_rad()
+                            }
+                        );
+                      } else auto_steer_aims_.erase(entry.session);
+                      pod->set_auto_steer_enabled(true, recipient->newtonian().angle_rad());
+                      if (!pod->auto_steer_enabled()) return Status::unsupported;
+                      pod->set_auto_steer_mode(craft::AutoSteerMode::manual);
+                      pod->set_auto_steer_target(value.angle_rad);
+                      return Status::applied;
+                    } else if constexpr (std::is_same_v<T, CancelAutoSteerAim>) {
+                      const auto saved = auto_steer_aims_.find(entry.session);
+                      auto *pod = recipient->find_auto_steer_command();
+                      if (saved == auto_steer_aims_.end() || !pod) return Status::unsupported;
+                      const auto previous = saved->second;
+                      auto_steer_aims_.erase(saved);
+                      pod->set_auto_steer_enabled(
+                          previous.enabled, recipient->newtonian().angle_rad()
+                      );
+                      pod->set_auto_steer_mode(previous.mode);
+                      pod->set_auto_steer_target(previous.angle_rad);
                       return Status::applied;
                     } else if constexpr (
                         std::is_same_v<T, AimAutoSteer> || std::is_same_v<T, SelectAutoSteerHold>

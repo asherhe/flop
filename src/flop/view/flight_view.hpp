@@ -33,6 +33,14 @@ struct FlightBuildInputs {
   std::map<std::string, TerrainView> *terrain_views{};
 };
 struct FlightDrawData;
+struct CameraState;
+// Tests whether either involved craft overlaps the current flight camera viewport.
+[[nodiscard]] bool collision_visible(
+    const world::Universe &universe,
+    const CameraState &camera,
+    Viewport viewport,
+    const world::PartCollision &collision
+);
 enum class CameraZoom { flight, map };
 struct CameraState {
   explicit CameraState(Focus anchor = {}, CameraZoom zoom = CameraZoom::flight) :
@@ -199,6 +207,7 @@ struct FlightDrawData {
   double ut_sec{};
   Viewport viewport{};
   PostProcessSettings post_process;
+  std::vector<std::pair<world::CraftId, Vec2d>> craft_pixels;
   std::vector<PlanetDraw> planets;
   std::vector<TerrainDraw> terrain;
   std::vector<SpriteDraw> sprites;

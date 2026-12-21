@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <span>
@@ -284,11 +285,22 @@ private:
   [[nodiscard]] bool needs_detail(Universe &universe, CraftId id) const;
   [[nodiscard]] bool pair_needs_detail(Universe &universe, const Pair &pair) const;
   static bool has_geometry(const craft::Craft &craft);
-  [[nodiscard]] std::optional<WarpLimitReason> mandatory_reason(
+  enum class MandatoryReason : std::uint8_t {
+    actuation = 1u << 0,
+    autosteer = 1u << 1,
+    pending_part_load = 1u << 2,
+    contact = 1u << 3,
+    settling = 1u << 4,
+  };
+  using MandatoryReasons = std::uint8_t;
+  [[nodiscard]] static constexpr MandatoryReasons reason_bit(MandatoryReason reason) noexcept {
+    return static_cast<MandatoryReasons>(reason);
+  }
+  [[nodiscard]] MandatoryReasons mandatory_reasons(
       Universe &universe, CraftId id, bool preview_held
   ) const;
   [[nodiscard]] bool requires_physics(Universe &universe, CraftId id, bool preview_held) const {
-    return mandatory_reason(universe, id, preview_held).has_value();
+    return mandatory_reasons(universe, id, preview_held) != 0;
   }
   void start(
       Universe &universe,

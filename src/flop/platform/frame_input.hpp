@@ -21,6 +21,7 @@ struct CameraInput {
 // ordered platform events gathered for one frame
 struct FrameInput {
   std::vector<InputEvent> events;
+  std::optional<Vec2d> pointer;
   bool quit{false};
 };
 

@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <unordered_map>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -81,7 +82,14 @@ private:
     pending_.push_back({session, std::move(command)});
   }
 
+  struct AutoSteerSnapshot {
+    bool enabled;
+    craft::AutoSteerMode mode;
+    double angle_rad;
+  };
+
   CraftAccess *access_;
+  std::unordered_map<ControlSessionId, AutoSteerSnapshot> auto_steer_aims_;
   std::vector<PendingCommand> pending_;
   bool pilot_locked_{};
 };

@@ -23,6 +23,7 @@
 #include "flop/input/pilot_controller.hpp"
 #include "flop/math/utils.hpp"
 #include "flop/physics/physics_neighborhood.hpp"
+#include "flop/view/view_state.hpp"
 #include "flop/world/command_router.hpp"
 #include "flop/world/comoving_frame.hpp"
 #include "flop/world/control_session.hpp"
@@ -1793,6 +1794,50 @@ TEST_CASE("Universe clamps warp against post-command throttle and held input") {
   CHECK(universe.craft(id).control().throttle() == Approx(0.6));
 }
 
+TEST_CASE("Interactions and contacts still limit warp with autosteer enabled") {
+  using namespace flop::world;
+  Universe universe({.bodies = {root_body()}, .resources = resource_types(),
+                     .physics = {.enabled = true}});
+  auto config = burn_craft();
+  config.parts.front().plugins.front().values = CommandConfig{true};
+  config.parts.front().plugins.push_back(
+      {"ReactionWheelPlugin", true, flop::craft::plugin::ReactionWheelConfig{40}}
+  );
+  const flop::physics::PartColliders square{{{{-.5, -.5}, {.5, -.5}, {.5, .5}, {-.5, .5}}}};
+  auto types = craft_types();
+  for (auto &type : types) type.colliders = square;
+  const auto first = universe.add_craft(config, types);
+  bool contact = false;
+  SECTION("predicted interaction") { config.orbit->state.position.x += 5; }
+  SECTION("contact") {
+    config.orbit->state.position.x += 1.1;
+    config.orbit->state.velocity.x -= 10;
+    contact = true;
+  }
+  const auto second = universe.add_craft(config, types);
+  const auto session = universe.open_control(first).value();
+  universe.control(session)->submit(ToggleAutoSteer{});
+  universe.control(session)->submit(AimAutoSteer{0.5});
+  if (contact) {
+    bool advanced = false;
+    for (int attempt = 0; attempt < 4 && !advanced; ++attempt) {
+      const auto result = universe.step();
+      REQUIRE_FALSE(result.blocked);
+      advanced = result.advanced;
+    }
+    REQUIRE(advanced);
+  }
+  universe.submit(StepWarp{5});
+  REQUIRE_FALSE(universe.step(StepRequest::service).blocked);
+  CHECK(universe.warp().warp == 20);
+  CHECK(universe.craft(first).find_auto_steer_command()->auto_steer_enabled());
+  CHECK(std::ranges::any_of(universe.warp().limits, [=](const auto &limit) {
+    return contact ? limit.first == first && limit.reason == WarpLimitReason::contact
+                   : limit.first == first && limit.second == second &&
+                         limit.reason == WarpLimitReason::interaction;
+  }));
+}
+
 TEST_CASE("Universe uses the entry lock on descent and discards locked held pulses") {
   using namespace flop::world;
   Universe universe({.bodies = {root_body()}, .resources = resource_types()});
@@ -1831,6 +1876,66 @@ TEST_CASE("Universe uses the entry lock on descent and discards locked held puls
   CHECK(universe.craft(id).control().throttle() == Approx(0.405));
 }
 
+TEST_CASE("Manual warp suspends active autosteer without waiting for settling") {
+  using namespace flop::world;
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
+  auto config = burn_craft();
+  config.parts.front().plugins.front().values = CommandConfig{true};
+  config.parts.front().plugins.push_back(
+      {"ReactionWheelPlugin", true, flop::craft::plugin::ReactionWheelConfig{40}}
+  );
+  const flop::physics::PartColliders square{{{{-.5, -.5}, {.5, -.5}, {.5, .5}, {-.5, .5}}}};
+  auto types = craft_types();
+  for (auto &type : types)
+    type.colliders = square;
+  const auto id = universe.add_craft(config, std::move(types));
+  const std::array colliders{square, square};
+  UniversePhysicsAccess::enable(
+      universe, id, id, colliders, {}, {100, 10}, 4, LocalPhysicsPolicy::event_driven
+  );
+  const auto session = universe.open_control(id).value();
+  universe.control(session)->submit(ToggleAutoSteer{});
+  universe.control(session)->submit(AimAutoSteer{0.5});
+  REQUIRE(universe.step().advanced);
+  REQUIRE(universe.craft(id).control().steering() != 0.0);
+  const auto before = universe.sample_live_craft(id).value();
+  const auto &craft = universe.craft(id);
+  const auto momentum = craft.newtonian().angular_momentum_kg_m2_per_s();
+  const auto heading = craft.newtonian().angle_rad();
+  const auto target = craft.find_auto_steer_command()->auto_steer_target_rad();
+  SECTION("a pending load still blocks while the craft is settling") {
+    auto *mutable_craft = static_cast<CraftAccess &>(universe).mutable_craft(id);
+    mutable_craft->newtonian().apply_torque_at_part(0, 1);
+    universe.submit(StepWarp{5});
+    REQUIRE_FALSE(universe.step(StepRequest::service).blocked);
+    CHECK(universe.warp().warp == 20);
+    REQUIRE_FALSE(universe.warp().limits.empty());
+    CHECK(universe.warp().limits.front().reason == WarpLimitReason::pending_part_load);
+    CHECK(craft.find_auto_steer_command()->auto_steer_enabled());
+    return;
+  }
+  SECTION("settling alone does not block the handoff") {
+    universe.submit(StepWarp{5});
+    REQUIRE_FALSE(universe.step(StepRequest::service).blocked);
+    REQUIRE(universe.warp().warp == 50);
+    CHECK_FALSE(universe.autosteer_actuation_permitted(id));
+    CHECK(craft.find_auto_steer_command()->auto_steer_enabled());
+    CHECK(craft.find_auto_steer_command()->auto_steer_target_rad() == target);
+    CHECK(craft.control().steering() == 0);
+    CHECK(craft.newtonian().angle_rad() == Approx(heading));
+    CHECK(craft.newtonian().angular_momentum_kg_m2_per_s() == Approx(momentum));
+    CHECK(universe.sample_live_craft(id)->state == before.state);
+    REQUIRE(universe.step().advanced);
+    CHECK(craft.control().steering() == 0);
+    universe.submit(StepWarp{-1});
+    REQUIRE_FALSE(universe.step(StepRequest::service).blocked);
+    CHECK(universe.autosteer_actuation_permitted(id));
+    CHECK(craft.find_auto_steer_command()->auto_steer_enabled());
+    REQUIRE(universe.step().advanced);
+    CHECK(craft.control().steering() != 0);
+  }
+}
+
 TEST_CASE("Universe limits warp for realizable steering and restores the single solver on return") {
   using namespace flop::world;
   Universe universe({.bodies = {root_body()}, .resources = resource_types()});
@@ -1851,12 +1956,13 @@ TEST_CASE("Universe limits warp for realizable steering and restores the single 
   const auto session = universe.open_control(id).value();
   universe.control(session)->submit(ToggleAutoSteer{});
   bool should_clamp = false;
+  bool should_remain_enabled = true;
   SECTION("an aligned passive hold permits rails") {}
-  SECTION("an enabled wheel realizes automatic torque") {
+  SECTION("automatic torque does not limit warp") {
     universe.control(session)->submit(AimAutoSteer{0.5});
-    should_clamp = true;
   }
   SECTION("a disabled wheel cannot realize automatic torque") {
+    should_remain_enabled = false;
     universe.control(session)->submit(AimAutoSteer{0.5});
     universe.control(session)->submit(
         SetPluginEnabled{
@@ -1868,6 +1974,10 @@ TEST_CASE("Universe limits warp for realizable steering and restores the single 
     universe.control(session)->hold({std::nullopt, 0, 0.25});
     should_clamp = true;
   }
+  SECTION("throttle still limits warp with autosteer enabled") {
+    universe.control(session)->submit(SetThrottle{0.5});
+    should_clamp = true;
+  }
 
   universe.submit(StepWarp{5});
   const auto service = universe.step(StepRequest::service);
@@ -1876,11 +1986,17 @@ TEST_CASE("Universe limits warp for realizable steering and restores the single 
   CHECK(universe.craft(id).control().manual_steering() == 0);
   CHECK(universe.craft(id).newtonian().angular_momentum_kg_m2_per_s() == 0);
   CHECK(universe.warp().warp == (should_clamp ? 20 : 50));
+  CHECK(
+      universe.craft(id).find_auto_steer_command()->auto_steer_enabled() == should_remain_enabled
+  );
   CHECK((UniversePhysicsAccess::neighborhood(universe) != nullptr) == should_clamp);
   if (!should_clamp) {
     universe.submit(StepWarp{-1});
     CHECK_FALSE(universe.step(StepRequest::service).advanced);
     CHECK(universe.warp().warp == 20);
+    CHECK(
+        universe.craft(id).find_auto_steer_command()->auto_steer_enabled() == should_remain_enabled
+    );
     CHECK(UniversePhysicsAccess::neighborhood(universe)->contains(id));
     CHECK(universe.ut_sec() == 0);
   }
@@ -2121,7 +2237,7 @@ TEST_CASE("An independent 20x burn follows the same cadence while another world 
 }
 
 
-TEST_CASE("Pilot announcements retain both first impacts alongside a warp stop") {
+TEST_CASE("Collision announcements retain both first impacts alongside a warp stop") {
   using namespace flop::world;
   test::CollisionFixture fixture(test::CollisionFixture::Kind::three, 20);
   auto &universe = fixture.universe;
@@ -2134,9 +2250,106 @@ TEST_CASE("Pilot announcements retain both first impacts alongside a warp stop")
   update.facts.emplace_back(
       PhysicsStop{pilot, fixture.ids[1], universe.ut_sec(), PhysicsStopReason::interaction, true}
   );
-  auto announced = update.impact_neighbors(pilot);
+  const flop::view::CameraState camera{pilot};
+  auto announced =
+      update.collision_announcements(universe, flop::view::ViewMode::map, camera, {800, 600});
   std::ranges::sort(announced);
-  CHECK(announced == std::vector{fixture.ids[1], fixture.ids[2]});
+  CHECK(
+      (announced == std::vector<std::string>{
+                        "target collision with left striker", "target collision with striker"
+                    })
+  );
+}
+
+TEST_CASE("Collision announcements use the flight viewport and include unpiloted craft") {
+  using namespace flop;
+  using namespace flop::world;
+  test::CollisionFixture fixture(test::CollisionFixture::Kind::three, 1);
+  auto &universe = fixture.universe;
+  const view::CameraState camera{fixture.ids[0]};
+  app::GameUpdate update;
+  PartCollision collision{};
+  collision.episode = CollisionEpisodeId{1};
+  collision.contact_phase = ContactPhase::first_impact;
+  collision.first.craft = fixture.ids[1];
+  collision.second.craft = fixture.ids[2];
+  collision.frame.origin = {universe.ut_sec(), {{3e6, 0}, {0, 5000}}, universe.origin_id("Root")};
+  collision.point_meters = {1000, 0};
+  update.facts.emplace_back(collision);
+  update.facts.emplace_back(collision); // Multiple part contacts in one episode.
+  collision.episode = CollisionEpisodeId{2};
+  collision.point_meters = {};
+  update.facts.emplace_back(collision);
+  collision.episode = CollisionEpisodeId{3};
+  collision.contact_phase = ContactPhase::continued;
+  update.facts.emplace_back(collision);
+
+  // The recorded impact is distant, but both craft are now in view.
+  CHECK(
+      update.collision_announcements(universe, view::ViewMode::flight, camera, {800, 600}).empty()
+  );
+  view::CameraState remote{fixture.ids[0]};
+  remote.position_meters = {1000, 0};
+  const auto flight =
+      update.collision_announcements(universe, view::ViewMode::flight, remote, {800, 600});
+  CHECK(
+      (flight == std::vector<std::string>{
+                     "striker collision with left striker", "striker collision with left striker"
+                 })
+  );
+  const auto map =
+      update.collision_announcements(universe, view::ViewMode::map, camera, {800, 600});
+  CHECK(
+      (map == std::vector<std::string>{
+                  "striker collision with left striker", "striker collision with left striker"
+              })
+  );
+  const view::CameraState unavailable_camera;
+  CHECK(
+      update.collision_announcements(universe, view::ViewMode::map, unavailable_camera, {0, 0}) ==
+      map
+  );
+
+  update.facts.clear();
+  collision.episode = CollisionEpisodeId{4};
+  collision.contact_phase = ContactPhase::first_impact;
+  collision.point_meters = {1000, 0};
+  update.facts.emplace_back(collision);
+  view::CameraState edge{fixture.ids[0]};
+  edge.position_meters = {10.5, 0};
+  CHECK(update.collision_announcements(universe, view::ViewMode::flight, edge, {800, 600}).empty());
+  view::CameraState rotated{fixture.ids[0]};
+  rotated.position_meters = edge.position_meters;
+  rotated.orientation_rad = std::numbers::pi / 2;
+  CHECK(
+      update.collision_announcements(universe, view::ViewMode::flight, rotated, {800, 600})
+          .size() == 1
+  );
+
+  // A sprite can remain visible after its craft center and collider leave the viewport.
+  craft::plugin::SpriteConfig sprite;
+  sprite.size_meters = {4, 4};
+  craft::CraftConfig config{
+      "Edge sprite",
+      craft::CraftOrbitState{"Root", {{3e6 + 9, 0}, {0, 5000}}, 0},
+      {},
+      {{"Pod", "pod", "Pod", {}, 0, {}, {{"Sprite", true, sprite}}}},
+      true
+  };
+  const std::vector<craft::PartTypeConfig> types{{"Pod", "Pod", 10, true, {}}};
+  const auto edge_sprite = universe.add_craft(config, types);
+  config.name = "Far craft";
+  config.orbit->state.position.x += 100;
+  config.parts.front().plugins.clear();
+  const auto far = universe.add_craft(config, types);
+  update.facts.clear();
+  collision.first.craft = edge_sprite;
+  collision.second.craft = far;
+  update.facts.emplace_back(collision);
+  CHECK(update.collision_announcements(universe, view::ViewMode::flight, camera, {800, 600}).empty());
+  auto *mutable_edge = static_cast<CraftAccess &>(universe).mutable_craft(edge_sprite);
+  mutable_edge->part("pod").get_plugin<craft::plugin::SpritePlugin>()->set_enabled(false);
+  CHECK(update.collision_announcements(universe, view::ViewMode::flight, camera, {800, 600}).size() == 1);
 }
 
 TEST_CASE("Revisiting an evaluated interval preserves its plugin outputs and settlement") {

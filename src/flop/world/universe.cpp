@@ -653,9 +653,25 @@ void Universe::discard_held_input() {
 
 void Universe::select_warp(std::size_t index, StepResult &result) {
   const bool rails_only = warp_ladder()[index] > CONTROLLABLE_WARP_LIMIT;
+  if (rails_only && !warp().rails_only) {
+    for (const auto id : craft_order_) {
+      auto &vehicle = *craft_.at(id).craft;
+      for (const auto &part : vehicle.parts()) {
+        for (const auto &plugin : part.installed_plugins()) {
+          if (auto *pod = dynamic_cast<craft::plugin::CommandPlugin *>(plugin.get()))
+            pod->suspend_steering();
+        }
+      }
+      vehicle.control().reset_steering();
+    }
+  }
   physics_manager_->select_regime(*this, rails_only);
   warp_manager_->select(index, ut_sec_, result);
   controls_.set_pilot_locked(rails_only);
+}
+
+bool Universe::autosteer_actuation_permitted(CraftId id) const noexcept {
+  return find_craft(id) && !warp().rails_only;
 }
 
 struct Universe::MotionBoundaries {
@@ -949,6 +965,7 @@ void Universe::prepare_subdivided_actuation(
         state,
         interval.pilot_locked,
         orbit::orbital_orientation(state),
+        autosteer_actuation_permitted(id),
     });
     prepared_plugins_->neighborhoods.try_emplace(id, inertia);
   }
@@ -1011,7 +1028,8 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
                seed->origin_id,
                seed->state,
                pilot_locked,
-               orbit::orbital_orientation(start.state)},
+               orbit::orbital_orientation(start.state),
+               autosteer_actuation_permitted(id)},
               seed,
           });
           return true;
@@ -1064,7 +1082,8 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
               seed.origin_id,
               state,
               pilot_locked,
-              orbit::orbital_orientation(seed.state)}}
+              orbit::orbital_orientation(seed.state),
+              autosteer_actuation_permitted(id)}}
         );
         return {};
       } catch (const std::domain_error &error) {
@@ -1143,6 +1162,7 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
               start_state,
               pilot_locked,
               orbit::orbital_orientation(start_state),
+              autosteer_actuation_permitted(id),
           });
           evaluation = prepared_plugins_->neighborhoods.try_emplace(id, start_inertia).first;
         }

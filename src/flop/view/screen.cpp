@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <type_traits>
 
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/view/map_sweep.hpp"
@@ -17,24 +18,51 @@ ScreenDrawData build_screen(
     const app::ManeuverPlanner &planner
 ) {
   ScreenDrawData screen;
+  for (const auto &action : input.auto_steer_aim) {
+    std::visit(
+        [&](const auto &value) {
+          using T = std::decay_t<decltype(value)>;
+          if constexpr (std::is_same_v<T, ShowAutoSteerAim>) {
+            views.auto_steer_aim_visible = true;
+          } else if constexpr (
+              std::is_same_v<T, BeginAutoSteerAim> || std::is_same_v<T, SetAutoSteerAimDirection>
+          ) {
+            views.auto_steer_aim_visible = true;
+            views.auto_steer_aim = value.angle_rad;
+          } else {
+            views.auto_steer_aim_visible = false;
+            views.auto_steer_aim.reset();
+          }
+        },
+        action
+    );
+  }
   auto &map = views.map;
   map.maneuvers.set_subject(map.subject);
   const auto viewport = map.presentation.viewport(drawable);
   const bool full_map = viewport && viewport->covers_drawable();
   const auto *active = universe.find_craft(full_map ? map.subject : views.flight.subject);
   const auto *command = active ? active->find_auto_steer_command() : nullptr;
+  const bool aiming = views.auto_steer_aim.has_value();
   const auto appearance = views.auto_steer.advance(
-      command && command->auto_steer_enabled(),
+      command &&
+          (views.auto_steer_aim_visible ||
+           (command->auto_steer_enabled() && universe.autosteer_actuation_permitted(
+                                                 static_cast<world::CraftId>(active->runtime_id())
+                                             ))),
       input.auto_steer_hovered,
-      input.auto_steer_dragging,
+      input.auto_steer_dragging || aiming,
       real_elapsed
   );
   // Ease the drawn target marker between holds; the simulation switches targets at once.
-  const std::optional<double> marker_target =
-      command ? std::optional{views.auto_steer_marker.advance(
-                    command->auto_steer_target_rad(), real_elapsed
-                )}
-              : std::nullopt;
+  std::optional<double> marker_target;
+  if (command)
+    marker_target = views.auto_steer_marker.advance(
+        views.auto_steer_aim.value_or(command->auto_steer_target_rad()),
+        aiming ? craft::AutoSteerMode::manual : command->auto_steer_mode(),
+        input.auto_steer_dragging || aiming,
+        real_elapsed
+    );
   const auto maneuver_direction = [&] {
     return active ? planner.steering_direction(
                         *active, universe, full_map ? map.maneuvers.draft() : nullptr

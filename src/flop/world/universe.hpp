@@ -315,6 +315,7 @@ public:
   [[nodiscard]] const ControlSession *control(ControlSessionId id) const noexcept;
 
   [[nodiscard]] const WarpStatus &warp() const noexcept;
+  [[nodiscard]] bool autosteer_actuation_permitted(CraftId craft) const noexcept;
   [[nodiscard]] static std::span<const double> warp_ladder() noexcept;
   void submit(WorldCommand command) { controls_.submit(std::move(command)); }
   // Address a craft command by session ID. A stale ID reports missing_target at delivery.

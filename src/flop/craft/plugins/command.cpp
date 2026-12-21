@@ -106,8 +106,20 @@ void CommandPlugin::tick(CraftContext &ctx, const StepState &step) {
   if (prepare_steering(step)) steer(ctx, ctx.control(), step);
 }
 
+void CommandPlugin::suspend_steering() noexcept {
+  braking_.reset();
+  capturing_ = false;
+  previous_target_.reset();
+  previous_target_time_.reset();
+}
+
 bool CommandPlugin::prepare_steering(const StepState &step) {
   if (!auto_steer_enabled_) return false;
+
+  if (!step.autosteer_actuation_permitted) {
+    suspend_steering();
+    return false;
+  }
 
   if (const auto direction = hold_direction(auto_steer_mode_, step)) {
     // The craft's nose points along local +Y at zero attitude.
@@ -115,10 +127,7 @@ bool CommandPlugin::prepare_steering(const StepState &step) {
         wrap_angle(std::atan2(direction->y, direction->x) - std::numbers::pi / 2.0);
   }
   if (step.pilot_locked) {
-    braking_.reset();
-    capturing_ = false;
-    previous_target_.reset();
-    previous_target_time_.reset();
+    suspend_steering();
     return false;
   }
   return true;

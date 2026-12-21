@@ -41,6 +41,8 @@ struct StepState {
   bool pilot_locked{};
   // Sign of angular momentum in the supplied orbital frame.
   int orbital_orientation{};
+  // Derived by the world for this craft and tick; does not alter stored settings.
+  bool autosteer_actuation_permitted{true};
 };
 
 class PartPlugin {

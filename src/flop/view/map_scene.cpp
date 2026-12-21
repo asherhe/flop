@@ -812,6 +812,8 @@ MapViewSnapshot build_map_view(const MapBuildInputs &inputs) {
   for (const auto &sample : result.samples) {
     const auto relative = camera_relative(sample.origin_id, sample.state.position, sample.ut_sec);
     const auto pixels = result.projection.project(relative);
+    if (const auto *id = std::get_if<world::CraftId>(&sample.id))
+      result.craft_pixels.emplace_back(*id, pixels);
     if (sample.radius_meters > 0.0) {
       const auto &orbit = universe.body(sample.name).config().orbit;
       const double scale = result.projection.pixels_per_meter;
