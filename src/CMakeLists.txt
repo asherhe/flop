@@ -48,6 +48,7 @@ add_library(flop_core STATIC
     flop/world/comoving_frame.cpp
     flop/world/surface_frame.cpp
     flop/world/terrain_profile.cpp
+    flop/world/terrain_forecast.cpp
     flop/world/craft_interaction.cpp
     flop/world/physics_manager.cpp
     flop/world/coord_frame.cpp

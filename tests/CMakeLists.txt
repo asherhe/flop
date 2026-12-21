@@ -31,6 +31,7 @@ add_executable(flop_core_tests
     world/local_frame_tests.cpp
     world/surface_frame_tests.cpp
     world/terrain_tests.cpp
+    world/terrain_forecast_tests.cpp
     world/craft_ownership_tests.cpp
     world/universe_tests.cpp
     world/universe_tick_tests.cpp
