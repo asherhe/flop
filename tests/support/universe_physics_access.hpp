@@ -85,8 +85,18 @@ struct UniversePhysicsAccess {
     return universe.physics_manager_->return_to_rails_for_warp(universe);
   }
 
+  static bool transfer_frame(Universe &universe, CraftId id, std::optional<std::string_view> body) {
+    return universe.physics_manager_->transfer_frame(universe, id, body);
+  }
+
+  static auto &resident(Universe &universe, CraftId id) {
+    return *universe.physics_manager_->find(id);
+  }
+
   static ComovingFrame replace_frame(Universe &universe, CraftId id, ComovingFrame frame) {
-    return std::exchange(universe.physics_manager_->find(id)->frame, std::move(frame));
+    return std::exchange(
+        std::get<ComovingFrame>(universe.physics_manager_->find(id)->frame), std::move(frame)
+    );
   }
 
   static void reimport_assembly(Universe &universe, CraftId id) {

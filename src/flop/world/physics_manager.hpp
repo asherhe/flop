@@ -4,11 +4,13 @@
 #include <map>
 #include <optional>
 #include <span>
+#include <variant>
 #include <vector>
 
 #include "flop/physics/instant_response.hpp"
 #include "flop/physics/physics_neighborhood.hpp"
 #include "flop/world/comoving_frame.hpp"
+#include "flop/world/surface_frame.hpp"
 #include "flop/world/universe.hpp"
 
 namespace flop::world {
@@ -39,8 +41,26 @@ public:
 
   struct Active;
 
+  struct PreparedFrameStep {
+    std::variant<ComovingFrame::PreparedStep, SurfaceFrame::PreparedStep> step;
+
+    [[nodiscard]] const CoordFrameStep &motion() const {
+      return std::visit(
+          [](const auto &prepared) -> const CoordFrameStep & { return prepared.motion(); }, step
+      );
+    }
+
+    [[nodiscard]] std::optional<CoordFrameSnapshot> snapshot_at(double ut) const {
+      return std::visit([ut](const auto &prepared) { return prepared.snapshot_at(ut); }, step);
+    }
+
+    void limit_to(double ut) {
+      std::visit([ut](auto &prepared) { prepared.limit_to(ut); }, step);
+    }
+  };
+
   struct NeighborhoodStep {
-    std::optional<ComovingFrame::PreparedStep> frame_step;
+    std::optional<PreparedFrameStep> frame_step;
     physics::AssemblySteps inputs;
     std::map<CraftId, orbit::OrbitState> certified_coast;
     std::map<CraftId, Outcome> outcomes;
@@ -67,7 +87,8 @@ public:
     CraftId anchor_id;
     int substeps;
     RecenterThresholds recenter;
-    ComovingFrame frame;
+    using Frame = std::variant<ComovingFrame, SurfaceFrame>;
+    Frame frame;
     physics::PhysicsNeighborhood world;
     std::map<CraftId, Member> members;
 
@@ -83,8 +104,12 @@ public:
     Active(
         const Active &source,
         const orbit::OriginHierarchy &origins,
-        CollisionRepresentation representation
+        CollisionRepresentation representation,
+        std::optional<Frame> replacement = {}
     );
+    [[nodiscard]] std::optional<PreparedFrameStep> prepare_frame(
+        const orbit::OriginHierarchy &origins, double next_ut_sec, bool retry
+    ) const;
     [[nodiscard]] bool compound() const noexcept {
       return world.representation() == CollisionRepresentation::compound;
     }
@@ -152,6 +177,11 @@ public:
   );
   void synchronize_committed_masses(Universe &universe, Step &step, const std::set<CraftId> &craft);
   void finish(Universe &universe, Step &step, double next_ut_sec, std::vector<TickFact> &facts);
+  // Replace the resident neighborhood's frame at committed UT. A body selects
+  // its surface frame. An empty selection returns the group to comoving flight.
+  [[nodiscard]] bool transfer_frame(
+      Universe &universe, CraftId member, std::optional<std::string_view> body
+  );
   void select_regime(Universe &universe, bool rails_only);
   void relieve_world_pressure(Universe &universe);
   void session_expired(Universe &universe, CraftId id);

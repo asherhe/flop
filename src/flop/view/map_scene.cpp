@@ -824,8 +824,7 @@ MapViewSnapshot build_map_view(const MapBuildInputs &inputs) {
         const auto offset = origins.offset(root->origin_id, sample.origin_id, ut).position;
         sunlight = compute_sunlight(offset.rotate(-camera.orientation_rad));
       }
-      const double day = universe.body(sample.name).config().day_length_sec;
-      const double spin = 2.0 * std::numbers::pi * (std::remainder(ut, day) / day);
+      const double spin = universe.body(sample.name).rotation().angle_rad(ut);
       result.draw.bodies.push_back(
           {.center_pixels = pixels,
            .radius_pixels = sample.radius_meters * scale,

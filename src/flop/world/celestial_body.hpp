@@ -7,6 +7,12 @@
 
 namespace flop::world {
 
+struct BodyRotation {
+  double period_sec;
+  [[nodiscard]] double angle_rad(double ut_sec) const;
+  [[nodiscard]] double rate_rad_per_s() const noexcept;
+};
+
 class CelestialBody {
 public:
   CelestialBody(
@@ -21,6 +27,8 @@ public:
   [[nodiscard]] const std::string &name() const noexcept { return config_.name; }
   [[nodiscard]] double gravitational_parameter() const noexcept { return gravitational_parameter_; }
   [[nodiscard]] double mass_kg() const noexcept { return mass_kg_; }
+
+  [[nodiscard]] BodyRotation rotation() const noexcept { return {config_.day_length_sec}; }
 
   // a child requires its parent's gravitational parameter; the root has none
   [[nodiscard]] orbit::OriginDefinition origin_definition(

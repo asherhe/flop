@@ -95,16 +95,33 @@ PhysicsManager::Active::Active(
     const RecenterThresholds &thresholds,
     CollisionRepresentation representation
 ) :
-    anchor_id(anchor), substeps(count), recenter(thresholds), frame(state, thresholds),
-    world(origins, frame.snapshot(), representation) {}
+    anchor_id(anchor), substeps(count), recenter(thresholds),
+    frame(ComovingFrame(state, thresholds)),
+    world(origins, std::get<ComovingFrame>(frame).snapshot(), representation) {}
 
 PhysicsManager::Active::Active(
     const Active &source,
     const orbit::OriginHierarchy &origins,
-    CollisionRepresentation representation
+    CollisionRepresentation representation,
+    std::optional<Frame> replacement
 ) :
     anchor_id(source.anchor_id), substeps(source.substeps), recenter(source.recenter),
-    frame(source.frame), world(origins, frame.snapshot(), representation) {}
+    frame(replacement ? std::move(*replacement) : source.frame),
+    world(
+        origins,
+        std::visit([](const auto &value) { return value.snapshot(); }, frame),
+        representation
+    ) {}
+
+std::optional<PhysicsManager::PreparedFrameStep> PhysicsManager::Active::prepare_frame(
+    const orbit::OriginHierarchy &origins, double next_ut_sec, bool retry
+) const {
+  if (const auto *surface = std::get_if<SurfaceFrame>(&frame))
+    return PreparedFrameStep{surface->prepare_step(next_ut_sec)};
+  auto prepared = std::get<ComovingFrame>(frame).prepare_step(origins, next_ut_sec, retry);
+  if (!prepared) return {};
+  return PreparedFrameStep{std::move(*prepared)};
+}
 
 void PhysicsManager::Active::add(
     Universe::CraftEntry &entry,
@@ -156,7 +173,7 @@ std::optional<BlockedTick> PhysicsManager::Active::prepare(
     bool retry,
     std::span<const CraftId> excluded
 ) {
-  step.frame_step = frame.prepare_step(universe.origins_, next_ut_sec, retry);
+  step.frame_step = prepare_frame(universe.origins_, next_ut_sec, retry);
   if (!step.frame_step) {
     return BlockedTick{
         anchor_id,
@@ -232,7 +249,10 @@ std::set<CraftId> PhysicsManager::Active::solve(
       states.emplace(
           id,
           CoordState{
-              {motion.position, craft.newtonian().angle_rad() + dt * spin}, motion.velocity, spin
+              {motion.position,
+               craft.newtonian().angle_rad() + dt * spin - requested.orientation_rad},
+              motion.velocity,
+              spin - requested.angular_velocity_rad_per_s
           }
       );
     }
@@ -275,14 +295,24 @@ std::set<CraftId> PhysicsManager::Active::solve(
 void PhysicsManager::Active::finish(
     Universe &universe, NeighborhoodStep &step, double next_ut_sec, const std::set<CraftId> *changed
 ) {
-  const auto &anchor = universe.craft(anchor_id);
-  const auto anchor_result = step.outcomes.find(anchor_id);
-  const auto anchor_endpoint =
-      anchor_result != step.outcomes.end() && anchor_result->second.motion
-          ? anchor_result->second.motion->center_of_mass
-          : orbit::OrbitState{next_ut_sec, anchor.state_at(next_ut_sec), anchor.origin_id()};
-  const auto committed_frame = frame.finish_step(std::move(*step.frame_step), anchor_endpoint);
-  world.finish_frame_step(*committed_frame);
+  if (auto *surface = std::get_if<SurfaceFrame>(&frame)) {
+    const auto shift = world.recenter_offset(SurfaceFrame::RECENTER_METERS);
+    world.finish_frame_step(*surface->finish_step(
+        std::get<SurfaceFrame::PreparedStep>(std::move(step.frame_step->step)),
+        universe.origins_,
+        shift
+    ));
+  } else {
+    const auto &anchor = universe.craft(anchor_id);
+    const auto anchor_result = step.outcomes.find(anchor_id);
+    const auto anchor_endpoint =
+        anchor_result != step.outcomes.end() && anchor_result->second.motion
+            ? anchor_result->second.motion->center_of_mass
+            : orbit::OrbitState{next_ut_sec, anchor.state_at(next_ut_sec), anchor.origin_id()};
+    world.finish_frame_step(*std::get<ComovingFrame>(frame).finish_step(
+        std::get<ComovingFrame::PreparedStep>(std::move(step.frame_step->step)), anchor_endpoint
+    ));
+  }
 
   for (const auto &[id, outcome] : step.outcomes) {
     commit(id, universe.craft_.at(id), outcome, next_ut_sec, !changed || changed->contains(id));
@@ -304,8 +334,9 @@ void PhysicsManager::Active::commit(
     const auto heading = world.part_state(id, heading_index);
     auto &newtonian = registered.newtonian();
     newtonian.set_solved_attitude(
-        heading.pose.angle_rad - registered.parts()[heading_index].angle_rad,
-        heading.angular_velocity_rad_per_s,
+        heading.pose.angle_rad + world.snapshot().orientation_rad -
+            registered.parts()[heading_index].angle_rad,
+        heading.angular_velocity_rad_per_s + world.snapshot().angular_velocity_rad_per_s,
         outcome.motion->angular_momentum_kg_m2_per_s
     );
     if (publish_motion) registered.install_orbit_seed(outcome.motion->center_of_mass);
@@ -480,6 +511,37 @@ void PhysicsManager::copy_assembly(
   destination.import_assembly(
       universe.craft(id), assembly, transform, universe.craft_.at(id).colliders
   );
+}
+
+bool PhysicsManager::transfer_frame(
+    Universe &universe, CraftId member, std::optional<std::string_view> body
+) {
+  auto *source = find(member);
+  if (!source || source->world.snapshot().origin.epoch != universe.ut_sec_ ||
+      physics::PhysicsNeighborhood::at_world_capacity())
+    return false;
+
+  const auto &current_frame = source->world.snapshot();
+  const auto origin =
+      body ? universe.origin_id(*body) : universe.craft(source->anchor_id).origin_id();
+  const auto center = current_frame.from_local(
+      universe.origins_, source->world.assembly_motion(source->anchor_id).center_of_mass, origin
+  );
+  Active::Frame frame = body ? Active::Frame{SurfaceFrame(universe.body(*body).rotation(), center)}
+                             : Active::Frame{ComovingFrame(center, source->recenter)};
+  auto destination = std::make_unique<Active>(
+      *source, universe.origins_, source->world.representation(), std::move(frame)
+  );
+  // Stage the entire group before replacing the resident solver. A frame
+  // with unrepresentable local motion leaves ownership and state untouched.
+  for (const auto &[id, state] : source->members) {
+    copy_assembly(universe, id, source->world, destination->world);
+    if (!destination->world.rigid_increment_within_cap(id, {}, 0)) return false;
+  }
+  destination->world.inherit_contact_timing(source->world.contact_timing());
+  destination->members = std::move(source->members);
+  *std::ranges::find(active_, source, &std::unique_ptr<Active>::get) = std::move(destination);
+  return true;
 }
 
 void PhysicsManager::transfer_assembly(
@@ -947,9 +1009,12 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
           ids[controlled_member == cluster.members.end() ? cluster.members.front()
                                                          : *controlled_member];
       const auto *source = find(current);
+      const auto *retained_frame = cluster.destination;
+      if (!retained_frame && source && std::holds_alternative<SurfaceFrame>(source->frame))
+        retained_frame = source;
       auto local =
-          cluster.destination
-              ? std::make_unique<Active>(*cluster.destination, universe.origins_, representation)
+          retained_frame
+              ? std::make_unique<Active>(*retained_frame, universe.origins_, representation)
               : std::make_unique<Active>(
                     current,
                     source ? source->substeps : settings_.substeps,
@@ -958,6 +1023,7 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
                     source ? source->recenter : settings_.recenter,
                     representation
                 );
+      if (!cluster.destination) local->anchor_id = current;
       cluster.destination = local.get();
       active_.push_back(std::move(local));
       auto &entry = step.neighborhoods.emplace_back(cluster.destination, NeighborhoodStep{}).second;
@@ -1110,13 +1176,14 @@ std::optional<BlockedTick> PhysicsManager::solve(
   auto entries = std::move(step.neighborhoods);
   const auto make_slice = [&](Active &local, double limit, const NeighborhoodStep &original) {
     NeighborhoodStep slice;
-    slice.frame_step = local.frame.prepare_step(universe.origins_, limit, true);
+    slice.frame_step = local.prepare_frame(universe.origins_, limit, true);
     if (!slice.frame_step) throw std::domain_error("Cannot sample the local frame at the checkpoint");
     for (const auto &[id, member] : local.members) {
       auto &saved = inputs.at(id);
       auto &input = slice.inputs[id];
       input = saved.inputs;
-      if (input.accelerations_m_per_s2.empty()) {
+      if (input.accelerations_m_per_s2.empty() ||
+          std::holds_alternative<SurfaceFrame>(local.frame)) {
         input.accelerations_m_per_s2 = local.world.effective_accelerations(id, slice.frame_step->motion(), universe);
       }
       slice.outcomes[id] = Outcome{saved.rails_inertia, saved.coasted_sec, !input.loads.empty(), {}};
@@ -1303,7 +1370,8 @@ void PhysicsManager::finish(
     Universe &universe, Step &step, double next_ut_sec, std::vector<TickFact> &facts
 ) {
   for (auto &[local, prepared] : step.neighborhoods) {
-    if (prepared.frame_step->used_numerical_fallback())
+    const auto *comoving = std::get_if<ComovingFrame::PreparedStep>(&prepared.frame_step->step);
+    if (comoving && comoving->used_numerical_fallback())
       facts.emplace_back(NumericalFallback{local->anchor_id, next_ut_sec, true});
     local->finish(universe, prepared, next_ut_sec);
   }
@@ -1944,7 +2012,9 @@ bool PhysicsManager::resolve_instant_event(
         return false;
       }
       auto increment = local->world.prepare_rigid_increment(
-          application.id, application.delta_velocity, application.delta_spin
+          application.id,
+          application.delta_velocity.rotate(-local->world.snapshot().orientation_rad),
+          application.delta_spin
       );
       if (!increment) {
         publish_diagnostic(InstantDiagnosticReason::velocity_cap);
@@ -1958,7 +2028,8 @@ bool PhysicsManager::resolve_instant_event(
               std::move(increment),
               local->world.representation(),
               seed,
-              heading.pose.angle_rad - parts[heading_index].angle_rad,
+              heading.pose.angle_rad + local->world.snapshot().orientation_rad -
+                  parts[heading_index].angle_rad,
               spin,
               momentum,
           }

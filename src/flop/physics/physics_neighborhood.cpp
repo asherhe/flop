@@ -162,7 +162,7 @@ struct CraftAssembly {
   [[nodiscard]] b2MassData compound_mass(std::span<const double> masses) const;
   [[nodiscard]] world::CoordState part_state(std::size_t part_index) const;
   [[nodiscard]] std::vector<world::CoordState> part_states() const;
-  [[nodiscard]] AssemblyMotion motion() const;
+  [[nodiscard]] AssemblyMotion motion(double frame_spin = 0) const;
   [[nodiscard]] bool has_touching_contacts() const;
   [[nodiscard]] bool had_contact_impulse() const;
   [[nodiscard]] std::vector<WeldSeparation> weld_separations() const;
@@ -355,7 +355,7 @@ std::vector<world::CoordState> CraftAssembly::part_states() const {
   return states;
 }
 
-AssemblyMotion CraftAssembly::motion() const {
+AssemblyMotion CraftAssembly::motion(double frame_spin) const {
   double total_mass_kg{};
   Vec2d weighted_position;
   Vec2d momentum;
@@ -372,7 +372,16 @@ AssemblyMotion CraftAssembly::motion() const {
         static_cast<double>(b2Body_GetRotationalInertia(body)) * b2Body_GetAngularVelocity(body);
   }
   const auto center = weighted_position / total_mass_kg;
-  return {{center, momentum / total_mass_kg}, angular_momentum - center.cross(momentum)};
+  angular_momentum -= center.cross(momentum);
+  if (frame_spin != 0) {
+    for (const auto body : bodies) {
+      const auto arm = from_solver(b2ToVec2(b2Body_GetWorldCenter(body))) - center;
+      const double inertia =
+          b2Body_GetRotationalInertia(body) + b2Body_GetMass(body) * arm.dot(arm);
+      angular_momentum += inertia * frame_spin;
+    }
+  }
+  return {{center, momentum / total_mass_kg}, angular_momentum};
 }
 
 bool CraftAssembly::has_touching_contacts() const {
@@ -508,7 +517,7 @@ struct SolverInputs {
     }
   }
 
-  void apply(bool first_step = true) const {
+  void apply(bool first_step = true, double load_turn = 0) const {
     for (const auto &update : bodies) {
       const auto center = b2Body_GetLocalCenter(update.body);
       if (update.mass.mass != b2Body_GetMass(update.body) ||
@@ -523,8 +532,11 @@ struct SolverInputs {
           b2Body_ApplyForce(load.body, load.force_newtons, load.point_meters, true);
         } else {
           // Box2D clears forces after each world step. Reapply the original
-          // force and moment about the COM in the prepared solver axes.
-          b2Body_ApplyForceToCenter(load.body, load.force_newtons, true);
+          // force and moment about the COM, keeping the prepared inertial direction.
+          const auto force = load_turn == 0
+                                 ? load.force_newtons
+                                 : solver_vector(from_solver(load.force_newtons).rotate(load_turn));
+          b2Body_ApplyForceToCenter(load.body, force, true);
           b2Body_ApplyTorque(load.body, load.moment_newton_meters, true);
         }
       }
@@ -683,7 +695,8 @@ struct PhysicsNeighborhood::Solver {
       double duration,
       int substeps,
       const SolverInputs *inputs,
-      const CompoundInterval *compound_interval = nullptr
+      const CompoundInterval *compound_interval = nullptr,
+      double frame_spin = 0
   );
   [[nodiscard]] bool coast(const CompoundInterval &interval, double begin, double end) const;
   [[nodiscard]] SolverInputs sample_gravity(const CompoundInterval &interval, double ut) const;
@@ -722,6 +735,7 @@ bool PhysicsNeighborhood::Solver::coast(
     b2Pos position;
     b2Vec2 velocity;
     b2Rot rotation;
+    float spin;
   };
   std::vector<Arc> arcs;
   arcs.reserve(assemblies.size());
@@ -747,8 +761,10 @@ bool PhysicsNeighborhood::Solver::coast(
     const auto local = end_frame.to_local(
         interval.origins, {end, destination->state, destination->native_origin_id}
     );
-    const auto angle =
-        b2Rot_GetAngle(b2Body_GetRotation(body)) + (end - begin) * b2Body_GetAngularVelocity(body);
+    const double inertial_spin =
+        b2Body_GetAngularVelocity(body) + start_frame->angular_velocity_rad_per_s;
+    const auto angle = b2Rot_GetAngle(b2Body_GetRotation(body)) + start_frame->orientation_rad +
+                       (end - begin) * inertial_spin - end_frame.orientation_rad;
     const auto rotation = solver_rotation(angle);
     const auto position = b2Sub(solver_vector(local.position), b2RotateVector(rotation, center));
     for (const auto &other : arcs)
@@ -762,12 +778,15 @@ bool PhysicsNeighborhood::Solver::coast(
          std::move(patches),
          b2ToPos(position),
          solver_vector(local.velocity),
-         rotation}
+         rotation,
+         solver_scalar(inertial_spin - end_frame.angular_velocity_rad_per_s)}
     );
   }
   for (const auto &arc : arcs) {
     b2Body_SetTransform(arc.body, arc.position, arc.rotation);
     b2Body_SetLinearVelocity(arc.body, arc.velocity);
+    if (start_frame->angular_velocity_rad_per_s != end_frame.angular_velocity_rad_per_s)
+      b2Body_SetAngularVelocity(arc.body, arc.spin);
   }
   return true;
 } catch (const std::domain_error &) {
@@ -783,7 +802,8 @@ void PhysicsNeighborhood::Solver::advance(
     double duration,
     int substeps,
     const SolverInputs *inputs,
-    const CompoundInterval *compound_interval
+    const CompoundInterval *compound_interval,
+    double frame_spin
 ) {
   world_steps = 0;
   contact_stats = {};
@@ -847,6 +867,16 @@ void PhysicsNeighborhood::Solver::advance(
       window_calls = 0;
     }
     const double remaining = window_end - elapsed;
+    const double load_turn = -frame_spin * elapsed;
+    if (inputs && load_turn != 0 && !inputs->loads.empty()) {
+      for (std::size_t i = 0; i < bodies.size(); ++i) {
+        const auto &update = inputs->bodies[i];
+        bodies[i].acceleration = solver_vector(
+            (from_solver(update.gravity_force_newtons) + update.force_newtons.rotate(load_turn)) /
+            update.mass.mass
+        );
+      }
+    }
     const double step = refinement.plan(
         bodies,
         remaining,
@@ -854,7 +884,7 @@ void PhysicsNeighborhood::Solver::advance(
         ContactRefinement::MAX_WORLD_STEPS - window_calls,
         contact_stats
     );
-    if (inputs && world_steps > 0) inputs->apply(false);
+    if (inputs && world_steps > 0) inputs->apply(false, load_turn);
     b2World_Step(world, static_cast<float>(step), substeps);
     ++world_steps;
     ++window_calls;
@@ -895,9 +925,8 @@ PhysicsNeighborhood::PhysicsNeighborhood(
     world::CollisionRepresentation representation
 ) : frame_(frame), solver_(std::make_unique<Solver>(representation)) {
   (void)origins.origin(frame_.origin.origin_id);
-  if (frame_.orientation_rad != 0 || frame_.angular_velocity_rad_per_s != 0) {
-    throw std::invalid_argument("A local physics world needs parallel nonrotating axes");
-  }
+  if (!std::isfinite(frame_.orientation_rad) || !std::isfinite(frame_.angular_velocity_rad_per_s))
+    throw std::invalid_argument("A local physics world needs finite frame rotation");
 }
 
 PhysicsNeighborhood::~PhysicsNeighborhood() = default;
@@ -991,7 +1020,7 @@ std::vector<world::CoordState> PhysicsNeighborhood::part_states(world::CraftId i
 }
 
 AssemblyMotion PhysicsNeighborhood::assembly_motion(world::CraftId id) const {
-  return solver_->assembly(id).motion();
+  return solver_->assembly(id).motion(frame_.angular_velocity_rad_per_s);
 }
 
 bool PhysicsNeighborhood::has_touching_contacts(world::CraftId id) const {
@@ -1189,6 +1218,8 @@ void PhysicsNeighborhood::apply_rigid_increment(
 }
 
 void PhysicsNeighborhood::step(double dt_sec, int substeps) {
+  if (frame_.angular_velocity_rad_per_s != 0)
+    throw std::logic_error("A rotating neighborhood needs a sampled frame interval");
   if (awaiting_frame_finish_) throw std::logic_error("Finish the preceding physics frame step");
   checked_step_duration(dt_sec, substeps);
   solver_->advance(frame_.origin.epoch, dt_sec, substeps, nullptr);
@@ -1202,6 +1233,8 @@ void PhysicsNeighborhood::advance_coasting_frame(double dt_sec) {
 }
 
 void PhysicsNeighborhood::step(const AssemblySteps &inputs, double dt_sec, int substeps) {
+  if (frame_.angular_velocity_rad_per_s != 0)
+    throw std::logic_error("A rotating neighborhood needs a sampled frame interval");
   solve(inputs, dt_sec, substeps);
   advance_coasting_frame(dt_sec);
 }
@@ -1229,12 +1262,36 @@ std::vector<Vec2d> PhysicsNeighborhood::effective_accelerations(
   return accelerations;
 }
 
+Vec2d PhysicsNeighborhood::recenter_offset(double threshold_meters) const {
+  Vec2d lo{}, hi{};
+  bool first = true;
+  bool outside = false;
+  for (const auto &[id, assembly] : solver_->assemblies) {
+    for (std::size_t i = 0; i < assembly->part_ids.size(); ++i) {
+      const auto p = assembly->part_state(i).pose.position_meters;
+      outside |= p.dot(p) > threshold_meters * threshold_meters;
+      if (first) {
+        lo = hi = p;
+        first = false;
+      } else {
+        lo = {std::min(lo.x, p.x), std::min(lo.y, p.y)};
+        hi = {std::max(hi.x, p.x), std::max(hi.y, p.y)};
+      }
+    }
+  }
+  const auto center = (lo + hi) * 0.5;
+  // A group wider than the precision envelope can still be centered. Use
+  // center drift for such a group to avoid rebasing every step at its ends.
+  if (outside && ((hi - lo).length() <= 2 * threshold_meters || center.length() > threshold_meters))
+    return center;
+  return {};
+}
+
 void PhysicsNeighborhood::step_in_frame(
     const AssemblySteps &inputs, const world::CoordFrameSnapshot &end, int substeps
 ) {
-  if (end.orientation_rad != 0 || end.angular_velocity_rad_per_s != 0) {
-    throw std::invalid_argument("Frame step requires parallel axes");
-  }
+  if (!std::isfinite(end.orientation_rad) || !std::isfinite(end.angular_velocity_rad_per_s))
+    throw std::invalid_argument("Frame step requires finite rotation");
   solve(inputs, end.origin.epoch - frame_.origin.epoch, substeps);
   frame_ = end;
   awaiting_frame_finish_ = true;
@@ -1368,31 +1425,42 @@ void PhysicsNeighborhood::synchronize_compound(
 void PhysicsNeighborhood::finish_frame_step(const world::CoordFrameStep &step) {
   const auto end = step.end();
   if (!awaiting_frame_finish_) throw std::logic_error("No solved frame step to finish");
-  if (end.origin.epoch != frame_.origin.epoch || end.orientation_rad != 0 ||
-      end.angular_velocity_rad_per_s != 0) {
-    throw std::invalid_argument("Rebase must preserve the solver time and parallel axes");
-  }
+  if (end.origin.epoch != frame_.origin.epoch)
+    throw std::invalid_argument("Rebase must preserve the solver time");
   if (const auto rebase = step.rebase()) {
-    // parallel axes keep both rotation and spin unchanged
     struct RebasedBody {
       b2BodyId body;
       b2Pos position;
+      b2Rot rotation;
       b2Vec2 velocity;
+      float spin;
     };
     std::vector<RebasedBody> rebased;
     for (const auto &[id, assembly] : solver_->assemblies) {
       for (const auto body : assembly->bodies) {
         const auto position = from_solver(b2ToVec2(b2Body_GetPosition(body)));
-        const auto velocity = from_solver(b2Body_GetLinearVelocity(body));
-        const auto state = rebase->transform_motion({position, velocity});
+        const auto rotation = b2Body_GetRotation(body);
+        const auto pose = rebase->transform_pose({position, b2Rot_GetAngle(rotation)});
+        const auto state = rebase->transform_state(
+            {{from_solver(b2ToVec2(b2Body_GetWorldCenter(body))), 0},
+             from_solver(b2Body_GetLinearVelocity(body)),
+             b2Body_GetAngularVelocity(body)}
+        );
         rebased.push_back(
-            {body, b2ToPos(solver_vector(state.position)), solver_vector(state.velocity)}
+            {body,
+             b2ToPos(solver_vector(pose.position_meters)),
+             end.orientation_rad == frame_.orientation_rad ? rotation
+                                                           : solver_rotation(pose.angle_rad),
+             solver_vector(state.velocity_m_per_s),
+             solver_scalar(state.angular_velocity_rad_per_s)}
         );
       }
     }
     for (const auto &state : rebased) {
-      b2Body_SetTransform(state.body, state.position, b2Body_GetRotation(state.body));
+      b2Body_SetTransform(state.body, state.position, state.rotation);
       b2Body_SetLinearVelocity(state.body, state.velocity);
+      if (end.angular_velocity_rad_per_s != frame_.angular_velocity_rad_per_s)
+        b2Body_SetAngularVelocity(state.body, state.spin);
     }
   }
   frame_ = end;
@@ -1480,7 +1548,9 @@ void PhysicsNeighborhood::solve(const AssemblySteps &inputs, double dt_sec, int 
     if (assembly->compound()) assembly->part_masses_kg = inputs.at(id).part_masses_kg;
   }
   batch.apply();
-  solver_->advance(frame_.origin.epoch, dt_sec, substeps, &batch);
+  solver_->advance(
+      frame_.origin.epoch, dt_sec, substeps, &batch, nullptr, frame_.angular_velocity_rad_per_s
+  );
 }
 
 } // namespace flop::physics

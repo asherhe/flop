@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <limits>
+#include <numbers>
 #include <stdexcept>
 #include <utility>
 
@@ -34,6 +35,14 @@ CelestialBody::CelestialBody(
   if (!positive_finite(gravitational_parameter_) || !positive_finite(mass_kg_)) {
     throw std::invalid_argument("Celestial body gravity or mass exceeds the representable domain");
   }
+}
+
+double BodyRotation::angle_rad(double ut_sec) const {
+  return 2.0 * std::numbers::pi * (std::remainder(ut_sec, period_sec) / period_sec);
+}
+
+double BodyRotation::rate_rad_per_s() const noexcept {
+  return 2.0 * std::numbers::pi / period_sec;
 }
 
 orbit::OriginDefinition CelestialBody::origin_definition(std::optional<double> parent_mu) const {

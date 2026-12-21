@@ -46,6 +46,7 @@ struct AssemblySnapshot {
 
 struct AssemblyMotion {
   orbit::StateVectors center_of_mass;
+  // About the assembly COM, including the inertial contribution from frame spin.
   double angular_momentum_kg_m2_per_s{};
 };
 
@@ -130,6 +131,7 @@ public:
   [[nodiscard]] world::CoordState part_state(world::CraftId id, std::size_t part_index) const;
   [[nodiscard]] std::vector<world::CoordState> part_states(world::CraftId id) const;
   [[nodiscard]] AssemblyMotion assembly_motion(world::CraftId id) const;
+  [[nodiscard]] Vec2d recenter_offset(double threshold_meters) const;
   [[nodiscard]] bool has_touching_contacts(world::CraftId id) const;
   [[nodiscard]] bool has_touching_contacts(world::CraftId a, world::CraftId b) const;
   [[nodiscard]] bool had_contact_impulse(world::CraftId id) const;
