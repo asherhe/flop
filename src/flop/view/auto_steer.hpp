@@ -60,16 +60,19 @@ private:
   double elapsed_sec_{};
 };
 
-// Eases the drawn autosteer target marker from its previous angle to the committed one over a
-// short real-time sweep. The simulation switches targets immediately; this is presentation only
-// and never writes back. Returns the angle to draw this frame.
+// Eases the drawn autosteer target marker between committed angles, and follows it while dragging.
+// The simulation switches targets immediately; this is presentation only and never writes back.
+// Returns the angle to draw this frame.
 class AutoSteerMarker {
 public:
   static constexpr double sweep_sec = 0.1;
-  [[nodiscard]] double advance(double committed_target_rad, double real_dt_sec);
+  [[nodiscard]] double advance(
+      double committed_target_rad, craft::AutoSteerMode mode, bool dragging, double real_dt_sec
+  );
 
 private:
   bool seeded_{};
+  craft::AutoSteerMode mode_{craft::AutoSteerMode::manual};
   double displayed_rad_{};
   double start_rad_{};
   double target_rad_{};

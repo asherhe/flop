@@ -40,21 +40,33 @@ AutoSteerAppearance AutoSteerPresentation::advance(
   return {scale_, hovered, dragging};
 }
 
-double AutoSteerMarker::advance(double committed_target_rad, double real_dt_sec) {
+double AutoSteerMarker::advance(
+    double committed_target_rad, craft::AutoSteerMode mode, bool dragging, double real_dt_sec
+) {
   const double committed = wrap_angle(committed_target_rad);
+  if (dragging) {
+    mode_ = mode;
+    displayed_rad_ = committed;
+    start_rad_ = committed;
+    target_rad_ = committed;
+    elapsed_sec_ = sweep_sec;
+    seeded_ = true;
+    return committed;
+  }
   if (!seeded_) {
     seeded_ = true;
+    mode_ = mode;
     displayed_rad_ = committed;
     start_rad_ = committed;
     target_rad_ = committed;
     return displayed_rad_;
   }
-  // A new committed target starts a fresh sweep from the angle shown this frame.
-  if (shortest_angle_delta(target_rad_, committed) != 0.0) {
+  if (mode != mode_) {
     start_rad_ = displayed_rad_;
-    target_rad_ = committed;
-    elapsed_sec_ = 0.0;
+    elapsed_sec_ = mode == craft::AutoSteerMode::manual ? sweep_sec : 0.0;
+    mode_ = mode;
   }
+  target_rad_ = committed;
   elapsed_sec_ = std::min(elapsed_sec_ + std::max(0.0, real_dt_sec), sweep_sec);
   const double t = sweep_sec > 0.0 ? elapsed_sec_ / sweep_sec : 1.0;
   const double ease = t * t * (3.0 - 2.0 * t);

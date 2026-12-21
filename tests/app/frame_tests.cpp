@@ -755,6 +755,25 @@ TEST_CASE("A verified lunar capture enters the forecast when its pass becomes cu
   CHECK(visible->ut_sec == Catch::Approx(crossing_ut));
 }
 
+TEST_CASE("Autosteer target marker follows dragging and stays put on release") {
+  using flop::craft::AutoSteerMode;
+  flop::view::AutoSteerMarker marker;
+  CHECK(marker.advance(0.0, AutoSteerMode::manual, false, 0.0) == 0.0);
+  CHECK(marker.advance(1.0, AutoSteerMode::prograde, false, 0.05) != 1.0);
+  CHECK(marker.advance(-1.0, AutoSteerMode::manual, true, 0.0) == 2.0 * std::numbers::pi - 1.0);
+  CHECK(marker.advance(0.75, AutoSteerMode::manual, true, 0.0) == 0.75);
+  CHECK(marker.advance(0.75, AutoSteerMode::manual, false, 0.0) == 0.75);
+}
+
+TEST_CASE("Autosteer marker completes a hold sweep while the target moves") {
+  using flop::craft::AutoSteerMode;
+  flop::view::AutoSteerMarker marker;
+  CHECK(marker.advance(0.0, AutoSteerMode::manual, false, 0.0) == 0.0);
+  CHECK(marker.advance(1.0, AutoSteerMode::prograde, false, 0.05) == Catch::Approx(0.5));
+  CHECK(marker.advance(1.1, AutoSteerMode::prograde, false, 0.05) == Catch::Approx(1.1));
+  CHECK(marker.advance(1.2, AutoSteerMode::prograde, false, 0.01) == Catch::Approx(1.2));
+}
+
 TEST_CASE("Flight autosteer directions use the committed native orbit and camera orientation") {
   using namespace flop;
   world::Universe world({.bodies = {{"Root", 1000, 100, 86400, {}}}});

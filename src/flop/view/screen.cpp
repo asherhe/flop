@@ -31,11 +31,14 @@ ScreenDrawData build_screen(
       real_elapsed
   );
   // Ease the drawn target marker between holds; the simulation switches targets at once.
-  const std::optional<double> marker_target =
-      command ? std::optional{views.auto_steer_marker.advance(
-                    command->auto_steer_target_rad(), real_elapsed
-                )}
-              : std::nullopt;
+  const std::optional<double> marker_target = command
+                                                  ? std::optional{views.auto_steer_marker.advance(
+                                                        command->auto_steer_target_rad(),
+                                                        command->auto_steer_mode(),
+                                                        input.auto_steer_dragging,
+                                                        real_elapsed
+                                                    )}
+                                                  : std::nullopt;
   const auto maneuver_direction = [&] {
     return active ? planner.steering_direction(
                         *active, universe, full_map ? map.maneuvers.draft() : nullptr
