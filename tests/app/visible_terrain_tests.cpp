@@ -4,6 +4,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "flop/view/flight_view.hpp"
 #include "flop/view/visible_terrain.hpp"
 
 using namespace flop;
@@ -59,6 +60,16 @@ TEST_CASE(
     valley |= p.length() < 100000;
   }
   CHECK(valley);
+  const double seam_angle = 2 * std::numbers::pi * 256 / profile.sample_count();
+  const Vec2d seam_camera{100000 * std::cos(seam_angle), 100000 * std::sin(seam_angle)};
+  const auto seam = terrain.visible(seam_camera, 0, camera);
+  REQUIRE(seam.surface.size() > 2);
+  for (std::size_t i = 1; i < seam.surface.size(); ++i) {
+    CHECK(
+        (seam.surface[i].camera_relative_meters - seam.surface[i - 1].camera_relative_meters)
+            .length() < 5.0
+    );
+  }
   const auto moved = terrain.visible({100000, 0}, 0.1, camera);
   REQUIRE_FALSE(moved.surface.empty());
   CHECK(
@@ -66,4 +77,55 @@ TEST_CASE(
        moved.surface[moved.surface.size() / 2].camera_relative_meters)
           .length() > 1e-6
   );
+}
+
+TEST_CASE("Flight terrain fills the solid side of rotated viewport extremes", "[terrain-view]") {
+  using namespace flop;
+  world::Universe world({.bodies = {{"Planet", 100000, 6, 1000, {}}}});
+  config::BodyVisualConfig visual;
+  visual.name = "Planet";
+  visual.color = "#729DE0";
+  const std::vector visuals{visual};
+  std::map<std::string, TerrainView> views;
+  CameraState camera{std::string{"Planet"}};
+  camera.position_meters = {100000, 0};
+  const auto inside = [](Vec2d p, Vec2d a, Vec2d b, Vec2d c) {
+    const double x = (b - a).cross(p - a);
+    const double y = (c - b).cross(p - b);
+    const double z = (a - c).cross(p - c);
+    return (x >= -1e-5 && y >= -1e-5 && z >= -1e-5) || (x <= 1e-5 && y <= 1e-5 && z <= 1e-5);
+  };
+  for (const double span : {0.2, 200.0}) {
+    for (const double orientation : {0.0, 0.7, 1.57}) {
+      camera.position_meters = {span == 0.2 ? 99990.0 : 100000.0, 0};
+      camera.lens_span_meters = span;
+      camera.orientation_rad = orientation;
+      const auto result = build_flight(
+          camera, {world, world::CraftId::invalid, visuals, nullptr, {1280, 720}, {}, {}, &views}
+      );
+      REQUIRE(result.terrain.size() == 1);
+      const auto &draw = result.terrain.front();
+      const auto expected = parse_hex_color(visual.color)->srgb_to_linear();
+      CHECK(draw.color.r == expected.r);
+      CHECK(draw.color.g == expected.g);
+      CHECK(draw.color.b == expected.b);
+      const auto projection = camera.projection({1280, 720});
+      for (int y = 0; y <= 720; y += 120) {
+        for (int x = 0; x <= 1280; x += 160) {
+          const Vec2d pixel{static_cast<double>(x), static_cast<double>(y)};
+          const auto relative = camera.position_meters + projection.unproject(pixel);
+          if (relative.length() >= 100000 - 8) continue;
+          bool covered = false;
+          for (std::size_t i = 2; i < draw.vertices.size(); ++i) {
+            const auto a = draw.vertices[i - 2], b = draw.vertices[i - 1], c = draw.vertices[i];
+            if (inside(pixel, {a.x, a.y}, {b.x, b.y}, {c.x, c.y})) {
+              covered = true;
+              break;
+            }
+          }
+          CHECK(covered);
+        }
+      }
+    }
+  }
 }

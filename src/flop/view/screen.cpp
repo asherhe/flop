@@ -51,7 +51,8 @@ ScreenDrawData build_screen(
          &universe.particles(),
          drawable,
          maneuver_direction(),
-         marker_target}
+         marker_target,
+         &flight.terrain_views}
     );
     draw_data.post_process = flight.post_process;
     draw_data.hud.auto_steer_appearance = appearance;

@@ -118,6 +118,7 @@ private:
       bool layout_current = true,
       const view::ResourceTableDraw *resource_table = nullptr
   );
+  struct TerrainPass;
   struct LightingPasses;
   struct FlightTargets;
   struct PreparedMaterial;
@@ -145,6 +146,7 @@ private:
   std::unique_ptr<TextureCache> textures_;
   std::unique_ptr<PipelineCache> pipelines_;
   std::unique_ptr<LightingPasses> lighting_passes_;
+  std::unique_ptr<TerrainPass> terrain_pass_;
   std::unique_ptr<material::MaterialRegistry> materials_;
   std::unique_ptr<PostProcessor> post_processor_;
   std::unique_ptr<MapPass> map_pass_;

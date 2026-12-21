@@ -426,6 +426,43 @@ FlightDrawData build_flight(const CameraState &camera, const FlightBuildInputs &
         static_cast<float>(body.config().radius_meters * pixels_per_meter),
         *visual,
     });
+    if (context.terrain_views && projection.viewport.width > 0 && projection.viewport.height > 0) {
+      const auto color = parse_hex_color(visual->color);
+      if (color) {
+        auto entry = context.terrain_views
+                         ->try_emplace(body.name(), body.name(), body.config().radius_meters)
+                         .first;
+        const auto visible =
+            entry->second.visible(-pos, body.rotation().angle_rad(result.ut_sec), projection);
+        if (visible.solid_viewport || !visible.surface.empty()) {
+          TerrainDraw draw{color->srgb_to_linear(), {}};
+          draw.color.a = 1;
+          if (visible.solid_viewport) {
+            const float w = static_cast<float>(projection.viewport.width);
+            const float h = static_cast<float>(projection.viewport.height);
+            draw.vertices = {{0, 0}, {0, h}, {w, 0}, {w, h}};
+          } else {
+            const auto &v = projection.viewport;
+            const double view_radius = std::max({
+                projection.unproject({0, 0}).length(),
+                projection.unproject({static_cast<double>(v.width), 0}).length(),
+                projection.unproject({0, static_cast<double>(v.height)}).length(),
+                projection.unproject({static_cast<double>(v.width), static_cast<double>(v.height)})
+                    .length(),
+            });
+            const double depth = 4 * view_radius + 4 * world::TerrainProfile::maximum_elevation_m;
+            draw.vertices.reserve(2 * visible.surface.size());
+            for (const auto &vertex : visible.surface) {
+              draw.vertices.push_back(project(vertex.camera_relative_meters));
+              draw.vertices.push_back(
+                  project(vertex.camera_relative_meters + depth * vertex.inward)
+              );
+            }
+          }
+          result.terrain.push_back(std::move(draw));
+        }
+      }
+    }
   }
 
   for (const auto &craft : universe.crafts()) {

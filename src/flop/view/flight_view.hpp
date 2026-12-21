@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -14,6 +15,7 @@
 #include "flop/view/focus.hpp"
 #include "flop/view/lighting.hpp"
 #include "flop/view/orthographic_projection.hpp"
+#include "flop/view/visible_terrain.hpp"
 #include "flop/world/universe.hpp"
 
 namespace flop::view {
@@ -28,6 +30,7 @@ struct FlightBuildInputs {
   // Animated autosteer target bearing for the subject; overrides the committed target so the
   // marker eases between holds. Presentation only.
   std::optional<double> auto_steer_target_rad{};
+  std::map<std::string, TerrainView> *terrain_views{};
 };
 struct FlightDrawData;
 enum class CameraZoom { flight, map };
@@ -96,6 +99,10 @@ struct SceneMaterials {
 
 struct PointF {
   float x{}, y{};
+};
+struct TerrainDraw {
+  Color color;
+  std::vector<PointF> vertices;
 };
 struct SpriteDraw {
   world::CraftId craft;
@@ -193,6 +200,7 @@ struct FlightDrawData {
   Viewport viewport{};
   PostProcessSettings post_process;
   std::vector<PlanetDraw> planets;
+  std::vector<TerrainDraw> terrain;
   std::vector<SpriteDraw> sprites;
   std::vector<LightDraw> lights;
   std::vector<ParticleDraw> particles;

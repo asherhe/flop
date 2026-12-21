@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -245,6 +246,119 @@ struct Renderer::LightingPasses {
   } point_light;
 };
 
+struct Renderer::TerrainPass {
+  struct Style {
+    shader::Float4 color;
+    float sweep_phase{-1};
+  };
+  using Vertex = std::array<float, 4>;
+  SDL_GPUDevice *device;
+  SDL_GPUGraphicsPipeline *pipeline;
+  shader::UniformBuffer<shader::CameraUniforms> camera;
+  shader::UniformBuffer<Style> style;
+  SDL_GPUBuffer *vertices{};
+  SDL_GPUTransferBuffer *transfer{};
+  Uint32 capacity{};
+
+  TerrainPass(
+      SDL_GPUDevice *device,
+      const shader::Shader &program,
+      shader::ShaderFormat format,
+      PipelineCache &pipelines
+  ) :
+      device(device),
+      pipeline(pipelines.get(
+          program, {.enabled = false}, scene_format, PipelineCache::VertexLayout::trajectory
+      )),
+      camera(
+          shader::prepare_uniform_buffer<shader::CameraUniforms>(
+              program,
+              format,
+              "Camera",
+              {{"pixel_to_clip",
+                shader::uniform_source<
+                    shader::CameraUniforms,
+                    &shader::CameraUniforms::pixel_to_clip>()}}
+          )
+      ),
+      style(
+          shader::prepare_uniform_buffer<Style>(
+              program,
+              format,
+              "TrajectoryStyle",
+              {{"trajectory_color", shader::uniform_source<Style, &Style::color>()},
+               {"sweep_phase", shader::uniform_source<Style, &Style::sweep_phase>()}}
+          )
+      ) {}
+
+  ~TerrainPass() {
+    if (vertices) SDL_ReleaseGPUBuffer(device, vertices);
+    if (transfer) SDL_ReleaseGPUTransferBuffer(device, transfer);
+  }
+
+  bool upload(SDL_GPUCommandBuffer *commands, const std::vector<view::TerrainDraw> &draws) {
+    std::size_t count = 0;
+    constexpr auto max_vertices = std::numeric_limits<Uint32>::max() / sizeof(Vertex);
+    for (const auto &draw : draws) {
+      if (draw.vertices.size() > max_vertices - count)
+        throw std::length_error("terrain vertex buffer");
+      count += draw.vertices.size();
+    }
+    if (!count) return false;
+    const auto bytes = static_cast<Uint32>(count * sizeof(Vertex));
+    if (bytes > capacity) {
+      const SDL_GPUBufferCreateInfo buffer_info{SDL_GPU_BUFFERUSAGE_VERTEX, bytes, 0};
+      auto *next_vertices = SDL_CreateGPUBuffer(device, &buffer_info);
+      if (!next_vertices) throw failure("create terrain vertex buffer");
+      const SDL_GPUTransferBufferCreateInfo transfer_info{
+          SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, bytes, 0
+      };
+      auto *next_transfer = SDL_CreateGPUTransferBuffer(device, &transfer_info);
+      if (!next_transfer) {
+        SDL_ReleaseGPUBuffer(device, next_vertices);
+        throw failure("create terrain transfer buffer");
+      }
+      if (vertices) SDL_ReleaseGPUBuffer(device, vertices);
+      if (transfer) SDL_ReleaseGPUTransferBuffer(device, transfer);
+      vertices = next_vertices;
+      transfer = next_transfer;
+      capacity = bytes;
+    }
+    auto *out = static_cast<Vertex *>(SDL_MapGPUTransferBuffer(device, transfer, true));
+    if (!out) throw failure("map terrain transfer buffer");
+    for (const auto &draw : draws)
+      for (const auto &point : draw.vertices)
+        *out++ = {point.x, point.y, -1, 1};
+    SDL_UnmapGPUTransferBuffer(device, transfer);
+    auto *copy = SDL_BeginGPUCopyPass(commands);
+    if (!copy) throw failure("begin terrain upload");
+    const SDL_GPUTransferBufferLocation source{transfer, 0};
+    const SDL_GPUBufferRegion destination{vertices, 0, bytes};
+    SDL_UploadToGPUBuffer(copy, &source, &destination, true);
+    SDL_EndGPUCopyPass(copy);
+    return true;
+  }
+
+  void draw(
+      SDL_GPUCommandBuffer *commands,
+      SDL_GPURenderPass *pass,
+      const shader::CameraUniforms &projection,
+      const std::vector<view::TerrainDraw> &draws,
+      std::vector<std::byte> &scratch
+  ) {
+    SDL_BindGPUGraphicsPipeline(pass, pipeline);
+    shader::push_uniforms(commands, camera, projection, scratch);
+    const SDL_GPUBufferBinding binding{vertices, 0};
+    SDL_BindGPUVertexBuffers(pass, 0, &binding, 1);
+    Uint32 first = 0;
+    for (const auto &draw : draws) {
+      const auto &c = draw.color;
+      shader::push_uniforms(commands, style, Style{{c.r, c.g, c.b, 1}, -1}, scratch);
+      SDL_DrawGPUPrimitives(pass, static_cast<Uint32>(draw.vertices.size()), 1, first, 0);
+      first += static_cast<Uint32>(draw.vertices.size());
+    }
+  }
+};
 struct Renderer::PreparedMaterial {
   material::Material material;
   SDL_GPUGraphicsPipeline *pipeline;
@@ -402,6 +516,7 @@ Renderer::~Renderer() {
     SDL_WaitForGPUIdle(device_);
     sprite_materials_.clear();
     particle_materials_.clear();
+    terrain_pass_.reset();
     map_pass_.reset();
     ui_pass_.reset();
     post_processor_.reset();
@@ -497,6 +612,15 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
         {2.0f / static_cast<float>(width), -2.0f / static_cast<float>(height), -1.0f, 1.0f}
     };
     targets.resize(width, height);
+    bool draw_terrain = false;
+    if (draw_geometry && !frame.terrain.empty()) {
+      if (!terrain_pass_) {
+        terrain_pass_ = std::make_unique<TerrainPass>(
+            device_, shader_registry_.find("shader:map/trajectory"), shader_format_, *pipelines_
+        );
+      }
+      draw_terrain = terrain_pass_->upload(commands, frame.terrain);
+    }
 
     SDL_GPUColorTargetInfo normal_target{};
     normal_target.texture = targets.normal;
@@ -580,6 +704,8 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
     auto *pass = scene_pass.get();
     if (!pass) throw failure("SDL_BeginGPURenderPass");
     if (draw_geometry) {
+      if (draw_terrain)
+        terrain_pass_->draw(commands, pass, camera, frame.terrain, uniform_scratch_);
       SDL_GPUGraphicsPipeline *pipeline = nullptr;
       const auto bind_pipeline = [&](const PreparedMaterial &prepared) {
         if (pipeline == prepared.pipeline) return;
@@ -905,8 +1031,7 @@ std::optional<view::PresentedMap> Renderer::present_map(
   const view::Viewport drawable{static_cast<int>(frame.width), static_cast<int>(frame.height)};
   const auto viewport = map_viewport.with_drawable(drawable);
   std::optional<view::AutoSteerLayout> auto_steer;
-  if (flight)
-    auto_steer = record_flight(frame.commands, frame.output, drawable, *flight, {});
+  if (flight) auto_steer = record_flight(frame.commands, frame.output, drawable, *flight, {});
   const auto &editor = frame_data.maneuver.editor;
   auto labels = map_pass_->record(
       frame.commands,

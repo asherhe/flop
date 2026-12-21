@@ -21,6 +21,7 @@ struct FlightViewState {
   CameraState camera;
   PostProcessSettings post_process{.view_exposure_stops = 1.0f};
   SolarExposure solar_exposure;
+  std::map<std::string, TerrainView> terrain_views;
 };
 
 struct MapSelection {
@@ -99,6 +100,7 @@ struct MapViewState {
   // Map objects own their edge treatment. Fullscreen SMAA softens the planet grid.
   PostProcessSettings post_process{.antialiasing = false, .view_exposure_stops = 2.0f};
   SolarExposure solar_exposure;
+
   ManeuverMap maneuvers;
   std::map<world::CraftId, MapTrajectory> trajectories;
   MapMarkerTracker marker_tracker;
