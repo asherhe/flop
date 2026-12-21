@@ -23,6 +23,7 @@
 #include "flop/input/pilot_controller.hpp"
 #include "flop/math/utils.hpp"
 #include "flop/physics/physics_neighborhood.hpp"
+#include "flop/view/view_state.hpp"
 #include "flop/world/command_router.hpp"
 #include "flop/world/comoving_frame.hpp"
 #include "flop/world/control_session.hpp"
@@ -1910,7 +1911,7 @@ TEST_CASE("An independent 20x burn follows the same cadence while another world 
 }
 
 
-TEST_CASE("Pilot announcements retain both first impacts alongside a warp stop") {
+TEST_CASE("Collision announcements retain both first impacts alongside a warp stop") {
   using namespace flop::world;
   test::CollisionFixture fixture(test::CollisionFixture::Kind::three, 20);
   auto &universe = fixture.universe;
@@ -1923,9 +1924,106 @@ TEST_CASE("Pilot announcements retain both first impacts alongside a warp stop")
   update.facts.emplace_back(
       PhysicsStop{pilot, fixture.ids[1], universe.ut_sec(), PhysicsStopReason::interaction, true}
   );
-  auto announced = update.impact_neighbors(pilot);
+  const flop::view::CameraState camera{pilot};
+  auto announced =
+      update.collision_announcements(universe, flop::view::ViewMode::map, camera, {800, 600});
   std::ranges::sort(announced);
-  CHECK(announced == std::vector{fixture.ids[1], fixture.ids[2]});
+  CHECK(
+      (announced == std::vector<std::string>{
+                        "target collision with left striker", "target collision with striker"
+                    })
+  );
+}
+
+TEST_CASE("Collision announcements use the flight viewport and include unpiloted craft") {
+  using namespace flop;
+  using namespace flop::world;
+  test::CollisionFixture fixture(test::CollisionFixture::Kind::three, 1);
+  auto &universe = fixture.universe;
+  const view::CameraState camera{fixture.ids[0]};
+  app::GameUpdate update;
+  PartCollision collision{};
+  collision.episode = CollisionEpisodeId{1};
+  collision.contact_phase = ContactPhase::first_impact;
+  collision.first.craft = fixture.ids[1];
+  collision.second.craft = fixture.ids[2];
+  collision.frame.origin = {universe.ut_sec(), {{3e6, 0}, {0, 5000}}, universe.origin_id("Root")};
+  collision.point_meters = {1000, 0};
+  update.facts.emplace_back(collision);
+  update.facts.emplace_back(collision); // Multiple part contacts in one episode.
+  collision.episode = CollisionEpisodeId{2};
+  collision.point_meters = {};
+  update.facts.emplace_back(collision);
+  collision.episode = CollisionEpisodeId{3};
+  collision.contact_phase = ContactPhase::continued;
+  update.facts.emplace_back(collision);
+
+  // The recorded impact is distant, but both craft are now in view.
+  CHECK(
+      update.collision_announcements(universe, view::ViewMode::flight, camera, {800, 600}).empty()
+  );
+  view::CameraState remote{fixture.ids[0]};
+  remote.position_meters = {1000, 0};
+  const auto flight =
+      update.collision_announcements(universe, view::ViewMode::flight, remote, {800, 600});
+  CHECK(
+      (flight == std::vector<std::string>{
+                     "striker collision with left striker", "striker collision with left striker"
+                 })
+  );
+  const auto map =
+      update.collision_announcements(universe, view::ViewMode::map, camera, {800, 600});
+  CHECK(
+      (map == std::vector<std::string>{
+                  "striker collision with left striker", "striker collision with left striker"
+              })
+  );
+  const view::CameraState unavailable_camera;
+  CHECK(
+      update.collision_announcements(universe, view::ViewMode::map, unavailable_camera, {0, 0}) ==
+      map
+  );
+
+  update.facts.clear();
+  collision.episode = CollisionEpisodeId{4};
+  collision.contact_phase = ContactPhase::first_impact;
+  collision.point_meters = {1000, 0};
+  update.facts.emplace_back(collision);
+  view::CameraState edge{fixture.ids[0]};
+  edge.position_meters = {10.5, 0};
+  CHECK(update.collision_announcements(universe, view::ViewMode::flight, edge, {800, 600}).empty());
+  view::CameraState rotated{fixture.ids[0]};
+  rotated.position_meters = edge.position_meters;
+  rotated.orientation_rad = std::numbers::pi / 2;
+  CHECK(
+      update.collision_announcements(universe, view::ViewMode::flight, rotated, {800, 600})
+          .size() == 1
+  );
+
+  // A sprite can remain visible after its craft center and collider leave the viewport.
+  craft::plugin::SpriteConfig sprite;
+  sprite.size_meters = {4, 4};
+  craft::CraftConfig config{
+      "Edge sprite",
+      craft::CraftOrbitState{"Root", {{3e6 + 9, 0}, {0, 5000}}, 0},
+      {},
+      {{"Pod", "pod", "Pod", {}, 0, {}, {{"Sprite", true, sprite}}}},
+      true
+  };
+  const std::vector<craft::PartTypeConfig> types{{"Pod", "Pod", 10, true, {}}};
+  const auto edge_sprite = universe.add_craft(config, types);
+  config.name = "Far craft";
+  config.orbit->state.position.x += 100;
+  config.parts.front().plugins.clear();
+  const auto far = universe.add_craft(config, types);
+  update.facts.clear();
+  collision.first.craft = edge_sprite;
+  collision.second.craft = far;
+  update.facts.emplace_back(collision);
+  CHECK(update.collision_announcements(universe, view::ViewMode::flight, camera, {800, 600}).empty());
+  auto *mutable_edge = static_cast<CraftAccess &>(universe).mutable_craft(edge_sprite);
+  mutable_edge->part("pod").get_plugin<craft::plugin::SpritePlugin>()->set_enabled(false);
+  CHECK(update.collision_announcements(universe, view::ViewMode::flight, camera, {800, 600}).size() == 1);
 }
 
 TEST_CASE("Revisiting an evaluated interval preserves its plugin outputs and settlement") {

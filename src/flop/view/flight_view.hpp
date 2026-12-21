@@ -30,6 +30,14 @@ struct FlightBuildInputs {
   std::optional<double> auto_steer_target_rad{};
 };
 struct FlightDrawData;
+struct CameraState;
+// Tests whether either involved craft overlaps the current flight camera viewport.
+[[nodiscard]] bool collision_visible(
+    const world::Universe &universe,
+    const CameraState &camera,
+    Viewport viewport,
+    const world::PartCollision &collision
+);
 enum class CameraZoom { flight, map };
 struct CameraState {
   explicit CameraState(Focus anchor = {}, CameraZoom zoom = CameraZoom::flight) :

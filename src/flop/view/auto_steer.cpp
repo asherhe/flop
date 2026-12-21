@@ -91,7 +91,7 @@ std::optional<AutoSteerLayout> layout_auto_steer(
     Viewport drawable,
     const UiGrid &grid
 ) {
-  if (!draw.actuation_permitted || !(appearance.scale > 0.0)) return std::nullopt;
+  if (!(appearance.scale > 0.0)) return std::nullopt;
 
   auto ui_center = grid.to_ui(draw.center_pixels);
   if (draw.placement == AutoSteerPlacement::bottom_right) {
@@ -125,7 +125,7 @@ std::optional<AutoSteerLayout> layout_auto_steer(
       center,
       draw.camera_orientation_rad,
       appearance.scale,
-      draw.enabled,
+      draw.enabled && draw.actuation_permitted,
       {},
   };
   for (std::size_t i = 0; i < auto_steer_controls.size(); ++i) {
@@ -140,8 +140,8 @@ std::optional<AutoSteerLayout> layout_auto_steer(
         {std::round(button_center.x), std::round(button_center.y)},
         directions[i],
         sprite_size * appearance.scale,
-        handle ? appearance.dragging : auto_steer_controls[i] == draw.mode,
-        draw.enabled && auto_steer_controls[i] == appearance.hovered,
+        handle ? draw.actuation_permitted && appearance.dragging : auto_steer_controls[i] == draw.mode,
+        draw.enabled && draw.actuation_permitted && auto_steer_controls[i] == appearance.hovered,
     };
   }
   return result;

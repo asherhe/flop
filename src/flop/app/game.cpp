@@ -1,22 +1,35 @@
 #include "flop/app/game.hpp"
 
 #include <algorithm>
+#include <format>
 #include <iterator>
 #include <set>
 #include <utility>
 
+#include "flop/view/view_state.hpp"
+
 namespace flop::app {
-std::vector<world::CraftId> GameUpdate::impact_neighbors(world::CraftId pilot) const {
+std::vector<std::string> GameUpdate::collision_announcements(
+    const world::Universe &universe,
+    view::ViewMode mode,
+    const view::CameraState &camera,
+    view::Viewport viewport
+) const {
   std::set<world::CollisionEpisodeId> episodes;
-  std::vector<world::CraftId> neighbors;
+  std::vector<std::string> announcements;
   for (const auto &fact : facts) {
     const auto *collision = std::get_if<world::PartCollision>(&fact);
     if (!collision || collision->contact_phase != world::ContactPhase::first_impact) continue;
-    if (collision->first.craft != pilot && collision->second.craft != pilot) continue;
-    if (episodes.insert(collision->episode).second)
-      neighbors.push_back(collision->first.craft == pilot ? collision->second.craft : collision->first.craft);
+    if (!episodes.insert(collision->episode).second) continue;
+    const auto *first = universe.find_craft(collision->first.craft);
+    const auto *second = universe.find_craft(collision->second.craft);
+    if (!first || !second) continue;
+    if (mode == view::ViewMode::flight &&
+        view::collision_visible(universe, camera, viewport, *collision))
+      continue;
+    announcements.push_back(std::format("{} collision with {}", first->name(), second->name()));
   }
-  return neighbors;
+  return announcements;
 }
 
 void Game::replace_scene(GameScene replacement) {

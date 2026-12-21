@@ -1,12 +1,20 @@
 #pragma once
 
 #include <chrono>
+#include <cstdint>
+#include <string>
 #include <vector>
 
 #include "flop/app/game_scene.hpp"
 #include "flop/app/maneuver_planner.hpp"
 #include "flop/app/tick_scheduler.hpp"
 #include "flop/world/control_session.hpp"
+
+namespace flop::view {
+enum class ViewMode : std::uint8_t;
+struct CameraState;
+struct Viewport;
+} // namespace flop::view
 
 namespace flop::app {
 
@@ -20,7 +28,12 @@ struct GameUpdate {
   bool budget_limited{};
   std::optional<world::BlockedTick> blocked;
 
-  [[nodiscard]] std::vector<world::CraftId> impact_neighbors(world::CraftId pilot) const;
+  [[nodiscard]] std::vector<std::string> collision_announcements(
+      const world::Universe &universe,
+      view::ViewMode mode,
+      const view::CameraState &camera,
+      view::Viewport viewport
+  ) const;
 };
 
 // one clock and one set of plans for all input sources and all views

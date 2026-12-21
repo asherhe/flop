@@ -387,11 +387,11 @@ bool App::loop_once(AppState &state) {
     return stop && stop->enforced;
   });
   std::string notice;
-  if (previous_pilot != world::CraftId::invalid) {
-    for (const auto neighbor : result.impact_neighbors(previous_pilot)) {
-      if (!notice.empty()) notice += ". ";
-      notice += std::format("Collision with {}", universe.craft(neighbor).name());
-    }
+  for (const auto &collision : result.collision_announcements(
+           universe, state.views.active, state.views.flight.camera, drawable
+       )) {
+    if (!notice.empty()) notice += ". ";
+    notice += collision;
   }
   const auto append_notice = [&](std::string message) {
     if (!notice.empty()) notice += ". ";

@@ -395,6 +395,68 @@ SceneMaterials collect_materials(const world::Universe &universe) {
   return materials;
 }
 
+bool collision_visible(
+    const world::Universe &universe,
+    const CameraState &camera,
+    Viewport viewport,
+    const world::PartCollision &collision
+) {
+  if (viewport.width <= 0 || viewport.height <= 0) return false;
+  FocusState focus;
+  try {
+    focus = focus_position(universe, camera.anchor());
+  } catch (const std::out_of_range &) {
+    return false;
+  }
+  const world::FixedFrame mount{{camera.position_meters, 0.0}};
+  const auto camera_frame =
+      mount.snapshot({{universe.ut_sec(), {focus.position, focus.velocity}, focus.origin_id}});
+  const auto projection = camera.projection(viewport);
+  const auto overlaps = [&](double left, double top, double right, double bottom) {
+    return right >= 0 && bottom >= 0 && left < viewport.width && top < viewport.height;
+  };
+  for (const auto id : {collision.first.craft, collision.second.craft}) {
+    const auto *craft = universe.find_craft(id);
+    const auto sample = universe.sample_live_craft(id);
+    if (!craft || !sample) continue;
+    const orbit::OrbitState state{sample->ut_sec, sample->state, sample->output_origin_id};
+    const auto center =
+        projection.project(camera_frame.to_local(universe.orbital_origins(), state).position);
+    const double radius =
+        universe.craft_interaction_radius_meters(id).value_or(0.0) * projection.pixels_per_meter;
+    if (is_finite(center) &&
+        overlaps(center.x - radius, center.y - radius, center.x + radius, center.y + radius))
+      return true;
+
+    // Sprite geometry can extend beyond the craft's collision bounds.
+    const auto states = universe.sample_craft_parts(id, camera_frame);
+    const auto parts = craft->parts();
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+      for (const auto &plugin : parts[i].installed_plugins()) {
+        const auto *sprite = dynamic_cast<const craft::plugin::SpritePlugin *>(plugin.get());
+        if (!sprite || !sprite->enabled()) continue;
+        const auto size = sprite->config().size_meters;
+        const auto pivot = sprite->config().pivot;
+        const std::array<Vec2d, 4> corners{{
+            {-pivot.x * size.x, -pivot.y * size.y},
+            {(1.0 - pivot.x) * size.x, -pivot.y * size.y},
+            {(1.0 - pivot.x) * size.x, (1.0 - pivot.y) * size.y},
+            {-pivot.x * size.x, (1.0 - pivot.y) * size.y},
+        }};
+        std::array<Vec2d, 4> pixels;
+        for (std::size_t j = 0; j < corners.size(); ++j)
+          pixels[j] = projection.project(
+              states[i].pose.position_meters + corners[j].rotate(states[i].pose.angle_rad)
+          );
+        const auto [left, right] = std::ranges::minmax(pixels, {}, &Vec2d::x);
+        const auto [top, bottom] = std::ranges::minmax(pixels, {}, &Vec2d::y);
+        if (overlaps(left.x, top.y, right.x, bottom.y)) return true;
+      }
+    }
+  }
+  return false;
+}
+
 FlightDrawData build_flight(const CameraState &camera, const FlightBuildInputs &context) {
   const auto &universe = context.universe;
   const auto &visuals = context.body_visuals;

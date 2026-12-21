@@ -814,6 +814,9 @@ TEST_CASE("Flight autosteer directions use the committed native orbit and camera
   const view::Viewport viewport{1280, 720};
   const auto grid = view::UiGrid::make(viewport).value();
   REQUIRE(view::layout_auto_steer(*map_hud.auto_steer, {1.0}, viewport, grid));
+  view::AutoSteerPresentation presentation;
+  const auto open = presentation.advance(true, {}, false, 0.25);
+  REQUIRE(open.scale == Catch::Approx(1.0));
   world.submit(world::StepWarp{5});
   REQUIRE_FALSE(world.step(world::StepRequest::service).blocked);
   REQUIRE(world.warp().rails_only);
@@ -821,7 +824,16 @@ TEST_CASE("Flight autosteer directions use the committed native orbit and camera
   REQUIRE(suspended.auto_steer);
   CHECK(suspended.auto_steer->enabled);
   CHECK_FALSE(suspended.auto_steer->actuation_permitted);
-  CHECK_FALSE(view::layout_auto_steer(*suspended.auto_steer, {1.0}, viewport, grid));
+  const auto closing = presentation.advance(false, craft::AutoSteerMode::manual, true, 0.1);
+  REQUIRE(closing.scale > 0.0);
+  CHECK(closing.scale < open.scale);
+  const auto closing_layout = view::layout_auto_steer(*suspended.auto_steer, closing, viewport, grid);
+  REQUIRE(closing_layout);
+  CHECK_FALSE(closing_layout->interactive);
+  CHECK_FALSE(closing_layout->buttons.front().hovered);
+  CHECK_FALSE(closing_layout->buttons.front().active);
+  const auto closed = presentation.advance(false, {}, false, 0.25);
+  CHECK_FALSE(view::layout_auto_steer(*suspended.auto_steer, closed, viewport, grid));
   CHECK(std::ranges::any_of(suspended.text, [](const auto &item) {
     return item.text == "AUTO\nSUSP";
   }));
@@ -838,7 +850,10 @@ TEST_CASE("Flight autosteer directions use the committed native orbit and camera
   REQUIRE(resumed.auto_steer);
   CHECK(resumed.auto_steer->enabled);
   CHECK(resumed.auto_steer->actuation_permitted);
-  CHECK(view::layout_auto_steer(*resumed.auto_steer, {1.0}, viewport, grid));
+  const auto opening = presentation.advance(true, {}, false, 0.1);
+  const auto opening_layout = view::layout_auto_steer(*resumed.auto_steer, opening, viewport, grid);
+  REQUIRE(opening_layout);
+  CHECK(opening_layout->interactive);
 }
 
 TEST_CASE("Map encounter forecasts continue beyond their first bounded search") {
