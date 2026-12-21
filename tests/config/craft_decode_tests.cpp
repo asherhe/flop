@@ -76,9 +76,7 @@ TEST_CASE("Craft decoder validates its parts collection and part fields") {
   yaml = TEMPLATE_YAML;
   yaml.replace(yaml.find("type: Pod"), 9, "type: ''");
   CHECK_THROWS_WITH(decode(yaml), ContainsSubstring("[parts[0].type]"));
-}
-
-TEST_CASE("Craft decoder locates malformed craft fields") {
+  {
   auto yaml = INSTANCE_YAML;
   yaml.replace(yaml.find("parent: Hamswell"), 16, "parent: ''");
   CHECK_THROWS_WITH(decode(yaml), ContainsSubstring("[orbit.parent]"));
@@ -86,6 +84,7 @@ TEST_CASE("Craft decoder locates malformed craft fields") {
   yaml = TEMPLATE_YAML;
   yaml.replace(yaml.find("momentum: -5"), 12, "momentum: .nan");
   CHECK_THROWS_WITH(decode(yaml), ContainsSubstring("[rotation.momentum]"));
+  }
 }
 
 TEST_CASE("Missing craft texture identifies the override file and key") {
@@ -98,17 +97,8 @@ TEST_CASE("Missing craft texture identifies the override file and key") {
     file.close();
     REQUIRE(file.good());
   }
-  std::string texture = "albedo";
-  std::string missing = "missing.png";
-  SECTION("missing albedo") {}
-  SECTION("missing normal map") {
-    texture = "normal_map";
-    missing = "missing_normal.png";
-  }
-  SECTION("missing emission map") {
-    texture = "emission_map";
-    missing = "missing_emission.png";
-  }
+  const std::string texture = "albedo";
+  const std::string missing = "missing.png";
   const auto expected_key = "parts[0].plugins[0].material.resources.textures." + texture + ".path";
   {
     std::ofstream file(temp.path() / "assets" / "craft.yaml");

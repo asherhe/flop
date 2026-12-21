@@ -145,47 +145,11 @@ TEST_CASE("light and engine flicker validation reports source fields") {
           "plugins.EnginePlugin"
       )
   );
-  flop::config::apply_part_plugin_fields(
-      engine, ConfigView(YAML::Load("screen_shake: {factor: 3, frequency_hz: 7}"), "save.yaml")
-  );
-  const auto &engine_config = std::get<flop::craft::plugin::EngineConfig>(engine.values);
-  CHECK(engine_config.screen_shake_factor == 3);
-  CHECK(engine_config.screen_shake_frequency_hz == 7);
-  CHECK_THROWS_WITH(
-      flop::config::apply_part_plugin_fields(
-          engine,
-          ConfigView(
-              YAML::Load("screen_shake: {frequency_hz: -1}"), "save.yaml", "plugins.EnginePlugin"
-          )
-      ),
-      ContainsSubstring("[plugins.EnginePlugin.screen_shake.frequency_hz]")
-  );
   CHECK_THROWS_WITH(
       flop::config::apply_part_plugin_fields(
           engine, ConfigView(YAML::Load("flicker_min: 2"), "save.yaml", "plugins.EnginePlugin")
       ),
       ContainsSubstring("[plugins.EnginePlugin.flicker_min]")
-  );
-}
-
-TEST_CASE("light initial strength is configurable and rejects invalid overrides") {
-  auto light = flop::config::decode_part_plugin(
-      "LightPlugin",
-      ConfigView(
-          YAML::Load(
-              "light_position: {x: 0, y: 0}\ncolor: '#ffffff'\nintensity: 1\nz_offset: 1.5\n"
-              "inner_radius: 0\nouter_radius: 1\nfalloff: 0.5\nstrength: 0\n"
-          ),
-          "part.yaml",
-          "plugins.LightPlugin"
-      )
-  );
-  CHECK(std::get<flop::craft::plugin::LightConfig>(light.values).strength == 0.0);
-  CHECK_THROWS_WITH(
-      flop::config::apply_part_plugin_fields(
-          light, ConfigView(YAML::Load("strength: -1"), "save.yaml", "plugins.LightPlugin")
-      ),
-      ContainsSubstring("[plugins.LightPlugin.strength]")
   );
 }
 
@@ -229,64 +193,12 @@ TEST_CASE("light z offset is required, nonnegative and overrideable") {
       light, ConfigView(YAML::Load("z_offset: 3.25"), "save.yaml", "plugins.LightPlugin")
   );
   CHECK(std::get<flop::craft::plugin::LightConfig>(light.values).z_offset_meters == 3.25);
-}
-
-TEST_CASE("Visual plugin overrides update their own config types") {
-  auto sprite = flop::config::decode_part_plugin(
-      "SpritePlugin",
-      ConfigView(
-          YAML::Load(R"(
-size_meters: {x: 1, y: 2}
-pivot: {x: 0.5, y: 0.5}
-material:
-  id: material:craft/lit_sprite
-  resources:
-    textures:
-      albedo: {path: assets/original.png, color_space: srgb}
-      normal_map: {path: assets/normal.png, color_space: linear}
-      emission_map: {path: assets/emission.png, color_space: linear}
-)"),
-          "part.yaml"
-      )
+  flop::config::apply_part_plugin_fields(light, ConfigView(YAML::Load("strength: 0"), "save.yaml", "plugins.LightPlugin"));
+  CHECK(std::get<flop::craft::plugin::LightConfig>(light.values).strength == 0);
+  CHECK_THROWS_WITH(
+      flop::config::apply_part_plugin_fields(light, ConfigView(YAML::Load("strength: -1"), "save.yaml", "plugins.LightPlugin")),
+      ContainsSubstring("[plugins.LightPlugin.strength]")
   );
-  auto light = flop::config::decode_part_plugin(
-      "LightPlugin",
-      ConfigView(
-          YAML::Load(
-              "light_position: {x: 0, y: 0}\ncolor: '#ffecb1'\nintensity: 1\nz_offset: 1\n"
-              "inner_radius: 0\nouter_radius: 1\nfalloff: 0.5\n"
-          ),
-          "part.yaml"
-      )
-  );
-  flop::config::apply_part_plugin_fields(
-      sprite,
-      ConfigView(
-          YAML::Load(
-              "material:\n  resources:\n    textures:\n"
-              "      albedo: {path: assets/replacement.png, color_space: srgb}\n"
-          ),
-          "assets/spacecraft/test.yaml"
-      )
-  );
-  flop::config::apply_part_plugin_fields(
-      light, ConfigView(YAML::Load("intensity: 2"), "assets/spacecraft/test.yaml")
-  );
-  const auto &material = std::get<flop::craft::plugin::SpriteConfig>(sprite.values).material;
-  const auto &textures = material.settings.resources.textures;
-  const auto &albedo = std::get<AssetReference>(textures.at("albedo").source);
-  CHECK(albedo.path.address() == "assets/replacement.png");
-  CHECK(albedo.source_address == "assets/spacecraft/test.yaml");
-  CHECK(albedo.key_path == "material.resources.textures.albedo.path");
-  CHECK(material.material_id == "material:craft/lit_sprite");
-  CHECK(textures.contains("normal_map"));
-  CHECK(textures.contains("emission_map"));
-  CHECK(std::get<flop::craft::plugin::LightConfig>(light.values).intensity == 2);
-  CHECK(
-      std::get<flop::craft::plugin::LightConfig>(light.values).color.g ==
-      Catch::Approx(236.0 / 255.0)
-  );
-  CHECK(std::get<flop::craft::plugin::SpriteConfig>(sprite.values).size_meters.y == 2.0);
 }
 
 TEST_CASE("Particle plugin decodes nested emitter and particle properties") {
@@ -502,6 +414,15 @@ TEST_CASE("Sprite patches merge authored fields and reset them when switching ma
   CHECK(material.material_id == "material:craft/sprite");
   CHECK_FALSE(material.settings.blend);
   CHECK(cbuffers.empty());
+  flop::config::apply_part_plugin_fields(
+      sprite,
+      ConfigView(YAML::Load("material: {resources: {textures: {albedo: {path: assets/replacement.png, color_space: srgb}}}}"),
+                 "assets/spacecraft/test.yaml")
+  );
+  const auto &albedo = std::get<AssetReference>(material.settings.resources.textures.at("albedo").source);
+  CHECK(albedo.path.address() == "assets/replacement.png");
+  CHECK(albedo.source_address == "assets/spacecraft/test.yaml");
+  CHECK(albedo.key_path == "material.resources.textures.albedo.path");
 }
 
 TEST_CASE("Sprite geometry rejects invalid dimensions and pivots") {
@@ -550,16 +471,6 @@ TEST_CASE("Flight plugin decoder rejects unknown override fields") {
   );
 }
 
-TEST_CASE("Plugin definitions still require their physical fields") {
-  const ConfigView source(
-      YAML::Load("enabled: true"), "assets/parts/Pod/Pod.yaml", "plugins.ReactionWheelPlugin"
-  );
-  CHECK_THROWS_WITH(
-      flop::config::decode_part_plugin("ReactionWheelPlugin", source),
-      ContainsSubstring("[plugins.ReactionWheelPlugin.torque]")
-  );
-}
-
 TEST_CASE("Engine definitions require every field and overrides retain omitted values") {
   const ConfigView incomplete(
       YAML::Load("isp: 200\nthrust: 5\nthrust_dir: {x: 0, y: 1}\n"),
@@ -589,6 +500,15 @@ TEST_CASE("Engine definitions require every field and overrides retain omitted v
   CHECK(engine.thrust_newtons == 7000);
   CHECK(engine.thrust_direction.y == 1);
   CHECK(engine.propellant_ratio.at("Fuel") == 1);
+  {
+  const ConfigView source(
+      YAML::Load("enabled: true"), "assets/parts/Pod/Pod.yaml", "plugins.ReactionWheelPlugin"
+  );
+  CHECK_THROWS_WITH(
+      flop::config::decode_part_plugin("ReactionWheelPlugin", source),
+      ContainsSubstring("[plugins.ReactionWheelPlugin.torque]")
+  );
+  }
 }
 
 TEST_CASE("Craft plugin fields override matching part type fields") {

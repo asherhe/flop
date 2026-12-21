@@ -215,52 +215,6 @@ TEST_CASE("Typed YAML loading returns owning mapping and sequence values") {
   CHECK(entries == std::map<std::string, int>{{"Sun", 1}, {"Hamswell", 2}});
 }
 
-TEST_CASE("Config views add sequence indices to conversion errors") {
-  CHECK_THROWS_WITH(
-      ConfigDecoder<std::vector<std::string>>::decode(
-          ConfigView(YAML::Load("[-1, [not, scalar]]"), "sequence.yaml")
-      ),
-      ContainsSubstring("[1]")
-  );
-}
-
-TEST_CASE("Config views validate reusable scalar constraints at the source field") {
-  const ConfigView root(
-      YAML::Load("name: ''\nradius: -1\nvalid_name: Hamswell\nvalid_radius: 2\n"),
-      "assets/values.yaml"
-  );
-  CHECK(root.required("valid_name").nonempty_string() == "Hamswell");
-  CHECK(root.required("valid_radius").positive_double() == 2);
-  CHECK_THROWS_WITH(
-      root.required("name").nonempty_string(),
-      ContainsSubstring("[name]") && ContainsSubstring("cannot be empty")
-  );
-  CHECK_THROWS_WITH(
-      root.required("radius").positive_double(),
-      ContainsSubstring("[radius]") && ContainsSubstring("must be positive")
-  );
-  CHECK_THROWS_WITH(
-      root.required("valid_radius").checked_finite(std::numeric_limits<double>::infinity()),
-      ContainsSubstring("[valid_radius]") && ContainsSubstring("finite after conversion")
-  );
-}
-
-TEST_CASE("Config views distinguish absent optional fields and report their paths") {
-  const auto decode = [](const char *source) {
-    return ConfigDecoder<OptionalConfig>::decode(ConfigView(YAML::Load(source), "optional.yaml"));
-  };
-  const auto absent = decode("enabled: true");
-  CHECK_FALSE(absent.value.has_value());
-  CHECK(absent.has_enabled);
-  const auto present = decode("value: 2.5");
-  REQUIRE(present.value.has_value());
-  CHECK(*present.value == 2.5);
-  CHECK_FALSE(present.has_enabled);
-  CHECK_THROWS_WITH(
-      decode("value: null"), ContainsSubstring("[value]") && ContainsSubstring("cannot be null")
-  );
-}
-
 TEST_CASE("Config errors identify the document and field location") {
   const TempDirectory temp;
   const AssetResolver resolver(temp.path());
@@ -310,6 +264,55 @@ TEST_CASE("Config errors identify the document and field location") {
       load_config<TestConfig>(resolver, AssetPath("assets/absent.yaml")),
       ContainsSubstring("assets/absent.yaml")
   );
+
+  {
+  CHECK_THROWS_WITH(
+      ConfigDecoder<std::vector<std::string>>::decode(
+          ConfigView(YAML::Load("[-1, [not, scalar]]"), "sequence.yaml")
+      ),
+      ContainsSubstring("[1]")
+  );
+  const ConfigView nested(YAML::Load("items: [1, [bad]]"), "nested.yaml");
+  CHECK_THROWS_WITH(nested.required("items").at(1).as<double>(), ContainsSubstring("[items[1]]"));
+  }
+
+  {
+  const ConfigView root(
+      YAML::Load("name: ''\nradius: -1\nvalid_name: Hamswell\nvalid_radius: 2\n"),
+      "assets/values.yaml"
+  );
+  CHECK(root.required("valid_name").nonempty_string() == "Hamswell");
+  CHECK(root.required("valid_radius").positive_double() == 2);
+  CHECK_THROWS_WITH(
+      root.required("name").nonempty_string(),
+      ContainsSubstring("[name]") && ContainsSubstring("cannot be empty")
+  );
+  CHECK_THROWS_WITH(
+      root.required("radius").positive_double(),
+      ContainsSubstring("[radius]") && ContainsSubstring("must be positive")
+  );
+  CHECK_THROWS_WITH(
+      root.required("valid_radius").checked_finite(std::numeric_limits<double>::infinity()),
+      ContainsSubstring("[valid_radius]") && ContainsSubstring("finite after conversion")
+  );
+  }
+
+  {
+  const auto decode = [](const char *source) {
+    return ConfigDecoder<OptionalConfig>::decode(ConfigView(YAML::Load(source), "optional.yaml"));
+  };
+  const auto absent = decode("enabled: true");
+  CHECK_FALSE(absent.value.has_value());
+  CHECK(absent.has_enabled);
+  const auto present = decode("value: 2.5");
+  REQUIRE(present.value.has_value());
+  CHECK(*present.value == 2.5);
+  CHECK_FALSE(present.has_enabled);
+  CHECK_THROWS_WITH(
+      decode("value: null"), ContainsSubstring("[value]") && ContainsSubstring("cannot be null")
+  );
+  CHECK_THROWS_WITH(decode("value: malformed"), ContainsSubstring("[value]"));
+  }
 }
 
 TEST_CASE("Config validation rejects duplicate keys and null values") {

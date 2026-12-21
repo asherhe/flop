@@ -53,6 +53,10 @@ planet_shine: {color: '#8000ff', intensity: 0.5}
   CHECK(visual.planet_shine->color.r == Approx(0.21586).margin(0.001));
   CHECK(visual.planet_shine->color.g == Approx(0.0).margin(0.001));
   CHECK(visual.planet_shine->color.b == Approx(1.0));
+  const auto bare = decode("name: Bare\ncolor: '#ffffff'\nsurface_material: {path: assets/plain.mat}\natmosphere: false\n");
+  CHECK(bare.surface_material.path == "assets/plain.mat");
+  CHECK_FALSE(bare.atmosphere.has_value());
+  CHECK_FALSE(bare.planet_shine.has_value());
 }
 
 TEST_CASE("Surface albedo gain defaults to unity and accepts nonnegative linear values") {
@@ -99,18 +103,6 @@ TEST_CASE("Hex colors decode to srgb and convert to linear explicitly") {
   );
 }
 
-TEST_CASE("A bare surface needs neither atmosphere nor shine") {
-  const auto visual = decode(R"(
-name: Bare
-color: '#ffffff'
-surface_material: {path: assets/plain.mat}
-atmosphere: false
-)");
-  CHECK(visual.surface_material.path == "assets/plain.mat");
-  CHECK_FALSE(visual.atmosphere.has_value());
-  CHECK_FALSE(visual.planet_shine.has_value());
-}
-
 TEST_CASE("A truthy non-mapping atmosphere is rejected at its field") {
   CHECK_THROWS_WITH(
       decode(
@@ -120,8 +112,5 @@ TEST_CASE("A truthy non-mapping atmosphere is rejected at its field") {
       ),
       ContainsSubstring("[atmosphere]") && ContainsSubstring("mapping or false")
   );
-}
-
-TEST_CASE("A missing required visual field reports its path") {
   CHECK_THROWS_WITH(decode("name: Bad\natmosphere: false\n"), ContainsSubstring("[color]"));
 }

@@ -43,6 +43,7 @@ TEST_CASE("Body config decoding converts authored units into owning SI values") 
   REQUIRE(child.orbit.has_value());
   CHECK(child.orbit->parent_name == "Sun");
   CHECK(child.orbit->semimajor_axis_meters == 9.2e10);
+  CHECK(child.orbit->eccentricity == 0.015);
   CHECK(child.orbit->longitude_periapsis_rad == Approx(std::numbers::pi / 2));
   CHECK(child.orbit->epoch_mean_anomaly_rad == Approx(std::numbers::pi));
   CHECK(child.orbit->epoch_sec == 17);
@@ -93,6 +94,17 @@ TEST_CASE("Body config errors identify invalid authored fields") {
             "epoch_mean_anom: 0, epoch_time: 0}\n"
         ),
         ContainsSubstring("[orbit.eccentricity]")
+    );
+  }
+  SECTION("invalid child axis and nonfinite angle identify their fields") {
+    const std::string prefix = "name: A\nradius: 1\nsurface_gravity: 1\nday_length: 1\n";
+    CHECK_THROWS_WITH(
+        decode(prefix + "orbit: {parent: Sun, semimajor_axis: 0, eccentricity: 0, longitude_periapsis: 0, epoch_mean_anom: 0, epoch_time: 0}\n"),
+        ContainsSubstring("[orbit.semimajor_axis]")
+    );
+    CHECK_THROWS_WITH(
+        decode(prefix + "orbit: {parent: Sun, semimajor_axis: 2, eccentricity: 0, longitude_periapsis: .nan, epoch_mean_anom: 0, epoch_time: 0}\n"),
+        ContainsSubstring("[orbit.longitude_periapsis]")
     );
   }
 }

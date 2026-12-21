@@ -1,15 +1,36 @@
 #include <vector>
+#include <fstream>
+#include "support/temp_directory.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "flop/config/decode/save.hpp"
 #include "flop/world/universe.hpp"
+#include "flop/craft/plugins/resource.hpp"
 
 using namespace flop::config;
 
 TEST_CASE("Saved balances override defaults while preserving capacity and orbit") {
-  const AssetResolver resolver(FLOP_FIXTURES "/decoder");
+  const flop::test::TempDirectory temp;
+  const AssetResolver resolver(temp.path());
+  {
+    std::ofstream file(temp.path() / "save.yaml");
+    file << R"(craft:
+  - name: Probe
+    orbit: {parent: Root, pos: {x: 10000, y: 1}, vel: {x: 2, y: 30}, t0: 5}
+    rotation: {angle: 0, momentum: 0}
+    parts:
+      - type: Tank
+        id: tank
+        name: Tank
+        transform: {pos: {x: 0, y: 0}, rot: 0}
+        attachments: []
+        plugins: [{id: store, definition: fuel, amount: {Fuel: 7}, priority: {Fuel: 3}}]
+)";
+    file.close();
+    REQUIRE(file.good());
+  }
   std::vector types{ConfigDecoder<flop::craft::PartTypeConfig>::decode(ConfigView(
       YAML::Load(R"(
 name: Tank
@@ -35,13 +56,27 @@ plugins: [{id: fuel, type: ResourceContainerPlugin, max_amount: {Fuel: 12}, amou
   CHECK(balance.max_amount_units.at("Fuel") == 12);
   CHECK(balance.amount_units.at("Fuel") == 7);
   CHECK(balance.priority.at("Fuel") == 3);
+  const auto *container = craft.part("tank").get_plugin<flop::craft::plugin::ResourcePlugin>();
+  REQUIRE(container);
+  const auto *slot = container->find_slot("Fuel");
+  REQUIRE(slot);
+  CHECK(slot->max_amount_units == 12);
+  CHECK(slot->amount_units == 7);
+  CHECK(slot->priority == 3);
   CHECK(craft.orbit_state().state.position.x == 10000);
   CHECK(craft.orbit_state().state.velocity.y == 30);
   CHECK(craft.orbit_state().epoch == 5);
 }
 
 TEST_CASE("A save rejects a craft that omits its orbit") {
-  const AssetResolver resolver(FLOP_FIXTURES "/decoder");
+  const flop::test::TempDirectory temp;
+  {
+    std::ofstream file(temp.path() / "no_orbit.yaml");
+    file << "craft:\n  - name: Template\n    rotation: {angle: 0, momentum: 0}\n    parts: []\n";
+    file.close();
+    REQUIRE(file.good());
+  }
+  const AssetResolver resolver(temp.path());
   CHECK_THROWS_WITH(
       load_save(resolver, AssetPath("assets/no_orbit.yaml"), {}),
       Catch::Matchers::ContainsSubstring("must state its orbit")
