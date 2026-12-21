@@ -3,6 +3,7 @@
 // command never follows a controller to another craft and a closed session fails cleanly.
 
 #include <algorithm>
+#include <cmath>
 #include <numbers>
 #include <type_traits>
 #include <utility>
@@ -20,6 +21,7 @@
 #include "flop/craft/plugins/resource.hpp"
 #include "flop/craft/resource_type_config.hpp"
 #include "flop/input/pilot_controller.hpp"
+#include "flop/view/input_router.hpp"
 #include "flop/world/command_router.hpp"
 #include "flop/world/control_session.hpp"
 #include "flop/world/craft_id.hpp"
@@ -838,4 +840,225 @@ TEST_CASE("Closing a session publishes its ordered prefix on the next step") {
   CHECK(universe.warp().warp == 1);
   CHECK(universe.ut_sec() == 0);
   CHECK(universe.step(StepRequest::service).commands.empty());
+}
+
+
+TEST_CASE("Committing an autosteer aim enables and selects the manual bearing") {
+  using namespace flop;
+  for (const bool initially_enabled : {false, true}) {
+    world::Universe universe({.bodies = {root_body()}, .resources = resource_types()});
+    auto config = pod_craft("Only");
+    config.parts.front().plugins.front().values = CommandConfig{true};
+    const auto id = universe.add_craft(std::move(config), pod_types());
+    auto &session = open(universe, id);
+    auto &craft = *static_cast<world::CraftAccess &>(universe).mutable_craft(id);
+    auto *command = craft.find_auto_steer_command();
+    REQUIRE(command);
+    command->set_auto_steer_enabled(initially_enabled, 0.0);
+    command->set_auto_steer_mode(craft::AutoSteerMode::prograde);
+    command->set_auto_steer_target(1.25);
+    view::InputRouteContext context{.logical = {100, 100}, .drawable = {100, 100}, .pilot = id};
+    context.pilot_pixels = Vec2d{50, 50};
+    view::InputRouter router;
+    const Vec2d pointer{50 - 30 * std::sin(0.5), 50 - 30 * std::cos(0.5)};
+    const std::vector<platform::InputEvent> down{
+        platform::PointerMotion{pointer, {}}, platform::KeyInput{platform::InputKey::e, true}
+    };
+    CHECK(router.route(down, context).commands.empty());
+    context.real_elapsed = input::gesture_hold_threshold_sec;
+    const auto held = router.route({}, context);
+    REQUIRE(held.commands.size() == 1);
+    session.submit(std::get<world::CraftCommand>(held.commands[0]));
+    const auto begin_results = universe.step(world::StepRequest::service).commands;
+    REQUIRE(begin_results.size() == 1);
+    REQUIRE(begin_results[0].status == Status::applied);
+    CHECK(command->auto_steer_enabled());
+    CHECK(command->auto_steer_mode() == craft::AutoSteerMode::manual);
+    CHECK(command->auto_steer_target_rad() == Catch::Approx(0.5));
+    context.real_elapsed = 0;
+    const Vec2d moved_pointer{50 - 30 * std::sin(1.0), 50 - 30 * std::cos(1.0)};
+    const std::vector<platform::InputEvent> move{platform::PointerMotion{moved_pointer, {}}};
+    const auto moved = router.route(move, context);
+    REQUIRE(moved.commands.size() == 1);
+    session.submit(std::get<world::CraftCommand>(moved.commands[0]));
+    const auto move_results = universe.step(world::StepRequest::service).commands;
+    REQUIRE(move_results.size() == 1);
+    REQUIRE(move_results[0].status == Status::applied);
+    CHECK(command->auto_steer_target_rad() == Catch::Approx(1.0));
+    const std::vector<platform::InputEvent> up{platform::KeyInput{platform::InputKey::e, false}};
+    const auto routed = router.route(up, context);
+    REQUIRE(routed.commands.size() == 1);
+    session.submit(std::get<world::CraftCommand>(routed.commands[0]));
+    const auto results = universe.step(world::StepRequest::service).commands;
+    REQUIRE(results.size() == 1);
+    CHECK(results[0].status == Status::applied);
+    CHECK(command->auto_steer_enabled());
+    CHECK(command->auto_steer_mode() == craft::AutoSteerMode::manual);
+    CHECK(command->auto_steer_target_rad() == Catch::Approx(1.0));
+  }
+}
+
+TEST_CASE("Cancelled autosteer aim leaves craft configuration unchanged") {
+  using namespace flop;
+  using namespace platform;
+  for (const bool initially_enabled : {false, true}) {
+    world::Universe universe({.bodies = {root_body()}, .resources = resource_types()});
+    auto config = pod_craft("Only");
+    config.parts.front().plugins.front().values = CommandConfig{true};
+    const auto id = universe.add_craft(std::move(config), pod_types());
+    auto &session = open(universe, id);
+    auto &craft = *static_cast<world::CraftAccess &>(universe).mutable_craft(id);
+    auto *command = craft.find_auto_steer_command();
+    REQUIRE(command);
+    command->set_auto_steer_enabled(initially_enabled, 0.0);
+    command->set_auto_steer_mode(craft::AutoSteerMode::prograde);
+    command->set_auto_steer_target(1.25);
+    view::InputRouteContext context{.logical = {100, 100}, .drawable = {100, 100}, .pilot = id};
+    context.pilot_pixels = Vec2d{50, 50};
+    view::InputRouter router;
+    const std::vector<InputEvent> down{PointerMotion{{80, 30}, {}}, KeyInput{InputKey::e, true}};
+    (void)router.route(down, context);
+    context.real_elapsed = input::gesture_hold_threshold_sec;
+    const auto held = router.route({}, context);
+    REQUIRE(held.commands.size() == 1);
+    session.submit(std::get<world::CraftCommand>(held.commands[0]));
+    const auto begin_results = universe.step(world::StepRequest::service).commands;
+    REQUIRE(begin_results.size() == 1);
+    REQUIRE(begin_results[0].status == Status::applied);
+    CHECK(command->auto_steer_enabled());
+    CHECK(command->auto_steer_mode() == craft::AutoSteerMode::manual);
+    context.real_elapsed = 0;
+    const std::vector<InputEvent> cancel{
+        KeyInput{InputKey::escape, true}, KeyInput{InputKey::e, false}
+    };
+    const auto result = router.route(cancel, context);
+    for (const auto &action : result.commands)
+      session.submit(std::get<world::CraftCommand>(action));
+    const auto results = universe.step(world::StepRequest::service).commands;
+    REQUIRE(results.size() == 1);
+    CHECK(results[0].status == Status::applied);
+    CHECK(command->auto_steer_enabled() == initially_enabled);
+    CHECK(command->auto_steer_mode() == craft::AutoSteerMode::prograde);
+    CHECK(command->auto_steer_target_rad() == Catch::Approx(1.25));
+  }
+}
+
+TEST_CASE("Committing an autosteer aim while suspended changes configuration without torque") {
+  using namespace flop;
+  world::Universe universe({.bodies = {root_body()}, .resources = resource_types()});
+  auto config = pod_craft("Only");
+  config.orbit->state.position = {3.4e6, 0.0};
+  config.parts.front().plugins.front().values = CommandConfig{true, 1.0, 0.0, 0.0};
+  auto ballast = config.parts.front();
+  ballast.id = "ballast";
+  ballast.position_meters = {1.0, 0.0};
+  ballast.plugins.clear();
+  config.parts.push_back(std::move(ballast));
+  const auto id = universe.add_craft(std::move(config), pod_types());
+  auto &craft = *static_cast<world::CraftAccess &>(universe).mutable_craft(id);
+  auto &session = open(universe, id);
+  universe.submit(world::StepWarp{5});
+  REQUIRE_FALSE(universe.step(world::StepRequest::service).blocked);
+  REQUIRE(universe.warp().rails_only);
+  REQUIRE_FALSE(universe.autosteer_actuation_permitted(id));
+  view::InputRouteContext context{.logical = {100, 100}, .drawable = {100, 100}, .pilot = id};
+  context.pilot_pixels = Vec2d{50, 50};
+  view::InputRouter router;
+  const Vec2d pointer{50 - 30 * std::sin(0.5), 50 - 30 * std::cos(0.5)};
+  const std::vector<platform::InputEvent> down{
+      platform::PointerMotion{pointer, {}}, platform::KeyInput{platform::InputKey::e, true}
+  };
+  CHECK(router.route(down, context).commands.empty());
+  context.real_elapsed = input::gesture_hold_threshold_sec;
+  const auto held = router.route({}, context);
+  REQUIRE(held.commands.size() == 1);
+  session.submit(std::get<world::CraftCommand>(held.commands[0]));
+  const auto begin_results = universe.step(world::StepRequest::service).commands;
+  REQUIRE(begin_results.size() == 1);
+  REQUIRE(begin_results[0].status == Status::applied);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 1.0).blocked);
+  CHECK(craft.control().steering() == 0.0);
+  context.real_elapsed = 0;
+  const std::vector<platform::InputEvent> up{platform::KeyInput{platform::InputKey::e, false}};
+  const auto routed = router.route(up, context);
+  REQUIRE(routed.commands.size() == 1);
+  session.submit(std::get<world::CraftCommand>(routed.commands[0]));
+  const auto results = universe.step(world::StepRequest::service).commands;
+  REQUIRE(results.size() == 1);
+  REQUIRE(results[0].status == Status::applied);
+  const auto *command = craft.find_auto_steer_command();
+  REQUIRE(command);
+  CHECK(command->auto_steer_enabled());
+  CHECK(command->auto_steer_mode() == craft::AutoSteerMode::manual);
+  CHECK(command->auto_steer_target_rad() == Catch::Approx(0.5));
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 1.0).blocked);
+  CHECK(craft.control().steering() == 0.0);
+  CHECK(craft.newtonian().angular_momentum_kg_m2_per_s() == 0.0);
+  universe.submit(world::CancelWarp{});
+  REQUIRE_FALSE(universe.step(world::StepRequest::service).blocked);
+  CHECK(universe.autosteer_actuation_permitted(id));
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 1.0).blocked);
+  CHECK(craft.control().steering() > 0.0);
+}
+
+
+TEST_CASE("A short autosteer gesture toggles without starting aim") {
+  using namespace flop;
+  world::Universe universe({.bodies = {root_body()}, .resources = resource_types()});
+  auto config = pod_craft("Only");
+  config.parts.front().plugins.front().values = CommandConfig{true};
+  const auto id = universe.add_craft(std::move(config), pod_types());
+  auto &session = open(universe, id);
+  view::InputRouteContext context{.logical = {100, 100}, .drawable = {100, 100}, .pilot = id};
+  view::InputRouter router;
+  for (const bool enabled : {true, false}) {
+    const std::vector<platform::InputEvent> down{platform::KeyInput{platform::InputKey::e, true}};
+    const auto start = router.route(down, context);
+    CHECK(start.commands.empty());
+    REQUIRE(start.auto_steer_aim.size() == 1);
+    CHECK(std::holds_alternative<view::ShowAutoSteerAim>(start.auto_steer_aim[0]));
+    context.real_elapsed = input::gesture_hold_threshold_sec / 2;
+    const std::vector<platform::InputEvent> up{platform::KeyInput{platform::InputKey::e, false}};
+    const auto end = router.route(up, context);
+    context.real_elapsed = 0;
+    REQUIRE(end.commands.size() == 1);
+    REQUIRE(end.auto_steer_aim.size() == 1);
+    CHECK(std::holds_alternative<view::CancelAutoSteerAim>(end.auto_steer_aim[0]));
+    session.submit(std::get<world::CraftCommand>(end.commands[0]));
+    REQUIRE(universe.step(world::StepRequest::service).commands.size() == 1);
+    CHECK(universe.craft(id).find_auto_steer_command()->auto_steer_enabled() == enabled);
+  }
+}
+
+
+TEST_CASE("A quick autosteer gesture enables steering toward the pointer") {
+  using namespace flop;
+  using namespace platform;
+  world::Universe universe({.bodies = {root_body()}, .resources = resource_types()});
+  auto config = pod_craft("Only");
+  config.parts.front().plugins.front().values = CommandConfig{true};
+  const auto id = universe.add_craft(std::move(config), pod_types());
+  auto &session = open(universe, id);
+  view::InputRouteContext context{.logical = {100, 100}, .drawable = {100, 100}, .pilot = id};
+  context.pilot_pixels = Vec2d{50, 50};
+  view::InputRouter router;
+  const std::vector<InputEvent> events{
+      PointerMotion{{50, 30}, {}},
+      KeyInput{InputKey::e, true},
+      PointerMotion{{30, 50}, {-20, 20}},
+      KeyInput{InputKey::e, false}
+  };
+  const auto result = router.route(events, context);
+  REQUIRE(result.commands.size() == 2);
+  for (const auto &action : result.commands)
+    session.submit(std::get<world::CraftCommand>(action));
+  const auto results = universe.step(world::StepRequest::service).commands;
+  REQUIRE(results.size() == 2);
+  CHECK(results[0].status == Status::applied);
+  CHECK(results[1].status == Status::applied);
+  const auto *command = universe.craft(id).find_auto_steer_command();
+  REQUIRE(command);
+  CHECK(command->auto_steer_enabled());
+  CHECK(command->auto_steer_mode() == craft::AutoSteerMode::manual);
+  CHECK(command->auto_steer_target_rad() == Catch::Approx(std::numbers::pi / 2));
 }

@@ -1036,7 +1036,19 @@ TEST_CASE("The map maneuver editor captures numeric fields and wheel steps") {
   (void)route({KeyInput{InputKey::n, true}});
   publish_editor();
   REQUIRE(map.maneuver.editor);
+  (void)route({KeyInput{InputKey::e, true}});
   click(prograde, 0);
+  CHECK(route({KeyInput{InputKey::e, false}}).commands.empty());
+  SECTION("A focused maneuver field consumes autosteer input") {
+    REQUIRE(editor.typing());
+    const auto down = route({KeyInput{InputKey::e, true}});
+    CHECK(down.commands.empty());
+    CHECK(down.auto_steer_aim.empty());
+    (void)route({KeyInput{InputKey::escape, true}});
+    const auto up = route({KeyInput{InputKey::e, false}});
+    CHECK(up.commands.empty());
+    CHECK(up.auto_steer_aim.empty());
+  }
   SECTION("Changing pilot cancels typed input even without an event") {
     REQUIRE(editor.typing());
     pilot = world::CraftId::invalid;

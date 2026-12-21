@@ -200,6 +200,7 @@ struct FlightDrawData {
   double ut_sec{};
   Viewport viewport{};
   PostProcessSettings post_process;
+  std::vector<std::pair<world::CraftId, Vec2d>> craft_pixels;
   std::vector<PlanetDraw> planets;
   std::vector<SpriteDraw> sprites;
   std::vector<LightDraw> lights;

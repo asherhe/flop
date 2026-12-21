@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <string_view>
 
 #include "flop/input/bindings.hpp"
@@ -113,11 +114,6 @@ void InputRouter::game_key(const platform::KeyInput &key, RoutedInput &result) {
   case Action::toggle_map:
     result.active = result.active == ViewMode::flight ? ViewMode::map : ViewMode::flight;
     break;
-  case Action::toggle_auto_steer:
-    auto_steer_capture_.reset();
-    if (pilot_ != world::CraftId::invalid)
-      result.commands.emplace_back(world::CraftCommand{world::ToggleAutoSteer{}});
-    break;
   case Action::cut_throttle:
     if (pilot_ != world::CraftId::invalid) result.pilot.emplace_back(input::SetThrottle{0.0});
     break;
@@ -143,6 +139,9 @@ RoutedInput InputRouter::route(
 ) {
   using namespace platform;
   RoutedInput result;
+  const bool cancel_for_context = pilot_ != context.pilot ||
+                                  (gesture_view_ && *gesture_view_ != context.active) ||
+                                  (context.field_focused && !field_focused_);
   if (pilot_ != context.pilot) {
     pilot_ = context.pilot;
     context_menu_.reset();
@@ -152,6 +151,8 @@ RoutedInput InputRouter::route(
   }
   result.active = context.active;
   result.selection = context.selection;
+  if (!pointer_ && context.pointer_position && is_finite(*context.pointer_position))
+    pointer_ = context.pointer_position;
   const bool usable_window = usable(context.logical) && usable(context.drawable);
   auto *map = context.presented_map;
   if (map && ((context.maneuver_map && map->subject != context.maneuver_map->subject()) ||
@@ -352,6 +353,86 @@ RoutedInput InputRouter::route(
     }
   };
 
+  const auto update_aim = [&] {
+    if (!aiming_ || !pointer_ || !context.pilot_pixels || !usable_window || !is_finite(*pointer_) ||
+        !is_finite(*context.pilot_pixels) || !std::isfinite(context.camera_orientation_rad))
+      return;
+    const Vec2d pointer_drawable{
+        pointer_->x * context.drawable.width / context.logical.width,
+        pointer_->y * context.drawable.height / context.logical.height
+    };
+    const Vec2d direction = pointer_drawable - *context.pilot_pixels;
+    if (!is_finite(direction) || direction == Vec2d{}) return;
+    const double bearing = std::atan2(-direction.y, direction.x) + context.camera_orientation_rad -
+                           std::numbers::pi / 2.0;
+    const bool changed = !aim_direction_ || *aim_direction_ != bearing;
+    if (!aim_direction_) result.auto_steer_aim.emplace_back(BeginAutoSteerAim{bearing});
+    else if (changed) result.auto_steer_aim.emplace_back(SetAutoSteerAimDirection{bearing});
+    if (aiming_ && !aim_started_) {
+      result.commands.emplace_back(world::CraftCommand{world::BeginAutoSteerAim{bearing}});
+      aim_started_ = true;
+    } else if (aiming_ && changed) {
+      result.commands.emplace_back(world::CraftCommand{world::AimAutoSteer{bearing}});
+    }
+    aim_direction_ = bearing;
+  };
+  const auto dispatch_gestures = [&](const std::vector<input::GestureEvent> &gesture_events) {
+    for (const auto &gesture : gesture_events) {
+      if (input::binding(gesture.key) != input::Action::toggle_auto_steer) continue;
+      switch (gesture.kind) {
+      case input::GestureKind::pressed:
+        result.auto_steer_aim.emplace_back(ShowAutoSteerAim{});
+        aim_direction_.reset();
+        break;
+      case input::GestureKind::tap:
+        result.auto_steer_aim.emplace_back(CancelAutoSteerAim{});
+        aim_direction_.reset();
+        auto_steer_capture_.reset();
+        if (pilot_ != world::CraftId::invalid)
+          result.commands.emplace_back(world::CraftCommand{world::ToggleAutoSteer{}});
+        break;
+      case input::GestureKind::hold_started:
+        aiming_ = true;
+        auto_steer_capture_.reset();
+        capture_.reset();
+        update_aim();
+        break;
+      case input::GestureKind::hold_released:
+        update_aim();
+        if (aim_direction_ && pilot_ != world::CraftId::invalid) {
+          const world::CommitAutoSteerAim action{*aim_direction_};
+          result.commands.emplace_back(world::CraftCommand{action});
+          result.auto_steer_aim.emplace_back(action);
+        } else if (aiming_) result.auto_steer_aim.emplace_back(CancelAutoSteerAim{});
+        aiming_ = false;
+        aim_started_ = false;
+        aim_direction_.reset();
+        break;
+      case input::GestureKind::cancelled:
+        result.auto_steer_aim.emplace_back(CancelAutoSteerAim{});
+        if (aim_started_)
+          result.commands.emplace_back(world::CraftCommand{world::CancelAutoSteerAim{}});
+        aiming_ = false;
+        aim_started_ = false;
+        aim_direction_.reset();
+        break;
+      }
+    }
+  };
+  const auto cancel_gesture = [&] {
+    std::vector<input::GestureEvent> gesture_events;
+    gestures_.cancel(gesture_events);
+    dispatch_gestures(gesture_events);
+    gesture_captured_ = false;
+    gesture_view_.reset();
+  };
+  if (cancel_for_context || (context.maneuver_map && context.maneuver_map->typing()))
+    cancel_gesture();
+  std::vector<input::GestureEvent> elapsed_gestures;
+  gestures_.advance(context.real_elapsed, elapsed_gestures);
+  dispatch_gestures(elapsed_gestures);
+  update_aim();
+
   refresh_menu();
   for (const auto &event : events) {
     if (const auto *window = std::get_if<WindowInput>(&event)) {
@@ -364,17 +445,62 @@ RoutedInput InputRouter::route(
         break;
       case WindowInput::focus_gained: window_focused_ = true; break;
       case WindowInput::focus_lost:
+        cancel_gesture();
         window_focused_ = false;
         result.switch_to.reset();
         clear_pilot_input();
         pointer_.reset();
         invalidate_map();
         break;
-      case WindowInput::resized: invalidate_map(); break;
+      case WindowInput::resized:
+        cancel_gesture();
+        invalidate_map();
+        break;
       }
       continue;
     }
     if (!window_focused_) continue;
+
+    if (const auto *key = std::get_if<KeyInput>(&event)) {
+      if (gesture_captured_ && input::binding(key->key) == input::Action::pause && key->pressed &&
+          !key->repeat) {
+        cancel_gesture();
+        continue;
+      }
+      if (gesture_captured_ && input::binding(key->key) == input::Action::toggle_auto_steer) {
+        std::vector<input::GestureEvent> gesture_events;
+        gestures_.key(*key, false, gesture_events);
+        dispatch_gestures(gesture_events);
+        if (!key->pressed && !key->repeat) {
+          gesture_captured_ = false;
+          gesture_view_.reset();
+        }
+        continue;
+      }
+    }
+    if (gesture_captured_) {
+      if (const auto *edge = std::get_if<PointerEdge>(&event)) {
+        pointer_ = edge->pixels;
+        if (edge->button == PointerButton::right && edge->pressed) {
+          cancel_gesture();
+          continue;
+        }
+        if (aiming_) {
+          update_aim();
+          continue;
+        }
+      }
+      if (const auto *motion = std::get_if<PointerMotion>(&event)) {
+        if (is_finite(motion->pixels)) {
+          pointer_ = motion->pixels;
+          std::vector<input::GestureEvent> gesture_events;
+          gestures_.pointer(*pointer_, gesture_events);
+          dispatch_gestures(gesture_events);
+          update_aim();
+        }
+        if (aiming_) continue;
+      }
+    }
 
     if (const auto *key = std::get_if<KeyInput>(&event)) {
       if (context_menu_ && key->pressed && !key->repeat) {
@@ -437,7 +563,10 @@ RoutedInput InputRouter::route(
               *context.universe,
               map && result.active == ViewMode::map && map->viewport.covers_drawable()
           )) {
-        if (context.maneuver_map->typing()) clear_pilot_input();
+        if (context.maneuver_map->typing()) {
+          cancel_gesture();
+          clear_pilot_input();
+        }
         continue;
       }
     }
@@ -470,6 +599,18 @@ RoutedInput InputRouter::route(
           continue;
         }
         const auto binding = input::binding(key->key);
+        if (binding == input::Action::toggle_auto_steer) {
+          if (pilot_ != world::CraftId::invalid) {
+            std::vector<input::GestureEvent> gesture_events;
+            gestures_.key(*key, false, gesture_events, pointer_);
+            if (key->pressed && !key->repeat) {
+              gesture_captured_ = true;
+              gesture_view_ = result.active;
+            }
+            dispatch_gestures(gesture_events);
+          }
+          continue;
+        }
         if ((binding == input::Action::next_craft || binding == input::Action::previous_craft) &&
             key->pressed && !key->repeat && context.universe && pilot_ != world::CraftId::invalid) {
           const auto ids = context.universe->craft_ids();
@@ -478,6 +619,7 @@ RoutedInput InputRouter::route(
             const auto index = static_cast<std::size_t>(current - ids.begin());
             const auto offset = binding == input::Action::next_craft ? 1 : ids.size() - 1;
             result.switch_to = ids[(index + offset) % ids.size()];
+            cancel_gesture();
             context_menu_.reset();
           }
           continue;
@@ -486,6 +628,7 @@ RoutedInput InputRouter::route(
           context_menu_.reset();
         game_key(*key, result);
         if (result.active != context.active) {
+          cancel_gesture();
           widget = nullptr;
           auto_steer_capture_.reset();
           if (context.maneuver_map) {
@@ -571,6 +714,7 @@ RoutedInput InputRouter::route(
     }
   }
 
+  if (result.switch_to) cancel_gesture();
   result.auto_steer_dragging = auto_steer_capture_ && auto_steer_capture_->dragging &&
                                auto_steer_capture_->mode == craft::AutoSteerMode::manual;
   if (result.auto_steer_dragging) {

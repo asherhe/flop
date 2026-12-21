@@ -71,6 +71,9 @@ struct CraftSwitch {
   map.marker_tracker = {};
   views.presented_auto_steer.reset();
   views.auto_steer = {};
+  views.auto_steer_aim.reset();
+  views.auto_steer_aim_visible = false;
+  views.pilot_pixels.reset();
   return {changed};
 }
 

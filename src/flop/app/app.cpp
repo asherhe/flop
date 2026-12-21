@@ -273,6 +273,23 @@ bool present_frame(
         state.game.scene.body_visuals,
         state.game.maneuvers
     );
+    auto &views = state.views;
+    views.pilot_pixels.reset();
+    views.pilot_pixels_craft = state.pilot.craft();
+    views.pilot_pixels_view = input.active;
+    views.pilot_pixels_logical = logical;
+    views.pilot_pixels_drawable = drawable;
+    if (input.active == view::ViewMode::map && screen.map && screen.viewport &&
+        screen.viewport->covers_drawable()) {
+      views.pilot_pixels_orientation = screen.map->projection.orientation_rad;
+      for (const auto &[id, pixels] : screen.map->craft_pixels)
+        if (id == views.pilot_pixels_craft)
+          views.pilot_pixels = screen.viewport->to_drawable_unclipped(pixels);
+    } else if (screen.flight) {
+      views.pilot_pixels_orientation = views.flight.camera.orientation_rad;
+      for (const auto &[id, pixels] : screen.flight->craft_pixels)
+        if (id == views.pilot_pixels_craft) views.pilot_pixels = pixels;
+    }
     std::optional<view::AutoSteerLayout> widget;
     auto &map = state.views.map;
     if (screen.map) {
@@ -338,7 +355,18 @@ bool App::loop_once(AppState &state) {
        .maneuver_map = &state.views.map.maneuvers,
        .maneuvers = state.game.maneuvers.input(),
        .universe = state.game.scene.universe.get(),
-       .pilot = state.pilot.craft()}
+       .pilot = state.pilot.craft(),
+       .real_elapsed = real_elapsed,
+       .pilot_pixels = state.views.pilot_pixels_craft == state.pilot.craft() &&
+                               state.views.pilot_pixels_view == state.views.active &&
+                               state.views.pilot_pixels_logical.width == logical.width &&
+                               state.views.pilot_pixels_logical.height == logical.height &&
+                               state.views.pilot_pixels_drawable.width == drawable.width &&
+                               state.views.pilot_pixels_drawable.height == drawable.height
+                           ? state.views.pilot_pixels
+                           : std::nullopt,
+       .camera_orientation_rad = state.views.pilot_pixels_orientation,
+       .pointer_position = frame->pointer}
   );
   const bool typing = state.views.map.maneuvers.typing();
   auto *window = state.platform->window();

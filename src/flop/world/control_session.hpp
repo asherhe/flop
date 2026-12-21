@@ -40,6 +40,13 @@ struct SetPluginEnabled {
   bool enabled;
 };
 struct ToggleAutoSteer {};
+struct BeginAutoSteerAim {
+  double angle_rad;
+};
+struct CancelAutoSteerAim {};
+struct CommitAutoSteerAim {
+  double angle_rad;
+};
 struct AimAutoSteer {
   double angle_rad;
 };
@@ -61,6 +68,9 @@ using CraftCommand = std::variant<
     SetThrottle,
     SetPluginEnabled,
     ToggleAutoSteer,
+    BeginAutoSteerAim,
+    CancelAutoSteerAim,
+    CommitAutoSteerAim,
     AimAutoSteer,
     SelectAutoSteerHold,
     SetManeuverGuidance,

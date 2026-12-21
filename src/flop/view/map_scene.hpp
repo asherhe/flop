@@ -57,6 +57,7 @@ struct MapViewSnapshot {
   std::vector<VisibleTrajectory> visible_trajectories{};
   MapManeuverPresentation maneuver{};
   std::vector<ManeuverPathPlacement> maneuver_placements{};
+  std::vector<std::pair<world::CraftId, Vec2d>> craft_pixels{};
 };
 
 struct MapEncounter {

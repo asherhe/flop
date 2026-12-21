@@ -977,3 +977,91 @@ TEST_CASE("A craft encounter uses the target's committed seed without borrowing 
   CHECK(repeated.front().ut_sec == changed.ut_sec);
   CHECK(repeated.front().target_position_meters == changed.target_position_meters);
 }
+
+
+TEST_CASE(
+    "Aim presentation uses each view's projected pilot position and previews without changing the "
+    "target"
+) {
+  using namespace flop;
+  auto scene = test::orbital_scene();
+  auto &world = *scene.universe;
+  const auto id = scene.craft.front();
+  auto other_config = test::powered_stack("reference-");
+  other_config.orbit->state.position += Vec2d{4, 8};
+  const auto other = world.add_craft(std::move(other_config), test::stack_types());
+  auto &craft = *static_cast<world::CraftAccess &>(world).mutable_craft(id);
+  auto *command = craft.find_auto_steer_command();
+  REQUIRE(command);
+  command->set_auto_steer_enabled(false, 0.0);
+  command->set_auto_steer_target(0.8);
+  const auto mode = GENERATE(view::ViewMode::flight, view::ViewMode::map);
+  const bool focus_other = GENERATE(false, true);
+  const auto anchor = focus_other ? other : id;
+  const auto pilot_sample = world.sample_live_craft(id);
+  const auto anchor_sample = world.sample_live_craft(anchor);
+  REQUIRE(pilot_sample);
+  REQUIRE(anchor_sample);
+  REQUIRE(pilot_sample->output_origin_id == anchor_sample->output_origin_id);
+  const Vec2d relative = pilot_sample->state.position - anchor_sample->state.position;
+  view::ViewState views;
+  views.active = mode;
+  views.flight.subject = views.map.subject = id;
+  views.flight.camera.focus_on(anchor);
+  views.map.camera.focus_on(anchor);
+  views.flight.camera.position_meters = {2, -3};
+  views.map.camera.position_meters = {2, -3};
+  views.flight.camera.orientation_rad = views.map.camera.orientation_rad = 0.4;
+  views.map.presentation.advance(1, mode == view::ViewMode::map);
+  view::RoutedInput input;
+  input.active = mode;
+  input.auto_steer_aim.emplace_back(view::ShowAutoSteerAim{});
+  app::ManeuverPlanner planner;
+  const view::Viewport size{1280, 720};
+  const auto pressed =
+      view::build_screen(views, input, size, size, 0.1, world, scene.body_visuals, planner);
+  if (mode == view::ViewMode::flight) {
+    REQUIRE(pressed.flight);
+    CHECK(pressed.flight->hud.auto_steer_appearance.scale > 0);
+  } else CHECK(pressed.map_hud.auto_steer_appearance.scale > 0);
+  const auto &pressed_hud = mode == view::ViewMode::flight ? pressed.flight->hud : pressed.map_hud;
+  REQUIRE(pressed_hud.auto_steer);
+  const Vec2d held_direction = Vec2d{0, 1}.rotate(0.8 - 0.4);
+  CHECK(pressed_hud.auto_steer->target.approx({held_direction.x, -held_direction.y}));
+  CHECK_FALSE(command->auto_steer_enabled());
+  input.auto_steer_aim = {view::BeginAutoSteerAim{1.2}};
+  const auto screen =
+      view::build_screen(views, input, size, size, 0.25, world, scene.body_visuals, planner);
+  const view::AutoSteerDraw *hud = nullptr;
+  if (mode == view::ViewMode::flight) {
+    REQUIRE(screen.flight);
+    const auto &positions = screen.flight->craft_pixels;
+    const auto entry = std::ranges::find(positions, id, &std::pair<world::CraftId, Vec2d>::first);
+    REQUIRE(entry != positions.end());
+    CHECK(entry->second.approx(
+        views.flight.camera.projection(size).project(relative - views.flight.camera.position_meters)
+    ));
+    REQUIRE(screen.flight->hud.auto_steer);
+    CHECK(screen.flight->hud.auto_steer_appearance.scale > 0);
+    hud = &*screen.flight->hud.auto_steer;
+  } else {
+    REQUIRE(screen.map);
+    const auto &positions = screen.map->craft_pixels;
+    const auto entry = std::ranges::find(positions, id, &std::pair<world::CraftId, Vec2d>::first);
+    REQUIRE(entry != positions.end());
+    CHECK(entry->second.approx(
+        screen.map->projection.project(relative - views.map.camera.position_meters)
+    ));
+    REQUIRE(screen.map_hud.auto_steer);
+    CHECK(screen.map_hud.auto_steer_appearance.scale > 0);
+    hud = &*screen.map_hud.auto_steer;
+  }
+  const Vec2d direction = Vec2d{0, 1}.rotate(1.2 - 0.4);
+  CHECK(hud->target.approx({direction.x, -direction.y}));
+  CHECK_FALSE(command->auto_steer_enabled());
+  CHECK(command->auto_steer_target_rad() == Catch::Approx(0.8));
+  input.auto_steer_aim = {view::CancelAutoSteerAim{}};
+  (void)view::build_screen(views, input, size, size, 0.01, world, scene.body_visuals, planner);
+  CHECK_FALSE(views.auto_steer_aim);
+  CHECK(command->auto_steer_target_rad() == Catch::Approx(0.8));
+}

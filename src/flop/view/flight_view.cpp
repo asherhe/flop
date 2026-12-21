@@ -501,8 +501,9 @@ FlightDrawData build_flight(const CameraState &camera, const FlightBuildInputs &
     const auto primary = sample.output_origin_id;
     const Vec2d craft_position = sample.state.position;
     const orbit::OrbitState craft_center{sample.ut_sec, sample.state, primary};
+    const Vec2d center = view_frame.to_local(universe.orbital_origins(), craft_center).position;
+    result.craft_pixels.emplace_back(id, projection.project(center));
     if (id == context.subject) {
-      const Vec2d center = view_frame.to_local(universe.orbital_origins(), craft_center).position;
       result.hud.auto_steer = auto_steer_draw(
           craft,
           sample,
