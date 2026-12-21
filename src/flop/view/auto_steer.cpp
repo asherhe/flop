@@ -91,7 +91,7 @@ std::optional<AutoSteerLayout> layout_auto_steer(
     Viewport drawable,
     const UiGrid &grid
 ) {
-  if (!(appearance.scale > 0.0)) return std::nullopt;
+  if (!draw.actuation_permitted || !(appearance.scale > 0.0)) return std::nullopt;
 
   auto ui_center = grid.to_ui(draw.center_pixels);
   if (draw.placement == AutoSteerPlacement::bottom_right) {

@@ -24,7 +24,8 @@ ScreenDrawData build_screen(
   const auto *active = universe.find_craft(full_map ? map.subject : views.flight.subject);
   const auto *command = active ? active->find_auto_steer_command() : nullptr;
   const auto appearance = views.auto_steer.advance(
-      command && command->auto_steer_enabled(),
+      command && command->auto_steer_enabled() &&
+          universe.autosteer_actuation_permitted(static_cast<world::CraftId>(active->runtime_id())),
       input.auto_steer_hovered,
       input.auto_steer_dragging,
       real_elapsed

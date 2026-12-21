@@ -768,7 +768,8 @@ TEST_CASE("Flight autosteer directions use the committed native orbit and camera
          {},
          0,
          {},
-         {{"CommandPlugin", true, craft::plugin::CommandConfig{true}}}}},
+         {{"CommandPlugin", true, craft::plugin::CommandConfig{true}},
+          {"ReactionWheelPlugin", true, craft::plugin::ReactionWheelConfig{40}}}}},
        true},
       {{"Pod", "Pod", 1, true, {}}}
   );
@@ -809,6 +810,35 @@ TEST_CASE("Flight autosteer directions use the committed native orbit and camera
   REQUIRE(burn_frame.hud.auto_steer);
   REQUIRE(burn_frame.hud.auto_steer->maneuver);
   CHECK(burn_frame.hud.auto_steer->maneuver->approx({0, 1}));
+
+  const view::Viewport viewport{1280, 720};
+  const auto grid = view::UiGrid::make(viewport).value();
+  REQUIRE(view::layout_auto_steer(*map_hud.auto_steer, {1.0}, viewport, grid));
+  world.submit(world::StepWarp{5});
+  REQUIRE_FALSE(world.step(world::StepRequest::service).blocked);
+  REQUIRE(world.warp().rails_only);
+  const auto suspended = view::build_map_hud(world, id, camera.orientation_rad);
+  REQUIRE(suspended.auto_steer);
+  CHECK(suspended.auto_steer->enabled);
+  CHECK_FALSE(suspended.auto_steer->actuation_permitted);
+  CHECK_FALSE(view::layout_auto_steer(*suspended.auto_steer, {1.0}, viewport, grid));
+  CHECK(std::ranges::any_of(suspended.text, [](const auto &item) {
+    return item.text == "AUTO\nSUSP";
+  }));
+  const auto suspended_target = command->auto_steer_target_rad();
+  REQUIRE(world.step().advanced);
+  CHECK(command->auto_steer_mode() == craft::AutoSteerMode::radial_out);
+  CHECK(command->auto_steer_target_rad() == suspended_target);
+  const auto suspended_flight = view::build_flight(camera, {world, id, visuals});
+  REQUIRE(suspended_flight.hud.auto_steer);
+  CHECK_FALSE(suspended_flight.hud.auto_steer->actuation_permitted);
+  world.submit(world::CancelWarp{});
+  REQUIRE_FALSE(world.step(world::StepRequest::service).blocked);
+  const auto resumed = view::build_map_hud(world, id, camera.orientation_rad);
+  REQUIRE(resumed.auto_steer);
+  CHECK(resumed.auto_steer->enabled);
+  CHECK(resumed.auto_steer->actuation_permitted);
+  CHECK(view::layout_auto_steer(*resumed.auto_steer, {1.0}, viewport, grid));
 }
 
 TEST_CASE("Map encounter forecasts continue beyond their first bounded search") {

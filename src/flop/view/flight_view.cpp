@@ -101,7 +101,8 @@ std::optional<AutoSteerDraw> auto_steer_draw(
     Vec2d center,
     AutoSteerPlacement placement,
     std::optional<Vec2d> maneuver_direction = {},
-    std::optional<double> target_override_rad = {}
+    std::optional<double> target_override_rad = {},
+    bool actuation_permitted = true
 ) {
   const auto *command = craft.find_auto_steer_command();
   if (!command || !sample.craft) return std::nullopt;
@@ -124,16 +125,19 @@ std::optional<AutoSteerDraw> auto_steer_draw(
       to_screen(directions.radial_out),
       placement,
       maneuver_direction ? std::optional{to_screen(*maneuver_direction)} : std::nullopt,
+      actuation_permitted,
   };
 }
 
 void append_auto_steer_status(HudDrawData &hud, HudAnchor anchor, Vec2d offset) {
   const bool enabled = hud.auto_steer && hud.auto_steer->enabled;
+  const bool suspended = enabled && !hud.auto_steer->actuation_permitted;
   hud.text.push_back({
-      enabled ? "AUTO\nON" : "AUTO\nOFF",
+      suspended ? "AUTO\nSUSP" : enabled ? "AUTO\nON" : "AUTO\nOFF",
       anchor,
       offset,
-      enabled ? std::array{0.0f, 1.0f, 0.0f, 1.0f} : std::array{0.216f, 0.216f, 0.216f, 1.0f},
+      enabled && !suspended ? std::array{0.0f, 1.0f, 0.0f, 1.0f}
+                            : std::array{0.216f, 0.216f, 0.216f, 1.0f},
   });
 }
 
@@ -223,7 +227,8 @@ HudDrawData build_map_hud(
         {},
         AutoSteerPlacement::bottom_right,
         maneuver_direction,
-        auto_steer_target_rad
+        auto_steer_target_rad,
+        world.autosteer_actuation_permitted(id)
     );
     append_auto_steer_status(hud, HudAnchor::bottom_right, {-8, -8});
   }
@@ -443,7 +448,8 @@ FlightDrawData build_flight(const CameraState &camera, const FlightBuildInputs &
           projection.project(center),
           AutoSteerPlacement::craft_center,
           context.maneuver_direction,
-          context.auto_steer_target_rad
+          context.auto_steer_target_rad,
+          universe.autosteer_actuation_permitted(id)
       );
     }
     const auto craft_radius = universe.craft_interaction_radius_meters(id);

@@ -24,6 +24,7 @@ struct AutoSteerDraw {
   Vec2d radial_out;
   AutoSteerPlacement placement{AutoSteerPlacement::craft_center};
   std::optional<Vec2d> maneuver{};
+  bool actuation_permitted{true};
 };
 
 inline constexpr std::array auto_steer_controls{
