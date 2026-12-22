@@ -25,7 +25,25 @@ struct TerrainWorld {
   const orbit::OriginId origin = universe.origin_id("Planet");
   TerrainProfile profile{"Planet", radius_meters};
   SurfaceFrame frame{{100}, {0, {{radius_meters, 0}, {}}, origin}};
-  physics::PhysicsNeighborhood world{universe.orbital_origins(), frame.snapshot()};
+  physics::PhysicsNeighborhood world;
+
+  explicit TerrainWorld(CollisionRepresentation representation = CollisionRepresentation::detailed) :
+      world(universe.orbital_origins(), frame.snapshot(), representation, true) {}
+
+  CraftId add_pod(const physics::PartColliders &geometry, Vec2d position_meters, Vec2d velocity_m_per_s) {
+    const auto inertial = world.snapshot().from_local(
+        universe.orbital_origins(), {position_meters, velocity_m_per_s}, origin
+    );
+    const auto id = universe.add_craft(
+        {"Pod",
+         craft::CraftOrbitState{"Planet", inertial.state, inertial.epoch},
+         {},
+         {{"Pod", "pod", "Pod", {}, 0, {}, {}}}},
+        {{"Pod", "Pod", 10, true, {}, {}, geometry}}
+    );
+    world.add_craft(universe.craft(id), inertial, std::span(&geometry, 1), {5, 4, 0.6f, 0.6f});
+    return id;
+  }
 
   void advance(const physics::AssemblySteps &inputs, Vec2d recenter_meters = {}) {
     auto step = frame.prepare_step(frame.snapshot().origin.epoch + 0.01);
@@ -96,6 +114,63 @@ TEST_CASE("Terrain recentering and sample eviction preserve canonical geometry")
     CHECK(recreated[i].first_meters.approx(after[i].first_meters, 1e-6, 0.001));
     CHECK(recreated[i].second_meters.approx(after[i].second_meters, 1e-6, 0.001));
   }
+}
+
+TEST_CASE("A pod descends, slides, rests and departs under ordinary terrain physics") {
+  CollisionRepresentation representation = CollisionRepresentation::detailed;
+  SECTION("detailed") {}
+  SECTION("compound") { representation = CollisionRepresentation::compound; }
+
+  TerrainWorld scene{representation};
+  const std::array ranges{TerrainInterval{-0.02, 0.02}};
+  scene.world.prepare_terrain(scene.body, scene.profile, ranges, ranges);
+  const auto segments = scene.world.terrain_segments();
+  const auto segment = std::ranges::find_if(segments, [](const auto &value) {
+    return value.id.index == 0;
+  });
+  REQUIRE(segment != segments.end());
+  const auto midpoint_meters = (segment->first_meters + segment->second_meters) / 2;
+  const auto edge_meters = segment->second_meters - segment->first_meters;
+  const auto tangent = edge_meters / edge_meters.length();
+  const auto outward = -1.0 * tangent.perpendicular();
+  const physics::PartColliders geometry{
+      .polygons = {{{-0.5, -0.3}, {0.5, -0.3}, {0.5, 0.3}, {-0.5, 0.3}}}
+  };
+  const auto id = scene.add_pod(geometry, midpoint_meters + 1.1 * outward, -2.0 * outward);
+  const physics::AssemblySteps gravity{{id, {{}, {10}, {-8.0 * outward}}}};
+  bool localized = false;
+  int supported_points = 0;
+  for (int i = 0; i < 180; ++i) {
+    scene.advance(gravity);
+    int points = 0;
+    for (const auto &sample : scene.world.take_contact_samples()) {
+      for (const auto &contact : sample.terrain) {
+        CHECK(contact.part.part == craft::PartId("pod"));
+        if (contact.normal_impulse_newton_sec > 0) ++points;
+      }
+    }
+    localized = localized || (points > 0 && scene.world.last_world_steps() > 1);
+    supported_points = points;
+  }
+  CHECK(localized);
+  CHECK(supported_points >= 2);
+  REQUIRE(scene.world.has_touching_contacts(id));
+  const auto resting = scene.world.assembly_motion(id).center_of_mass;
+  CHECK(resting.velocity.length() < 0.1);
+  CHECK((resting.position - midpoint_meters).dot(outward) > 0.45);
+
+  scene.world.apply_impulse_at_part_center(id, 0, 16.0 * tangent);
+  for (int i = 0; i < 25; ++i) scene.advance(gravity);
+  const auto sliding = scene.world.assembly_motion(id).center_of_mass;
+  CHECK((sliding.position - resting.position).dot(tangent) > 0.08);
+  CHECK(std::abs(sliding.velocity.dot(tangent)) < 0.85);
+
+  const physics::AssemblySteps acceleration{{id, {{}, {10}, {20.0 * outward}}}};
+  for (int i = 0; i < 35; ++i) scene.advance(acceleration);
+  CHECK_FALSE(scene.world.has_touching_contacts(id));
+  const auto launched = scene.world.assembly_motion(id).center_of_mass;
+  CHECK((launched.position - sliding.position).dot(outward) > 0.8);
+  CHECK(launched.velocity.dot(outward) > 5);
 }
 
 TEST_CASE("Terrain retirement retains occupied chunks after coverage moves") {

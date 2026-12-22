@@ -56,6 +56,17 @@ template <> struct ConfigDecoder<craft::PartTypeConfig> {
         {},
         {},
     };
+    if (const auto friction = document.optional("friction")) {
+      const auto value = friction->checked_finite(friction->as<float>());
+      if (value < 0) friction->fail(friction->mark(), "Expected nonnegative friction");
+      result.colliders.friction = static_cast<float>(value);
+    }
+    if (const auto restitution = document.optional("restitution")) {
+      const auto value = restitution->checked_finite(restitution->as<float>());
+      if (value < 0 || value > 1)
+        restitution->fail(restitution->mark(), "Expected restitution between 0 and 1");
+      result.colliders.restitution = static_cast<float>(value);
+    }
     if (const auto shapes = document.optional("colliders")) {
       for (const auto &polygon : shapes->sequence()) {
         auto &vertices = result.colliders.polygons.emplace_back();

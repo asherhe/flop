@@ -122,7 +122,8 @@ PhysicsManager::Active::Active(
     world(
         origins,
         std::visit([](const auto &value) { return value.snapshot(); }, frame),
-        representation
+        representation,
+        std::holds_alternative<SurfaceFrame>(frame)
     ) {}
 
 PhysicsManager::Active::Active(
@@ -136,7 +137,8 @@ PhysicsManager::Active::Active(
     world(
         origins,
         std::visit([](const auto &value) { return value.snapshot(); }, frame),
-        representation
+        representation,
+        std::holds_alternative<SurfaceFrame>(frame)
     ),
     surface_admitted(source.surface_admitted && std::holds_alternative<SurfaceFrame>(frame)) {}
 

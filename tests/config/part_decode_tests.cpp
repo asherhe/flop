@@ -35,6 +35,8 @@ mass: 1
 crossfeed: false
 attachment_nodes: []
 plugins: []
+friction: 0.25
+restitution: 0.75
 colliders:
   - [[0, 0], [1, 0], [0, 2]]
 )"),
@@ -43,6 +45,8 @@ colliders:
   type.type_id = "Wedge";
   auto box = type;
   box.type_id = "Box";
+  box.colliders.friction.reset();
+  box.colliders.restitution.reset();
   box.colliders.polygons = {{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}};
   world::Universe universe({.bodies = {{"Root", 3e6, 9.8, 86400, {}}}});
   const auto id = universe.add_craft(
@@ -58,6 +62,10 @@ colliders:
   REQUIRE(shapes.size() == 2);
   CHECK(shapes[0].polygons == type.colliders.polygons);
   CHECK(shapes[1].polygons == box.colliders.polygons);
+  CHECK(shapes[0].friction == 0.25f);
+  CHECK(shapes[0].restitution == 0.75f);
+  CHECK_FALSE(shapes[1].friction.has_value());
+  CHECK_FALSE(shapes[1].restitution.has_value());
   REQUIRE(shapes[0].polygons.at(0).size() == 3);
   CHECK(shapes[0].polygons[0][2] == Vec2d{0, 2});
 }

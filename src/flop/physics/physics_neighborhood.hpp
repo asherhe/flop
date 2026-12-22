@@ -115,7 +115,8 @@ public:
   PhysicsNeighborhood(
       const orbit::OriginHierarchy &origins,
       const world::CoordFrameSnapshot &frame,
-      world::CollisionRepresentation representation = world::CollisionRepresentation::detailed
+      world::CollisionRepresentation representation = world::CollisionRepresentation::detailed,
+      bool surface_frame = false
   );
   ~PhysicsNeighborhood();
 

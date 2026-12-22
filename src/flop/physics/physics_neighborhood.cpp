@@ -19,6 +19,7 @@
 #include "flop/orbit/prediction/encounter.hpp"
 #include "flop/orbit/prediction/patched_conics.hpp"
 #include "flop/physics/contact_refinement.hpp"
+#include "flop/physics/contact_settings.hpp"
 
 namespace flop::physics {
 namespace {
@@ -91,9 +92,10 @@ b2MassData part_mass_data(float mass_kg, double inertia_per_mass_m2) {
   return {mass_kg, {}, inertia};
 }
 
-b2BodyId create_body(b2WorldId world, const world::CoordState &state) {
+b2BodyId create_body(b2WorldId world, const world::CoordState &state, bool surface_frame) {
   auto body_def = b2DefaultBodyDef();
   body_def.type = b2_dynamicBody;
+  body_def.isBullet = surface_frame;
   body_def.position = b2ToPos(solver_vector(state.pose.position_meters));
   body_def.rotation = solver_rotation(state.pose.angle_rad);
   body_def.linearVelocity = solver_vector(state.velocity_m_per_s);
@@ -113,11 +115,17 @@ void install_shapes(
     b2BodyId body,
     craft::PartId &part_id,
     std::span<const b2Polygon> polygons,
+    const PartColliders &colliders,
+    bool surface_frame,
     std::vector<ContactShape> &shapes
 ) {
   auto shape_def = b2DefaultShapeDef();
   shape_def.updateBodyMass = false;
   shape_def.userData = &part_id;
+  shape_def.material.friction = colliders.friction.value_or(PART_FRICTION);
+  shape_def.material.restitution = colliders.restitution.value_or(
+      surface_frame ? PART_RESTITUTION : shape_def.material.restitution
+  );
   for (const auto &polygon : polygons) {
     if (!b2Shape_IsValid(b2CreatePolygonShape(body, &shape_def, &polygon)))
       throw std::runtime_error("Could not create a Box2D part collider");
@@ -174,6 +182,11 @@ std::vector<std::vector<b2Polygon>> prepare_colliders(std::span<const PartCollid
   std::vector<std::vector<b2Polygon>> part_polygons;
   part_polygons.reserve(colliders.size());
   for (const auto &collider : colliders) {
+    if ((collider.friction && (!std::isfinite(*collider.friction) || *collider.friction < 0)) ||
+        (collider.restitution &&
+         (!std::isfinite(*collider.restitution) || *collider.restitution < 0 ||
+          *collider.restitution > 1)))
+      throw std::invalid_argument("Invalid part contact material");
     auto &polygons = part_polygons.emplace_back();
     polygons.reserve(collider.polygons.size());
     for (const auto &vertices : collider.polygons)
@@ -207,7 +220,8 @@ std::unique_ptr<CraftAssembly> make_assembly(
     std::span<const world::CoordState> states,
     std::span<const PartColliders> colliders,
     const WeldSettings &weld,
-    world::CollisionRepresentation representation
+    world::CollisionRepresentation representation,
+    bool surface_frame
 ) {
   auto assembly = std::make_unique<CraftAssembly>();
   assembly->weld = weld;
@@ -247,7 +261,8 @@ std::unique_ptr<CraftAssembly> make_assembly(
         world_id,
         {{center - from_solver(mass.center).rotate(angle), angle},
          velocity,
-         momentum / mass.rotationalInertia}
+         momentum / mass.rotationalInertia},
+        surface_frame
     );
     assembly->bodies.push_back(body);
     auto &shapes = assembly->contact_shapes.emplace_back();
@@ -257,7 +272,9 @@ std::unique_ptr<CraftAssembly> make_assembly(
       };
       for (auto &polygon : part_polygons[i])
         polygon = b2TransformPolygon(offset, &polygon);
-      install_shapes(body, assembly->part_ids[i], part_polygons[i], shapes);
+      install_shapes(
+          body, assembly->part_ids[i], part_polygons[i], colliders[i], surface_frame, shapes
+      );
     }
     b2Body_SetMassData(body, mass);
     b2Body_SetLinearVelocity(body, solver_vector(velocity));
@@ -270,12 +287,14 @@ std::unique_ptr<CraftAssembly> make_assembly(
         solver_scalar(craft.resources().part_mass_kg(parts[index])),
         assembly->part_inertia_per_mass_m2[index]
     );
-    const auto body = create_body(world_id, states[index]);
+    const auto body = create_body(world_id, states[index], surface_frame);
     assembly->bodies.push_back(body);
     install_shapes(
         body,
         assembly->part_ids[index],
         part_polygons[index],
+        colliders[index],
+        surface_frame,
         assembly->contact_shapes.emplace_back()
     );
     b2Body_SetMassData(body, body_mass);
@@ -324,14 +343,15 @@ std::unique_ptr<CraftAssembly> make_rails_assembly(
     const world::CoordFrameSnapshot &frame,
     std::span<const PartColliders> colliders,
     const WeldSettings &weld,
-    world::CollisionRepresentation representation
+    world::CollisionRepresentation representation,
+    bool surface_frame
 ) {
   if (center.epoch != frame.origin.epoch) {
     throw std::invalid_argument("Assembly and physics frame must have the same epoch");
   }
   validate_assembly_setup(craft, colliders, weld);
   return make_assembly(
-      world, craft, craft.sample_parts(center, frame), colliders, weld, representation
+      world, craft, craft.sample_parts(center, frame), colliders, weld, representation, surface_frame
   );
 }
 
@@ -678,7 +698,8 @@ bool arc_pair_clear(
 } // namespace
 
 struct PhysicsNeighborhood::Solver {
-  explicit Solver(world::CollisionRepresentation assembly_type) : representation(assembly_type) {
+  Solver(world::CollisionRepresentation assembly_type, bool surface) :
+      representation(assembly_type), surface_frame(surface) {
     if (assembly_type == world::CollisionRepresentation::rails)
       throw std::invalid_argument("A physics neighborhood cannot use the rails representation");
     auto definition = b2DefaultWorldDef();
@@ -712,6 +733,7 @@ struct PhysicsNeighborhood::Solver {
   };
 
   world::CollisionRepresentation representation;
+  bool surface_frame;
   b2WorldId world;
   std::optional<world::BodyId> terrain_body;
   std::map<std::int64_t, std::unique_ptr<TerrainChain>> terrain;
@@ -977,8 +999,9 @@ void PhysicsNeighborhood::Solver::advance(
 PhysicsNeighborhood::PhysicsNeighborhood(
     const orbit::OriginHierarchy &origins,
     const world::CoordFrameSnapshot &frame,
-    world::CollisionRepresentation representation
-) : frame_(frame), solver_(std::make_unique<Solver>(representation)) {
+    world::CollisionRepresentation representation,
+    bool surface_frame
+) : frame_(frame), solver_(std::make_unique<Solver>(representation, surface_frame)) {
   (void)origins.origin(frame_.origin.origin_id);
   if (!std::isfinite(frame_.orientation_rad) || !std::isfinite(frame_.angular_velocity_rad_per_s))
     throw std::invalid_argument("A local physics world needs finite frame rotation");
@@ -1008,7 +1031,8 @@ void PhysicsNeighborhood::add_craft(
   solver_->assemblies.emplace(
       id,
       make_rails_assembly(
-          solver_->world, craft, center_of_mass, frame_, colliders, weld, representation()
+          solver_->world, craft, center_of_mass, frame_, colliders, weld, representation(),
+          solver_->surface_frame
       )
   );
 }
@@ -1038,7 +1062,9 @@ void PhysicsNeighborhood::import_assembly(
   if (geometry.empty()) geometry = installed;
   solver_->assemblies.insert_or_assign(
       assembly.craft,
-      make_assembly(solver_->world, craft, states, geometry, assembly.weld, representation())
+      make_assembly(
+          solver_->world, craft, states, geometry, assembly.weld, representation(), solver_->surface_frame
+      )
   );
 }
 
@@ -1127,7 +1153,9 @@ void PhysicsNeighborhood::prepare_terrain(
   }
   const auto local_origin_meters = frame_.origin_offset_meters.rotate(-frame_.orientation_rad);
   std::map<std::int64_t, std::unique_ptr<Solver::TerrainChain>> staged;
-  const auto material = b2DefaultSurfaceMaterial();
+  auto material = b2DefaultSurfaceMaterial();
+  material.friction = TERRAIN_FRICTION;
+  material.restitution = TERRAIN_RESTITUTION;
   for (const auto index : needed) {
     if (solver_->terrain.contains(index)) continue;
     const auto samples = profile.chunk(index);
@@ -1778,7 +1806,8 @@ void PhysicsNeighborhood::reseed(
   if (awaiting_frame_finish_) throw std::logic_error("Finish the preceding physics frame step");
   auto &slot = solver_->assemblies.at(static_cast<world::CraftId>(craft.runtime_id()));
   slot = make_rails_assembly(
-      solver_->world, craft, center_of_mass, frame_, colliders, weld, representation()
+      solver_->world, craft, center_of_mass, frame_, colliders, weld, representation(),
+      solver_->surface_frame
   );
 }
 

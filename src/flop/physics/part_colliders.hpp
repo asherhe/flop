@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -10,6 +11,8 @@ namespace flop::physics {
 // convex polygons expressed about an authored part origin
 struct PartColliders {
   std::vector<std::vector<Vec2d>> polygons;
+  std::optional<float> friction{};
+  std::optional<float> restitution{};
 };
 
 // Reject polygons that lose vertices when converted to the solver's convex hull.
