@@ -424,7 +424,9 @@ NeighborhoodContactSample ContactRefinement::observe(
     for (const auto &contact : std::span(contacts_).first(count)) {
       const auto body_a = b2Shape_GetBody(contact.shapeIdA);
       if (!B2_ID_EQUALS(body_a, bodies[i].body)) continue;
-      const auto j = body_index_.at(b2StoreBodyId(b2Shape_GetBody(contact.shapeIdB)));
+      const auto other = body_index_.find(b2StoreBodyId(b2Shape_GetBody(contact.shapeIdB)));
+      if (other == body_index_.end()) continue;
+      const auto j = other->second;
       if (bodies[i].craft == bodies[j].craft) continue;
       const world::CollisionPart part_a{
           bodies[i].craft,

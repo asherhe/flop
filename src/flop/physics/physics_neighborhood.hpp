@@ -15,6 +15,7 @@
 #include "flop/world/coord_frame.hpp"
 #include "flop/world/craft_id.hpp"
 #include "flop/world/part_collision.hpp"
+#include "flop/world/terrain_profile.hpp"
 
 namespace flop::craft {
 class Craft;
@@ -80,6 +81,13 @@ struct NeighborhoodContactSample {
   std::vector<ContactPair> nearby;
 };
 
+struct TerrainSegment {
+  world::TerrainSegmentId id;
+  // endpoints expressed in the current neighborhood frame
+  Vec2d first_meters;
+  Vec2d second_meters;
+};
+
 // one solver and one frame for all participating craft
 class PhysicsNeighborhood {
 public:
@@ -123,6 +131,17 @@ public:
       std::span<const PartColliders> geometry = {}
   );
   void remove_craft(world::CraftId id);
+  // update canonical chunk coverage at a committed surface frame
+  void prepare_terrain(
+      world::BodyId body,
+      world::TerrainProfile &profile,
+      std::span<const world::TerrainInterval> install,
+      std::span<const world::TerrainInterval> retain
+  );
+  [[nodiscard]] bool has_terrain() const noexcept;
+  [[nodiscard]] std::optional<world::BodyId> terrain_body() const noexcept;
+  [[nodiscard]] std::vector<TerrainSegment> terrain_segments() const;
+
   [[nodiscard]] const ContactTiming &contact_timing() const;
   void inherit_contact_timing(ContactTiming timing);
   [[nodiscard]] bool contains(world::CraftId id) const noexcept;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <compare>
 #include <cstdint>
 #include <memory>
 #include <string_view>
@@ -7,6 +8,7 @@
 #include <vector>
 
 #include "flop/math/vec2.hpp"
+#include "flop/world/body_id.hpp"
 
 namespace flop::world {
 
@@ -29,6 +31,12 @@ inline constexpr double maximum_elevation_m = base_amplitude_m * (1.0 + gain + g
 struct TerrainChunk {
   std::int64_t first_segment;
   std::vector<double> elevations;
+};
+
+struct TerrainSegmentId {
+  BodyId body;
+  std::int64_t index;
+  auto operator<=>(const TerrainSegmentId &) const = default;
 };
 
 struct TerrainBounds {

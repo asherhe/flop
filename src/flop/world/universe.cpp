@@ -1316,7 +1316,17 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
           segment.certified_coast.clear();
       }
     }
-    const auto ground = physics_manager_->forecast_ground(*this, physics_step, next_ut_sec);
+    if (auto terrain_block = physics_manager_->prepare_ground(
+            *this, physics_step, next_ut_sec, interval.terrain_candidates
+        )) {
+      for (auto i = first_recovery_fact; i < last_recovery_fact; ++i)
+        std::visit([&](auto &fact) { fact.ut_sec = ut_sec_; }, facts[i]);
+      return terrain_block;
+    }
+    const auto ground = physics_manager_->forecast_ground(
+        *this, physics_step, event_limit(interval.terrain_candidates, next_ut_sec)
+    );
+
     for (const auto &[id, forecast] : ground) {
       interval.terrain_candidates.push_back(
           {forecast.certified_through_ut_sec,

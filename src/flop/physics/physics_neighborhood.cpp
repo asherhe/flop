@@ -4,10 +4,12 @@
 #include <array>
 #include <atomic>
 #include <box2d/box2d.h>
+#include <box2d/constants.h>
 #include <box2d/math_functions.h>
 #include <cassert>
 #include <cmath>
 #include <limits>
+#include <numbers>
 #include <set>
 #include <stdexcept>
 #include <string_view>
@@ -675,13 +677,25 @@ struct PhysicsNeighborhood::Solver {
   }
 
   ~Solver() {
+    terrain.clear();
     assemblies.clear();
     b2DestroyWorld(world);
     --neighborhood_worlds;
   }
 
+  struct TerrainChain {
+    b2BodyId body{};
+    std::vector<b2ShapeId> shapes;
+    std::shared_ptr<const world::TerrainChunk> samples;
+    ~TerrainChain() {
+      if (b2Body_IsValid(body)) b2DestroyBody(body);
+    }
+  };
+
   world::CollisionRepresentation representation;
   b2WorldId world;
+  std::optional<world::BodyId> terrain_body;
+  std::map<std::int64_t, std::unique_ptr<TerrainChain>> terrain;
   std::map<world::CraftId, std::unique_ptr<CraftAssembly>> assemblies;
   ContactRefinement refinement;
   std::vector<NeighborhoodContactSample> contact_samples;
@@ -993,6 +1007,140 @@ void PhysicsNeighborhood::import_assembly(
       assembly.craft,
       make_assembly(solver_->world, craft, states, geometry, assembly.weld, representation())
   );
+}
+
+
+bool PhysicsNeighborhood::has_terrain() const noexcept {
+  return !solver_->terrain.empty();
+}
+
+std::optional<world::BodyId> PhysicsNeighborhood::terrain_body() const noexcept {
+  return solver_->terrain_body;
+}
+
+std::vector<TerrainSegment> PhysicsNeighborhood::terrain_segments() const {
+  std::vector<TerrainSegment> result;
+  for (const auto &[index, chain] : solver_->terrain) {
+    const auto transform = b2Body_GetTransform(chain->body);
+    for (std::size_t i = 0; i < chain->shapes.size(); ++i) {
+      const auto segment = b2Shape_GetChainSegment(chain->shapes[i]).segment;
+      result.push_back(
+          {{*solver_->terrain_body, chain->samples->first_segment + static_cast<std::int64_t>(i)},
+           from_solver(b2ToVec2(b2TransformWorldPoint(transform, segment.point1))),
+           from_solver(b2ToVec2(b2TransformWorldPoint(transform, segment.point2)))}
+      );
+    }
+  }
+  return result;
+}
+
+void PhysicsNeighborhood::prepare_terrain(
+    world::BodyId body,
+    world::TerrainProfile &profile,
+    std::span<const world::TerrainInterval> install,
+    std::span<const world::TerrainInterval> retain
+) {
+  if (awaiting_frame_finish_) throw std::logic_error("Terrain requires a committed physics frame");
+  if (solver_->terrain_body && *solver_->terrain_body != body)
+    throw std::invalid_argument("Terrain must match the neighborhood body");
+  constexpr double circumference_rad = 2 * std::numbers::pi;
+  constexpr std::int64_t max_chunks_per_footprint = 64;
+  const auto sample_count = profile.sample_count();
+  const auto segment_angle_rad = circumference_rad / sample_count;
+  const auto chunk_count = profile.chunk_count();
+  const auto wrap = [](std::int64_t index, std::int64_t count) {
+    const auto remainder = index % count;
+    return remainder < 0 ? remainder + count : remainder;
+  };
+  const auto terrain_chunks = [&](std::span<const world::TerrainInterval> intervals) {
+    std::set<std::int64_t> chunks;
+    for (const auto &interval : intervals) {
+      const auto length_rad = interval.end_rad - interval.begin_rad;
+      if (!std::isfinite(interval.begin_rad) || !std::isfinite(length_rad) || length_rad < 0)
+        throw std::invalid_argument("Invalid terrain coverage interval");
+      const auto start_rad = std::remainder(interval.begin_rad, circumference_rad);
+      const auto first_segment =
+          static_cast<std::int64_t>(std::floor(start_rad / segment_angle_rad));
+      const auto segment_count =
+          static_cast<std::int64_t>(
+              std::ceil(std::min(length_rad, circumference_rad) / segment_angle_rad)
+          ) +
+          2;
+      if (segment_count > max_chunks_per_footprint * world::TerrainProfile::segments_per_chunk)
+        throw std::domain_error("Terrain footprint exceeds the neighborhood coverage budget");
+      const auto last_segment = first_segment + segment_count;
+      for (auto index = first_segment; index < last_segment;) {
+        const auto segment = wrap(index, sample_count);
+        const auto chunk = segment / world::TerrainProfile::segments_per_chunk;
+        chunks.insert(chunk);
+        const auto next_segment =
+            std::min(sample_count, (chunk + 1) * world::TerrainProfile::segments_per_chunk);
+        index += next_segment - segment;
+      }
+    }
+    return chunks;
+  };
+  const auto needed = terrain_chunks(install);
+  auto retained = terrain_chunks(retain);
+  retained.insert(needed.begin(), needed.end());
+  for (const auto &[index, chain] : solver_->terrain) {
+    if (b2Body_GetContactCapacity(chain->body) == 0) continue;
+    b2ContactData contact;
+    if (b2Body_GetContactData(chain->body, &contact, 1) > 0) {
+      retained.insert(index);
+      retained.insert(wrap(index - 1, chunk_count));
+      retained.insert(wrap(index + 1, chunk_count));
+    }
+  }
+  const auto local_origin_meters = frame_.origin_offset_meters.rotate(-frame_.orientation_rad);
+  std::map<std::int64_t, std::unique_ptr<Solver::TerrainChain>> staged;
+  const auto material = b2DefaultSurfaceMaterial();
+  for (const auto index : needed) {
+    if (solver_->terrain.contains(index)) continue;
+    const auto samples = profile.chunk(index);
+    const auto vertex = [&](std::size_t offset) {
+      const auto segment = samples->first_segment - 1 + static_cast<std::int64_t>(offset);
+      const auto angle_rad =
+          circumference_rad * (static_cast<double>(wrap(segment, sample_count)) / sample_count);
+      return (profile.radius_m() + samples->elevations[offset]) *
+             Vec2d{std::cos(angle_rad), std::sin(angle_rad)};
+    };
+    const auto anchor_meters = vertex(1);
+    std::vector<b2Vec2> vertices;
+    vertices.reserve(samples->elevations.size());
+    for (std::size_t i = 0; i < samples->elevations.size(); ++i) {
+      vertices.push_back(solver_vector(vertex(i) - anchor_meters));
+      if (i > 0 &&
+          b2DistanceSquared(vertices[i], vertices[i - 1]) <= B2_LINEAR_SLOP * B2_LINEAR_SLOP)
+        throw std::domain_error("Terrain segments are too short for the physics solver");
+    }
+    auto chain = std::make_unique<Solver::TerrainChain>();
+    auto body_definition = b2DefaultBodyDef();
+    body_definition.position = b2ToPos(solver_vector(anchor_meters - local_origin_meters));
+    chain->body = b2CreateBody(solver_->world, &body_definition);
+    if (!b2Body_IsValid(chain->body)) throw std::domain_error("Cannot allocate a terrain body");
+    auto definition = b2DefaultChainDef();
+    definition.points = vertices.data() + 1;
+    definition.pointCount = static_cast<int>(vertices.size() - 2);
+    definition.ghost1 = vertices.front();
+    definition.ghost2 = vertices.back();
+    definition.materials = &material;
+    definition.materialCount = 1;
+    const auto chain_id = b2CreateChain(chain->body, &definition);
+    if (!b2Chain_IsValid(chain_id)) throw std::domain_error("Cannot allocate a terrain chain");
+    const auto count = b2Chain_GetSegmentCount(chain_id);
+    if (count != definition.pointCount - 1)
+      throw std::domain_error("Terrain chain does not cover its canonical segments");
+    chain->shapes.resize(count);
+    if (b2Chain_GetSegments(chain_id, chain->shapes.data(), count) != count)
+      throw std::domain_error("Terrain chain segment associations are incomplete");
+    chain->samples = samples;
+    staged.emplace(index, std::move(chain));
+  }
+  std::erase_if(solver_->terrain, [&](const auto &item) { return !retained.contains(item.first); });
+  solver_->terrain.merge(staged);
+  if (solver_->terrain.empty()) solver_->terrain_body.reset();
+  else solver_->terrain_body = body;
 }
 
 const ContactTiming &PhysicsNeighborhood::contact_timing() const {
@@ -1484,6 +1632,15 @@ void PhysicsNeighborhood::finish_frame_step(const world::CoordFrameStep &step) {
              solver_scalar(state.angular_velocity_rad_per_s)}
         );
       }
+    }
+    for (const auto &[index, chain] : solver_->terrain) {
+      const auto pose = rebase->transform_pose(
+          {from_solver(b2ToVec2(b2Body_GetPosition(chain->body))),
+           b2Rot_GetAngle(b2Body_GetRotation(chain->body))}
+      );
+      b2Body_SetTransform(
+          chain->body, b2ToPos(solver_vector(pose.position_meters)), solver_rotation(pose.angle_rad)
+      );
     }
     for (const auto &state : rebased) {
       b2Body_SetTransform(state.body, state.position, state.rotation);

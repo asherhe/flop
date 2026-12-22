@@ -39,6 +39,9 @@ constexpr int SURFACE_ADMISSION_SAMPLES = 16;
 constexpr int SURFACE_ADMISSION_REFINEMENTS = 12;
 constexpr double SURFACE_ADMISSION_SPEED_MARGIN_M_PER_S = 0.25;
 constexpr double SURFACE_APPROACH_SPEED_ALLOWANCE_M_PER_S = 1000.0;
+constexpr double TERRAIN_COVERAGE_DURATION_SEC = 0.5;
+constexpr double TERRAIN_INSTALL_MARGIN_METERS = 8.0;
+constexpr double TERRAIN_RETENTION_MARGIN_METERS = 64.0;
 
 
 void combine_hash(std::size_t &digest, auto value) {
@@ -1612,6 +1615,81 @@ std::vector<std::pair<CraftId, TerrainForecast>> PhysicsManager::forecast_ground
     }
   }
   return pending;
+}
+
+
+std::optional<BlockedTick> PhysicsManager::prepare_ground(
+    Universe &universe, Step &step, double end_ut_sec, std::vector<TimedEventCandidate> &candidates
+) {
+  const auto ut_sec = universe.ut_sec();
+  for (auto &[resident, prepared] : step.neighborhoods) {
+    if (!std::holds_alternative<SurfaceFrame>(resident->frame)) continue;
+    const auto &frame = resident->world.snapshot();
+    const auto origin = std::ranges::find(universe.body_origin_ids_, frame.origin.origin_id);
+    if (origin == universe.body_origin_ids_.end()) continue;
+    const auto &body = universe.bodies_.at(origin - universe.body_origin_ids_.begin());
+    auto &profile =
+        terrain_profiles_.try_emplace(body.id(), body.name(), body.config().radius_meters)
+            .first->second;
+    const double limit_ut_sec = std::min(end_ut_sec, ut_sec + TERRAIN_COVERAGE_DURATION_SEC);
+    const double origin_angle_rad = frame.orientation_rad;
+    const auto center_meters = frame.origin_offset_meters.rotate(-origin_angle_rad);
+    std::vector<TerrainInterval> install;
+    std::vector<TerrainInterval> retain;
+    for (const auto &[id, input] : prepared.inputs) {
+      const auto &entry = universe.craft_.at(id);
+      const auto local_center_meters = resident->world.assembly_motion(id).center_of_mass.position;
+      const auto position_meters = center_meters + local_center_meters;
+      double extent_meters = 0;
+      for (std::size_t i = 0; i < entry.craft->parts().size(); ++i) {
+        const auto relative =
+            resident->world.part_state(id, i).pose.position_meters - local_center_meters;
+        const auto &geometry =
+            entry.colliders.empty() ? entry.craft->parts()[i].colliders : entry.colliders[i];
+        for (const auto &polygon : geometry.polygons) {
+          for (const auto vertex : polygon) {
+            // The center of each solver body may move at the velocity cap.
+            // Include the full part extent under any rotation.
+            extent_meters = std::max(extent_meters, relative.length() + 2 * vertex.length());
+          }
+        }
+      }
+      if (resident->compound()) extent_meters *= 2;
+      const auto motion_meters =
+          (limit_ut_sec - ut_sec) * physics::NEIGHBORHOOD_MAXIMUM_LINEAR_SPEED_M_PER_S;
+      const double footprint_meters = extent_meters + motion_meters + TERRAIN_INSTALL_MARGIN_METERS;
+      const auto global_radius_meters = profile.radius_m() + profile.maximum_relief_m();
+      const double retained_footprint_meters = footprint_meters + TERRAIN_RETENTION_MARGIN_METERS;
+      if (position_meters.length() - retained_footprint_meters <= global_radius_meters)
+        retain.push_back(
+            TerrainProfile::swept_coverage(
+                position_meters, position_meters, retained_footprint_meters
+            )
+        );
+      if (position_meters.length() - footprint_meters <= global_radius_meters)
+        install.push_back(
+            TerrainProfile::swept_coverage(position_meters, position_meters, footprint_meters)
+        );
+    }
+    try {
+      resident->world.prepare_terrain(body.id(), profile, install, retain);
+    } catch (const std::domain_error &error) {
+      return BlockedTick{
+          resident->anchor_id, end_ut_sec, ut_sec, TickBlockReason::terrain_unresolved, error.what()
+      };
+    }
+    if (limit_ut_sec < end_ut_sec)
+      candidates.push_back(
+          {limit_ut_sec,
+           TimedEventReason::coverage_limit,
+           resident->anchor_id,
+           {},
+           body.id(),
+           {},
+           {}}
+      );
+  }
+  return {};
 }
 
 std::vector<SurfaceAdmission> PhysicsManager::surface_admission(

@@ -164,6 +164,12 @@ public:
   [[nodiscard]] std::vector<std::pair<CraftId, TerrainForecast>> forecast_ground(
       Universe &universe, const Step &step, double end_ut
   );
+  [[nodiscard]] std::optional<BlockedTick> prepare_ground(
+      Universe &universe,
+      Step &step,
+      double end_ut_sec,
+      std::vector<TimedEventCandidate> &candidates
+  );
   [[nodiscard]] std::vector<SurfaceAdmission> surface_admission(
       Universe &universe,
       const Step &step,
