@@ -8,4 +8,9 @@ inline constexpr float TERRAIN_RESTITUTION = 0.05f;
 inline constexpr float PART_FRICTION = 0.6f;
 inline constexpr float PART_RESTITUTION = 0.1f;
 
+inline constexpr double SUPPORT_QUIET_SEC = 0.25;
+inline constexpr double SUPPORT_NORMAL_SPEED_METERS_PER_SEC = 0.5;
+
+inline constexpr double CONTACT_EPISODE_RELEASE_SEC = 0.02;
+
 } // namespace flop::physics

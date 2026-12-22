@@ -13,6 +13,7 @@
 
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/math/utils.hpp"
+#include "flop/physics/contact_settings.hpp"
 #include "flop/world/warp_manager.hpp"
 
 namespace flop::world {
@@ -20,7 +21,7 @@ namespace {
 
 constexpr double RELEASE_MARGIN_METERS = 1.0;
 constexpr double ENCOUNTER_COOLDOWN_SEC = 0.125;
-constexpr double CONTACT_EPISODE_RELEASE_SEC = 0.02;
+using physics::CONTACT_EPISODE_RELEASE_SEC;
 constexpr double SHADOW_RELEASE_GRACE_REAL_SEC = 3.0;
 constexpr double RAILS_POSITION_ERROR_METERS = 0.001;
 constexpr double RAILS_ANGLE_ERROR_RAD = 0.001;
@@ -323,6 +324,7 @@ std::set<CraftId> PhysicsManager::Active::solve(
     step.frame_step->limit_to(world.snapshot().origin.epoch);
   const auto &candidate = step.frame_step->motion().end();
   step.contacts = world.take_contact_samples();
+  std::set<CraftId> ground_impacts;
   for (auto &sample : step.contacts) {
     if (sample.impulses.empty() && sample.terrain.empty()) continue;
     const auto time = sample.start_ut_sec;
@@ -340,11 +342,14 @@ std::set<CraftId> PhysicsManager::Active::solve(
     for (auto &contact : sample.terrain) {
       contact.frame = frame;
       contact.approximate_frame = !snapshot;
+      if (contact.first_impact) ground_impacts.insert(contact.part.craft);
     }
   }
   for (auto &[id, outcome] : step.outcomes) {
-    outcome.physics_event = outcome.physics_event || world.had_contact_impulse(id);
-    if (universe.craft_.at(id).solver_owns_motion() || outcome.physics_event) {
+    outcome.physics_event = outcome.physics_event || world.had_contact_impulse(id, false) ||
+                            ground_impacts.contains(id);
+    if (universe.craft_.at(id).solver_owns_motion() || outcome.physics_event ||
+        world.had_contact_impulse(id)) {
       const auto assembly = world.assembly_motion(id);
       outcome.motion = SolvedLocalMotion{
           candidate.from_local(
@@ -637,8 +642,10 @@ bool PhysicsManager::transfer_frame(
   auto timing = source->world.contact_timing();
   if (!std::holds_alternative<SurfaceFrame>(source->frame) ||
       !std::holds_alternative<SurfaceFrame>(destination->frame) ||
-      source->world.snapshot().origin.origin_id != destination->world.snapshot().origin.origin_id)
+      source->world.snapshot().origin.origin_id != destination->world.snapshot().origin.origin_id) {
     timing.terrain_contacts.clear();
+    timing.terrain_episodes.clear();
+  }
   destination->world.inherit_contact_timing(std::move(timing));
   destination->members = std::move(source->members);
   for (auto &[id, resident] : destination->members)
@@ -1431,14 +1438,18 @@ void PhysicsManager::commit_transfers(
   for (const auto &move : transfers) {
     if (!move.source || !move.destination) continue;
     const auto &source_timing = move.source->world.contact_timing();
-    if (source_timing.pairs.empty() && source_timing.terrain_contacts.empty()) continue;
+    if (source_timing.pairs.empty() && source_timing.terrain_contacts.empty() &&
+        source_timing.terrain_episodes.empty() && source_timing.craft_contact_quiet_sec.empty())
+      continue;
     auto [entry, inserted] =
         contact_timing.try_emplace(std::pair{move.source, move.destination}, source_timing);
     if (inserted && (!std::holds_alternative<SurfaceFrame>(move.source->frame) ||
                      !std::holds_alternative<SurfaceFrame>(move.destination->frame) ||
                      move.source->world.snapshot().origin.origin_id !=
-                         move.destination->world.snapshot().origin.origin_id))
+                         move.destination->world.snapshot().origin.origin_id)) {
       entry->second.terrain_contacts.clear();
+      entry->second.terrain_episodes.clear();
+    }
   }
   for (auto &[id, source, destination, geometry, incoming] : transfers) {
     if (!source) {
@@ -2472,7 +2483,7 @@ void PhysicsManager::finish(
 void PhysicsManager::publish_collisions(NeighborhoodStep &step, std::vector<TickFact> &facts) {
   for (auto &sample : step.contacts) {
     for (auto &contact : sample.terrain)
-      if (contact.normal_impulse_newton_sec > 0) facts.emplace_back(std::move(contact));
+      if (contact.first_impact) facts.emplace_back(std::move(contact));
     for (auto &impulse : sample.impulses) {
       const Pair pair{impulse.first.craft, impulse.second.craft};
       auto episode = collision_episodes_.find(pair);

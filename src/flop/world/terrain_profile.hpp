@@ -51,6 +51,9 @@ struct TerrainContact {
   double normal_impulse_newton_sec;
   bool continued;
   bool approximate_frame{};
+  double closing_speed_meters_per_sec{};
+  bool first_impact{};
+  bool sustained_support{};
 };
 
 struct TerrainBounds {

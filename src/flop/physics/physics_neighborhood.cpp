@@ -967,6 +967,10 @@ void PhysicsNeighborhood::Solver::advance(
       for (const auto &impulse : sample.impulses)
         impulses[{impulse.first.craft, impulse.second.craft}] += impulse.normal_impulse_newton_sec;
       for (const auto &[pair, impulse] : impulses) {
+        const auto &quiet = refinement.timing().craft_contact_quiet_sec;
+        if (const auto support = quiet.find(pair);
+            support != quiet.end() && support->second >= SUPPORT_QUIET_SEC)
+          continue;
         const auto mass = [&](world::CraftId id) {
           double total = 0;
           for (const auto body : assemblies.at(id)->bodies)
@@ -983,8 +987,7 @@ void PhysicsNeighborhood::Solver::advance(
     for (const auto &contact : sample.terrain) {
       if (contact.normal_impulse_newton_sec <= 0) continue;
       impacted_by_terrain.insert(contact.part.craft);
-      if (changed && !contact.continued && begin_ut + elapsed > begin_ut &&
-          contact.incoming_m_per_s.dot(contact.outward_normal) < -REFORECAST_SPEED_CHANGE_M_PER_S)
+      if (changed && contact.first_impact && begin_ut + elapsed > begin_ut)
         changed->insert(contact.part.craft);
     }
     if (!sample.nearby.empty() || !sample.impulses.empty() || !sample.terrain.empty())
@@ -1235,6 +1238,15 @@ void PhysicsNeighborhood::inherit_contact_timing(ContactTiming timing) {
   std::erase_if(timing.loaded_pairs, [&](const auto &pair) {
     return !timing.pairs.contains(pair);
   });
+  std::erase_if(timing.terrain_contacts, [&](const auto &contact) {
+    return !contains(contact.craft);
+  });
+  std::erase_if(timing.terrain_episodes, [&](const auto &entry) {
+    return !contains(entry.first.first);
+  });
+  std::erase_if(timing.craft_contact_quiet_sec, [&](const auto &entry) {
+    return !contains(entry.first.first) || !contains(entry.first.second);
+  });
   solver_->refinement.inherit(std::move(timing));
 }
 
@@ -1282,6 +1294,17 @@ bool PhysicsNeighborhood::has_touching_contacts(world::CraftId a, world::CraftId
     }
   }
   return false;
+}
+
+bool PhysicsNeighborhood::has_sustained_support(world::CraftId id) const {
+  const auto &timing = solver_->refinement.timing();
+  return std::ranges::any_of(timing.terrain_episodes, [&](const auto &entry) {
+           return entry.first.first == id && entry.second.quiet_sec >= SUPPORT_QUIET_SEC;
+         }) ||
+         std::ranges::any_of(timing.craft_contact_quiet_sec, [&](const auto &entry) {
+           const auto &[pair, quiet_sec] = entry;
+           return (pair.first == id || pair.second == id) && quiet_sec >= SUPPORT_QUIET_SEC;
+         });
 }
 
 bool PhysicsNeighborhood::had_contact_impulse(world::CraftId id, bool include_terrain) const {

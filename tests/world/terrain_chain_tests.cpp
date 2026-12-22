@@ -1,8 +1,10 @@
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <numbers>
 #include <ranges>
 #include <set>
+#include <string>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -30,14 +32,19 @@ struct TerrainWorld {
   explicit TerrainWorld(CollisionRepresentation representation = CollisionRepresentation::detailed) :
       world(universe.orbital_origins(), frame.snapshot(), representation, true) {}
 
-  CraftId add_pod(const physics::PartColliders &geometry, Vec2d position_meters, Vec2d velocity_m_per_s) {
+  CraftId add_pod(
+      const physics::PartColliders &geometry,
+      Vec2d position_meters,
+      Vec2d velocity_meters_per_sec,
+      double angle_rad = 0
+  ) {
     const auto inertial = world.snapshot().from_local(
-        universe.orbital_origins(), {position_meters, velocity_m_per_s}, origin
+        universe.orbital_origins(), {position_meters, velocity_meters_per_sec}, origin
     );
     const auto id = universe.add_craft(
         {"Pod",
          craft::CraftOrbitState{"Planet", inertial.state, inertial.epoch},
-         {},
+         {angle_rad + world.snapshot().orientation_rad, 0},
          {{"Pod", "pod", "Pod", {}, 0, {}, {}}}},
         {{"Pod", "Pod", 10, true, {}, {}, geometry}}
     );
@@ -140,6 +147,7 @@ TEST_CASE("A pod descends, slides, rests and departs under ordinary terrain phys
   const physics::AssemblySteps gravity{{id, {{}, {10}, {-8.0 * outward}}}};
   bool localized = false;
   int supported_points = 0;
+  int impacts = 0;
   for (int i = 0; i < 180; ++i) {
     scene.advance(gravity);
     int points = 0;
@@ -147,6 +155,7 @@ TEST_CASE("A pod descends, slides, rests and departs under ordinary terrain phys
       for (const auto &contact : sample.terrain) {
         CHECK(contact.part.part == craft::PartId("pod"));
         if (contact.normal_impulse_newton_sec > 0) ++points;
+        if (contact.first_impact) ++impacts;
       }
     }
     localized = localized || (points > 0 && scene.world.last_world_steps() > 1);
@@ -154,10 +163,29 @@ TEST_CASE("A pod descends, slides, rests and departs under ordinary terrain phys
   }
   CHECK(localized);
   CHECK(supported_points >= 2);
+  CHECK(impacts == 1);
   REQUIRE(scene.world.has_touching_contacts(id));
+  REQUIRE(scene.world.has_sustained_support(id));
+  const auto first_rest_meters = scene.world.assembly_motion(id).center_of_mass.position;
+  for (int i = 0; i < 250; ++i) {
+    scene.advance(gravity);
+    CHECK(scene.world.last_world_steps() == 1);
+    CHECK(scene.world.has_sustained_support(id));
+  }
+  CHECK(scene.world.assembly_motion(id).center_of_mass.position.approx(
+      first_rest_meters, 1e-6, 0.02
+  ));
+  scene.advance(gravity, {4001, 0});
+  const auto recentered = scene.world.terrain_segments();
+  REQUIRE(std::ranges::any_of(recentered, [&](const auto &value) {
+    return value.id == segment->id;
+  }));
+  scene.advance(gravity);
+  CHECK(scene.world.last_world_steps() == 1);
+  CHECK(scene.world.has_sustained_support(id));
   const auto resting = scene.world.assembly_motion(id).center_of_mass;
   CHECK(resting.velocity.length() < 0.1);
-  CHECK((resting.position - midpoint_meters).dot(outward) > 0.45);
+  CHECK((resting.position + Vec2d{4001, 0} - midpoint_meters).dot(outward) > 0.45);
 
   scene.world.apply_impulse_at_part_center(id, 0, 16.0 * tangent);
   for (int i = 0; i < 25; ++i) scene.advance(gravity);
@@ -171,6 +199,128 @@ TEST_CASE("A pod descends, slides, rests and departs under ordinary terrain phys
   const auto launched = scene.world.assembly_motion(id).center_of_mass;
   CHECK((launched.position - sliding.position).dot(outward) > 0.8);
   CHECK(launched.velocity.dot(outward) > 5);
+}
+
+TEST_CASE("A tall pod tips onto its side and rests on uneven ground") {
+  TerrainWorld scene;
+  const std::array ranges{TerrainInterval{-0.02, 0.02}};
+  scene.world.prepare_terrain(scene.body, scene.profile, ranges, ranges);
+  const auto segments = scene.world.terrain_segments();
+  const auto segment = std::ranges::find_if(segments, [](const auto &value) {
+    return value.id.index == 0;
+  });
+  REQUIRE(segment != segments.end());
+  const auto center_meters = (segment->first_meters + segment->second_meters) / 2;
+  const auto edge_meters = segment->second_meters - segment->first_meters;
+  const auto outward = -1.0 * edge_meters.perpendicular() / edge_meters.length();
+  const auto upright_rad = std::atan2(outward.y, outward.x);
+  const physics::PartColliders geometry{
+      .polygons = {{{-1.1, -0.18}, {1.1, -0.18}, {1.1, 0.18}, {-1.1, 0.18}}}
+  };
+  const auto id = scene.add_pod(
+      geometry, center_meters + 1.15 * outward, -0.7 * outward, upright_rad + 0.48
+  );
+  const physics::AssemblySteps gravity{{id, {{}, {10}, {-8.0 * outward}}}};
+  for (int i = 0; i < 320; ++i) scene.advance(gravity);
+  const auto state = scene.world.part_state(id, 0);
+  CHECK(std::abs(std::cos(state.pose.angle_rad - upright_rad)) < 0.5);
+  CHECK(state.velocity_m_per_s.length() < 0.15);
+  CHECK(std::abs(state.angular_velocity_rad_per_s) < 0.15);
+  CHECK(scene.world.has_sustained_support(id));
+}
+
+TEST_CASE("A craft resting on another craft has sustained support") {
+  TerrainWorld scene;
+  const std::array ranges{TerrainInterval{-0.02, 0.02}};
+  scene.world.prepare_terrain(scene.body, scene.profile, ranges, ranges);
+  const auto segments = scene.world.terrain_segments();
+  const auto segment = std::ranges::find_if(segments, [](const auto &value) {
+    return value.id.index == 0;
+  });
+  REQUIRE(segment != segments.end());
+  const auto center_meters = (segment->first_meters + segment->second_meters) / 2;
+  const auto edge_meters = segment->second_meters - segment->first_meters;
+  const auto outward = -1.0 * edge_meters.perpendicular() / edge_meters.length();
+  const auto angle_rad = std::atan2(outward.y, outward.x);
+  const physics::PartColliders geometry{
+      .polygons = {{{-0.5, -0.35}, {0.5, -0.35}, {0.5, 0.35}, {-0.5, 0.35}}}
+  };
+  const auto lower = scene.add_pod(geometry, center_meters + 0.5 * outward, {}, angle_rad);
+  const auto upper = scene.add_pod(geometry, center_meters + 1.55 * outward, {}, angle_rad);
+  const physics::AssemblySteps gravity{
+      {lower, {{}, {10}, {-8.0 * outward}}}, {upper, {{}, {10}, {-8.0 * outward}}}
+  };
+  for (int i = 0; i < 160; ++i) scene.advance(gravity);
+  CHECK(scene.world.has_touching_contacts(lower, upper));
+  CHECK(scene.world.has_sustained_support(lower));
+  CHECK(scene.world.has_sustained_support(upper));
+  CHECK(scene.world.last_world_steps() == 1);
+}
+
+TEST_CASE("Compound support crosses the longitude seam after a chain recenter") {
+  TerrainWorld scene{CollisionRepresentation::compound};
+  const std::array ranges{TerrainInterval{-0.02, 0.02}};
+  scene.world.prepare_terrain(scene.body, scene.profile, ranges, ranges);
+  const auto segments = scene.world.terrain_segments();
+  const auto last_index = scene.profile.sample_count() - 1;
+  const auto last = std::ranges::find_if(segments, [&](const auto &value) {
+    return value.id.index == last_index;
+  });
+  const auto first = std::ranges::find_if(segments, [](const auto &value) {
+    return value.id.index == 0;
+  });
+  REQUIRE(last != segments.end());
+  REQUIRE(first != segments.end());
+  const auto edge_meters = first->second_meters - last->first_meters;
+  const auto tangent = edge_meters / edge_meters.length();
+  const auto outward = -1.0 * tangent.perpendicular();
+  const auto angle_rad = std::atan2(outward.y, outward.x);
+  const auto seam_meters = first->first_meters;
+  const auto state = scene.world.snapshot().from_local(
+      scene.universe.orbital_origins(),
+      {seam_meters - 0.65 * tangent + 1.05 * outward, {}},
+      scene.origin
+  );
+  const physics::PartColliders geometry{
+      .polygons = {{{-0.5, -0.22}, {0.5, -0.22}, {0.5, 0.22}, {-0.5, 0.22}}}
+  };
+  const auto id = scene.universe.add_craft(
+      {"Stack",
+       craft::CraftOrbitState{"Planet", state.state, state.epoch},
+       {angle_rad, 0},
+       {{"Pod", "base", "Base", {}, 0, {}, {}}, {"Pod", "top", "Top", {1, 0}, 0, {}, {}}}},
+      {{"Pod", "Pod", 10, true, {}, {}, geometry}}
+  );
+  const std::array colliders{geometry, geometry};
+  scene.world.add_craft(scene.universe.craft(id), state, colliders, {5, 4, 0.6f, 0.6f});
+  const physics::AssemblySteps gravity{{id, {{}, {10, 10}, {-8.0 * outward, -8.0 * outward}}}};
+  for (int i = 0; i < 130; ++i) scene.advance(gravity);
+  REQUIRE(scene.world.has_sustained_support(id));
+
+  scene.advance(gravity, {4001, 0});
+  REQUIRE(scene.world.has_sustained_support(id));
+  std::set<std::int64_t> contacted;
+  std::set<std::string> contact_parts;
+  for (int i = 0; i < 450; ++i) {
+    const auto motion = scene.world.assembly_motion(id).center_of_mass;
+    scene.world.apply_rigid_increment(id, (0.35 - motion.velocity.dot(tangent)) * tangent, 0);
+    scene.advance(gravity);
+    for (const auto &sample : scene.world.take_contact_samples()) {
+      for (const auto &point : sample.terrain) {
+        if (point.normal_impulse_newton_sec <= 0) continue;
+        CHECK_FALSE(point.first_impact);
+        contact_parts.insert(point.part.part.value());
+        contacted.insert(point.terrain.index);
+      }
+    }
+  }
+  CHECK(contacted.contains(last_index));
+  CHECK(contacted.contains(0));
+  CHECK(contact_parts.contains("base"));
+  CHECK(std::ranges::all_of(contact_parts, [](const auto &part) {
+    return part == "base" || part == "top";
+  }));
+  CHECK(scene.world.has_sustained_support(id));
 }
 
 TEST_CASE("Terrain retirement retains occupied chunks after coverage moves") {
@@ -264,6 +414,8 @@ TEST_CASE("Terrain contact refinement preserves segment history across a solver 
     CHECK(retried[i].part.part == expected[i].part.part);
     CHECK(retried[i].ut_sec == expected[i].ut_sec);
     CHECK(retried[i].continued == expected[i].continued);
+    CHECK(retried[i].first_impact == expected[i].first_impact);
+    CHECK(retried[i].sustained_support == expected[i].sustained_support);
     CHECK(retried[i].normal_impulse_newton_sec == expected[i].normal_impulse_newton_sec);
   }
 }
@@ -305,31 +457,57 @@ TEST_CASE(
     REQUIRE(resident);
   }
   REQUIRE(resident->has_touching_contacts(id));
-  auto &craft = *static_cast<CraftAccess &>(universe).mutable_craft(id);
-  const auto &frame = resident->snapshot();
-  const auto outward = frame.origin_offset_meters.rotate(-frame.orientation_rad) +
-                       resident->assembly_motion(id).center_of_mass.position;
-  const auto part_angle_rad = resident->part_state(id, 0).pose.angle_rad;
-  craft.newtonian().apply_force_at_part(
-      0, {}, (5000 / outward.length()) * outward.rotate(-part_angle_rad)
-  );
-  const auto departure = test::UniverseTickAccess::tick(universe, 0.42);
-  REQUIRE_FALSE(departure.blocked);
-  CHECK(std::ranges::any_of(departure.facts, [](const TickFact &fact) {
-    const auto *admission = std::get_if<SurfaceAdmission>(&fact);
-    return admission && admission->decision == SurfaceAdmission::Decision::retain;
-  }));
-  const auto release = test::UniverseTickAccess::tick(universe, 0.01);
-  INFO((release.blocked ? release.blocked->detail : ""));
-  REQUIRE_FALSE(release.blocked);
-  const auto released_surface = [](const TickFact &fact) {
-    const auto *admission = std::get_if<SurfaceAdmission>(&fact);
-    return admission && admission->decision == SurfaceAdmission::Decision::release;
-  };
-  CHECK(
-      (std::ranges::any_of(departure.facts, released_surface) ||
-       std::ranges::any_of(release.facts, released_surface))
-  );
+  SECTION("resting craft stays quiet") {
+    const auto at_rest = [&] {
+      const auto part = resident->part_state(id, 0);
+      return resident->has_sustained_support(id) && part.velocity_m_per_s.length() < 0.05 &&
+             std::abs(part.angular_velocity_rad_per_s) < 0.05;
+    };
+    for (int i = 0; i < 1000 && !at_rest(); ++i) {
+      REQUIRE_FALSE(test::UniverseTickAccess::tick(universe, 0.01).blocked);
+      resident = test::UniversePhysicsAccess::neighborhood(universe, id);
+      REQUIRE(resident);
+    }
+    REQUIRE(at_rest());
+    for (int i = 0; i < 50; ++i) {
+      const auto rest = test::UniverseTickAccess::tick(universe, 0.01);
+      REQUIRE_FALSE(rest.blocked);
+      for (const auto &fact : rest.facts) {
+        CHECK_FALSE(std::holds_alternative<TerrainContact>(fact));
+        CHECK_FALSE(std::holds_alternative<EncounterReforecast>(fact));
+        CHECK_FALSE(std::holds_alternative<WarpChanged>(fact));
+        CHECK_FALSE(std::holds_alternative<SurfaceGrouping>(fact));
+      }
+    }
+  }
+
+  SECTION("departure follows surface admission hysteresis") {
+    auto &craft = *static_cast<CraftAccess &>(universe).mutable_craft(id);
+    const auto &frame = resident->snapshot();
+    const auto outward = frame.origin_offset_meters.rotate(-frame.orientation_rad) +
+                         resident->assembly_motion(id).center_of_mass.position;
+    const auto part_angle_rad = resident->part_state(id, 0).pose.angle_rad;
+    craft.newtonian().apply_force_at_part(
+        0, {}, (5000 / outward.length()) * outward.rotate(-part_angle_rad)
+    );
+    const auto departure = test::UniverseTickAccess::tick(universe, 0.42);
+    REQUIRE_FALSE(departure.blocked);
+    CHECK(std::ranges::any_of(departure.facts, [](const TickFact &fact) {
+      const auto *admission = std::get_if<SurfaceAdmission>(&fact);
+      return admission && admission->decision == SurfaceAdmission::Decision::retain;
+    }));
+    const auto release = test::UniverseTickAccess::tick(universe, 0.01);
+    INFO((release.blocked ? release.blocked->detail : ""));
+    REQUIRE_FALSE(release.blocked);
+    const auto released_surface = [](const TickFact &fact) {
+      const auto *admission = std::get_if<SurfaceAdmission>(&fact);
+      return admission && admission->decision == SurfaceAdmission::Decision::release;
+    };
+    CHECK(
+        (std::ranges::any_of(departure.facts, released_surface) ||
+         std::ranges::any_of(release.facts, released_surface))
+    );
+  }
 }
 
 } // namespace

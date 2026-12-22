@@ -5,6 +5,7 @@
 #include <limits>
 
 #include "flop/physics/contact_index.hpp"
+#include "flop/physics/contact_settings.hpp"
 
 namespace flop::physics {
 namespace {
@@ -212,6 +213,16 @@ double ContactRefinement::plan(
     if (bb.terrain || (!ba.terrain && ba.craft == bb.craft)) return;
     std::optional<ContactPair> pair;
     if (!ba.terrain) pair = std::minmax(ba.craft, bb.craft);
+    const auto craft_support = pair ? timing_.craft_contact_quiet_sec.find(*pair)
+                                    : timing_.craft_contact_quiet_sec.end();
+    const auto terrain_support = ba.terrain
+                                     ? timing_.terrain_episodes.find({bb.craft, a.shape->terrain->body})
+                                     : timing_.terrain_episodes.end();
+    const bool sustained =
+        (craft_support != timing_.craft_contact_quiet_sec.end() &&
+         craft_support->second >= SUPPORT_QUIET_SEC) ||
+        (terrain_support != timing_.terrain_episodes.end() &&
+         terrain_support->second.quiet_sec >= SUPPORT_QUIET_SEC);
     const auto &ma = motion_[a.body];
     const auto &mb = motion_[b.body];
     const Vec2d relative_velocity = to_vector(mb.velocity) - to_vector(ma.velocity);
@@ -265,6 +276,7 @@ double ContactRefinement::plan(
                                 )
                               : b2CollidePolygons(&a.shape->polygon, &b.shape->polygon, transform);
 
+    const auto normal = to_vector(b2RotateVector(ma.rotation, manifold.normal));
     bool at_contact = false;
     for (int i = 0; i < manifold.pointCount; ++i) {
       const auto &point = manifold.points[i];
@@ -275,8 +287,14 @@ double ContactRefinement::plan(
       const auto v_b = to_vector(mb.velocity) + to_vector(b2CrossSV(mb.spin, r_b));
       const double point_speed = (v_b - v_a).length();
       at_contact = at_contact || point.separation <= QUIET_CONTACT_DEPTH_METERS;
-      if (point_speed + FINE_STEP_CEILING_SEC * surface_acceleration > QUIET_POINT_SPEED_M_PER_S ||
-          point.separation < -QUIET_CONTACT_DEPTH_METERS) {
+      const double normal_speed_meters_per_sec = std::abs((v_b - v_a).dot(normal));
+      const bool needs_refinement =
+          ba.terrain || sustained
+              ? normal_speed_meters_per_sec >= SUPPORT_NORMAL_SPEED_METERS_PER_SEC
+              : point_speed + FINE_STEP_CEILING_SEC * surface_acceleration >
+                        QUIET_POINT_SPEED_M_PER_S ||
+                    point.separation < -QUIET_CONTACT_DEPTH_METERS;
+      if (needs_refinement) {
         loaded_target =
             std::min(loaded_target, limited_duration(point_speed, surface_acceleration));
         if (pair) active_pairs.insert(*pair);
@@ -286,6 +304,17 @@ double ContactRefinement::plan(
 
     // Small displacements already fit the fine-contact travel allowance.
     if (at_contact || rate * remaining < CONTACT_TRAVEL_METERS) return;
+    if (ba.terrain && sustained && surface_speed * remaining < CONTACT_TRAVEL_METERS) {
+      // the supported pose already resolves ordinary inward acceleration. keep
+      // the sweep for measurable translation, rotation, or a different face.
+      const auto edge = to_vector(b2RotateVector(
+          ma.rotation, b2Sub(a.shape->chain->segment.point2, a.shape->chain->segment.point1)
+      ));
+      if (acceleration.dot(edge.perpendicular()) > 0 &&
+          std::abs(bb.angular_acceleration) * radius_b * remaining * remaining <
+              CONTACT_TRAVEL_METERS)
+        return;
+    }
 
     // Bound the departure from the swept chord before treating its result as
     // valid for the full interval. The t² allowance also bounds angular
@@ -370,9 +399,9 @@ double ContactRefinement::plan(
         timing_.quiet_duration >= QUIET_CONTACT_TIME_SEC &&
         timing_.planned_duration >= FINE_STEP_CEILING_SEC
     ) {
-      auto terrain_contacts = std::move(timing_.terrain_contacts);
-      timing_ = {};
-      timing_.terrain_contacts = std::move(terrain_contacts);
+      timing_.pairs.clear();
+      timing_.planned_duration = 0;
+      timing_.quiet_duration = 0;
     }
 
     if (loaded || timing_.planned_duration > 0) {
@@ -398,8 +427,11 @@ double ContactRefinement::plan(
 }
 
 void ContactRefinement::inherit(ContactTiming source) {
-  if (source.pairs.empty() && source.terrain_contacts.empty()) return;
+  const bool inherit_refinement = !source.pairs.empty() || !source.terrain_contacts.empty();
   timing_.terrain_contacts.merge(source.terrain_contacts);
+  timing_.terrain_episodes.merge(source.terrain_episodes);
+  timing_.craft_contact_quiet_sec.merge(source.craft_contact_quiet_sec);
+  if (!inherit_refinement) return;
   timing_.pairs.merge(source.pairs);
   if (source.planned_duration > 0) {
     if (timing_.planned_duration > 0) {
@@ -423,15 +455,23 @@ void ContactRefinement::remove(world::CraftId id) {
   std::erase_if(timing_.terrain_contacts, [&](const auto &contact) {
     return contact.craft == id;
   });
-  if (timing_.pairs.empty() && timing_.loaded_pairs.empty() && timing_.terrain_contacts.empty())
+  std::erase_if(timing_.terrain_episodes, [&](const auto &item) { return item.first.first == id; });
+  std::erase_if(timing_.craft_contact_quiet_sec, [&](const auto &item) {
+    return item.first.first == id || item.first.second == id;
+  });
+  if (timing_.pairs.empty() && timing_.loaded_pairs.empty() && timing_.terrain_contacts.empty() &&
+      timing_.terrain_episodes.empty() && timing_.craft_contact_quiet_sec.empty())
     timing_ = {};
 }
 
 NeighborhoodContactSample ContactRefinement::observe(
     std::span<const ContactBody> bodies, double start_ut, double end_ut, double duration
 ) {
-  NeighborhoodContactSample observation{start_ut, end_ut, {}, {}, {}};
+  NeighborhoodContactSample observation{start_ut, end_ut, {}, {}, {}, {}};
   auto previous_terrain = std::exchange(timing_.terrain_contacts, {});
+  std::map<TerrainContactPair, bool> quiet_terrain;
+  std::map<ContactPair, bool> quiet_craft;
+  std::set<ContactPair> force_loaded;
   timing_.loaded_pairs.clear();
   timing_.quiet_duration += duration;
   for (std::size_t i = 0; i < bodies.size(); ++i) {
@@ -470,16 +510,30 @@ NeighborhoodContactSample ContactRefinement::observe(
           const auto &craft_motion = motion_[craft_index];
           const auto lever = ground_first ? point.anchorB : point.anchorA;
           const auto velocity = b2Add(craft_motion.velocity, b2CrossSV(craft_motion.spin, lever));
+          const bool touching = point.separation <= QUIET_CONTACT_DEPTH_METERS ||
+                                point.totalNormalImpulse > 0;
+          const auto outward = to_vector(normal);
+          auto incoming_meters_per_sec = to_vector(velocity);
+          if (point.totalNormalImpulse > 0)
+            incoming_meters_per_sec +=
+                (point.normalVelocity - incoming_meters_per_sec.dot(outward)) * outward;
+          const double normal_speed_meters_per_sec = incoming_meters_per_sec.dot(outward);
+          if (touching) {
+            auto &quiet =
+                quiet_terrain.try_emplace({part.craft, segment->terrain->body}, true).first->second;
+            quiet &= std::abs(normal_speed_meters_per_sec) < SUPPORT_NORMAL_SPEED_METERS_PER_SEC;
+          }
           observation.terrain.push_back(
-              {*segment->terrain,
-               part,
-               start_ut,
-               {},
-               to_vector(b2Add(craft_motion.center, lever)),
-               to_vector(normal),
-               to_vector(velocity),
-               point.totalNormalImpulse,
-               previous_terrain.contains(key)}
+              {.terrain = *segment->terrain,
+               .part = part,
+               .ut_sec = start_ut,
+               .frame = {},
+               .point_meters = to_vector(b2Add(craft_motion.center, lever)),
+               .outward_normal = outward,
+               .incoming_m_per_s = incoming_meters_per_sec,
+               .normal_impulse_newton_sec = point.totalNormalImpulse,
+               .continued = previous_terrain.contains(key),
+               .closing_speed_meters_per_sec = std::max(0.0, -normal_speed_meters_per_sec)}
           );
         }
         continue;
@@ -494,6 +548,7 @@ NeighborhoodContactSample ContactRefinement::observe(
           *static_cast<const craft::PartId *>(b2Shape_GetUserData(contact.shapeIdB))
       };
       const bool reverse = part_b.craft < part_a.craft;
+      const ContactPair pair = std::minmax(part_a.craft, part_b.craft);
       const auto normal = contact.manifold.normal;
       const auto tangent = b2RightPerp(normal);
       bool nearby = false;
@@ -501,13 +556,17 @@ NeighborhoodContactSample ContactRefinement::observe(
       for (int k = 0; k < contact.manifold.pointCount; ++k) {
         const auto &point = contact.manifold.points[k];
         nearby = nearby || point.separation <= CONTACT_SAMPLE_DISTANCE_METERS;
-        if (point.totalNormalImpulse <= 0) continue;
-        contact_force += point.totalNormalImpulse / duration;
         const auto &a = motion_[i];
         const auto &b = motion_[j];
         const auto v_a = b2Add(a.velocity, b2CrossSV(a.spin, point.anchorA));
         const auto v_b = b2Add(b.velocity, b2CrossSV(b.spin, point.anchorB));
         const auto relative = b2Sub(v_b, v_a);
+        if (point.separation <= QUIET_CONTACT_DEPTH_METERS || point.totalNormalImpulse > 0) {
+          auto &quiet = quiet_craft.try_emplace(pair, true).first->second;
+          quiet &= std::abs(b2Dot(relative, normal)) < SUPPORT_NORMAL_SPEED_METERS_PER_SEC;
+        }
+        if (point.totalNormalImpulse <= 0) continue;
+        contact_force += point.totalNormalImpulse / duration;
         // Sum the positive closing work proxy per point for presentation.
         const double normal_speed = b2Dot(relative, normal);
         observation.impulses.push_back(
@@ -528,14 +587,56 @@ NeighborhoodContactSample ContactRefinement::observe(
              .second_representation = bodies[reverse ? i : j].representation}
         );
       }
-      if (contact_force >= QUIET_CONTACT_FORCE_NEWTONS) {
-        const ContactPair pair = std::minmax(part_a.craft, part_b.craft);
-        timing_.loaded_pairs.insert(pair);
-        timing_.pairs.insert(pair);
-      }
-      if (nearby || contact_force > 0)
-        observation.nearby.emplace_back(std::minmax(part_a.craft, part_b.craft));
+      if (contact_force >= QUIET_CONTACT_FORCE_NEWTONS) force_loaded.insert(pair);
+      if (nearby || contact_force > 0) observation.nearby.push_back(pair);
     }
+  }
+
+  const auto previous_craft_quiet_sec = std::exchange(timing_.craft_contact_quiet_sec, {});
+  for (const auto &[pair, quiet] : quiet_craft) {
+    const auto previous = previous_craft_quiet_sec.find(pair);
+    const double previous_sec = previous == previous_craft_quiet_sec.end() ? 0 : previous->second;
+    const double quiet_sec = quiet ? previous_sec + duration : 0;
+    timing_.craft_contact_quiet_sec.emplace(pair, quiet_sec);
+    if (quiet_sec >= SUPPORT_QUIET_SEC) {
+      observation.supported_craft.insert(pair.first);
+      observation.supported_craft.insert(pair.second);
+      force_loaded.erase(pair);
+    }
+  }
+  timing_.loaded_pairs = std::move(force_loaded);
+  timing_.pairs.insert(timing_.loaded_pairs.begin(), timing_.loaded_pairs.end());
+
+  std::erase_if(timing_.terrain_episodes, [&](const auto &entry) {
+    // brief separations while the craft settles belong to the same ground episode
+    return start_ut - entry.second.last_contact_ut_sec > SUPPORT_QUIET_SEC;
+  });
+  for (auto &[pair, episode] : timing_.terrain_episodes)
+    if (!quiet_terrain.contains(pair)) episode.quiet_sec = 0;
+  for (const auto &[pair, quiet] : quiet_terrain) {
+    auto &episode = timing_.terrain_episodes[pair];
+    episode.last_contact_ut_sec = end_ut;
+    episode.quiet_sec = quiet ? episode.quiet_sec + duration : 0;
+    if (episode.quiet_sec >= SUPPORT_QUIET_SEC)
+      observation.supported_craft.insert(pair.first);
+  }
+
+  std::map<TerrainContactPair, world::TerrainContact *> impacts;
+  for (auto &contact : observation.terrain) {
+    const TerrainContactPair pair{contact.part.craft, contact.terrain.body};
+    const auto episode = timing_.terrain_episodes.find(pair);
+    if (episode == timing_.terrain_episodes.end()) continue;
+    contact.sustained_support = episode->second.quiet_sec >= SUPPORT_QUIET_SEC;
+    if (episode->second.impact_observed || contact.normal_impulse_newton_sec <= 0 ||
+        contact.closing_speed_meters_per_sec < SUPPORT_NORMAL_SPEED_METERS_PER_SEC)
+      continue;
+    auto &impact = impacts[pair];
+    if (!impact || contact.closing_speed_meters_per_sec > impact->closing_speed_meters_per_sec)
+      impact = &contact;
+  }
+  for (const auto &[pair, impact] : impacts) {
+    impact->first_impact = true;
+    timing_.terrain_episodes.at(pair).impact_observed = true;
   }
   return observation;
 }
