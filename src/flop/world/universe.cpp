@@ -354,7 +354,7 @@ CraftId Universe::add_craft(
             .craft = std::move(craft),
             .published_seed = seed,
             .published_seed_revision = seed_revision,
-            .last_supported_ut_sec = ut_sec_,
+            .last_airtime_reset_ut_sec = ut_sec_,
         }
     );
   } catch (...) {

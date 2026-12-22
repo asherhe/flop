@@ -13,6 +13,7 @@
 #include "flop/world/universe.hpp"
 
 #include "support/part_plugin_access.hpp"
+#include "support/universe_physics_access.hpp"
 #include "support/universe_tick_access.hpp"
 
 namespace {
@@ -138,6 +139,29 @@ TEST_CASE("Independent ground impacts commit once while a powered craft settles 
     CHECK(impact->frame.origin.epoch == impact->ut_sec);
     CHECK(impact->airborne_sec == impact->ut_sec);
   }
+}
+
+TEST_CASE("A ground impact resets airtime before a bounce reaches sustained support") {
+  Universe world({.bodies = {{"Ground", 1000, 8, 1e30, {}}}});
+  const auto id = add_craft(world, {1100, 0}, {});
+  const auto impact_at = [&](double ut_sec) {
+    TerrainContact contact{};
+    contact.terrain.body = world.body("Ground").id();
+    contact.part = {id, craft::PartId("pod")};
+    contact.ut_sec = ut_sec;
+    contact.first_impact = true;
+    contact.normal_impulse_newton_sec = 1;
+    physics::NeighborhoodContactSample sample{};
+    sample.start_ut_sec = ut_sec;
+    sample.end_ut_sec = ut_sec + 0.01;
+    sample.terrain.push_back(contact);
+    const auto facts = test::UniversePhysicsAccess::publish_contacts(world, std::move(sample));
+    REQUIRE(facts.size() == 1);
+    return std::get<TerrainContact>(facts.front()).airborne_sec;
+  };
+  CHECK(impact_at(8.0) == Catch::Approx(8.0));
+  CHECK(impact_at(8.5) == Catch::Approx(0.5));
+  CHECK(impact_at(14.0) == Catch::Approx(5.5));
 }
 
 TEST_CASE("Terrain already requiring attention blocks without repeating advancement", "[terrain]") {

@@ -12,6 +12,14 @@
 namespace flop::world::test {
 
 struct UniversePhysicsAccess {
+  static auto publish_contacts(Universe &universe, physics::NeighborhoodContactSample sample) {
+    PhysicsManager::NeighborhoodStep step;
+    step.contacts.push_back(std::move(sample));
+    std::vector<TickFact> facts;
+    universe.physics_manager_->publish_collisions(universe, step, facts);
+    return facts;
+  }
+
   static auto encounter_envelope(Universe &universe, CraftId id, double horizon) {
     const auto order = universe.craft_order();
     const auto index = std::ranges::find(order, id) - order.begin();

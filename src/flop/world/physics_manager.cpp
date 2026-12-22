@@ -2490,14 +2490,16 @@ void PhysicsManager::publish_collisions(
     for (auto &contact : sample.terrain) {
       if (!contact.first_impact) continue;
       const auto id = contact.part.craft;
+      auto &last_airtime_reset_ut_sec = universe.craft_.at(id).last_airtime_reset_ut_sec;
       contact.airborne_sec =
-          std::max(0.0, contact.ut_sec - universe.craft_.at(id).last_supported_ut_sec);
+          std::max(0.0, contact.ut_sec - last_airtime_reset_ut_sec);
+      last_airtime_reset_ut_sec = contact.ut_sec;
       const auto *session = universe.control(universe.session_for_craft(id));
       contact.controlled_at_impact = session && session->attached();
       facts.emplace_back(std::move(contact));
     }
     for (const auto id : sample.supported_craft)
-      universe.craft_.at(id).last_supported_ut_sec = sample.end_ut_sec;
+      universe.craft_.at(id).last_airtime_reset_ut_sec = sample.end_ut_sec;
     for (auto &impulse : sample.impulses) {
       const Pair pair{impulse.first.craft, impulse.second.craft};
       auto episode = collision_episodes_.find(pair);
