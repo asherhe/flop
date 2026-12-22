@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <optional>
 #include <utility>
 
@@ -8,7 +9,11 @@
 #include "flop/view/orthographic_projection.hpp"
 #include "flop/world/universe.hpp"
 
-namespace flop::view::camera {
+namespace flop::view {
+
+enum class ViewMode : std::uint8_t { flight, map };
+
+namespace camera {
 
 // A focus can be a craft or a body. Its position is relative to an orbital origin.
 struct FocusState {
@@ -18,54 +23,64 @@ struct FocusState {
 };
 FocusState focus_position(const world::Universe &world, const Focus &focus);
 
-enum class CameraZoom { flight, map };
+enum class Reference { free, surface, craft };
+
+[[nodiscard]] bool available(Reference reference, ViewMode view);
+
+struct Tween {
+  double start_angle_rad;
+  double target_angle_rad;
+  double elapsed_sec{};
+};
+
 struct State {
-  explicit State(Focus anchor = {}, CameraZoom zoom = CameraZoom::flight) :
-      anchor_(std::move(anchor)), zoom_(zoom) {}
+  explicit State(Focus anchor = {}) : anchor_(std::move(anchor)) {}
   State(State &&) noexcept = default;
   State &operator=(State &&) noexcept = default;
 
   [[nodiscard]] const Focus &anchor() const { return anchor_; }
-  [[nodiscard]] double clamp_span(double span) const;
+  [[nodiscard]] Reference reference() const { return reference_; }
+  [[nodiscard]] static double clamp_span(double span, ViewMode view);
+  [[nodiscard]] Vec2d world_offset(const world::Universe &universe) const;
 
-  void focus_on(const Focus &object) {
-    anchor_ = object;
-    position_meters = {};
-    focus_tween_.reset();
-  }
-
+  void focus_on(const Focus &object);
   bool frame_focus(
       const Focus &object,
       const world::Universe &universe,
-      Viewport viewport,
+      ViewMode view,
       bool preserve_span = false
   );
-  void advance_focus(double real_elapsed);
+  void advance_focus(double real_elapsed, const world::Universe &universe);
+  void cycle_reference(ViewMode view, const world::Universe &universe);
+  void convert_reference(Reference reference, const world::Universe &universe);
+
   // Update the flight presentation offset after the latest committed world tick.
   void advance_shake(const world::Universe &universe, Viewport drawable, double real_elapsed);
   [[nodiscard]] Vec2d shake_offset_pixels() const noexcept { return shake_offset_pixels_; }
 
-  Vec2d position_meters{};
+  // offset in the reference axes as they stood when this offset was stored
+  Vec2d offset{};
   double lens_span_meters{14.4};
   double orientation_rad{};
 
-  // input uses logical pixels; the viewport uses drawable pixels
   void update(
       const platform::CameraInput &input,
-      int logical_width,
-      int logical_height,
-      int pixel_width,
-      int pixel_height
+      Viewport logical,
+      Viewport drawable,
+      ViewMode view,
+      const world::Universe &universe
   );
 
-  // return the picked position relative to the focus, in metres
-  [[nodiscard]] std::optional<Vec2d> pick(Vec2d pixels, Viewport logical, Viewport drawable) const;
+  // return the picked position relative to the focus, in meters
+  [[nodiscard]] std::optional<Vec2d> pick(
+      Vec2d pixels, Viewport logical, Viewport drawable, const world::Universe &universe
+  ) const;
   [[nodiscard]] OrthographicProjection projection(Viewport drawable) const;
   [[nodiscard]] Vec2d offset_to_sun(const world::Universe &universe) const;
 
 private:
   struct FocusTween {
-    Vec2d start_position_meters;
+    Vec2d start_offset;
     double start_span_meters;
     double target_span_meters;
     double elapsed_sec{};
@@ -74,8 +89,14 @@ private:
   Vec2d shake_offset_pixels_{};
   double shake_time_sec_{};
   Focus anchor_;
-  CameraZoom zoom_;
+  Reference reference_{Reference::free};
+  double offset_axes_at_epoch_rad_{};
+  bool angle_transition_pending_{};
+  std::optional<Tween> angle_tween_;
+
+  void advance_angle(double real_elapsed, const world::Universe &universe);
   std::optional<FocusTween> focus_tween_;
 };
 
-} // namespace flop::view::camera
+} // namespace camera
+} // namespace flop::view

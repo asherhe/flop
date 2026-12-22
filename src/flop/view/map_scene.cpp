@@ -683,23 +683,17 @@ std::span<const MapEncounter> MapEncounterForecast::update(
   return encounters_;
 }
 
-camera::State make_map_camera(
-    const world::Universe &universe, world::CraftId craft_id, Viewport viewport
-) {
+camera::State make_map_camera(const world::Universe &universe, world::CraftId craft_id) {
   const auto &origins = universe.orbital_origins();
   const auto craft = universe.sample_live_craft(craft_id);
   const auto catalog = origins.origins();
   const auto root = std::ranges::find_if(catalog, [](const auto &frame) { return !frame.parent; });
   const auto &primary = craft ? origins.origin(craft->output_origin_id) : *root;
-  camera::State camera{craft ? Focus{craft_id} : Focus{primary.name}, camera::CameraZoom::map};
+  camera::State camera{craft ? Focus{craft_id} : Focus{primary.name}};
   const double distance = craft ? craft->state.position.length() : 0.0;
   const double radius = universe.body(primary.name).config().radius_meters;
-  const int short_side = std::min(viewport.width, viewport.height);
-  const double pixels = short_side > 0 ? short_side : 720;
   // fit the primary and craft with padding on the shorter axis
-  camera.lens_span_meters *=
-      camera.projection(viewport).pixels_per_meter * (2.5 * (radius + distance) / pixels);
-  camera.lens_span_meters = camera.clamp_span(camera.lens_span_meters);
+  camera.lens_span_meters = camera::State::clamp_span(2.5 * (radius + distance), ViewMode::map);
   return camera;
 }
 
@@ -724,7 +718,7 @@ MapViewSnapshot build_map_view(const MapBuildInputs &inputs) {
   if (layout) projection.pixels_per_meter *= layout->projection_scale;
   const Vec2d crop_origin{double(crop.x), double(crop.y)};
   const Viewport crop_extent{crop.width, crop.height};
-  MapViewSnapshot result{ut, projection, camera.position_meters, {}, {viewport, {}, {}, {}}};
+  MapViewSnapshot result{ut, projection, camera.world_offset(universe), {}, {viewport, {}, {}, {}}};
   const auto &origins = universe.orbital_origins();
   result.samples.reserve(universe.bodies().size() + universe.craft_count());
 
@@ -762,7 +756,7 @@ MapViewSnapshot build_map_view(const MapBuildInputs &inputs) {
       std::ranges::find_if(result.samples, [](const MapSample &sample) { return !sample.primary; });
   const auto camera_relative = [&](orbit::OriginId frame, Vec2d position, double sample_ut) {
     const auto offset = origins.offset(frame, anchor->origin_id, sample_ut).position;
-    return (offset - anchor->state.position) + position - camera.position_meters;
+    return (offset - anchor->state.position) + position - result.camera_position_meters;
   };
   const auto active = std::ranges::find(result.samples, Focus{subject}, &MapSample::id);
   // A route only answers to SOIs it enters, plus the craft's current primary.

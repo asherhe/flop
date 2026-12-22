@@ -2266,7 +2266,9 @@ TEST_CASE("Collision announcements use the flight viewport and include unpiloted
   using namespace flop::world;
   test::CollisionFixture fixture(test::CollisionFixture::Kind::three, 1);
   auto &universe = fixture.universe;
-  const view::camera::State camera{fixture.ids[0]};
+  view::camera::State camera{fixture.ids[0]};
+  // frame the collision checks with a 12-meter visible height at 800 by 600 pixels
+  camera.lens_span_meters = 12;
   app::GameUpdate update;
   PartCollision collision{};
   collision.episode = CollisionEpisodeId{1};
@@ -2289,7 +2291,7 @@ TEST_CASE("Collision announcements use the flight viewport and include unpiloted
       update.collision_announcements(universe, view::ViewMode::flight, camera, {800, 600}).empty()
   );
   view::camera::State remote{fixture.ids[0]};
-  remote.position_meters = {1000, 0};
+  remote.offset = {1000, 0};
   const auto flight =
       update.collision_announcements(universe, view::ViewMode::flight, remote, {800, 600});
   CHECK(
@@ -2316,10 +2318,12 @@ TEST_CASE("Collision announcements use the flight viewport and include unpiloted
   collision.point_meters = {1000, 0};
   update.facts.emplace_back(collision);
   view::camera::State edge{fixture.ids[0]};
-  edge.position_meters = {10.5, 0};
+  edge.offset = {10.5, 0};
+  edge.lens_span_meters = camera.lens_span_meters;
   CHECK(update.collision_announcements(universe, view::ViewMode::flight, edge, {800, 600}).empty());
   view::camera::State rotated{fixture.ids[0]};
-  rotated.position_meters = edge.position_meters;
+  rotated.offset = edge.offset;
+  rotated.lens_span_meters = edge.lens_span_meters;
   rotated.orientation_rad = std::numbers::pi / 2;
   CHECK(
       update.collision_announcements(universe, view::ViewMode::flight, rotated, {800, 600})

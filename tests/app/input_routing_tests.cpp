@@ -730,3 +730,39 @@ TEST_CASE("Map focus takes precedence over craft refocus in the same input batch
   CHECK(result.camera.front().focus == body);
   CHECK_FALSE(result.camera.front().preserve_span);
 }
+
+TEST_CASE("V routes a camera view cycle only for an unconsumed press") {
+  InputRouter router;
+  const auto mode = GENERATE(ViewMode::flight, ViewMode::map);
+  auto context = mode == ViewMode::flight ? flight : map;
+  world::Universe world({.bodies = {{"Root", 1000, 1, 100, {}}}});
+  camera::State camera{std::string{"Root"}};
+  camera.offset = {1000, 0};
+  using camera::Reference;
+  for (const auto expected :
+       {Reference::surface, mode == ViewMode::flight ? Reference::craft : Reference::free}) {
+    const auto routed = route(router, context, {KeyInput{InputKey::v, true}});
+    REQUIRE(routed.camera.size() == 1);
+    CHECK(routed.camera.front().view == mode);
+    REQUIRE(routed.camera.front().cycle_view);
+    const double previous = camera.orientation_rad;
+    camera.cycle_reference(routed.camera.front().view, world);
+    CHECK(camera.reference() == expected);
+    CHECK(camera.orientation_rad == previous);
+    camera.advance_focus(0.125, world);
+    CHECK(camera.orientation_rad != previous);
+    camera.advance_focus(0.125, world);
+    CHECK(route(router, context, {KeyInput{InputKey::v, true, true}}).camera.empty());
+    CHECK(route(router, context, {KeyInput{InputKey::v, false}}).camera.empty());
+  }
+  if (mode == ViewMode::flight) {
+    const auto routed = route(router, context, {KeyInput{InputKey::v, true}});
+    REQUIRE(routed.camera.size() == 1);
+    camera.cycle_reference(routed.camera.front().view, world);
+    CHECK(camera.reference() == Reference::free);
+  }
+  context.field_focused = true;
+  const auto typed = route(router, context, {KeyInput{InputKey::v, true}});
+  CHECK(typed.camera.empty());
+  CHECK(typed.field.size() == 1);
+}

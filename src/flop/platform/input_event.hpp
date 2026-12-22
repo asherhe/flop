@@ -21,6 +21,7 @@ enum class InputKey : std::uint8_t {
   p,
   s,
   t,
+  v,
   w,
   x,
   z,

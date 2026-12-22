@@ -14,8 +14,6 @@
 
 namespace flop::view {
 
-enum class ViewMode : std::uint8_t { flight, map };
-
 struct FlightViewState {
   world::CraftId subject{};
   camera::State camera;
@@ -95,7 +93,7 @@ private:
 
 struct MapViewState {
   world::CraftId subject{};
-  camera::State camera{{}, camera::CameraZoom::map};
+  camera::State camera;
   MapPresentation presentation;
   // Map objects own their edge treatment. Fullscreen SMAA softens the planet grid.
   PostProcessSettings post_process{.antialiasing = false, .view_exposure_stops = 2.0f};

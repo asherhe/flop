@@ -86,8 +86,9 @@ std::optional<std::size_t> AutoSteerLayout::button_at(Vec2d texels) const {
 }
 
 double AutoSteerLayout::attitude_for(Vec2d screen_direction) const {
-  return std::atan2(-screen_direction.y, screen_direction.x) + camera_orientation_rad -
-         std::numbers::pi / 2.0;
+  const OrthographicProjection projection{drawable, 1, camera_orientation_rad};
+  const auto aim = projection.unproject_direction(screen_direction);
+  return std::atan2(aim.y, aim.x) - std::numbers::pi / 2;
 }
 
 Vec2d PresentedAutoSteer::to_ui(Vec2d logical_pixels) const {

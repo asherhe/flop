@@ -80,12 +80,10 @@ const LabelAction *find_label_action(platform::InputKey key) {
 
 } // namespace
 
-bool CameraGesture::apply_focus(
-    camera::State &camera, const world::Universe &universe, Viewport viewport
-) const {
+bool CameraGesture::apply_focus(camera::State &camera, const world::Universe &universe) const {
   if (!focus) return false;
   const auto &target = preserve_span && view == ViewMode::map ? camera.anchor() : *focus;
-  return camera.frame_focus(target, universe, viewport, preserve_span);
+  return camera.frame_focus(target, universe, view, preserve_span);
 }
 
 void TonemapGesture::apply(ViewState &views) const {
@@ -119,6 +117,11 @@ void InputRouter::game_key(const platform::KeyInput &key, RoutedInput &result) {
   }
   if (!key.pressed) return;
   switch (action) {
+  case Action::cycle_view:
+    result.camera.push_back(
+        {.view = result.active, .input = {}, .logical = {}, .drawable = {}, .cycle_view = true}
+    );
+    break;
   case Action::toggle_map:
     result.active = result.active == ViewMode::flight ? ViewMode::map : ViewMode::flight;
     break;
@@ -365,14 +368,12 @@ RoutedInput InputRouter::route(
     if (!aiming_ || !pointer_ || !context.pilot_pixels || !usable_window || !is_finite(*pointer_) ||
         !is_finite(*context.pilot_pixels) || !std::isfinite(context.camera_orientation_rad))
       return;
-    const Vec2d pointer_drawable{
-        pointer_->x * context.drawable.width / context.logical.width,
-        pointer_->y * context.drawable.height / context.logical.height
-    };
-    const Vec2d direction = pointer_drawable - *context.pilot_pixels;
+    const auto direction =
+        drawable_pixels(*pointer_, context.logical, context.drawable) - *context.pilot_pixels;
     if (!is_finite(direction) || direction == Vec2d{}) return;
-    const double bearing = std::atan2(-direction.y, direction.x) + context.camera_orientation_rad -
-                           std::numbers::pi / 2.0;
+    const OrthographicProjection projection{context.drawable, 1, context.camera_orientation_rad};
+    const auto aim = projection.unproject_direction(direction);
+    const double bearing = std::atan2(aim.y, aim.x) - std::numbers::pi / 2;
     const bool changed = !aim_direction_ || *aim_direction_ != bearing;
     if (!aim_direction_) result.auto_steer_aim.emplace_back(BeginAutoSteerAim{bearing});
     else if (changed) result.auto_steer_aim.emplace_back(SetAutoSteerAimDirection{bearing});

@@ -11,12 +11,13 @@
 #include "flop/app/game_scene.hpp"
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/craft/plugins/resource.hpp"
+#include "flop/math/utils.hpp"
 #include "flop/orbit/prediction/encounter.hpp"
 #include "flop/orbit/propagators/universal.hpp"
 #include "flop/view/announcement.hpp"
 #include "flop/view/flight_view.hpp"
-#include "flop/view/input_router.hpp"
 #include "flop/view/font7x9.hpp"
+#include "flop/view/input_router.hpp"
 #include "flop/view/map_scene.hpp"
 #include "flop/view/map_sweep.hpp"
 #include "flop/view/map_viewport.hpp"
@@ -159,7 +160,7 @@ TEST_CASE("The map requests forecast coverage and replaces its trajectory after 
   const double period = orbit::geometry(mu, seed).period;
   REQUIRE(std::isfinite(period));
   const view::Viewport size{800, 600};
-  const auto camera = view::make_map_camera(world, id, size);
+  const auto camera = view::make_map_camera(world, id);
   view::MapTrajectory trajectory;
 
   const auto initial_paths = trajectory.update(world, id);
@@ -223,8 +224,7 @@ TEST_CASE("The map draws the verified prefix while its forecast request is incom
   CHECK(paths.back().samples.back().ut_sec <= coverage.searched_through);
   CHECK(trajectory.coverage().orbit_limited);
   const view::Viewport size{800, 600};
-  const auto map =
-      view::build_map_view({world, id, view::make_map_camera(world, id, size), size, paths});
+  const auto map = view::build_map_view({world, id, view::make_map_camera(world, id), size, paths});
   CHECK_FALSE(map.draw.trajectory_strips.empty());
   for (const auto &placement : map.visible_trajectories)
     for (const auto &interval : placement.intervals)
@@ -244,7 +244,7 @@ TEST_CASE("The map draws the verified prefix while its forecast request is incom
   REQUIRE(extended.front().samples.back().ut_sec < period);
   REQUIRE(extended.size() >= 2);
   REQUIRE(extended[1].origin_id == world.origin_id("Moon"));
-  const auto camera = view::make_map_camera(world, id, size);
+  const auto camera = view::make_map_camera(world, id);
   const auto crossing_ut = extended.front().samples.back().ut_sec;
   REQUIRE(extended[1].samples.front().ut_sec == crossing_ut);
   const auto incoming = std::ranges::find(
@@ -383,7 +383,7 @@ TEST_CASE("Flight projection and picking stay aligned when the anchor frame chan
   before.add_craft(config, parts);
   after.add_craft(config, parts);
   view::camera::State camera{id};
-  camera.position_meters = {1, -1};
+  camera.offset = {1, -1};
   const std::vector<config::BodyVisualConfig> visuals{
       {"Root", "white", {}, {}, {}}, {"Child", "white", {}, {}, {}}
   };
@@ -393,7 +393,7 @@ TEST_CASE("Flight projection and picking stay aligned when the anchor frame chan
     const auto pixels = frame.planets.back().center_pixels;
     CHECK(pixels.x == 390);
     CHECK(pixels.y == 410);
-    const auto picked = camera.pick({pixels.x, pixels.y}, frame.viewport, frame.viewport);
+    const auto picked = camera.pick({pixels.x, pixels.y}, frame.viewport, frame.viewport, *world);
     REQUIRE(picked);
     CHECK(picked->approx({-4, -2}));
     REQUIRE(frame.sprites.size() == 1);
@@ -492,7 +492,7 @@ TEST_CASE("Frame extraction tracks camera and enabled visual plugins without adv
   auto *plugin = part->find_plugin(sprite.plugin);
   REQUIRE(plugin);
   REQUIRE(plugin->enabled());
-  camera.update({10, 0, 0}, 1280, 720, 2560, 1440);
+  camera.update({10, 0, 0}, {1280, 720}, {2560, 1440}, flop::view::ViewMode::flight, world);
   const auto panned = flop::view::build_flight(camera, {world, id, scene.body_visuals});
   REQUIRE(panned.sprites.size() == first.sprites.size());
   CHECK(panned.sprites.front().craft == id);
@@ -1010,8 +1010,8 @@ TEST_CASE(
   views.flight.subject = views.map.subject = id;
   views.flight.camera.focus_on(anchor);
   views.map.camera.focus_on(anchor);
-  views.flight.camera.position_meters = {2, -3};
-  views.map.camera.position_meters = {2, -3};
+  views.flight.camera.offset = {2, -3};
+  views.map.camera.offset = {2, -3};
   views.flight.camera.orientation_rad = views.map.camera.orientation_rad = 0.4;
   views.map.presentation.advance(1, mode == view::ViewMode::map);
   view::RoutedInput input;
@@ -1040,7 +1040,7 @@ TEST_CASE(
     const auto entry = std::ranges::find(positions, id, &std::pair<world::CraftId, Vec2d>::first);
     REQUIRE(entry != positions.end());
     CHECK(entry->second.approx(
-        views.flight.camera.projection(size).project(relative - views.flight.camera.position_meters)
+        views.flight.camera.projection(size).project(relative - views.flight.camera.offset)
     ));
     REQUIRE(screen.flight->hud.auto_steer);
     CHECK(screen.flight->hud.auto_steer_appearance.scale > 0);
@@ -1050,9 +1050,7 @@ TEST_CASE(
     const auto &positions = screen.map->craft_pixels;
     const auto entry = std::ranges::find(positions, id, &std::pair<world::CraftId, Vec2d>::first);
     REQUIRE(entry != positions.end());
-    CHECK(entry->second.approx(
-        screen.map->projection.project(relative - views.map.camera.position_meters)
-    ));
+    CHECK(entry->second.approx(screen.map->projection.project(relative - views.map.camera.offset)));
     REQUIRE(screen.map_hud.auto_steer);
     CHECK(screen.map_hud.auto_steer_appearance.scale > 0);
     hud = &*screen.map_hud.auto_steer;
@@ -1073,32 +1071,32 @@ TEST_CASE("Craft refocus preserves span and pan cancels the tween") {
   auto &world = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto craft = scene.craft.front();
-  const auto zoom = GENERATE(view::camera::CameraZoom::flight, view::camera::CameraZoom::map);
+  const auto mode = GENERATE(view::ViewMode::flight, view::ViewMode::map);
   const bool already_focused = GENERATE(false, true);
   view::camera::State camera{
-      already_focused ? view::Focus{craft} : view::Focus{std::string{"Hamswell"}}, zoom
+      already_focused ? view::Focus{craft} : view::Focus{std::string{"Hamswell"}}
   };
-  camera.lens_span_meters = zoom == view::camera::CameraZoom::flight ? 100 : 100000;
-  camera.position_meters = {100, 200};
+  camera.lens_span_meters = mode == view::ViewMode::flight ? 100 : 100000;
+  camera.offset = {100, 200};
   const auto span = camera.lens_span_meters;
-  REQUIRE(camera.frame_focus(view::Focus{craft}, world, {1280, 720}, true));
+  REQUIRE(camera.frame_focus(view::Focus{craft}, world, mode, true));
   CHECK(camera.anchor() == view::Focus{craft});
-  const auto initial = camera.position_meters;
+  const auto initial = camera.offset;
   REQUIRE(initial.length() > 0);
-  camera.advance_focus(0.125);
-  CHECK(camera.position_meters.length() < initial.length());
-  CHECK(camera.position_meters.length() > 0);
+  camera.advance_focus(0.125, world);
+  CHECK(camera.offset.length() < initial.length());
+  CHECK(camera.offset.length() > 0);
   CHECK(camera.lens_span_meters == Catch::Approx(span));
   SECTION("Recenter finishes after a quarter second") {
-    camera.advance_focus(0.125);
-    CHECK(camera.position_meters.length() == Catch::Approx(0));
+    camera.advance_focus(0.125, world);
+    CHECK(camera.offset.length() == Catch::Approx(0));
     CHECK(camera.lens_span_meters == Catch::Approx(span));
   }
   SECTION("Pan cancels the recenter") {
-    camera.update({.pan_x = 5}, 1280, 720, 1280, 720);
-    const auto panned = camera.position_meters;
-    camera.advance_focus(1);
-    CHECK(camera.position_meters.approx(panned));
+    camera.update({.pan_x = 5}, {1280, 720}, {1280, 720}, mode, world);
+    const auto panned = camera.offset;
+    camera.advance_focus(1, world);
+    CHECK(camera.offset.approx(panned));
   }
 }
 
@@ -1107,21 +1105,21 @@ TEST_CASE("Map recenter preserves the current anchor and span") {
   const auto scene = test::orbital_scene();
   auto &world = *scene.universe;
   const view::Focus anchor{std::string{"Hamswell"}};
-  view::camera::State camera{anchor, view::camera::CameraZoom::map};
-  camera.position_meters = {100, 200};
+  view::camera::State camera{anchor};
+  camera.offset = {100, 200};
   camera.lens_span_meters = 100000;
   REQUIRE_FALSE(scene.craft.empty());
   const view::CameraGesture refocus{
       view::ViewMode::map, {}, {1280, 720}, {1280, 720}, view::Focus{scene.craft.front()}, true
   };
-  REQUIRE(refocus.apply_focus(camera, world, {1280, 720}));
-  camera.advance_focus(0.125);
+  REQUIRE(refocus.apply_focus(camera, world));
+  camera.advance_focus(0.125, world);
   CHECK(camera.anchor() == anchor);
-  CHECK(camera.position_meters.length() > 0);
+  CHECK(camera.offset.length() > 0);
   CHECK(camera.lens_span_meters == Catch::Approx(100000));
-  camera.advance_focus(0.125);
+  camera.advance_focus(0.125, world);
   CHECK(camera.anchor() == anchor);
-  CHECK(camera.position_meters.length() == Catch::Approx(0));
+  CHECK(camera.offset.length() == Catch::Approx(0));
   CHECK(camera.lens_span_meters == Catch::Approx(100000));
 }
 
@@ -1131,16 +1129,273 @@ TEST_CASE("Flight refocus targets the active craft and preserves span") {
   auto &world = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto craft = scene.craft.front();
-  view::camera::State camera{std::string{"Hamswell"}, view::camera::CameraZoom::flight};
-  camera.position_meters = {100, 200};
+  view::camera::State camera{std::string{"Hamswell"}};
+  camera.offset = {100, 200};
   camera.lens_span_meters = 100;
   const view::CameraGesture refocus{
       view::ViewMode::flight, {}, {1280, 720}, {1280, 720}, view::Focus{craft}, true
   };
-  REQUIRE(refocus.apply_focus(camera, world, {1280, 720}));
+  REQUIRE(refocus.apply_focus(camera, world));
   CHECK(camera.anchor() == view::Focus{craft});
-  CHECK(camera.position_meters.length() > 0);
-  camera.advance_focus(0.25);
-  CHECK(camera.position_meters.length() == Catch::Approx(0));
+  CHECK(camera.offset.length() > 0);
+  camera.advance_focus(0.25, world);
+  CHECK(camera.offset.length() == Catch::Approx(0));
   CHECK(camera.lens_span_meters == Catch::Approx(100));
+}
+
+TEST_CASE("Surface view follows body-fixed longitude across a full turn") {
+  using namespace flop;
+  using namespace flop::view;
+  world::Universe world({.bodies = {{"Root", 1000, 1, 100, {}}}});
+  camera::State camera{std::string{"Root"}};
+  const Vec2d surface_point = Vec2d{1000, 0}.rotate(1.49 * std::numbers::pi);
+  camera.offset = surface_point;
+  camera.convert_reference(camera::Reference::surface, world);
+  camera.advance_focus(0.25, world);
+  CHECK(camera.orientation_rad == Catch::Approx(0.99 * std::numbers::pi));
+  const auto &body = world.body("Root");
+  const Viewport size{400, 300};
+  for (const double seconds : {1.0, 27.0, 74.0}) {
+    const double previous = camera.orientation_rad;
+    const double before = world.ut_sec();
+    UniverseTickAccess::tick(world, seconds);
+    REQUIRE(world.ut_sec() > before);
+    camera.advance_focus(0, world);
+    const double spin = body.rotation().angle_rad(world.ut_sec());
+    const auto radial = surface_point.rotate(spin);
+    CHECK(camera.world_offset(world).approx(radial));
+    CHECK(Vec2d{0, 1}.rotate(camera.orientation_rad).approx(radial / radial.length()));
+    CHECK(camera.projection(size).project(radial - camera.world_offset(world)).approx({200, 150}));
+    if (seconds == 1.0) {
+      CHECK(camera.orientation_rad < 0);
+      CHECK(
+          shortest_angle_delta(previous, camera.orientation_rad) ==
+          Catch::Approx(2 * std::numbers::pi / 100)
+      );
+    }
+  }
+}
+
+TEST_CASE("Surface pan steers with the current camera axes on every motion") {
+  using namespace flop;
+  using namespace flop::view;
+  world::Universe world({.bodies = {{"Root", 100, 1, 100, {}}}});
+  camera::State camera{std::string{"Root"}};
+  camera.offset = {100, 0};
+  camera.lens_span_meters = 40;
+  camera.convert_reference(camera::Reference::surface, world);
+  camera.advance_focus(0.25, world);
+  const Viewport size{400, 400};
+  Vec2d expected = camera.offset;
+  for (const double pixels : {200.0, 100.0, -80.0}) {
+    const double previous = camera.orientation_rad;
+    expected += Vec2d{-pixels / 10.0, 0}.rotate(previous);
+    camera.update({.pan_x = pixels}, size, size, ViewMode::flight, world);
+    CHECK(camera.world_offset(world).approx(expected));
+    CHECK(camera.orientation_rad != previous);
+    CHECK(Vec2d{0, 1}.rotate(camera.orientation_rad).approx(expected / expected.length()));
+  }
+  const double angle = camera.orientation_rad;
+  camera.advance_focus(0.5, world);
+  CHECK(camera.orientation_rad == angle);
+  CHECK(camera.reference() == camera::Reference::surface);
+}
+
+TEST_CASE("Surface zoom holds the cursor near its surface point and updates longitude") {
+  using namespace flop;
+  using namespace flop::view;
+  world::Universe world({.bodies = {{"Root", 1e6, 1, 100, {}}}});
+  camera::State camera{std::string{"Root"}};
+  camera.offset = {1e6, 0};
+  camera.lens_span_meters = 30;
+  camera.convert_reference(camera::Reference::surface, world);
+  camera.advance_focus(0.25, world);
+  const Viewport viewport{600, 800};
+  const Vec2d cursor{510, 450};
+  const auto point = camera.pick(cursor, viewport, viewport, world);
+  REQUIRE(point);
+  const auto start = camera.world_offset(world);
+  const auto orientation = camera.orientation_rad;
+  camera.update({.zoom = 2, .zoom_pivot = cursor}, viewport, viewport, ViewMode::flight, world);
+  const auto center = camera.world_offset(world);
+  CHECK(camera.lens_span_meters == Catch::Approx(30 * std::exp(-0.3)));
+  CHECK(center.approx(start + (*point - start) * (1 - std::exp(-0.3))));
+  CHECK(camera.orientation_rad != orientation);
+  CHECK(Vec2d{0, 1}.rotate(camera.orientation_rad).approx(center / center.length()));
+  CHECK(camera.projection(viewport).project(*point - center).approx(cursor, 0, 0.002));
+  CHECK(camera.reference() == camera::Reference::surface);
+}
+
+TEST_CASE("Every camera view conversion keeps the center and span through the tween") {
+  using namespace flop;
+  using namespace flop::view;
+  using camera::Reference;
+  const auto scene = test::orbital_scene();
+  const auto &world = *scene.universe;
+  const auto anchor = scene.craft.front();
+  const auto from = GENERATE(Reference::free, Reference::surface, Reference::craft);
+  const auto to = GENERATE(Reference::free, Reference::surface, Reference::craft);
+  camera::State camera{anchor};
+  const Vec2d offset{3.7, -2.2};
+  const Viewport viewport{800, 600};
+  camera.offset = offset;
+  const double span = camera.lens_span_meters;
+  camera.convert_reference(from, world);
+  camera.advance_focus(1, world);
+  const double before = camera.orientation_rad;
+  camera.convert_reference(to, world);
+  CHECK(camera.orientation_rad == before);
+  for (double elapsed : {0.03, 0.08, 0.15, 1.0}) {
+    camera.advance_focus(elapsed, world);
+    CHECK(camera.world_offset(world) == offset);
+    CHECK(camera.lens_span_meters == span);
+    const auto picked = camera.pick({400, 300}, viewport, viewport, world);
+    REQUIRE(picked);
+    CHECK(*picked == offset);
+  }
+  camera.convert_reference(from, world);
+  camera.advance_focus(1, world);
+  CHECK(camera.reference() == from);
+  CHECK(camera.world_offset(world) == offset);
+  CHECK(camera.lens_span_meters == span);
+  CHECK(shortest_angle_delta(camera.orientation_rad, before) == Catch::Approx(0).margin(1e-13));
+}
+
+TEST_CASE("Craft view follows attitude and carries the pan offset in craft axes") {
+  using namespace flop;
+  using namespace flop::view;
+  using camera::Reference;
+  auto scene = test::orbital_scene();
+  auto &world = *scene.universe;
+  const auto id = scene.craft.front();
+  auto *craft = static_cast<world::CraftAccess &>(world).mutable_craft(id);
+  REQUIRE(craft);
+  craft->newtonian().set_solved_attitude(0.6, 0, 0);
+  camera::State camera{id};
+  camera.convert_reference(Reference::craft, world);
+  CHECK(camera.orientation_rad == 0);
+  camera.advance_focus(0.125, world);
+  CHECK(camera.orientation_rad == Catch::Approx(0.3));
+  camera.advance_focus(0.125, world);
+  const Viewport size{800, 600};
+  camera.update({.pan_x = -60, .pan_y = 50}, size, size, ViewMode::flight, world);
+  const Vec2d local{60 * camera.lens_span_meters / 600, 50 * camera.lens_span_meters / 600};
+  CHECK(camera.world_offset(world).approx(local.rotate(0.6)));
+  craft->newtonian().set_solved_attitude(1.1, 0, 0);
+  camera.advance_focus(0, world);
+  CHECK(camera.orientation_rad == Catch::Approx(1.1));
+  CHECK(camera.world_offset(world).approx(local.rotate(1.1)));
+
+  camera.focus_on(std::string{"Hamswell"});
+  CHECK(camera.reference() == Reference::craft);
+  camera.advance_focus(0, world);
+  CHECK(camera.orientation_rad == Catch::Approx(1.1));
+  camera.advance_focus(0.25, world);
+  CHECK(camera.orientation_rad == 0);
+  camera.focus_on(id);
+  camera.advance_focus(0.25, world);
+  CHECK(camera.reference() == Reference::craft);
+  CHECK(camera.orientation_rad == Catch::Approx(1.1));
+}
+
+TEST_CASE("Surface pan offset follows the anchor radial basis as the craft moves") {
+  using namespace flop;
+  using namespace flop::view;
+  world::Universe world({.bodies = {{"Root", 1000, 1, 100, {}}}});
+  const auto root = world.origin_id("Root");
+  const auto id = world.add_craft(
+      {"Test",
+       craft::CraftOrbitState{"Root", {{1050, 0}, {0, 10}}, 0},
+       {},
+       {{"Pod", "a", "A", {}, 0, {}, {}}},
+       true},
+      {{"Pod", "Pod", 1, true, {}}}
+  );
+  camera::State camera{id};
+  camera.offset = {9, 3};
+  camera.convert_reference(camera::Reference::surface, world);
+  camera.advance_focus(0.25, world);
+  UniverseTickAccess::install_seed(world, id, {world.ut_sec(), {{0, 1050}, {-10, 0}}, root});
+  UniverseTickAccess::publish_at_current_ut(world);
+  camera.advance_focus(0, world);
+  CHECK(camera.world_offset(world).approx({-3, 9}));
+  const Vec2d radial{-3, 1059};
+  CHECK(Vec2d{0, 1}.rotate(camera.orientation_rad).approx(radial / radial.length()));
+  CHECK(camera.reference() == camera::Reference::surface);
+}
+
+TEST_CASE("Free view span is the shorter dimension in flight and map") {
+  using namespace flop;
+  using namespace flop::view;
+  world::Universe world({.bodies = {{"Root", 1000, 1, 100, {}}}});
+  const auto viewport = GENERATE(Viewport{1350, 750}, Viewport{500, 900}, Viewport{2700, 1500});
+  camera::State camera{std::string{"Root"}};
+  const double span = 37;
+  camera.lens_span_meters = span;
+  const auto projection = camera.projection(viewport);
+  CHECK(
+      std::min(viewport.width, viewport.height) / projection.pixels_per_meter == Catch::Approx(span)
+  );
+  CHECK(camera.orientation_rad == 0);
+  CHECK(projection.project({4, 5}).approx(
+      {viewport.width / 2.0 + 4 * projection.pixels_per_meter,
+       viewport.height / 2.0 - 5 * projection.pixels_per_meter}
+  ));
+  const Viewport logical{viewport.width / 2, viewport.height / 2};
+  const Vec2d cursor{logical.width * 0.7, logical.height * 0.3};
+  const auto before = camera.pick(cursor, logical, viewport, world);
+  REQUIRE(before);
+  camera.update({.zoom = -1, .zoom_pivot = cursor}, logical, viewport, ViewMode::flight, world);
+  const auto after = camera.pick(cursor, logical, viewport, world);
+  REQUIRE(after);
+  CHECK(after->approx(*before));
+  CHECK(camera.reference() == camera::Reference::free);
+
+  MapPresentation presentation;
+  presentation.advance(0.13, true, true);
+  for (double elapsed : {0.0, 1.0}) {
+    presentation.advance(elapsed, true, true);
+    const auto map = presentation.viewport(viewport).value();
+    const auto frame =
+        build_map_view({world, world::CraftId::invalid, camera, viewport, {}, {}, {}, {}, &map});
+    CHECK(
+        std::min(map.source.width, map.source.height) / frame.projection.pixels_per_meter ==
+        Catch::Approx(camera.lens_span_meters)
+    );
+  }
+}
+
+TEST_CASE("Rotated picking and the steering handle agree on the world bearing") {
+  using namespace flop;
+  using namespace flop::view;
+  world::Universe world({.bodies = {{"Root", 1000, 1, 100, {}}}});
+  camera::State camera{std::string{"Root"}};
+  camera.offset = {1000, 0};
+  camera.convert_reference(camera::Reference::surface, world);
+  camera.advance_focus(0.25, world);
+  const Viewport viewport{800, 600};
+  const auto projection = camera.projection(viewport);
+  const Vec2d offset{4, -1};
+  const Vec2d pixels = projection.project(offset);
+  const auto picked = camera.pick(pixels, viewport, viewport, world);
+  REQUIRE(picked);
+  CHECK(picked->approx(camera.offset + offset));
+  AutoSteerLayout handle{};
+  handle.drawable = viewport;
+  handle.camera_orientation_rad = camera.orientation_rad;
+  CHECK(
+      Vec2d{0, 1}
+          .rotate(handle.attitude_for(pixels - projection.project({})))
+          .approx(offset / offset.length())
+  );
+
+  const PresentedMap map{
+      MapViewport::full(viewport, viewport), viewport, projection, camera.world_offset(world)
+  };
+  const auto map_point = map.pick(pixels);
+  REQUIRE(map_point);
+  CHECK(map_point->approx(*picked));
+  const ContextMenu menu{.map_position_meters = map_point};
+  CHECK(menu.projected(map.viewport, map.projection, map.camera_position_meters)
+            .drawable_offset.approx(pixels));
 }

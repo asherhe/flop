@@ -1347,7 +1347,7 @@ TEST_CASE("Flight sprites and mounted lights follow committed Box2D part poses")
   REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
 
   view::camera::State camera{id};
-  camera.position_meters = {0.4, -0.6};
+  camera.offset = {0.4, -0.6};
   camera.orientation_rad = 0.3;
   const view::FlightBuildInputs context{
       universe, id, {{"Sun", "white", {}, {}, {}}, {"Hamswell", "white", {}, {}, {}}}
@@ -1356,7 +1356,7 @@ TEST_CASE("Flight sprites and mounted lights follow committed Box2D part poses")
   const orbit::OrbitState center{sample.ut_sec, sample.state, sample.output_origin_id};
   const world::CoordFrameSnapshot camera_frame{
       .origin = center,
-      .origin_offset_meters = camera.position_meters,
+      .origin_offset_meters = camera.offset,
   };
   const auto transform =
       world::CoordTransform::between(universe.orbital_origins(), physics.snapshot(), camera_frame);
@@ -1401,7 +1401,7 @@ TEST_CASE("Flight sprites and mounted lights follow committed Box2D part poses")
   const auto rails = universe.sample_live_craft(id).value();
   const orbit::OrbitState rails_center{rails.ut_sec, rails.state, rails.output_origin_id};
   check_draw(craft.sample_parts(
-      rails_center, {.origin = rails_center, .origin_offset_meters = camera.position_meters}
+      rails_center, {.origin = rails_center, .origin_offset_meters = camera.offset}
   ));
 }
 

@@ -70,7 +70,6 @@ std::optional<MapViewport> MapPresentation::viewport(Viewport drawable) const {
   const auto extent = [scale](int size, double growth) {
     return std::max(1, static_cast<int>(std::lround(size * scale * growth)));
   };
-  const Viewport resting{extent(inset_width, 1.0), extent(inset_height, 1.0)};
   const double growth = std::lerp(1.0, hover_growth, smoothstep(hover_progress_));
   const Viewport hovered{extent(inset_width, growth), extent(inset_height, growth)};
   const double progress = smoothstep(fullscreen_progress_);
@@ -82,14 +81,9 @@ std::optional<MapViewport> MapPresentation::viewport(Viewport drawable) const {
     const int bottom = interpolate_pixel(margin + inset.height, drawable.height, progress);
     return PixelRect{left, top, right - left, bottom - top};
   };
-  const PixelRect framing = rectangle(resting);
   const PixelRect destination = rectangle(hovered);
-  const double resting_scale =
-      std::min(double(resting.width) / drawable.width, double(resting.height) / drawable.height);
-  // Fit the resting world bounds through the full-screen transition. Hover only grows the crop.
-  const double projection_scale =
-      resting_scale *
-      std::min(double(framing.width) / resting.width, double(framing.height) / resting.height);
+  const double projection_scale = double(std::min(destination.width, destination.height)) /
+                                  std::min(drawable.width, drawable.height);
 
   const PixelRect source{
       (drawable.width - destination.width) / 2,

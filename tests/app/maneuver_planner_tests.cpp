@@ -360,7 +360,7 @@ TEST_CASE("An executing burn holds the chain steady and Done rebases from the ac
 
   constexpr Viewport size{960, 640};
   const auto viewport = MapViewport::full(size, size);
-  const auto camera = make_map_camera(universe, craft, size);
+  const auto camera = make_map_camera(universe, craft);
   PresentedMap presented{viewport, size, {size, 1}, {}};
   presented.subject = craft;
   REQUIRE(map.route(KeyInput{InputKey::n, true}, &presented, {}, true, planner.input(), universe));
@@ -732,7 +732,7 @@ TEST_CASE("Predicted maneuver times can move along their incoming forecast") {
   ManeuverMap editor{craft};
   constexpr Viewport size{960, 640};
   const auto viewport = MapViewport::full(size, size);
-  const auto camera = make_map_camera(universe, craft, size);
+  const auto camera = make_map_camera(universe, craft);
   PresentedMap map{viewport, size, {size, 1}, {}};
   map.subject = craft;
   map.maneuver.grips.push_back({second, original->origin_id, {50, 50}, {}, 0, 5});
@@ -988,7 +988,7 @@ TEST_CASE("The map maneuver editor captures numeric fields and wheel steps") {
   InputRouter router;
   constexpr Viewport drawable{800, 600};
   const auto viewport = MapViewport::full(drawable, drawable);
-  const auto camera = make_map_camera(universe, craft, drawable);
+  const auto camera = make_map_camera(universe, craft);
   PresentedMap map{viewport, drawable, {drawable, 1}, {}};
   map.subject = craft;
   auto pilot = craft;
@@ -1246,7 +1246,7 @@ TEST_CASE("Three maneuver forecasts seed each burn from its predecessor") {
     }
   }
   constexpr Viewport viewport{960, 640};
-  const auto camera = make_map_camera(world, craft, viewport);
+  const auto camera = make_map_camera(world, craft);
   const auto &last_path = paths.back();
   const auto &last_sample = last_path.samples.back();
   OrbitMarkerId approach_id{
@@ -1443,7 +1443,7 @@ TEST_CASE(
     views.flight.subject = a;
     views.flight.camera.focus_on(Focus{b});
     views.map.subject = b;
-    views.map.camera = make_map_camera(universe, b, size);
+    views.map.camera = make_map_camera(universe, b);
     views.map.maneuvers.set_subject(b);
     views.map.presentation.advance(1, true);
     RoutedInput input;

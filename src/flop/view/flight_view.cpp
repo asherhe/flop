@@ -71,9 +71,9 @@ std::optional<AutoSteerDraw> auto_steer_draw(
 
   const auto directions =
       craft::auto_steer_directions(sample.state.velocity, sample.craft->orbital_orientation);
-  const auto to_screen = [camera_orientation_rad](Vec2d direction) {
-    const auto rotated = direction.rotate(-camera_orientation_rad);
-    return Vec2d{rotated.x, -rotated.y};
+  const OrthographicProjection projection{{}, 1, camera_orientation_rad};
+  const auto to_screen = [&projection](Vec2d direction) {
+    return projection.project_direction(direction);
   };
   const double target_rad = target_override_rad.value_or(command->auto_steer_target_rad());
   return AutoSteerDraw{
@@ -225,7 +225,7 @@ bool collision_visible(
   } catch (const std::out_of_range &) {
     return false;
   }
-  const world::FixedFrame mount{{camera.position_meters, 0.0}};
+  const world::FixedFrame mount{{camera.world_offset(universe), 0.0}};
   const auto camera_frame =
       mount.snapshot({{universe.ut_sec(), {focus.position, focus.velocity}, focus.origin_id}});
   const auto projection = camera.projection(viewport);
@@ -291,7 +291,8 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
     return body.name() == "Sun";
   });
   const camera::FocusState focus = camera::focus_position(universe, camera.anchor());
-  const world::FixedFrame camera_mount{{camera.position_meters, 0.0}};
+  const auto camera_offset = camera.world_offset(universe);
+  const world::FixedFrame camera_mount{{camera_offset, 0.0}};
   const auto view_frame =
       camera_mount.snapshot({{result.ut_sec, {focus.position, focus.velocity}, focus.origin_id}});
 
@@ -301,7 +302,7 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
     if (visual == visuals.end())
       throw std::invalid_argument("missing visual for body " + body.name());
     const auto sample = universe.sample_live_body(body.id(), focus.origin_id).value();
-    const Vec2d pos = sample.state.position - focus.position - camera.position_meters;
+    const Vec2d pos = sample.state.position - focus.position - camera_offset;
     result.planets.push_back({
         body.name(),
         pos,
@@ -509,7 +510,7 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
         projection,
         universe.orbital_origins(),
         {universe.ut_sec(), {focus.position, {}}, focus.origin_id},
-        camera.position_meters
+        camera_offset
     );
   }
 

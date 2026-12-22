@@ -9,6 +9,13 @@ struct Viewport {
   int height;
 };
 
+[[nodiscard]] inline Vec2d drawable_pixels(Vec2d pixels, Viewport logical, Viewport drawable) {
+  const double sx = logical.width > 0 ? static_cast<double>(drawable.width) / logical.width : 1.0;
+  const double sy =
+      logical.height > 0 ? static_cast<double>(drawable.height) / logical.height : 1.0;
+  return {pixels.x * sx, pixels.y * sy};
+}
+
 struct OrthographicProjection {
   Viewport viewport;
   double pixels_per_meter;
@@ -17,21 +24,28 @@ struct OrthographicProjection {
 
   // relative metres are in the y-up anchor axes; drawable pixels are y-down
   [[nodiscard]] Vec2d project(Vec2d position) const {
-    if (orientation_rad != 0.0) position = position.rotate(-orientation_rad);
+    const auto pixels = project_direction(position) * pixels_per_meter;
     return {
-        viewport.width * 0.5 + position.x * pixels_per_meter + screen_offset_pixels.x,
-        viewport.height * 0.5 - position.y * pixels_per_meter + screen_offset_pixels.y,
+        viewport.width * 0.5 + pixels.x + screen_offset_pixels.x,
+        viewport.height * 0.5 + pixels.y + screen_offset_pixels.y,
     };
   }
 
   [[nodiscard]] Vec2d unproject(Vec2d pixels) const {
-    return to_anchor_axes({
-        (pixels.x - viewport.width * 0.5 - screen_offset_pixels.x) / pixels_per_meter,
-        (viewport.height * 0.5 + screen_offset_pixels.y - pixels.y) / pixels_per_meter,
-    });
+    const Vec2d center{
+        viewport.width * 0.5 + screen_offset_pixels.x,
+        viewport.height * 0.5 + screen_offset_pixels.y,
+    };
+    return unproject_direction(pixels - center) / pixels_per_meter;
   }
 
-  [[nodiscard]] Vec2d to_anchor_axes(Vec2d position) const {
+  [[nodiscard]] Vec2d project_direction(Vec2d position) const {
+    if (orientation_rad != 0.0) position = position.rotate(-orientation_rad);
+    return {position.x, -position.y};
+  }
+
+  [[nodiscard]] Vec2d unproject_direction(Vec2d pixels) const {
+    const Vec2d position{pixels.x, -pixels.y};
     return orientation_rad == 0.0 ? position : position.rotate(orientation_rad);
   }
 };

@@ -168,9 +168,7 @@ std::optional<AppState> App::setup(int argc, char **argv, int &exit_code) {
         std::ranges::find_if(origins, [](const auto &frame) { return !frame.parent; });
     state.views.flight.camera.focus_on(root->name);
   }
-  view::Viewport drawable{};
-  state.platform->drawable_size(drawable.width, drawable.height);
-  state.views.map.camera = view::make_map_camera(universe, first, drawable);
+  state.views.map.camera = view::make_map_camera(universe, first);
   state.views.map.body_orbits = view::sample_body_orbits(universe.orbital_origins());
 
   update_solar_exposure(state);
@@ -226,33 +224,44 @@ bool present_frame(
     );
 
     const view::Focus *announced_focus = nullptr;
+    const auto camera_for = [&](view::ViewMode mode) -> view::camera::State & {
+      return mode == view::ViewMode::map ? state.views.map.camera : state.views.flight.camera;
+    };
+    if (view_changed) {
+      auto &camera = camera_for(input.active);
+      if (!view::camera::available(camera.reference(), input.active))
+        camera.convert_reference(view::camera::Reference::free, universe);
+    }
+    bool cycled_active_view = false;
     for (const auto &gesture : input.camera) {
-      auto &camera =
-          gesture.view == view::ViewMode::map ? state.views.map.camera : state.views.flight.camera;
-      if (gesture.focus) {
-        if (gesture.preserve_span && input.switch_to) continue;
-        if (gesture.apply_focus(camera, universe, drawable)) announced_focus = &camera.anchor();
+      auto &camera = camera_for(gesture.view);
+      if (gesture.cycle_view) {
+        camera.cycle_reference(gesture.view, universe);
+        cycled_active_view |= gesture.view == input.active;
         continue;
       }
-      camera.update(
-          gesture.input,
-          gesture.logical.width,
-          gesture.logical.height,
-          gesture.drawable.width,
-          gesture.drawable.height
-      );
+      if (gesture.focus) {
+        if (gesture.preserve_span && input.switch_to) continue;
+        if (gesture.apply_focus(camera, universe)) announced_focus = &camera.anchor();
+        continue;
+      }
+      camera.update(gesture.input, gesture.logical, gesture.drawable, gesture.view, universe);
     }
-    state.views.map.camera.advance_focus(real_elapsed);
-    state.views.flight.camera.advance_focus(real_elapsed);
+    state.views.map.camera.advance_focus(real_elapsed, universe);
+    state.views.flight.camera.advance_focus(real_elapsed, universe);
     state.views.flight.camera.advance_shake(universe, drawable, real_elapsed);
-    if (view_changed) {
-      const auto &camera =
-          input.active == view::ViewMode::map ? state.views.map.camera : state.views.flight.camera;
-      announced_focus = &camera.anchor();
-    }
+    if (view_changed) announced_focus = &camera_for(input.active).anchor();
     if (announced_focus && !input.switch_to) {
       const auto name = focus_name(universe, *announced_focus);
       if (!name.empty()) state.announcement.show(std::format("Focus: {}", name));
+    }
+    if (cycled_active_view) {
+      using view::camera::Reference;
+      switch (camera_for(input.active).reference()) {
+      case Reference::free: state.announcement.show("Free view"); break;
+      case Reference::surface: state.announcement.show("Surface view"); break;
+      case Reference::craft: state.announcement.show("Craft view"); break;
+      }
     }
     const auto &settings = input.active == view::ViewMode::map ? state.views.map.post_process
                                                                : state.views.flight.post_process;
