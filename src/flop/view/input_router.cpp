@@ -80,6 +80,14 @@ const LabelAction *find_label_action(platform::InputKey key) {
 
 } // namespace
 
+bool CameraGesture::apply_focus(
+    CameraState &camera, const world::Universe &universe, Viewport viewport
+) const {
+  if (!focus) return false;
+  const auto &target = preserve_span && view == ViewMode::map ? camera.anchor() : *focus;
+  return camera.frame_focus(target, universe, viewport, preserve_span);
+}
+
 void TonemapGesture::apply(ViewState &views) const {
   auto &settings = view == ViewMode::map ? views.map.post_process : views.flight.post_process;
   auto &stops = settings.exposure_stops;
@@ -514,6 +522,7 @@ RoutedInput InputRouter::route(
           choose_menu_row(static_cast<std::size_t>(row - rows.begin()));
           continue;
         }
+        if (input::binding(key->key) == input::Action::refocus_craft) continue;
       }
     }
     if (const auto *edge = std::get_if<PointerEdge>(&event)) {
@@ -581,6 +590,7 @@ RoutedInput InputRouter::route(
             continue;
           }
         }
+        const auto binding = input::binding(key->key);
         const auto *action = key->pressed && !key->repeat ? find_label_action(key->key) : nullptr;
         if (action && map && (map->viewport.covers_drawable() || pointer_over_map())) {
           const auto label = hovered();
@@ -595,10 +605,18 @@ RoutedInput InputRouter::route(
               if (object) break;
             }
           }
-          if (object) action->invoke(*object, context, result);
+          if (object) {
+            action->invoke(*object, context, result);
+            continue;
+          }
+        }
+        if (binding == input::Action::refocus_craft) {
+          if (key->pressed && !key->repeat && pilot_ != world::CraftId::invalid)
+            result.camera.push_back(
+                {result.active, {}, context.logical, context.drawable, Focus{pilot_}, true}
+            );
           continue;
         }
-        const auto binding = input::binding(key->key);
         if (binding == input::Action::toggle_auto_steer) {
           if (pilot_ != world::CraftId::invalid) {
             std::vector<input::GestureEvent> gesture_events;
@@ -714,6 +732,13 @@ RoutedInput InputRouter::route(
     }
   }
 
+  if (std::ranges::any_of(result.camera, [](const CameraGesture &gesture) {
+        return gesture.focus && !gesture.preserve_span;
+      })) {
+    std::erase_if(result.camera, [](const CameraGesture &gesture) {
+      return gesture.focus && gesture.preserve_span;
+    });
+  }
   if (result.switch_to) cancel_gesture();
   result.auto_steer_dragging = auto_steer_capture_ && auto_steer_capture_->dragging &&
                                auto_steer_capture_->mode == craft::AutoSteerMode::manual;

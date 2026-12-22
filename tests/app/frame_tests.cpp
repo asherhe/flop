@@ -15,6 +15,7 @@
 #include "flop/orbit/propagators/universal.hpp"
 #include "flop/view/announcement.hpp"
 #include "flop/view/flight_view.hpp"
+#include "flop/view/input_router.hpp"
 #include "flop/view/font7x9.hpp"
 #include "flop/view/map_scene.hpp"
 #include "flop/view/map_sweep.hpp"
@@ -1064,4 +1065,82 @@ TEST_CASE(
   (void)view::build_screen(views, input, size, size, 0.01, world, scene.body_visuals, planner);
   CHECK_FALSE(views.auto_steer_aim);
   CHECK(command->auto_steer_target_rad() == Catch::Approx(0.8));
+}
+
+TEST_CASE("Craft refocus preserves span and pan cancels the tween") {
+  using namespace flop;
+  const auto scene = test::orbital_scene();
+  auto &world = *scene.universe;
+  REQUIRE_FALSE(scene.craft.empty());
+  const auto craft = scene.craft.front();
+  const auto zoom = GENERATE(view::CameraZoom::flight, view::CameraZoom::map);
+  const bool already_focused = GENERATE(false, true);
+  view::CameraState camera{
+      already_focused ? view::Focus{craft} : view::Focus{std::string{"Hamswell"}}, zoom
+  };
+  camera.lens_span_meters = zoom == view::CameraZoom::flight ? 100 : 100000;
+  camera.position_meters = {100, 200};
+  const auto span = camera.lens_span_meters;
+  REQUIRE(camera.frame_focus(view::Focus{craft}, world, {1280, 720}, true));
+  CHECK(camera.anchor() == view::Focus{craft});
+  const auto initial = camera.position_meters;
+  REQUIRE(initial.length() > 0);
+  camera.advance_focus(0.125);
+  CHECK(camera.position_meters.length() < initial.length());
+  CHECK(camera.position_meters.length() > 0);
+  CHECK(camera.lens_span_meters == Catch::Approx(span));
+  SECTION("Recenter finishes after a quarter second") {
+    camera.advance_focus(0.125);
+    CHECK(camera.position_meters.length() == Catch::Approx(0));
+    CHECK(camera.lens_span_meters == Catch::Approx(span));
+  }
+  SECTION("Pan cancels the recenter") {
+    camera.update({.pan_x = 5}, 1280, 720, 1280, 720);
+    const auto panned = camera.position_meters;
+    camera.advance_focus(1);
+    CHECK(camera.position_meters.approx(panned));
+  }
+}
+
+TEST_CASE("Map recenter preserves the current anchor and span") {
+  using namespace flop;
+  const auto scene = test::orbital_scene();
+  auto &world = *scene.universe;
+  const view::Focus anchor{std::string{"Hamswell"}};
+  view::CameraState camera{anchor, view::CameraZoom::map};
+  camera.position_meters = {100, 200};
+  camera.lens_span_meters = 100000;
+  REQUIRE_FALSE(scene.craft.empty());
+  const view::CameraGesture refocus{
+      view::ViewMode::map, {}, {1280, 720}, {1280, 720}, view::Focus{scene.craft.front()}, true
+  };
+  REQUIRE(refocus.apply_focus(camera, world, {1280, 720}));
+  camera.advance_focus(0.125);
+  CHECK(camera.anchor() == anchor);
+  CHECK(camera.position_meters.length() > 0);
+  CHECK(camera.lens_span_meters == Catch::Approx(100000));
+  camera.advance_focus(0.125);
+  CHECK(camera.anchor() == anchor);
+  CHECK(camera.position_meters.length() == Catch::Approx(0));
+  CHECK(camera.lens_span_meters == Catch::Approx(100000));
+}
+
+TEST_CASE("Flight refocus targets the active craft and preserves span") {
+  using namespace flop;
+  const auto scene = test::orbital_scene();
+  auto &world = *scene.universe;
+  REQUIRE_FALSE(scene.craft.empty());
+  const auto craft = scene.craft.front();
+  view::CameraState camera{std::string{"Hamswell"}, view::CameraZoom::flight};
+  camera.position_meters = {100, 200};
+  camera.lens_span_meters = 100;
+  const view::CameraGesture refocus{
+      view::ViewMode::flight, {}, {1280, 720}, {1280, 720}, view::Focus{craft}, true
+  };
+  REQUIRE(refocus.apply_focus(camera, world, {1280, 720}));
+  CHECK(camera.anchor() == view::Focus{craft});
+  CHECK(camera.position_meters.length() > 0);
+  camera.advance_focus(0.25);
+  CHECK(camera.position_meters.length() == Catch::Approx(0));
+  CHECK(camera.lens_span_meters == Catch::Approx(100));
 }

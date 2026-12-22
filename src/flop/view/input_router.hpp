@@ -46,6 +46,9 @@ struct CameraGesture {
   Viewport logical;
   Viewport drawable;
   std::optional<Focus> focus{};
+  bool preserve_span{};
+
+  bool apply_focus(CameraState &camera, const world::Universe &universe, Viewport viewport) const;
 };
 
 struct TonemapGesture {

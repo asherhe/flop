@@ -225,6 +225,7 @@ TEST_CASE("Map labels use displayed pixels and keep focus and targeting separate
   CHECK(click.commands.empty());
   REQUIRE(click.camera.size() == 1);
   CHECK(click.camera.front().focus == body);
+  CHECK_FALSE(click.camera.front().preserve_span);
   CHECK(click.selection.hovered == MapLabelId{body});
   CHECK(click.selection.pinned == std::vector<MapLabelId>{body});
   CHECK(click.selection.target == body);
@@ -691,4 +692,41 @@ TEST_CASE("Autosteer gesture ends on focus loss, view switch and widget consumpt
     context.field_focused = false;
   }
   CHECK(route(router, context, {KeyInput{InputKey::e, false}}).commands.empty());
+}
+
+TEST_CASE("Refocus routes a single press to the active view and respects text focus") {
+  const auto mode = GENERATE(ViewMode::flight, ViewMode::map);
+  InputRouter router;
+  auto context = mode == ViewMode::flight ? flight : map;
+  const auto result = route(
+      router,
+      context,
+      {KeyInput{InputKey::f, true}, KeyInput{InputKey::f, true, true}, KeyInput{InputKey::f, false}}
+  );
+  REQUIRE(result.camera.size() == 1);
+  CHECK(result.camera[0].view == mode);
+  CHECK(result.camera[0].focus == Focus{context.pilot});
+  CHECK(result.camera[0].preserve_span);
+  context.field_focused = true;
+  CHECK(route(router, context, {KeyInput{InputKey::f, true}}).camera.empty());
+  context.field_focused = false;
+  context.pilot = world::CraftId::invalid;
+  CHECK(route(router, context, {KeyInput{InputKey::f, true}}).camera.empty());
+}
+
+TEST_CASE("Map focus takes precedence over craft refocus in the same input batch") {
+  InputRouter router;
+  auto shown = presented;
+  const Focus body{std::string("Child")};
+  shown.labels.push_back({body, {40, 60, 32, 32}, {}});
+  auto context = map;
+  context.presented_map = &shown;
+  const auto result = route(
+      router,
+      context,
+      {KeyInput{InputKey::f, true}, PointerMotion{{20, 20}, {}}, KeyInput{InputKey::f, true}}
+  );
+  REQUIRE(result.camera.size() == 1);
+  CHECK(result.camera.front().focus == body);
+  CHECK_FALSE(result.camera.front().preserve_span);
 }

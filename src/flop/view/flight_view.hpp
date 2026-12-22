@@ -57,7 +57,12 @@ struct CameraState {
     focus_tween_.reset();
   }
 
-  bool frame_focus(const Focus &object, const world::Universe &universe, Viewport viewport);
+  bool frame_focus(
+      const Focus &object,
+      const world::Universe &universe,
+      Viewport viewport,
+      bool preserve_span = false
+  );
   void advance_focus(double real_elapsed);
   // Update the flight presentation offset after the latest committed world tick.
   void advance_shake(const world::Universe &universe, Viewport drawable, double real_elapsed);

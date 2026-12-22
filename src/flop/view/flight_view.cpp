@@ -241,7 +241,7 @@ double CameraState::clamp_span(double span) const {
 }
 
 bool CameraState::frame_focus(
-    const Focus &object, const world::Universe &universe, Viewport viewport
+    const Focus &object, const world::Universe &universe, Viewport viewport, bool preserve_span
 ) {
   const auto &origins = universe.orbital_origins();
   FocusState target;
@@ -276,7 +276,9 @@ bool CameraState::frame_focus(
   const int short_side = std::min(viewport.width, viewport.height);
   const double pixels = short_side > 0 ? short_side : LENS_REFERENCE_HEIGHT;
   const double span = LENS_REFERENCE_HEIGHT * (2.5 * radius_meters / pixels);
-  focus_tween_ = {position_meters, lens_span_meters, clamp_span(span)};
+  focus_tween_ = {
+      position_meters, lens_span_meters, preserve_span ? lens_span_meters : clamp_span(span)
+  };
   return true;
 }
 
