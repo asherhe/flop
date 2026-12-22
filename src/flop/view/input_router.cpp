@@ -600,9 +600,12 @@ RoutedInput InputRouter::route(
       if (field_focused_) {
         result.field.emplace_back(*key);
       } else {
+        // Resolve the surface this key addresses once: the hovered view, else the active view.
+        // Per-action routing (see input::routing) decides whether to honor or block that target.
+        const auto camera_view = pointer_over_map() ? ViewMode::map : result.active;
         if (context.tonemap_preview && key->pressed && !key->repeat) {
           if (const auto action = tonemap_action(key->key)) {
-            result.tonemap.push_back({result.active, *action});
+            result.tonemap.push_back({camera_view, *action});
             continue;
           }
         }
@@ -626,10 +629,25 @@ RoutedInput InputRouter::route(
             continue;
           }
         }
+        // The resolved target gates view-scoped actions: a map-only key does nothing when
+        // flight is targeted, a flight-only key nothing when the map is. No fallback to the
+        // other surface, so an action never runs invisibly where it was not aimed.
+        if (key->pressed && !key->repeat) {
+          switch (input::routing(binding)) {
+          case input::Routing::map_only:
+            if (camera_view != ViewMode::map) continue;
+            break;
+          case input::Routing::flight_only:
+            if (camera_view != ViewMode::flight) continue;
+            break;
+          case input::Routing::view_targeted:
+          case input::Routing::global: break;
+          }
+        }
         if (binding == input::Action::refocus_craft) {
           if (key->pressed && !key->repeat && pilot_ != world::CraftId::invalid)
             result.camera.push_back(
-                {result.active, {}, context.logical, context.drawable, Focus{pilot_}, true}
+                {camera_view, {}, context.logical, context.drawable, Focus{pilot_}, true}
             );
           continue;
         }
@@ -660,7 +678,6 @@ RoutedInput InputRouter::route(
         }
         if (binding == input::Action::toggle_map && key->pressed && !key->repeat)
           context_menu_.reset();
-        const auto camera_view = pointer_over_map() ? ViewMode::map : result.active;
         game_key(*key, camera_view, result);
         if (result.active != context.active) {
           cancel_gesture();

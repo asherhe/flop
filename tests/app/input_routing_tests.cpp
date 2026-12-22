@@ -82,10 +82,13 @@ TEST_CASE("Pointer capture separates a click from a drag and rejects a stale map
   CHECK(click.camera.empty());
 
   (void)route(router, map, {PointerEdge{PointerButton::left, {25, 20}, true}});
-  const auto drag = route(router, map, {
-      PointerWheel{{25, 20}, 2}, PointerMotion{{29, 20}, {4, 0}},
-      PointerEdge{PointerButton::left, {29, 20}, false}
-  });
+  const auto drag = route(
+      router,
+      map,
+      {PointerWheel{{25, 20}, 2},
+       PointerMotion{{29, 20}, {4, 0}},
+       PointerEdge{PointerButton::left, {29, 20}, false}}
+  );
   CHECK(drag.picks.empty());
   REQUIRE(drag.camera.size() == 2);
   CHECK(drag.camera[0].view == ViewMode::map);
@@ -94,65 +97,83 @@ TEST_CASE("Pointer capture separates a click from a drag and rejects a stale map
   CHECK(drag.camera[1].input.pan_x != 0);
 
   (void)route(router, map, {PointerEdge{PointerButton::left, {25, 20}, true}});
-  const auto stale = route(router, map, {
-      WindowInput::resized, PointerMotion{{35, 20}, {10, 0}},
-      PointerEdge{PointerButton::left, {35, 20}, false}, PointerWheel{{25, 20}, 1}
-  });
+  const auto stale = route(
+      router,
+      map,
+      {WindowInput::resized,
+       PointerMotion{{35, 20}, {10, 0}},
+       PointerEdge{PointerButton::left, {35, 20}, false},
+       PointerWheel{{25, 20}, 1}}
+  );
   CHECK(stale.invalidate_map);
   CHECK(stale.camera.empty());
   CHECK(stale.picks.empty());
   CHECK(route(router, map, {PointerWheel{{25, 20}, 1}}).camera.size() == 1);
 
   InputRouter outside;
-  const auto captured = route(outside, flight, {
-      PointerEdge{PointerButton::left, {15, 20}, true}, WindowInput::mouse_leave,
-      PointerWheel{{15, 20}, 2}, WindowInput::mouse_enter,
-      PointerWheel{{-1, 20}, 4}, PointerWheel{{15, 20}, 1}
-  });
+  const auto captured = route(
+      outside,
+      flight,
+      {PointerEdge{PointerButton::left, {15, 20}, true},
+       WindowInput::mouse_leave,
+       PointerWheel{{15, 20}, 2},
+       WindowInput::mouse_enter,
+       PointerWheel{{-1, 20}, 4},
+       PointerWheel{{15, 20}, 1}}
+  );
   REQUIRE(captured.camera.size() == 1);
   CHECK(captured.camera.front().input.zoom == 1);
-  const auto rejected = route(router, map, {
-      PointerEdge{PointerButton::left, {0, 0}, true},
-      PointerEdge{PointerButton::left, {0, 0}, false}
-  });
+  const auto rejected = route(
+      router,
+      map,
+      {PointerEdge{PointerButton::left, {0, 0}, true},
+       PointerEdge{PointerButton::left, {0, 0}, false}}
+  );
   for (const auto &pick : rejected.picks)
     CHECK(pick.view != ViewMode::map);
 }
 
 TEST_CASE("Changing views preserves the captured drag owner and the bound pilot") {
   InputRouter router;
-  const auto down = route(router, flight, {
-      KeyInput{InputKey::w, true}, PointerEdge{PointerButton::left, {5, 5}, true}
-  });
+  const auto down = route(
+      router, flight, {KeyInput{InputKey::w, true}, PointerEdge{PointerButton::left, {5, 5}, true}}
+  );
   CHECK(throttle_rate(down) == 1);
-  const auto switched = route(router, flight, {
-      KeyInput{InputKey::m, true}, PointerMotion{{15, 15}, {10, 10}}
-  });
+  const auto switched =
+      route(router, flight, {KeyInput{InputKey::m, true}, PointerMotion{{15, 15}, {10, 10}}});
   CHECK(switched.active == ViewMode::map);
   REQUIRE(switched.camera.size() == 1);
   CHECK(switched.camera.front().view == ViewMode::flight);
   CHECK(throttle_rate(switched) == 1);
-  const auto release = route(router, map, {
-      PointerEdge{PointerButton::left, {15, 15}, false}, KeyInput{InputKey::w, false}
-  });
+  const auto release = route(
+      router, map, {PointerEdge{PointerButton::left, {15, 15}, false}, KeyInput{InputKey::w, false}}
+  );
   CHECK(release.picks.empty());
   CHECK(throttle_rate(release) == 0);
 
   InputRouter reverse;
   auto inset = flight;
   inset.presented_map = &presented;
-  const auto captured = route(reverse, inset, {
-      KeyInput{InputKey::w, true}, PointerEdge{PointerButton::left, {25, 20}, true},
-      KeyInput{InputKey::m, true}, PointerMotion{{5, 20}, {-20, 0}}
-  });
+  const auto captured = route(
+      reverse,
+      inset,
+      {KeyInput{InputKey::w, true},
+       PointerEdge{PointerButton::left, {25, 20}, true},
+       KeyInput{InputKey::m, true},
+       PointerMotion{{5, 20}, {-20, 0}}}
+  );
   REQUIRE(captured.camera.size() == 1);
   CHECK(captured.camera.front().view == ViewMode::map);
   CHECK(throttle_rate(captured) == 1);
   auto full = map;
-  const auto returned = route(reverse, full, {
-      KeyInput{InputKey::m, true}, PointerMotion{{0, 20}, {-5, 0}},
-      PointerEdge{PointerButton::left, {0, 20}, false}, KeyInput{InputKey::w, false}
-  });
+  const auto returned = route(
+      reverse,
+      full,
+      {KeyInput{InputKey::m, true},
+       PointerMotion{{0, 20}, {-5, 0}},
+       PointerEdge{PointerButton::left, {0, 20}, false},
+       KeyInput{InputKey::w, false}}
+  );
   CHECK(returned.active == ViewMode::flight);
   REQUIRE(returned.camera.size() == 1);
   CHECK(returned.camera.front().view == ViewMode::map);
@@ -299,12 +320,13 @@ TEST_CASE("Map labels use displayed pixels and keep focus and targeting separate
   InputRouteContext inset_context{ViewMode::flight, inset.logical, inset.viewport.drawable, &inset};
   inset_context.pilot = world::CraftId{1};
   InputRouter menu_router;
-  const auto opened = route(menu_router, inset_context, {PointerEdge{PointerButton::right, {250, 65}, true}});
+  const auto opened =
+      route(menu_router, inset_context, {PointerEdge{PointerButton::right, {250, 65}, true}});
   REQUIRE(opened.context_menu);
   CHECK(opened.context_menu->label == MapLabelId{craft});
-  const auto target = route(menu_router, inset_context, {
-      PointerMotion{{180, 190}, {}}, KeyInput{InputKey::t, true}
-  });
+  const auto target = route(
+      menu_router, inset_context, {PointerMotion{{180, 190}, {}}, KeyInput{InputKey::t, true}}
+  );
   CHECK(target.selection.target == craft);
   CHECK(target.commands.empty());
   const auto outside = route(menu_router, inset_context, {PointerWheel{{100, 190}, 1}});
@@ -375,15 +397,26 @@ TEST_CASE("Autosteer exclusively consumes its controls in flight and map") {
   const Viewport size{1280, 720};
   const auto grid = UiGrid::make(size).value();
   const AutoSteerDraw draw{
-      id, {640, 360}, std::numbers::pi / 2, true, AutoSteerMode::manual,
-      {1, 0}, {0, -1}, {1, 0}, AutoSteerPlacement::craft_center, Vec2d{1, 0}
+      id,
+      {640, 360},
+      std::numbers::pi / 2,
+      true,
+      AutoSteerMode::manual,
+      {1, 0},
+      {0, -1},
+      {1, 0},
+      AutoSteerPlacement::craft_center,
+      Vec2d{1, 0}
   };
   const PresentedAutoSteer widget{size, layout_auto_steer(draw, {1.0}, size, grid).value()};
   const Vec2d handle = grid.to_drawable(widget.layout.buttons.front().center);
   const Vec2d hold = grid.to_drawable(widget.layout.buttons[1].center);
   PresentedMap shown{MapViewport::full(size, size), size, {size, 2.0}, {}};
-  shown.labels.push_back({Focus{std::string("Root")},
-      {static_cast<int>(hold.x) - 4, static_cast<int>(hold.y) - 4, 8, 8}, {}});
+  shown.labels.push_back(
+      {Focus{std::string("Root")},
+       {static_cast<int>(hold.x) - 4, static_cast<int>(hold.y) - 4, 8, 8},
+       {}}
+  );
   const auto mode = GENERATE(ViewMode::flight, ViewMode::map);
   InputRouteContext context{mode, size, size, mode == ViewMode::map ? &shown : nullptr};
   context.pilot = id;
@@ -392,14 +425,20 @@ TEST_CASE("Autosteer exclusively consumes its controls in flight and map") {
   const auto toggle =
       route(router, context, {KeyInput{InputKey::e, true}, KeyInput{InputKey::e, false}});
   REQUIRE(toggle.commands.size() == 1);
-  CHECK(std::holds_alternative<world::ToggleAutoSteer>(
-      std::get<world::CraftCommand>(toggle.commands.front())));
-  const auto selected = route(router, context, {
-      PointerEdge{PointerButton::left, hold, true}, PointerEdge{PointerButton::left, hold, false}
-  });
+  CHECK(
+      std::holds_alternative<world::ToggleAutoSteer>(
+          std::get<world::CraftCommand>(toggle.commands.front())
+      )
+  );
+  const auto selected = route(
+      router,
+      context,
+      {PointerEdge{PointerButton::left, hold, true}, PointerEdge{PointerButton::left, hold, false}}
+  );
   REQUIRE(selected.commands.size() == 1);
   const auto action = std::get<world::SelectAutoSteerHold>(
-      std::get<world::CraftCommand>(selected.commands.front()));
+      std::get<world::CraftCommand>(selected.commands.front())
+  );
   CHECK(action.mode == AutoSteerMode::prograde);
   CHECK(selected.camera.empty());
   CHECK(selected.picks.empty());
@@ -408,15 +447,13 @@ TEST_CASE("Autosteer exclusively consumes its controls in flight and map") {
   const Vec2d aimed = grid.to_drawable(widget.layout.center + Vec2d{0, 40});
   const auto drag = route(router, context, {PointerMotion{aimed, aimed - handle}});
   REQUIRE(drag.commands.size() == 1);
-  const auto aim = std::get<world::AimAutoSteer>(
-      std::get<world::CraftCommand>(drag.commands.front()));
+  const auto aim =
+      std::get<world::AimAutoSteer>(std::get<world::CraftCommand>(drag.commands.front()));
   CHECK(aim.angle_rad == Catch::Approx(-std::numbers::pi / 2));
   CHECK(drag.auto_steer_dragging);
   CHECK(drag.camera.empty());
   CHECK(drag.picks.empty());
-  const auto release = route(router, context, {
-      PointerEdge{PointerButton::left, aimed, false}
-  });
+  const auto release = route(router, context, {PointerEdge{PointerButton::left, aimed, false}});
   CHECK_FALSE(release.auto_steer_dragging);
   CHECK(release.picks.empty());
   const auto unclaimed = route(router, context, {PointerWheel{{10, 10}, 1}});
@@ -829,4 +866,54 @@ TEST_CASE("V targets the minimap camera under the pointer") {
   CHECK(announcement.draw().text == "Free view");
   CHECK(map_camera.reference() == Reference::surface);
   CHECK(flight_camera.reference() == Reference::free);
+}
+
+TEST_CASE("Refocus follows the pointer into the minimap without bypassing to flight") {
+  // In flight with the pointer over the inset, F is a view-targeted command that must act on
+  // the hovered map. It never emits a flight-targeted gesture, so the refocus cannot land
+  // invisibly in the active view the user was not aiming at.
+  InputRouter router;
+  auto context = flight;
+  context.presented_map = &presented;
+  const auto hovered =
+      route(router, context, {PointerMotion{{25, 20}, {}}, KeyInput{InputKey::f, true}});
+  REQUIRE(hovered.camera.size() == 1);
+  CHECK(hovered.camera.front().view == ViewMode::map);
+  CHECK(hovered.camera.front().focus == Focus{context.pilot});
+  CHECK(hovered.camera.front().preserve_span);
+
+  // With the pointer outside every view, the same key refocuses the active flight view.
+  const auto away =
+      route(router, context, {PointerMotion{{1, 1}, {}}, KeyInput{InputKey::f, true}});
+  REQUIRE(away.camera.size() == 1);
+  CHECK(away.camera.front().view == ViewMode::flight);
+  CHECK(away.camera.front().focus == Focus{context.pilot});
+}
+
+TEST_CASE("Global piloting keys ignore the hovered minimap and act on the craft") {
+  // Throttle and steering are global: resting the pointer on the inset must not block them,
+  // or the craft would feel unresponsive while the cursor is parked over the map.
+  InputRouter router;
+  auto context = flight;
+  context.presented_map = &presented;
+  const auto held = route(
+      router,
+      context,
+      {PointerMotion{{25, 20}, {}}, KeyInput{InputKey::w, true}, KeyInput{InputKey::a, true}}
+  );
+  CHECK(throttle_rate(held) == 1);
+  CHECK(steering(held) == 1);
+  CHECK(held.camera.empty());
+}
+
+TEST_CASE("A map-only key does nothing when flight is the target") {
+  // The maneuver shortcut (N) is map-only. With flight targeted and no maneuver editor to consume
+  // it, routing blocks the key rather than letting it reach any flight dispatch.
+  InputRouter router;
+  const auto blocked = route(router, flight, {KeyInput{InputKey::n, true}});
+  CHECK(blocked.commands.empty());
+  CHECK(blocked.camera.empty());
+  CHECK(blocked.picks.empty());
+  CHECK_FALSE(blocked.switch_to);
+  CHECK(blocked.pilot.size() == 2); // the per-frame throttle-rate and steering levels only
 }
