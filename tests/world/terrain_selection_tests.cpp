@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 #include <numbers>
 #include <ranges>
 #include <string>
@@ -137,31 +138,41 @@ TEST_CASE("Independent ground impacts commit once while a powered craft settles 
     CHECK(impact->closing_speed_meters_per_sec > 5);
     CHECK(impact->outward_normal.length() == Catch::Approx(1).margin(1e-5));
     CHECK(impact->frame.origin.epoch == impact->ut_sec);
-    CHECK(impact->airborne_sec == impact->ut_sec);
+    CHECK(std::isinf(impact->airborne_sec));
   }
 }
 
-TEST_CASE("A ground impact resets airtime before a bounce reaches sustained support") {
+TEST_CASE("A loaded craft carries touchdown eligibility through bounces until support") {
   Universe world({.bodies = {{"Ground", 1000, 8, 1e30, {}}}});
   const auto id = add_craft(world, {1100, 0}, {});
-  const auto impact_at = [&](double ut_sec) {
+  const auto contacts_at = [&](double ut_sec, bool supported) {
     TerrainContact contact{};
     contact.terrain.body = world.body("Ground").id();
     contact.part = {id, craft::PartId("pod")};
     contact.ut_sec = ut_sec;
-    contact.first_impact = true;
+    contact.first_impact = !supported;
+    contact.sustained_support = supported;
     contact.normal_impulse_newton_sec = 1;
     physics::NeighborhoodContactSample sample{};
     sample.start_ut_sec = ut_sec;
     sample.end_ut_sec = ut_sec + 0.01;
     sample.terrain.push_back(contact);
-    const auto facts = test::UniversePhysicsAccess::publish_contacts(world, std::move(sample));
-    REQUIRE(facts.size() == 1);
-    return std::get<TerrainContact>(facts.front()).airborne_sec;
+    return test::UniversePhysicsAccess::publish_contacts(world, std::move(sample));
   };
-  CHECK(impact_at(8.0) == Catch::Approx(8.0));
-  CHECK(impact_at(8.5) == Catch::Approx(0.5));
-  CHECK(impact_at(14.0) == Catch::Approx(5.5));
+  const auto initial = contacts_at(0.3, false);
+  REQUIRE(initial.size() == 1);
+  CHECK(std::isinf(std::get<TerrainContact>(initial.front()).airborne_sec));
+  const auto bounce = contacts_at(0.8, false);
+  REQUIRE(bounce.size() == 1);
+  CHECK(std::get<TerrainContact>(bounce.front()).airborne_sec == Catch::Approx(0.5));
+  const auto settled = contacts_at(1.1, true);
+  REQUIRE(settled.size() == 1);
+  const auto &touchdown = std::get<TerrainContact>(settled.front());
+  CHECK(touchdown.sustained_support);
+  CHECK_FALSE(touchdown.first_impact);
+  CHECK(std::isinf(touchdown.airborne_sec));
+  CHECK(touchdown.ut_sec == Catch::Approx(1.11));
+  CHECK(contacts_at(1.2, true).empty());
 }
 
 TEST_CASE("Terrain already requiring attention blocks without repeating advancement", "[terrain]") {

@@ -21,7 +21,9 @@ std::vector<std::string> GameUpdate::collision_announcements(
   std::vector<std::string> announcements;
   for (const auto &fact : facts) {
     if (const auto *ground = std::get_if<world::TerrainContact>(&fact)) {
-      if (!ground->first_impact) continue;
+      const bool crash = ground->first_impact &&
+                         ground->incoming_m_per_s.length() >= physics::CRASH_SPEED_METERS_PER_SEC;
+      if (!crash && !ground->sustained_support) continue;
       const std::array involved{ground->part.craft};
       if (ground->controlled_at_impact && ground->airborne_sec <= physics::TOUCHDOWN_AIRTIME_SEC &&
           mode == view::ViewMode::flight &&
@@ -31,7 +33,6 @@ std::vector<std::string> GameUpdate::collision_announcements(
       const auto bodies = universe.bodies();
       const auto body = std::ranges::find(bodies, ground->terrain.body, &world::CelestialBody::id);
       if (!craft || body == bodies.end()) continue;
-      const bool crash = ground->incoming_m_per_s.length() >= physics::CRASH_SPEED_METERS_PER_SEC;
       announcements.push_back(std::format(
           "{} {} {}", craft->name(), crash ? "crashed into" : "touched down on", body->name()
       ));

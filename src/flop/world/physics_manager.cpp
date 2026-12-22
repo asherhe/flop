@@ -2490,16 +2490,41 @@ void PhysicsManager::publish_collisions(
     for (auto &contact : sample.terrain) {
       if (!contact.first_impact) continue;
       const auto id = contact.part.craft;
-      auto &last_airtime_reset_ut_sec = universe.craft_.at(id).last_airtime_reset_ut_sec;
-      contact.airborne_sec =
-          std::max(0.0, contact.ut_sec - last_airtime_reset_ut_sec);
-      last_airtime_reset_ut_sec = contact.ut_sec;
+      auto &entry = universe.craft_.at(id);
+      contact.airborne_sec = entry.last_airtime_reset_ut_sec
+                                 ? std::max(0.0, contact.ut_sec - *entry.last_airtime_reset_ut_sec)
+                                 : std::numeric_limits<double>::infinity();
+      entry.last_airtime_reset_ut_sec = contact.ut_sec;
       const auto *session = universe.control(universe.session_for_craft(id));
       contact.controlled_at_impact = session && session->attached();
+      auto &pending = entry.pending_touchdown;
+      if (!pending || pending->terrain.body != contact.terrain.body ||
+          contact.airborne_sec > physics::TOUCHDOWN_AIRTIME_SEC) {
+        pending = contact;
+      } else if (contact.incoming_m_per_s.length() >= physics::CRASH_SPEED_METERS_PER_SEC) {
+        pending->incoming_m_per_s = contact.incoming_m_per_s;
+      }
       facts.emplace_back(std::move(contact));
     }
-    for (const auto id : sample.supported_craft)
-      universe.craft_.at(id).last_airtime_reset_ut_sec = sample.end_ut_sec;
+    for (const auto &contact : sample.terrain) {
+      if (!contact.sustained_support) continue;
+      auto &pending = universe.craft_.at(contact.part.craft).pending_touchdown;
+      if (!pending || pending->terrain.body != contact.terrain.body) continue;
+      if (pending->incoming_m_per_s.length() < physics::CRASH_SPEED_METERS_PER_SEC) {
+        auto touchdown = contact;
+        touchdown.ut_sec = sample.end_ut_sec;
+        touchdown.first_impact = false;
+        touchdown.airborne_sec = pending->airborne_sec;
+        touchdown.controlled_at_impact = pending->controlled_at_impact;
+        facts.emplace_back(std::move(touchdown));
+      }
+      pending.reset();
+    }
+    for (const auto id : sample.supported_craft) {
+      auto &entry = universe.craft_.at(id);
+      entry.last_airtime_reset_ut_sec = sample.end_ut_sec;
+      entry.pending_touchdown.reset();
+    }
     for (auto &impulse : sample.impulses) {
       const Pair pair{impulse.first.craft, impulse.second.craft};
       auto episode = collision_episodes_.find(pair);

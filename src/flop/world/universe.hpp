@@ -454,7 +454,8 @@ private:
     std::optional<orbit::OrbitState> last_valid;
     std::optional<FrozenState> frozen;
     MotionAuthority motion_authority{MotionAuthority::rails};
-    double last_airtime_reset_ut_sec{};
+    std::optional<double> last_airtime_reset_ut_sec{};
+    std::optional<TerrainContact> pending_touchdown{};
 
     [[nodiscard]] bool solver_owns_motion() const noexcept {
       return motion_authority != MotionAuthority::rails;

@@ -2402,6 +2402,10 @@ TEST_CASE("Ground impact announcements use visibility, control, airtime and rela
     return update.collision_announcements(universe, view::ViewMode::flight, viewpoint, {800, 600});
   };
   CHECK(announce(camera).empty());
+  CHECK(announce(distant).empty());
+  ground.first_impact = false;
+  ground.sustained_support = true;
+  CHECK(announce(camera).empty());
   CHECK(announce(distant) == touchdown);
   ground.controlled_at_impact = false;
   CHECK(announce(camera) == touchdown);
@@ -2409,10 +2413,9 @@ TEST_CASE("Ground impact announcements use visibility, control, airtime and rela
   ground.airborne_sec = 5.01;
   CHECK(announce(camera) == touchdown);
   ground.incoming_m_per_s = {-6, 8};
+  ground.first_impact = true;
+  ground.sustained_support = false;
   CHECK(announce(camera) == crash);
-  ground.first_impact = false;
-  ground.sustained_support = true;
-  CHECK(announce(distant).empty());
 }
 
 TEST_CASE("Revisiting an evaluated interval preserves its plugin outputs and settlement") {
