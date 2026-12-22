@@ -465,7 +465,11 @@ void ContactRefinement::remove(world::CraftId id) {
 }
 
 NeighborhoodContactSample ContactRefinement::observe(
-    std::span<const ContactBody> bodies, double start_ut, double end_ut, double duration
+    std::span<const ContactBody> bodies,
+    double start_ut,
+    double end_ut,
+    double duration,
+    world::ContactRefinementStats &stats
 ) {
   NeighborhoodContactSample observation{start_ut, end_ut, {}, {}, {}, {}};
   auto previous_terrain = std::exchange(timing_.terrain_contacts, {});
@@ -495,11 +499,12 @@ NeighborhoodContactSample ContactRefinement::observe(
         const auto segment = std::ranges::find_if(segments, [&](const ContactShape &candidate) {
           return B2_ID_EQUALS(candidate.id, shape);
         });
-        if (segment == segments.end() || !segment->terrain) continue;
-        const world::CollisionPart part{
-            bodies[craft_index].craft,
-            *static_cast<const craft::PartId *>(b2Shape_GetUserData(craft_shape))
-        };
+        const auto *part_id = static_cast<const craft::PartId *>(b2Shape_GetUserData(craft_shape));
+        if (segment == segments.end() || !segment->terrain || !part_id) {
+          ++stats.unidentified_terrain_contacts;
+          continue;
+        }
+        const world::CollisionPart part{bodies[craft_index].craft, *part_id};
         const TerrainContactKey key{part.craft, part.part.numeric(), *segment->terrain};
         const auto normal = ground_first ? contact.manifold.normal : b2Neg(contact.manifold.normal);
         for (int k = 0; k < contact.manifold.pointCount; ++k) {

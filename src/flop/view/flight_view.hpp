@@ -4,6 +4,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -33,12 +34,12 @@ struct FlightBuildInputs {
   std::map<std::string, TerrainView> *terrain_views{};
 };
 struct FlightDrawData;
-// Tests whether either involved craft overlaps the current flight camera viewport.
+// tests whether any involved craft overlaps the current flight camera viewport
 [[nodiscard]] bool collision_visible(
     const world::Universe &universe,
     const camera::State &camera,
     Viewport viewport,
-    const world::PartCollision &collision
+    std::span<const world::CraftId> craft_ids
 );
 struct SceneMaterials {
   std::vector<std::shared_ptr<const craft::plugin::SpriteConfig>> sprites;

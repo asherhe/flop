@@ -1,10 +1,15 @@
 #include <algorithm>
+#include <numbers>
 #include <ranges>
+#include <string>
 #include <variant>
+#include <vector>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "flop/craft/plugins/config.hpp"
+#include "flop/craft/plugins/resource.hpp"
 #include "flop/world/universe.hpp"
 
 #include "support/part_plugin_access.hpp"
@@ -25,21 +30,22 @@ CraftId add_craft(Universe &world, Vec2d position, Vec2d velocity) {
   );
 }
 
+class CountSettlement final : public craft::plugin::PartPlugin {
+public:
+  CountSettlement() : PartPlugin(true) {}
+  void tick(craft::CraftContext &, const craft::plugin::StepState &) override { ++evaluations; }
+  void settle_prepared(craft::CraftContext &, double dt_sec) override {
+    ++settlements;
+    duration_sec = dt_sec;
+  }
+  int evaluations{};
+  int settlements{};
+  double duration_sec{};
+};
+
 TEST_CASE("Terrain limits a prefix before a later rapid craft encounter", "[terrain]") {
   Universe world({.bodies = {{"Ground", 1000, 0.001, 1e30, {}}}, .physics = {.enabled = true}});
   const auto falling = add_craft(world, {1020, 0}, {-100, 0});
-  class CountSettlement final : public craft::plugin::PartPlugin {
-  public:
-    CountSettlement() : PartPlugin(true) {}
-    void tick(craft::CraftContext &, const craft::plugin::StepState &) override { ++evaluations; }
-    void settle_prepared(craft::CraftContext &, double seconds) override {
-      ++settlements;
-      duration = seconds;
-    }
-    int evaluations{};
-    int settlements{};
-    double duration{};
-  };
   auto plugin = std::make_unique<CountSettlement>();
   const auto &counts = *plugin;
   auto &vehicle = *static_cast<CraftAccess &>(world).mutable_craft(falling);
@@ -54,7 +60,7 @@ TEST_CASE("Terrain limits a prefix before a later rapid craft encounter", "[terr
   CHECK(world.ut_sec() < 0.3);
   CHECK(counts.evaluations == 1);
   CHECK(counts.settlements == 1);
-  CHECK(counts.duration == Catch::Approx(world.ut_sec()));
+  CHECK(counts.duration_sec == Catch::Approx(world.ut_sec()));
   CHECK(std::ranges::any_of(result.candidates, [&](const TimedEventCandidate &event) {
     return event.craft_id == falling && event.reason == TimedEventReason::localized_collision &&
            event.body.has_value() && event.terrain_contact.has_value();
@@ -62,6 +68,76 @@ TEST_CASE("Terrain limits a prefix before a later rapid craft encounter", "[terr
   CHECK(std::ranges::none_of(result.facts, [](const TickFact &fact) {
     return std::holds_alternative<PartCollision>(fact) || std::holds_alternative<WarpChanged>(fact);
   }));
+}
+
+TEST_CASE("Independent ground impacts commit once while a powered craft settles fuel once") {
+  using namespace craft::plugin;
+  constexpr double radius_meters = 1000;
+  constexpr double dt_sec = 0.22;
+  Universe world({
+      .bodies = {{"Ground", radius_meters, 8, 1e30, {}}},
+      .resources = {{"Fuel", "Fuel", 1.0, craft::ResourceFlow::stage}},
+      .physics = {.enabled = true},
+  });
+  TerrainProfile profile{"Ground", radius_meters};
+  const physics::PartColliders geometry{
+      .polygons = {{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}}
+  };
+  const auto late = world.add_craft(
+      {"Powered pod",
+       craft::CraftOrbitState{"Ground", {{radius_meters + profile.elevation(0) + 2.4, 0}, {-8, 0}}, 0},
+       {},
+       {{"Pod", "pod", "Pod", {}, 0, {},
+         {{"CommandPlugin", true, CommandConfig{}},
+          {"EnginePlugin", true, EngineConfig{100.0, 9.8, {1, 0}, {{"Fuel", 1.0}}}},
+          {"ResourceContainerPlugin", true, ResourceConfig{{{"Fuel", 5.0}}, {{"Fuel", 5.0}}, {}}}}}},
+       true},
+      {{"Pod", "Pod", 10, true, {}, {}, geometry}}
+  );
+  const auto early =
+      add_craft(world, {0, radius_meters + profile.elevation(std::numbers::pi / 2) + 1.4}, {0, -8});
+  const auto control = world.open_control(late);
+  REQUIRE(control);
+  world.control(*control)->submit(SetThrottle{1});
+  auto observer = std::make_unique<CountSettlement>();
+  const auto &counts = *observer;
+  auto &powered = *static_cast<CraftAccess &>(world).mutable_craft(late);
+  craft::test::PartPluginAccess::install(powered.part("pod"), std::move(observer));
+  const auto result = UniverseTickAccess::tick(world, dt_sec);
+  INFO((result.blocked ? result.blocked->detail : ""));
+  REQUIRE_FALSE(result.blocked);
+  CHECK(counts.evaluations == 1);
+  CHECK(counts.settlements == 1);
+  CHECK(counts.duration_sec == Catch::Approx(dt_sec));
+  const auto *tank = powered.part("pod").get_plugin<ResourcePlugin>();
+  REQUIRE(tank);
+  const auto *fuel = tank->find_slot("Fuel");
+  REQUIRE(fuel);
+  CHECK(fuel->amount_units == Catch::Approx(5.0 - dt_sec / 100).margin(1e-10));
+
+  std::vector<const TerrainContact *> impacts;
+  for (const auto &fact : result.facts)
+    if (const auto *impact = std::get_if<TerrainContact>(&fact)) impacts.push_back(impact);
+  std::string impact_history;
+  for (const auto *impact : impacts)
+    impact_history += " craft " + std::to_string(static_cast<int>(impact->part.craft)) +
+                      " at " + std::to_string(impact->ut_sec) + " closing " +
+                      std::to_string(impact->closing_speed_meters_per_sec);
+  INFO(impact_history);
+  REQUIRE(impacts.size() == 2);
+  CHECK(impacts[0]->part.craft == early);
+  CHECK(impacts[1]->part.craft == late);
+  CHECK(impacts[0]->ut_sec < impacts[1]->ut_sec);
+  for (const auto *impact : impacts) {
+    CHECK(impact->first_impact);
+    CHECK_FALSE(impact->sustained_support);
+    CHECK(impact->terrain.body == world.body("Ground").id());
+    CHECK(impact->part.part == craft::PartId("pod"));
+    CHECK(impact->closing_speed_meters_per_sec > 5);
+    CHECK(impact->outward_normal.length() == Catch::Approx(1).margin(1e-5));
+    CHECK(impact->frame.origin.epoch == impact->ut_sec);
+    CHECK(impact->airborne_sec == impact->ut_sec);
+  }
 }
 
 TEST_CASE("Terrain already requiring attention blocks without repeating advancement", "[terrain]") {

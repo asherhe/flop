@@ -218,7 +218,7 @@ bool collision_visible(
     const world::Universe &universe,
     const camera::State &camera,
     Viewport viewport,
-    const world::PartCollision &collision
+    std::span<const world::CraftId> craft_ids
 ) {
   if (viewport.width <= 0 || viewport.height <= 0) return false;
   camera::FocusState focus;
@@ -234,7 +234,7 @@ bool collision_visible(
   const auto overlaps = [&](double left, double top, double right, double bottom) {
     return right >= 0 && bottom >= 0 && left < viewport.width && top < viewport.height;
   };
-  for (const auto id : {collision.first.craft, collision.second.craft}) {
+  for (const auto id : craft_ids) {
     const auto *craft = universe.find_craft(id);
     const auto sample = universe.sample_live_craft(id);
     if (!craft || !sample) continue;

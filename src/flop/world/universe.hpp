@@ -341,6 +341,7 @@ public:
   // or never-assigned id fails rather than aliasing.
   [[nodiscard]] const craft::Craft &craft(CraftId id) const;
   [[nodiscard]] bool craft_is_frozen(CraftId id) const noexcept;
+  [[nodiscard]] bool craft_has_sustained_support(CraftId id) const;
   // the craft with the given id, or nullptr if there is none
   [[nodiscard]] const craft::Craft *find_craft(CraftId id) const noexcept override;
 
@@ -453,6 +454,7 @@ private:
     std::optional<orbit::OrbitState> last_valid;
     std::optional<FrozenState> frozen;
     MotionAuthority motion_authority{MotionAuthority::rails};
+    double last_supported_ut_sec{};
 
     [[nodiscard]] bool solver_owns_motion() const noexcept {
       return motion_authority != MotionAuthority::rails;

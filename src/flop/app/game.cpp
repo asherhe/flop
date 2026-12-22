@@ -1,11 +1,13 @@
 #include "flop/app/game.hpp"
 
 #include <algorithm>
+#include <array>
 #include <format>
 #include <iterator>
 #include <set>
 #include <utility>
 
+#include "flop/physics/contact_settings.hpp"
 #include "flop/view/view_state.hpp"
 
 namespace flop::app {
@@ -18,14 +20,32 @@ std::vector<std::string> GameUpdate::collision_announcements(
   std::set<world::CollisionEpisodeId> episodes;
   std::vector<std::string> announcements;
   for (const auto &fact : facts) {
+    if (const auto *ground = std::get_if<world::TerrainContact>(&fact)) {
+      if (!ground->first_impact) continue;
+      const std::array involved{ground->part.craft};
+      if (ground->controlled_at_impact && ground->airborne_sec <= physics::TOUCHDOWN_AIRTIME_SEC &&
+          mode == view::ViewMode::flight &&
+          view::collision_visible(universe, camera, viewport, involved))
+        continue;
+      const auto *craft = universe.find_craft(ground->part.craft);
+      const auto bodies = universe.bodies();
+      const auto body = std::ranges::find(bodies, ground->terrain.body, &world::CelestialBody::id);
+      if (!craft || body == bodies.end()) continue;
+      const bool crash = ground->incoming_m_per_s.length() >= physics::CRASH_SPEED_METERS_PER_SEC;
+      announcements.push_back(std::format(
+          "{} {} {}", craft->name(), crash ? "crashed into" : "touched down on", body->name()
+      ));
+      continue;
+    }
     const auto *collision = std::get_if<world::PartCollision>(&fact);
     if (!collision || collision->contact_phase != world::ContactPhase::first_impact) continue;
     if (!episodes.insert(collision->episode).second) continue;
     const auto *first = universe.find_craft(collision->first.craft);
     const auto *second = universe.find_craft(collision->second.craft);
     if (!first || !second) continue;
+    const std::array involved{collision->first.craft, collision->second.craft};
     if (mode == view::ViewMode::flight &&
-        view::collision_visible(universe, camera, viewport, *collision))
+        view::collision_visible(universe, camera, viewport, involved))
       continue;
     announcements.push_back(std::format("{} collision with {}", first->name(), second->name()));
   }

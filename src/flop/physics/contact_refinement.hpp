@@ -42,7 +42,11 @@ public:
       world::ContactRefinementStats &stats
   );
   NeighborhoodContactSample observe(
-      std::span<const ContactBody> bodies, double start_ut, double end_ut, double duration
+      std::span<const ContactBody> bodies,
+      double start_ut,
+      double end_ut,
+      double duration,
+      world::ContactRefinementStats &stats
   );
   void inherit(ContactTiming source);
   void remove(world::CraftId id);

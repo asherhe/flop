@@ -2370,6 +2370,51 @@ TEST_CASE("Collision announcements use the flight viewport and include unpiloted
   CHECK(update.collision_announcements(universe, view::ViewMode::flight, camera, {800, 600}).size() == 1);
 }
 
+TEST_CASE("Ground impact announcements use visibility, control, airtime and relative speed") {
+  using namespace flop;
+  using namespace flop::world;
+  world::test::CollisionFixture fixture{world::test::CollisionFixture::Kind::centered, 1};
+  const auto id = fixture.ids.front();
+  const auto &universe = fixture.universe;
+  const view::camera::State camera{id};
+  view::camera::State distant{id};
+  distant.offset = {1000, 0};
+  const std::string name{universe.craft(id).name()};
+  const std::vector<std::string> touchdown{name + " touched down on Root"};
+  const std::vector<std::string> crash{name + " crashed into Root"};
+  app::GameUpdate update;
+  auto &ground = std::get<TerrainContact>(update.facts.emplace_back(TerrainContact{
+      .terrain = {universe.body("Root").id(), 0},
+      .part = {id, universe.craft(id).parts().front().part_id()},
+      .ut_sec = universe.ut_sec(),
+      .frame = {},
+      .point_meters = {},
+      .outward_normal = {1, 0},
+      .incoming_m_per_s = {-5, 0},
+      .normal_impulse_newton_sec = 1,
+      .continued = false,
+      .closing_speed_meters_per_sec = 5,
+      .first_impact = true,
+      .airborne_sec = 30.0,
+      .controlled_at_impact = true
+  }));
+  const auto announce = [&](const view::camera::State &viewpoint) {
+    return update.collision_announcements(universe, view::ViewMode::flight, viewpoint, {800, 600});
+  };
+  CHECK(announce(camera).empty());
+  CHECK(announce(distant) == touchdown);
+  ground.controlled_at_impact = false;
+  CHECK(announce(camera) == touchdown);
+  ground.controlled_at_impact = true;
+  ground.airborne_sec = 30.01;
+  CHECK(announce(camera) == touchdown);
+  ground.incoming_m_per_s = {-6, 8};
+  CHECK(announce(camera) == crash);
+  ground.first_impact = false;
+  ground.sustained_support = true;
+  CHECK(announce(distant).empty());
+}
+
 TEST_CASE("Revisiting an evaluated interval preserves its plugin outputs and settlement") {
   Universe universe({.bodies = {root_body()}, .resources = resource_types()});
   auto config = steering_burn_craft();

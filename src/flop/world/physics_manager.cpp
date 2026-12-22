@@ -2467,10 +2467,13 @@ void PhysicsManager::finish(
     local->finish(universe, prepared, next_ut_sec);
   }
   for (auto &[local, prepared] : step.neighborhoods) {
-    publish_collisions(prepared, facts);
+    publish_collisions(universe, prepared, facts);
     const auto stats = local->world.contact_refinement_stats();
-    if (stats.inconclusive_casts || stats.invalid_motion_queries || stats.budget_enlargements)
-      facts.emplace_back(ContactRefinementDiagnostic{local->anchor_id, next_ut_sec, stats});
+    if (stats.inconclusive_casts || stats.invalid_motion_queries || stats.budget_enlargements ||
+        stats.unresolved_advances || stats.unidentified_terrain_contacts)
+      facts.emplace_back(ContactRefinementDiagnostic{
+          local->anchor_id, next_ut_sec, stats, local->world.terrain_body()
+      });
   }
   // Known limitation (audit c2aa72c, finding 8). A long remainder can
   // expire the instant episode before a later ordinary handoff. Episode
@@ -2480,10 +2483,21 @@ void PhysicsManager::finish(
   });
 }
 
-void PhysicsManager::publish_collisions(NeighborhoodStep &step, std::vector<TickFact> &facts) {
+void PhysicsManager::publish_collisions(
+    Universe &universe, NeighborhoodStep &step, std::vector<TickFact> &facts
+) {
   for (auto &sample : step.contacts) {
-    for (auto &contact : sample.terrain)
-      if (contact.first_impact) facts.emplace_back(std::move(contact));
+    for (auto &contact : sample.terrain) {
+      if (!contact.first_impact) continue;
+      const auto id = contact.part.craft;
+      contact.airborne_sec =
+          std::max(0.0, contact.ut_sec - universe.craft_.at(id).last_supported_ut_sec);
+      const auto *session = universe.control(universe.session_for_craft(id));
+      contact.controlled_at_impact = session && session->attached();
+      facts.emplace_back(std::move(contact));
+    }
+    for (const auto id : sample.supported_craft)
+      universe.craft_.at(id).last_supported_ut_sec = sample.end_ut_sec;
     for (auto &impulse : sample.impulses) {
       const Pair pair{impulse.first.craft, impulse.second.craft};
       auto episode = collision_episodes_.find(pair);

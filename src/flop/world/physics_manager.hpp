@@ -425,7 +425,7 @@ private:
   // Craft identity outlives each solver and its Box2D contact handles.
   std::uint64_t next_collision_episode_{1};
   std::map<Pair, CollisionEpisode> collision_episodes_;
-  void publish_collisions(NeighborhoodStep &step, std::vector<TickFact> &facts);
+  void publish_collisions(Universe &universe, NeighborhoodStep &step, std::vector<TickFact> &facts);
 
   // Derived rapid-pass state, never persisted. A plan suppresses ordinary
   // admission for its pair until the pass resolves, passes clear, or is

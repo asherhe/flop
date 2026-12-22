@@ -54,6 +54,8 @@ struct TerrainContact {
   double closing_speed_meters_per_sec{};
   bool first_impact{};
   bool sustained_support{};
+  double airborne_sec{};
+  bool controlled_at_impact{};
 };
 
 struct TerrainBounds {

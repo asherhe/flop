@@ -348,7 +348,15 @@ CraftId Universe::add_craft(
   const auto seed_revision = craft->seed_revision();
   craft_order_.push_back(id);
   try {
-    craft_.emplace(id, CraftEntry{std::move(craft), seed, seed_revision});
+    craft_.emplace(
+        id,
+        CraftEntry{
+            .craft = std::move(craft),
+            .published_seed = seed,
+            .published_seed_revision = seed_revision,
+            .last_supported_ut_sec = ut_sec_,
+        }
+    );
   } catch (...) {
     craft_order_.pop_back();
     throw;
@@ -369,6 +377,11 @@ const orbit::OrbitForecast *Universe::predict_craft(
 bool Universe::craft_is_frozen(CraftId id) const noexcept {
   const auto entry = craft_.find(id);
   return entry != craft_.end() && entry->second.frozen.has_value();
+}
+
+bool Universe::craft_has_sustained_support(CraftId id) const {
+  const auto *world = physics_manager_->neighborhood(id);
+  return world && world->has_sustained_support(id);
 }
 
 std::vector<CraftId> Universe::craft_ids() const {

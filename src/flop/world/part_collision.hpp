@@ -4,6 +4,7 @@
 #include <optional>
 
 #include "flop/craft/ids.hpp"
+#include "flop/world/body_id.hpp"
 #include "flop/world/coord_frame.hpp"
 #include "flop/world/craft_id.hpp"
 
@@ -51,12 +52,14 @@ struct ContactRefinementStats {
   int unresolved_advances{};
   int budget_enlargements{};
   double maximum_enlargement{1};
+  int unidentified_terrain_contacts{};
 };
 
 struct ContactRefinementDiagnostic {
   CraftId craft_id;
   double ut_sec;
   ContactRefinementStats stats;
+  std::optional<BodyId> terrain_body{};
 };
 
 // A rapid pass that could not be resolved safely. Trajectories are left

@@ -957,7 +957,7 @@ void PhysicsNeighborhood::Solver::advance(
     ++window_calls;
     const double start_ut = begin_ut + elapsed;
     elapsed = step == remaining ? window_end : elapsed + step;
-    auto sample = refinement.observe(bodies, start_ut, begin_ut + elapsed, step);
+    auto sample = refinement.observe(bodies, start_ut, begin_ut + elapsed, step, contact_stats);
     for (const auto &impulse : sample.impulses) {
       impacted_craft.insert(impulse.first.craft);
       impacted_craft.insert(impulse.second.craft);
