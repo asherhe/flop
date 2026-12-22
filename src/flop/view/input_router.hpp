@@ -135,7 +135,7 @@ private:
     std::optional<std::size_t> pressed_row{};
   };
 
-  void game_key(const platform::KeyInput &key, RoutedInput &result);
+  void game_key(const platform::KeyInput &key, ViewMode camera_view, RoutedInput &result);
 
   input::GestureRecognizer gestures_;
   bool gesture_captured_{};

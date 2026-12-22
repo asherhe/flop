@@ -104,7 +104,9 @@ void TonemapGesture::apply(ViewState &views) const {
   }
 }
 
-void InputRouter::game_key(const platform::KeyInput &key, RoutedInput &result) {
+void InputRouter::game_key(
+    const platform::KeyInput &key, ViewMode camera_view, RoutedInput &result
+) {
   using input::Action;
   const auto action = input::binding(key.key);
   if (key.repeat) return;
@@ -119,7 +121,7 @@ void InputRouter::game_key(const platform::KeyInput &key, RoutedInput &result) {
   switch (action) {
   case Action::cycle_view:
     result.camera.push_back(
-        {.view = result.active, .input = {}, .logical = {}, .drawable = {}, .cycle_view = true}
+        {.view = camera_view, .input = {}, .logical = {}, .drawable = {}, .cycle_view = true}
     );
     break;
   case Action::toggle_map:
@@ -645,7 +647,8 @@ RoutedInput InputRouter::route(
         }
         if (binding == input::Action::toggle_map && key->pressed && !key->repeat)
           context_menu_.reset();
-        game_key(*key, result);
+        const auto camera_view = pointer_over_map() ? ViewMode::map : result.active;
+        game_key(*key, camera_view, result);
         if (result.active != context.active) {
           cancel_gesture();
           widget = nullptr;

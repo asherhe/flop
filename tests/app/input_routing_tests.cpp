@@ -766,3 +766,58 @@ TEST_CASE("V routes a camera view cycle only for an unconsumed press") {
   CHECK(typed.camera.empty());
   CHECK(typed.field.size() == 1);
 }
+
+TEST_CASE("V targets the minimap camera under the pointer") {
+  InputRouter router;
+  auto context = flight;
+  context.presented_map = &presented;
+  world::Universe world({.bodies = {{"Root", 1000, 1, 100, {}}}});
+  camera::State flight_camera{std::string{"Root"}};
+  camera::State map_camera{std::string{"Root"}};
+  using camera::Reference;
+  const auto apply = [&](const RoutedInput &input) {
+    for (const auto &gesture : input.camera) {
+      REQUIRE(gesture.cycle_view);
+      auto &camera = gesture.view == ViewMode::map ? map_camera : flight_camera;
+      camera.cycle_reference(gesture.view, world);
+    }
+  };
+
+  const auto inside = route(
+      router,
+      context,
+      {PointerMotion{{25, 20}, {}},
+       KeyInput{InputKey::v, true},
+       KeyInput{InputKey::v, true},
+       KeyInput{InputKey::v, true}}
+  );
+  REQUIRE(inside.camera.size() == 3);
+  for (const auto &gesture : inside.camera)
+    CHECK(gesture.view == ViewMode::map);
+  apply(inside);
+  CHECK(map_camera.reference() == Reference::surface);
+  CHECK(flight_camera.reference() == Reference::free);
+
+  const auto outside = route(
+      router,
+      context,
+      {PointerMotion{{1, 1}, {}},
+       KeyInput{InputKey::v, true},
+       KeyInput{InputKey::v, true},
+       KeyInput{InputKey::v, true}}
+  );
+  REQUIRE(outside.camera.size() == 3);
+  for (const auto &gesture : outside.camera)
+    CHECK(gesture.view == ViewMode::flight);
+  apply(outside);
+  CHECK(flight_camera.reference() == Reference::free);
+  CHECK(map_camera.reference() == Reference::surface);
+
+  context.field_focused = true;
+  const auto consumed =
+      route(router, context, {PointerMotion{{25, 20}, {}}, KeyInput{InputKey::v, true}});
+  CHECK(consumed.camera.empty());
+  REQUIRE(consumed.field.size() == 1);
+  CHECK(map_camera.reference() == Reference::surface);
+  CHECK(flight_camera.reference() == Reference::free);
+}
