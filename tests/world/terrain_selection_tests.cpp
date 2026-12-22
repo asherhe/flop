@@ -106,19 +106,29 @@ TEST_CASE("Supported craft retire their solver and hold their position at high w
   SECTION("controlled") {
     REQUIRE(world.open_control(id));
   }
-  REQUIRE_FALSE(UniverseTickAccess::tick(world, 0.23).blocked);
+  const auto settlement = [&](const TickFact &fact) {
+    const auto *landed = std::get_if<LandedSettlement>(&fact);
+    return landed && landed->craft_id == id;
+  };
+  const auto initial = UniverseTickAccess::tick(world, 0.23);
+  REQUIRE_FALSE(initial.blocked);
+  auto settlements = std::ranges::count_if(initial.facts, settlement);
   for (int i = 0; i < 600 && !world.landed_state(id); ++i) {
     const auto tick = UniverseTickAccess::tick(world, 1.0 / 60);
     INFO((tick.blocked ? tick.blocked->detail : ""));
     REQUIRE_FALSE(tick.blocked);
+    settlements += std::ranges::count_if(tick.facts, settlement);
   }
+  CHECK(settlements == 1);
   REQUIRE(world.landed_state(id));
   const auto site = *world.landed_state(id);
   REQUIRE_FALSE(test::UniversePhysicsAccess::neighborhood(world, id));
   world.submit(StepWarp{20});
   REQUIRE_FALSE(world.step(StepRequest::service).blocked);
   CHECK(world.warp().rails_only);
-  REQUIRE_FALSE(UniverseTickAccess::tick(world, 1e8).blocked);
+  const auto parked = UniverseTickAccess::tick(world, 1e8);
+  REQUIRE_FALSE(parked.blocked);
+  CHECK(std::ranges::none_of(parked.facts, settlement));
   REQUIRE(world.landed_state(id));
   CHECK(world.landed_state(id)->position_meters == site.position_meters);
   CHECK(world.landed_state(id)->attitude_rad == site.attitude_rad);
@@ -182,6 +192,11 @@ TEST_CASE("Thrust wakes landed motion and settles fuel once after a failed wake"
   const auto blocked = UniverseTickAccess::tick(world, dt_sec);
   REQUIRE(blocked.blocked);
   CHECK(blocked.blocked->reason == TickBlockReason::world_capacity);
+  CHECK(std::ranges::count_if(blocked.facts, [&](const auto &fact) {
+          const auto *failure = std::get_if<LandedWakeDiagnostic>(&fact);
+          return failure && failure->craft_id == id &&
+                 failure->reason == LandedWakeReason::actuation;
+        }) == 1);
   CHECK(world.ut_sec() == 0);
   REQUIRE(world.landed_state(id));
   CHECK(fuel->amount_units == 5);
@@ -192,6 +207,12 @@ TEST_CASE("Thrust wakes landed motion and settles fuel once after a failed wake"
   const auto launched = UniverseTickAccess::tick(world, dt_sec);
   INFO((launched.blocked ? launched.blocked->detail : ""));
   REQUIRE_FALSE(launched.blocked);
+  CHECK(std::ranges::count_if(launched.facts, [&](const auto &fact) {
+          const auto *wake = std::get_if<LandedWake>(&fact);
+          return wake && wake->craft_id == id && wake->reason == LandedWakeReason::actuation &&
+                 wake->ut_sec == 0 && wake->residence.position_meters == position_meters;
+        }) == 1);
+  CHECK(world.craft(id).control().throttle() == 1);
   CHECK_FALSE(world.landed_state(id));
   CHECK(counts.evaluations == 1);
   CHECK(counts.settlements == 1);
@@ -233,6 +254,10 @@ TEST_CASE("Encounter admission wakes only the parked craft in the approach", "[t
   INFO((result.blocked ? result.blocked->detail : ""));
   REQUIRE_FALSE(result.blocked);
   CHECK_FALSE(world.landed_state(parked));
+  CHECK(std::ranges::count_if(result.facts, [&](const auto &fact) {
+          const auto *wake = std::get_if<LandedWake>(&fact);
+          return wake && wake->craft_id == parked && wake->reason == LandedWakeReason::encounter;
+        }) == 1);
   const auto *resident = test::UniversePhysicsAccess::neighborhood(world, parked);
   REQUIRE(resident);
   CHECK(resident == test::UniversePhysicsAccess::neighborhood(world, visitor));
@@ -278,6 +303,12 @@ TEST_CASE("Acquiring control wakes a parked craft at its committed pose", "[terr
   CHECK(after.ut_sec == before.ut_sec);
   CHECK(after.state == before.state);
   CHECK(resident->assembly_motion(id).center_of_mass.velocity.length() < 1e-8);
+  const auto is_wake = [&](const TickFact &fact) {
+    const auto *wake = std::get_if<LandedWake>(&fact);
+    return wake && wake->craft_id == id && wake->reason == LandedWakeReason::control_acquisition;
+  };
+  CHECK(std::ranges::count_if(world.step(StepRequest::service).facts, is_wake) == 1);
+  CHECK(std::ranges::none_of(world.step(StepRequest::service).facts, is_wake));
 }
 
 TEST_CASE("Terrain impact commits before a later rapid craft encounter", "[terrain]") {

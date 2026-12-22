@@ -74,6 +74,7 @@ public:
   struct Step {
     std::vector<std::pair<Active *, NeighborhoodStep>> neighborhoods;
     std::vector<SurfaceGrouping> surface_grouping;
+    std::map<CraftId, LandedWakeReason> landed_wakes;
     double reached_ut{};
     std::set<CraftId> changed;
 
@@ -164,7 +165,7 @@ public:
   [[nodiscard]] const physics::PhysicsNeighborhood *neighborhood(CraftId id) const noexcept;
   void collect_inputs(Universe &universe, Step &step);
   void settle_supported_craft(Universe &universe);
-  [[nodiscard]] bool wake_landed(Universe &universe, CraftId id);
+  [[nodiscard]] bool wake_landed(Universe &universe, CraftId id, LandedWakeReason reason);
   [[nodiscard]] bool resolve_ground_event(
       Universe &universe, const TimedEventCandidate &event, std::vector<TickFact> &facts
   );
@@ -280,7 +281,7 @@ private:
     std::map<CraftId, Member>::node_type incoming;
   };
   [[nodiscard]] std::unique_ptr<Active> make_landed_neighbor(Universe &universe, CraftId id);
-  void complete_landed_wake(Universe &universe, CraftId id, Active &local);
+  void complete_landed_wake(Universe &universe, CraftId id, Active &local, LandedWakeReason reason);
   [[nodiscard]] std::unique_ptr<Active> make_managed_shadow(
       Universe &universe,
       CraftId id,

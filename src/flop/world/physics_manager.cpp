@@ -600,7 +600,7 @@ bool PhysicsManager::transfer_frame(
   if (const auto *landed = universe.landed_state(member)) {
     const auto current_body =
         universe.bodies_.at(static_cast<std::uint32_t>(landed->body) - 1).name();
-    if (!wake_landed(universe, member)) return false;
+    if (!wake_landed(universe, member, LandedWakeReason::authority_change)) return false;
     if (body && *body == current_body) return true;
   }
   auto *source = find(member);
@@ -829,8 +829,15 @@ std::optional<BlockedTick> PhysicsManager::prepare(
             entry.landed_control != std::pair{session_id, session->attachment_revision()};
         if (!acquired && (rails_only_ || !requires_physics(universe, id, true))) continue;
         current = id;
+        const auto reason =
+            acquired ? LandedWakeReason::control_acquisition : LandedWakeReason::actuation;
         if (physics::PhysicsNeighborhood::at_world_capacity()) {
           rollback();
+          universe.landed_facts_.emplace_back(
+              LandedWakeDiagnostic{
+                  id, entry.landed->body, universe.ut_sec(), reason, TickBlockReason::world_capacity
+              }
+          );
           return BlockedTick{
               id,
               next_ut_sec,
@@ -840,6 +847,7 @@ std::optional<BlockedTick> PhysicsManager::prepare(
           };
         }
         active_.push_back(make_landed_neighbor(universe, id));
+        step.landed_wakes.emplace(id, reason);
       }
       ensure_members(universe, current, excluded, waking, deferred);
     }
@@ -883,6 +891,7 @@ std::optional<BlockedTick> PhysicsManager::prepare(
       for (auto &[local, entry] : step.neighborhoods)
         if (local->compound()) certify_coast(universe, *local, entry, next_ut_sec);
     }
+    universe.landed_facts_.reserve(universe.landed_facts_.size() + step.landed_wakes.size());
   } catch (const std::domain_error &error) {
     rollback();
     return BlockedTick{
@@ -893,9 +902,8 @@ std::optional<BlockedTick> PhysicsManager::prepare(
     throw;
   }
   commit_transfers(universe, step, transfers);
-  for (const auto &local : active_)
-    for (const auto &[id, member] : local->members)
-      if (universe.landed_state(id)) complete_landed_wake(universe, id, *local);
+  for (const auto &[id, reason] : step.landed_wakes)
+    complete_landed_wake(universe, id, *find(id), reason);
   linked_until_ = std::move(linked_until);
   mandatory_links_ = std::move(mandatory_links);
   proximity_links_ = std::move(proximity_links);
@@ -1116,7 +1124,16 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
         }))
       continue;
     current = id;
-    if (physics::PhysicsNeighborhood::at_world_capacity())
+    if (physics::PhysicsNeighborhood::at_world_capacity()) {
+      universe.landed_facts_.emplace_back(
+          LandedWakeDiagnostic{
+              id,
+              universe.landed_state(id)->body,
+              now,
+              LandedWakeReason::encounter,
+              TickBlockReason::world_capacity
+          }
+      );
       return BlockedTick{
           id,
           next_ut_sec,
@@ -1124,12 +1141,14 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
           TickBlockReason::world_capacity,
           "Landed encounter cannot wake at Box2D world capacity"
       };
+    }
     auto local = make_landed_neighbor(universe, id);
     auto &prepared = step.neighborhoods.emplace_back(local.get(), NeighborhoodStep{}).second;
     if (advances)
       if (auto blocked = local->prepare(universe, prepared, next_ut_sec, retry, {})) return blocked;
     owners[i] = local.get();
     active_.push_back(std::move(local));
+    step.landed_wakes.emplace(id, LandedWakeReason::encounter);
   }
 
   const auto sample = [&](CraftId id) {
@@ -1615,6 +1634,7 @@ void PhysicsManager::settle_supported_craft(Universe &universe) {
       );
     }
   }
+  universe.landed_facts_.reserve(universe.landed_facts_.size() + resting.size());
   for (const auto &[id, landed] : resting) {
     auto &entry = universe.craft_.at(id);
     entry.landed = landed;
@@ -1628,6 +1648,7 @@ void PhysicsManager::settle_supported_craft(Universe &universe) {
       return pair.first.first == id || pair.first.second == id;
     });
     release_craft(universe, id);
+    universe.landed_facts_.emplace_back(LandedSettlement{id, landed, universe.ut_sec()});
   }
   if (!resting.empty()) universe.publish_tick(universe.ut_sec());
 }
@@ -1656,13 +1677,16 @@ std::unique_ptr<PhysicsManager::Active> PhysicsManager::make_landed_neighbor(
   return local;
 }
 
-void PhysicsManager::complete_landed_wake(Universe &universe, CraftId id, Active &local) {
+void PhysicsManager::complete_landed_wake(
+    Universe &universe, CraftId id, Active &local, LandedWakeReason reason
+) {
   auto &entry = universe.craft_.at(id);
   const auto frame = universe.landed_frame(*entry.landed, universe.ut_sec());
   entry.craft->install_orbit_seed(frame.origin);
   entry.published_seed = frame.origin;
   entry.published_seed_revision = entry.craft->seed_revision();
   entry.last_valid = frame.origin;
+  universe.landed_facts_.emplace_back(LandedWake{id, *entry.landed, universe.ut_sec(), reason});
   entry.landed.reset();
   entry.landed_control.reset();
   assign_solver_authority(entry, local);
@@ -1672,13 +1696,22 @@ void PhysicsManager::complete_landed_wake(Universe &universe, CraftId id, Active
   invalidate_encounter_envelopes();
 }
 
-bool PhysicsManager::wake_landed(Universe &universe, CraftId id) {
-  if (!universe.landed_state(id)) return true;
-  if (physics::PhysicsNeighborhood::at_world_capacity()) return false;
+bool PhysicsManager::wake_landed(Universe &universe, CraftId id, LandedWakeReason reason) {
+  const auto *landed = universe.landed_state(id);
+  if (!landed) return true;
+  if (physics::PhysicsNeighborhood::at_world_capacity()) {
+    universe.landed_facts_.emplace_back(
+        LandedWakeDiagnostic{
+            id, landed->body, universe.ut_sec(), reason, TickBlockReason::world_capacity
+        }
+    );
+    return false;
+  }
+  universe.landed_facts_.reserve(universe.landed_facts_.size() + 1);
   auto local = make_landed_neighbor(universe, id);
   auto &resident = *local;
   active_.push_back(std::move(local));
-  complete_landed_wake(universe, id, resident);
+  complete_landed_wake(universe, id, resident, reason);
   return true;
 }
 
@@ -3481,7 +3514,7 @@ bool PhysicsManager::resolve_instant_event(
     return false;
   }
   for (const auto id : {event.pair.first, event.pair.second}) {
-    if (wake_landed(universe, id)) continue;
+    if (wake_landed(universe, id, LandedWakeReason::encounter)) continue;
     publish_diagnostic(InstantDiagnosticReason::world_capacity);
     return false;
   }

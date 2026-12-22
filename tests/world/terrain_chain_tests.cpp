@@ -332,6 +332,64 @@ TEST_CASE("A craft resting on another craft has sustained support") {
   CHECK(scene.world.last_world_steps() == 1);
 }
 
+TEST_CASE("Craft supported by another craft stay in the shared surface solver") {
+  TerrainWorld terrain;
+  const std::array ranges{TerrainInterval{-0.02, 0.02}};
+  terrain.world.prepare_terrain(terrain.body, terrain.profile, ranges, ranges);
+  const auto segments = terrain.world.terrain_segments();
+  const Vec2d frame_offset_meters{TerrainWorld::radius_meters, 0};
+  const auto segment = std::ranges::min_element(segments, {}, [&](const auto &value) {
+    const auto midpoint_meters =
+        frame_offset_meters + (value.first_meters + value.second_meters) / 2;
+    const auto edge_meters = value.second_meters - value.first_meters;
+    return std::abs(midpoint_meters.dot(edge_meters)) /
+           (midpoint_meters.length() * edge_meters.length());
+  });
+  REQUIRE(segment != segments.end());
+  const auto midpoint_meters =
+      Vec2d{TerrainWorld::radius_meters, 0} + (segment->first_meters + segment->second_meters) / 2;
+  const auto tangent = segment->second_meters - segment->first_meters;
+  const auto outward = -tangent.perpendicular() / tangent.length();
+  const auto angle_rad = std::atan2(outward.y, outward.x);
+  const std::array geometry{
+      physics::PartColliders{.polygons = {{{-0.5, -0.35}, {0.5, -0.35}, {0.5, 0.35}, {-0.5, 0.35}}}}
+  };
+  Universe universe({
+      .bodies = {{"Planet", TerrainWorld::radius_meters, 8, 1e30, {}}},
+      .physics = {.enabled = true},
+  });
+  const auto add = [&](double clearance_meters) {
+    return universe.add_craft(
+        {"Pod",
+         craft::CraftOrbitState{"Planet", {midpoint_meters + clearance_meters * outward, {}}, 0},
+         {angle_rad, 0},
+         {{"Pod", "pod", "Pod", {}, 0, {}, {}}}},
+        {{"Pod", "Pod", 10, true, {}, {}, geometry.front()}}
+    );
+  };
+  const auto lower = add(0.5);
+  const auto upper = add(1.51);
+  test::UniversePhysicsAccess::enable(
+      universe, lower, lower, geometry, {5, 4, 0.6f, 0.6f}, {100, 10}, 4
+  );
+  test::UniversePhysicsAccess::add(universe, upper, geometry, {5, 4, 0.6f, 0.6f});
+  REQUIRE(test::UniversePhysicsAccess::transfer_frame(universe, lower, "Planet"));
+  test::UniversePhysicsAccess::resident(universe, lower).surface_admitted = true;
+  for (int i = 0; i < 240 && !universe.craft_has_sustained_support(upper); ++i) {
+    const auto result = test::UniverseTickAccess::tick(universe, 0.01);
+    INFO((result.blocked ? result.blocked->detail : ""));
+    REQUIRE_FALSE(result.blocked);
+  }
+  const auto *shared = test::UniversePhysicsAccess::neighborhood(universe, upper);
+  CAPTURE(static_cast<bool>(shared), static_cast<bool>(universe.landed_state(lower)));
+  REQUIRE(universe.craft_has_sustained_support(upper));
+  CHECK_FALSE(universe.landed_state(upper));
+  CHECK_FALSE(universe.landed_state(lower));
+  const auto *world = test::UniversePhysicsAccess::neighborhood(universe, upper);
+  REQUIRE(world);
+  CHECK(world->has_touching_contacts(lower, upper));
+}
+
 TEST_CASE("Compound support crosses the longitude seam after a chain recenter") {
   TerrainWorld scene{CollisionRepresentation::compound};
   const std::array ranges{TerrainInterval{-0.02, 0.02}};

@@ -441,7 +441,7 @@ std::optional<ControlSessionId> Universe::open_control(CraftId craft) {
   const auto id = static_cast<ControlSessionId>(next_session_id_++);
   sessions_.emplace(id, std::unique_ptr<ControlSession>(new ControlSession(id, craft, *this)));
   craft_sessions_.emplace(craft, id);
-  (void)physics_manager_->wake_landed(*this, craft);
+  (void)physics_manager_->wake_landed(*this, craft, LandedWakeReason::control_acquisition);
   return id;
 }
 
@@ -771,6 +771,7 @@ StepResult Universe::step(StepRequest request) {
 
 StepResult Universe::step(StepRequest request, AdvanceInterval advance_interval) {
   StepResult result;
+  drain_landed_facts(result.facts);
   if (request == StepRequest::paused) {
     reconcile_actuation(result.facts);
     expire_detached_controls();
@@ -815,6 +816,7 @@ StepResult Universe::step(StepRequest request, AdvanceInterval advance_interval)
     if (discard_locked_held) discard_held_input();
     const auto due = physics_manager_->boundaries(*this, ut_sec(), &result.facts);
     if (physics_manager_->report_boundaries(*this, due, result)) publish_limits();
+    drain_landed_facts(result.facts);
     return result;
   }
 
@@ -858,6 +860,7 @@ StepResult Universe::step(StepRequest request, AdvanceInterval advance_interval)
     auto advance_block = std::exchange(result.blocked, {});
     const bool stopped = physics_manager_->report_boundaries(*this, boundaries.due, result);
     if (advance_block) result.blocked = std::move(advance_block);
+    drain_landed_facts(result.facts);
     std::stable_sort(
         result.facts.begin() + first_fact,
         result.facts.end(),
@@ -905,6 +908,7 @@ TickResult Universe::advance_motion(
   if (dt_sec == 0) {
     reconcile_actuation(result.facts);
     expire_detached_controls();
+    drain_landed_facts(result.facts);
     return result;
   }
 
@@ -1119,6 +1123,7 @@ TickResult Universe::advance_motion(
     }
   }
   if (ut_sec_ > interval.start) physics_manager_->settle_supported_craft(*this);
+  drain_landed_facts(result.facts);
   std::ranges::stable_sort(result.candidates, {}, [](const TimedEventCandidate &candidate) {
     return std::tuple{
         candidate.ut_sec, candidate.reason, candidate.craft_id, candidate.peer, candidate.body
@@ -1654,6 +1659,15 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
   publish_tick(next_ut_sec);
   if (!interval.subdivided) finish_motion_effects(dt_sec, facts);
   return {};
+}
+
+void Universe::drain_landed_facts(std::vector<TickFact> &facts) {
+  facts.insert(
+      facts.end(),
+      std::make_move_iterator(landed_facts_.begin()),
+      std::make_move_iterator(landed_facts_.end())
+  );
+  landed_facts_.clear();
 }
 
 void Universe::finish_motion_effects(double dt_sec, std::vector<TickFact> &facts) {

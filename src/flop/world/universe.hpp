@@ -170,6 +170,29 @@ struct LandedState {
   double attitude_rad;
 };
 
+enum class LandedWakeReason { actuation, encounter, control_acquisition, authority_change };
+
+struct LandedSettlement {
+  CraftId craft_id;
+  LandedState residence;
+  double ut_sec;
+};
+
+struct LandedWake {
+  CraftId craft_id;
+  LandedState residence;
+  double ut_sec;
+  LandedWakeReason reason;
+};
+
+struct LandedWakeDiagnostic {
+  CraftId craft_id;
+  BodyId body;
+  double ut_sec;
+  LandedWakeReason reason;
+  TickBlockReason failure;
+};
+
 struct SurfaceAdmission {
   enum class Decision { enter, retain, release, refuse };
 
@@ -221,6 +244,9 @@ using TickFact = std::variant<
     SurfaceGrouping,
     TerrainContact,
     TerrainCollisionDiagnostic,
+    LandedSettlement,
+    LandedWake,
+    LandedWakeDiagnostic,
     InstantCollisionDiagnostic,
     InstantScanDiagnostic>;
 
@@ -444,6 +470,7 @@ private:
   void prepare_plugin_interval(double duration, bool pilot_locked, bool subdivided);
   void prepare_subdivided_actuation(MotionInterval &interval, std::vector<TickFact> &facts);
   void apply_interval_input(MotionInterval &interval, std::vector<TickFact> &facts);
+  void drain_landed_facts(std::vector<TickFact> &facts);
   void finish_motion_effects(double dt_sec, std::vector<TickFact> &facts);
 
   // drain commands in submission order. zero duration applies commands only.
@@ -533,6 +560,7 @@ private:
     std::map<CraftId, NeighborhoodActuation> neighborhoods;
     std::set<CraftId> settled_rails;
   };
+  std::vector<TickFact> landed_facts_;
   std::optional<PreparedPluginInterval> prepared_plugins_;
   std::unique_ptr<WarpManager> warp_manager_;
   ParticleManager particles_;
