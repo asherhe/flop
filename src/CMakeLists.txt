@@ -28,6 +28,7 @@ add_library(flop_core STATIC
     flop/physics/contact_refinement.cpp
     flop/physics/instant_response.cpp
     flop/view/auto_steer.cpp
+    flop/view/background_framing.cpp
     flop/view/camera.cpp
     flop/view/flight_view.cpp
     flop/view/visible_terrain.cpp
@@ -66,6 +67,7 @@ if(FLOP_BUILD_GAME)
         flop/app/main.cpp
         flop/platform/input_mapper.cpp
         flop/platform/sdl_platform.cpp
+        flop/render/background_pass.cpp
         flop/render/map_pass.cpp
         flop/render/material/registry.cpp
         flop/render/material/uniform.cpp

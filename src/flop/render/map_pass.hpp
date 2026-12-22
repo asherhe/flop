@@ -6,6 +6,7 @@
 
 #include "flop/render/post_processor.hpp"
 #include "flop/render/shader/shader.hpp"
+#include "flop/view/background_framing.hpp"
 #include "flop/view/orthographic_projection.hpp"
 
 namespace flop::config {
@@ -23,6 +24,7 @@ namespace flop::render {
 
 class PlanetPass;
 class UiPass;
+class BackgroundPass;
 
 class MapPass {
 public:
@@ -50,7 +52,9 @@ public:
       const view::MapViewport &viewport,
       const view::PostProcessSettings &settings,
       UiPass &ui,
-      const view::ManeuverEditorLayout *editor = nullptr
+      const view::ManeuverEditorLayout *editor = nullptr,
+      BackgroundPass *background = nullptr,
+      view::BackgroundFraming background_framing = {}
   );
 
 private:

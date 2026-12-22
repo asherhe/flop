@@ -151,6 +151,10 @@ struct PostProcessSettings {
 struct FlightDrawData {
   double ut_sec{};
   Viewport viewport{};
+  // camera span across the smaller drawable dimension and the camera orientation,
+  // used to frame the star background. Zero span disables the background.
+  double span_meters{};
+  double orientation_rad{};
   PostProcessSettings post_process;
   std::vector<std::pair<world::CraftId, Vec2d>> craft_pixels;
   std::vector<PlanetDraw> planets;

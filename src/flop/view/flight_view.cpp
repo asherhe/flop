@@ -95,7 +95,9 @@ void append_auto_steer_status(HudDrawData &hud, HudAnchor anchor, Vec2d offset) 
   const bool enabled = hud.auto_steer && hud.auto_steer->enabled;
   const bool suspended = enabled && !hud.auto_steer->actuation_permitted;
   hud.text.push_back({
-      suspended ? "AUTO\nSUSP" : enabled ? "AUTO\nON" : "AUTO\nOFF",
+      suspended ? "AUTO\nSUSP"
+      : enabled ? "AUTO\nON"
+                : "AUTO\nOFF",
       anchor,
       offset,
       enabled && !suspended ? std::array{0.0f, 1.0f, 0.0f, 1.0f}
@@ -286,6 +288,10 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
   FlightDrawData result;
   result.ut_sec = universe.ut_sec();
   result.viewport = projection.viewport;
+  result.orientation_rad = projection.orientation_rad;
+  // span across the smaller drawable dimension matches the camera lens span
+  const int smaller = std::min(projection.viewport.width, projection.viewport.height);
+  result.span_meters = pixels_per_meter > 0.0 ? smaller / pixels_per_meter : 0.0;
 
   const auto sun = std::ranges::find_if(universe.bodies(), [](const auto &body) {
     return body.name() == "Sun";
