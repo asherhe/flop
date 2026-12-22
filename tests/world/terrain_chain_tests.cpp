@@ -201,6 +201,81 @@ TEST_CASE("A pod descends, slides, rests and departs under ordinary terrain phys
   CHECK(launched.velocity.dot(outward) > 5);
 }
 
+TEST_CASE("Direct and oblique terrain approaches resolve through refinement", "[terrain]") {
+  CollisionRepresentation representation = CollisionRepresentation::detailed;
+  SECTION("detailed") {}
+  SECTION("compound") { representation = CollisionRepresentation::compound; }
+
+  struct Approach {
+    double closing_speed_meters_per_sec;
+    double transverse_speed_meters_per_sec;
+    double spin_rad_per_s;
+  };
+  const std::array approaches{Approach{30, 0, 0}, Approach{40, 15, 0}, Approach{40, 15, 8}};
+  for (const auto &approach : approaches) {
+    CAPTURE(approach.closing_speed_meters_per_sec, approach.transverse_speed_meters_per_sec,
+            approach.spin_rad_per_s);
+    TerrainWorld scene{representation};
+    const std::array ranges{TerrainInterval{-0.02, 0.02}};
+    scene.world.prepare_terrain(scene.body, scene.profile, ranges, ranges);
+    const auto segments = scene.world.terrain_segments();
+    const auto segment = std::ranges::find_if(segments, [](const auto &value) {
+      return value.id.index == 0;
+    });
+    REQUIRE(segment != segments.end());
+    const auto edge_meters = segment->second_meters - segment->first_meters;
+    const auto tangent = edge_meters / edge_meters.length();
+    const auto outward = -1.0 * tangent.perpendicular();
+    const auto midpoint_meters = (segment->first_meters + segment->second_meters) / 2;
+    const physics::PartColliders geometry{
+        .polygons = {{{-0.2, -0.24}, {0.2, -0.24}, {0.2, 0.24}, {-0.2, 0.24}}}
+    };
+    const auto id = scene.add_pod(
+        geometry,
+        midpoint_meters + 0.95 * outward - 0.45 * tangent,
+        -approach.closing_speed_meters_per_sec * outward +
+            approach.transverse_speed_meters_per_sec * tangent,
+        std::atan2(outward.y, outward.x)
+    );
+    scene.world.apply_rigid_increment(id, {}, approach.spin_rad_per_s);
+    const physics::AssemblySteps gravity{{id, {{}, {10}, {-8.0 * outward}}}};
+
+    std::optional<double> first_impact_ut_sec;
+    double sampled_depth_meters = 0;
+    double rebound_speed_meters_per_sec = 0;
+    int world_steps = 0;
+    int impacts = 0;
+    for (int i = 0; i < 8; ++i) {
+      scene.advance(gravity);
+      world_steps += scene.world.last_world_steps();
+      for (const auto &sample : scene.world.take_contact_samples()) {
+        for (const auto &contact : sample.terrain) {
+          if (!contact.first_impact) continue;
+          if (!first_impact_ut_sec) first_impact_ut_sec = contact.ut_sec;
+          ++impacts;
+        }
+      }
+      const auto part = scene.world.part_state(id, 0);
+      for (const auto vertex_meters : geometry.polygons.front()) {
+        const auto corner_meters = part.pose.position_meters + vertex_meters.rotate(part.pose.angle_rad);
+        sampled_depth_meters = std::max(
+            sampled_depth_meters, (midpoint_meters - corner_meters).dot(outward)
+        );
+      }
+      if (first_impact_ut_sec)
+        rebound_speed_meters_per_sec =
+            std::max(rebound_speed_meters_per_sec, part.velocity_m_per_s.dot(outward));
+    }
+    REQUIRE(first_impact_ut_sec);
+    CAPTURE(*first_impact_ut_sec, sampled_depth_meters, rebound_speed_meters_per_sec, world_steps);
+    CHECK(impacts == 1);
+    CHECK(*first_impact_ut_sec < 0.04);
+    CHECK(sampled_depth_meters < 0.2);
+    CHECK(rebound_speed_meters_per_sec < approach.closing_speed_meters_per_sec);
+    CHECK(world_steps > 8);
+  }
+}
+
 TEST_CASE("A tall pod tips onto its side and rests on uneven ground") {
   TerrainWorld scene;
   const std::array ranges{TerrainInterval{-0.02, 0.02}};

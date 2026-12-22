@@ -271,6 +271,9 @@ public:
   );
 
 private:
+  friend struct TerrainCcdBenchmarkAccess;
+  void set_bullet_for_terrain_benchmark(world::CraftId id, bool bullet);
+
   void solve(
       const AssemblySteps &inputs,
       double dt_sec,

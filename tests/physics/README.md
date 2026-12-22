@@ -207,3 +207,51 @@ per replay. Each replay's time sums the real time spent in its steps through the
 collision fact. The CSV reports the mean and 95th percentile of those times.
 Different speeds take different numbers of steps to reach contact, so the elapsed
 times cannot compare response cost across speeds.
+
+
+## Surface bullet CCD comparison
+
+Build the excluded `flop_terrain_ccd_benchmark` target under the optimized tests preset.
+
+```powershell
+cmake --preset tests
+cmake --build --preset tests --target flop_terrain_ccd_benchmark
+.\build\tests\tests\flop_terrain_ccd_benchmark.exe approach
+.\build\tests\tests\flop_terrain_ccd_benchmark.exe cost
+```
+
+The two arms use fresh copies of each fixture. The benchmark sets the bullet flag
+on the installed craft bodies before stepping and verifies it through Box2D.
+Box2D's ordinary continuous collision setting and FLOP's refinement path stay
+enabled in both arms. Production continues to enable bullets in surface worlds.
+
+The fixtures pin canonical segments 3003 and 2409, the mildest and steepest v1 segments
+around the same 1 km radius terrain profile. The approach matrix covers 2 cm, 5 cm, and
+50 cm square parts, a two-part stack in detailed and compound form, nine initial
+contact phases within one 60 Hz tick, and four substeps. Initial approach velocities
+are chosen to lie just inside the 55 m/s entry limit or, for the already-resident
+approaches, the 85 m/s retention limit. The oblique case includes spin. The
+grazing case spends most of its speed budget on translation along the segment.
+Each fixture starts over the selected segment with sufficient inward motion to
+cross it in the first tick. The window is eight ticks.
+
+A miss means that the window contains no positive terrain normal impulse.
+Maximum depth is the worst radial corner depth below the canonical polygonal
+surface, sampled after each outer tick. A sampled peak is a lower bound on a
+transient peak between samples. Impact time is averaged across successful
+trials. Linear and angular weld errors are sampled after each tick. A compound
+row has zero weld error because its parts share one rigid body. World steps count
+the subdivision calls made by refinement. Cells should be compared on their
+physical outcomes and work together.
+
+The cost matrix uses eight independent craft worlds on the mild segment with
+60 warm-up ticks and eight paired runs of 120 measured population ticks. Mode
+order alternates within pairs. Sliding trials target 0.8 m/s tangent velocity
+before each tick. Resting trials get one small outward impulse after warm-up.
+Only the population step loop is timed. Each arm reports mean and p95 real-time
+cost in microseconds per population tick, supported craft-ticks, sampled peak
+normal displacement, weld error, and world steps. Displacement in a sliding row
+includes terrain changes along its path. Use the signed on-minus-off differences
+within each pair to assess an effect. An approximate 95% interval uses the
+paired mean and Student's t half-width. An interval containing zero is evidence
+that this run did not resolve the cost difference.

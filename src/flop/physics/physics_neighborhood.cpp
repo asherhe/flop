@@ -1364,6 +1364,14 @@ double PhysicsNeighborhood::part_inertia_kg_m2(world::CraftId id, std::size_t pa
              : b2Body_GetRotationalInertia(assembly.bodies.at(part_index));
 }
 
+void PhysicsNeighborhood::set_bullet_for_terrain_benchmark(world::CraftId id, bool bullet) {
+  for (const auto body : solver_->assembly(id).bodies) {
+    b2Body_SetBullet(body, bullet);
+    if (b2Body_IsBullet(body) != bullet)
+      throw std::logic_error("Terrain benchmark could not set the Box2D bullet flag");
+  }
+}
+
 std::vector<WeldSeparation> PhysicsNeighborhood::weld_separations(world::CraftId id) const {
   return solver_->assembly(id).weld_separations();
 }

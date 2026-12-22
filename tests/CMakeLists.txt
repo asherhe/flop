@@ -83,7 +83,10 @@ target_compile_definitions(flop_physics_benchmark PRIVATE
 target_compile_definitions(flop_core_tests PRIVATE FLOP_ENABLE_EXACT_TICK_ACCESS FLOP_ENABLE_PHYSICS_ACCESS)
 target_compile_definitions(flop_app_tests PRIVATE FLOP_ENABLE_EXACT_TICK_ACCESS FLOP_ENABLE_PHYSICS_ACCESS)
 
-set(test_executables flop_core_tests flop_app_tests flop_physics_benchmark)
+add_executable(flop_terrain_ccd_benchmark EXCLUDE_FROM_ALL physics/terrain_ccd_benchmark.cpp)
+target_link_libraries(flop_terrain_ccd_benchmark PRIVATE flop_core)
+
+set(test_executables flop_core_tests flop_app_tests flop_physics_benchmark flop_terrain_ccd_benchmark)
 if(WIN32)
     add_executable(flop_orbit_performance EXCLUDE_FROM_ALL ../tools/orbit_performance.cpp)
     target_link_libraries(flop_orbit_performance PRIVATE flop_core)
