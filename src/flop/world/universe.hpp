@@ -225,6 +225,7 @@ struct TimedEventCandidate {
   std::optional<BodyId> body;
   std::optional<TerrainForecast::Contact> terrain_contact;
   std::optional<SurfaceAdmission> surface_admission;
+  bool instant_ground{};
 };
 
 struct TickResult {

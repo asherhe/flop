@@ -163,6 +163,9 @@ public:
 
   [[nodiscard]] const physics::PhysicsNeighborhood *neighborhood(CraftId id) const noexcept;
   void collect_inputs(Universe &universe, Step &step);
+  [[nodiscard]] std::optional<TimedEventCandidate> instant_ground_event(
+      const Universe &universe, CraftId craft_id, const TerrainForecast &forecast
+  ) const;
   [[nodiscard]] std::vector<std::pair<CraftId, TerrainForecast>> forecast_ground(
       Universe &universe, const Step &step, double end_ut
   );

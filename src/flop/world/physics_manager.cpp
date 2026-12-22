@@ -1507,6 +1507,28 @@ std::vector<PhysicsManager::Pair> PhysicsManager::prepared_clear_pass_links(
 }
 
 
+std::optional<TimedEventCandidate> PhysicsManager::instant_ground_event(
+    const Universe &universe, CraftId craft_id, const TerrainForecast &forecast
+) const {
+  if (!settings_.enabled || !interaction_radius(universe, craft_id)) return {};
+  const auto &contact = forecast.contact ? forecast.contact : forecast.possible_contact;
+  if (!contact) return {};
+  const double ut_sec = forecast.contact ? forecast.ut_sec : forecast.certified_through_ut_sec;
+  if (forecast.contact && ut_sec == universe.ut_sec() &&
+      contact->incoming_body_fixed_m_per_s.dot(contact->outward_normal_body_fixed) >= 0)
+    return {};
+  return TimedEventCandidate{
+      ut_sec,
+      TimedEventReason::localized_collision,
+      craft_id,
+      {},
+      forecast.motion.body,
+      contact,
+      {},
+      true
+  };
+}
+
 std::vector<std::pair<CraftId, TerrainForecast>> PhysicsManager::forecast_ground(
     Universe &universe, const Step &step, double end_ut
 ) {

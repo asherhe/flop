@@ -942,6 +942,10 @@ TickResult Universe::advance_motion(
         const PhysicsManager::Step current;
         for (const auto &[id, forecast] :
              physics_manager_->forecast_ground(*this, current, ut_sec_)) {
+          if (auto event = physics_manager_->instant_ground_event(*this, id, forecast)) {
+            interval.terrain_candidates.push_back(std::move(*event));
+            continue;
+          }
           if (!result.blocked)
             result.blocked = BlockedTick{
                 id,
@@ -989,6 +993,18 @@ TickResult Universe::advance_motion(
         changed_surface = true;
       }
       if (changed_surface) continue;
+      for (const auto &candidate : interval.terrain_candidates) {
+        if (!candidate.instant_ground || candidate.ut_sec != ut_sec_) continue;
+        result.blocked = BlockedTick{
+            candidate.craft_id,
+            next_ut_sec,
+            ut_sec_,
+            TickBlockReason::terrain_unresolved,
+            "Terrain contact reached the common checkpoint"
+        };
+        break;
+      }
+      if (result.blocked) break;
       if (!interval.terrain_candidates.empty() && ++coverage_prefixes == 64) {
         result.blocked = BlockedTick{
             interval.terrain_candidates.front().craft_id,
@@ -1344,6 +1360,10 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
     );
 
     for (const auto &[id, forecast] : ground) {
+      if (auto event = physics_manager_->instant_ground_event(*this, id, forecast)) {
+        interval.terrain_candidates.push_back(std::move(*event));
+        continue;
+      }
       interval.terrain_candidates.push_back(
           {forecast.certified_through_ut_sec,
            TimedEventReason::coverage_limit,
@@ -1384,20 +1404,28 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
     }
     const auto terrain_limit = event_limit(interval.terrain_candidates, next_ut_sec);
     std::erase_if(interval.terrain_candidates, [&](const TimedEventCandidate &candidate) {
-      return candidate.reason != TimedEventReason::localized_collision
+      return candidate.instant_ground || candidate.reason != TimedEventReason::localized_collision
                  ? candidate.ut_sec != terrain_limit
                  : candidate.ut_sec - terrain_limit > 1e-7;
     });
     if (terrain_limit == ut_sec_ && !interval.terrain_candidates.empty()) {
+      for (auto i = first_recovery_fact; i < last_recovery_fact; ++i)
+        std::visit([&](auto &fact) { fact.ut_sec = ut_sec_; }, facts[i]);
       if (std::ranges::any_of(
               interval.terrain_candidates, [](const TimedEventCandidate &candidate) {
                 return candidate.surface_admission.has_value();
               }
           ))
         return {};
+      if (std::ranges::any_of(interval.terrain_candidates, &TimedEventCandidate::instant_ground) &&
+          std::ranges::none_of(interval.terrain_candidates, [](const auto &candidate) {
+            return candidate.reason == TimedEventReason::coverage_limit;
+          })) {
+        interval.subdivided = true;
+        prepare_subdivided_actuation(interval, facts);
+        return {};
+      }
       const auto id = interval.terrain_candidates.front().craft_id;
-      for (auto i = first_recovery_fact; i < last_recovery_fact; ++i)
-        std::visit([&](auto &fact) { fact.ut_sec = ut_sec_; }, facts[i]);
       return BlockedTick{
           id,
           next_ut_sec,
@@ -1452,7 +1480,9 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
         }
     );
     if (!blocked && physics_step.reached_ut < terrain_limit) interval.terrain_candidates.clear();
-    if (!blocked && physics_step.reached_ut < next_ut_sec) {
+    if (!blocked &&
+        (physics_step.reached_ut < next_ut_sec ||
+         std::ranges::any_of(interval.terrain_candidates, &TimedEventCandidate::instant_ground))) {
       next_ut_sec = physics_step.reached_ut;
       dt_sec = next_ut_sec - interval_start_ut_sec;
       interval.subdivided = true;
