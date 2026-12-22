@@ -87,7 +87,7 @@ bool available(Reference reference, ViewMode view) {
 }
 
 double State::clamp_span(double span, ViewMode view) {
-  return view == ViewMode::flight ? std::clamp(span, 0.2, 200.0) : std::clamp(span, 20.0, 2e12);
+  return view == ViewMode::flight ? std::clamp(span, 0.2, 2000.0) : std::clamp(span, 20.0, 2e12);
 }
 
 Vec2d State::world_offset(const world::Universe &universe) const {
