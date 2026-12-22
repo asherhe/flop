@@ -993,14 +993,23 @@ TickResult Universe::advance_motion(
         changed_surface = true;
       }
       if (changed_surface) continue;
+      std::set<CraftId> ground_impacts;
       for (const auto &candidate : interval.terrain_candidates) {
-        if (!candidate.instant_ground || candidate.ut_sec != ut_sec_) continue;
+        if (!candidate.instant_ground || candidate.ut_sec != ut_sec_ ||
+            !ground_impacts.insert(candidate.craft_id).second)
+          continue;
+        interval.subdivided = true;
+        prepare_subdivided_actuation(interval, result.facts);
+        if (physics_manager_->resolve_ground_event(*this, candidate)) {
+          interval.changed.insert(candidate.craft_id);
+          continue;
+        }
         result.blocked = BlockedTick{
             candidate.craft_id,
             next_ut_sec,
             ut_sec_,
             TickBlockReason::terrain_unresolved,
-            "Terrain contact reached the common checkpoint"
+            "Terrain contact cannot enter a surface world at the common checkpoint"
         };
         break;
       }

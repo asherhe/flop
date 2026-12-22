@@ -96,7 +96,7 @@ TEST_CASE("Surface eligibility leaves a passive hover without an assembly") {
   CHECK_FALSE(UniversePhysicsAccess::neighborhood(flight.universe, id));
 }
 
-TEST_CASE("Fast surface passes remain external while terrain limits a steep approach") {
+TEST_CASE("Fast surface passes stay external until a steep approach strikes terrain") {
   SurfaceFlight flight;
   SECTION("shallow") {
     const auto id = flight.add(25, {0, 160});
@@ -106,13 +106,10 @@ TEST_CASE("Fast surface passes remain external while terrain limits a steep appr
   SECTION("steep") {
     const auto id = flight.add(25, {-140, 0}, false);
     const auto result = UniverseTickAccess::tick(flight.universe, 0.3);
-    REQUIRE(result.blocked);
-    CHECK(result.blocked->reason == TickBlockReason::terrain_unresolved);
-    CHECK(std::ranges::any_of(result.candidates, [](const auto &candidate) {
-      return candidate.reason == TimedEventReason::localized_collision &&
-             candidate.terrain_contact.has_value();
-    }));
-    CHECK_FALSE(flight.in_surface_frame(id));
+    INFO((result.blocked ? result.blocked->detail : ""));
+    REQUIRE_FALSE(result.blocked);
+    CHECK(std::ranges::count_if(result.candidates, &TimedEventCandidate::instant_ground) == 1);
+    CHECK(flight.in_surface_frame(id));
   }
 }
 
@@ -269,13 +266,12 @@ TEST_CASE("A fast projectile keeps its external terrain sweep beside a surface r
   REQUIRE(flight.in_surface_frame(lander));
   const auto projectile = flight.add(25, {-1400, 1000}, false, 0.007);
   const auto result = UniverseTickAccess::tick(flight.universe, 0.06);
-  REQUIRE(result.blocked);
-  CHECK(result.blocked->reason == TickBlockReason::terrain_unresolved);
-  CHECK(result.blocked->craft_id == projectile);
+  INFO((result.blocked ? result.blocked->detail : ""));
+  REQUIRE_FALSE(result.blocked);
   CHECK(std::ranges::any_of(result.candidates, [&](const TimedEventCandidate &candidate) {
     return candidate.craft_id == projectile && candidate.terrain_contact.has_value();
   }));
-  CHECK_FALSE(UniversePhysicsAccess::neighborhood(flight.universe, projectile));
+  CHECK(flight.in_surface_frame(projectile));
   CHECK(flight.in_surface_frame(lander));
   CHECK(UniversePhysicsAccess::neighborhood(flight.universe, lander)->has_terrain());
 }

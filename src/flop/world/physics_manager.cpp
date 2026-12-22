@@ -1507,6 +1507,150 @@ std::vector<PhysicsManager::Pair> PhysicsManager::prepared_clear_pass_links(
 }
 
 
+bool PhysicsManager::resolve_ground_event(Universe &universe, const TimedEventCandidate &event) {
+  assert(event.instant_ground && event.ut_sec == universe.ut_sec());
+  if (physics::PhysicsNeighborhood::at_world_capacity()) return false;
+
+  const auto id = event.craft_id;
+  const auto index = static_cast<std::uint32_t>(*event.body) - 1;
+  const auto &body = universe.bodies_.at(index);
+  const auto origin = universe.body_origin_ids_.at(index);
+  const auto ut_sec = universe.ut_sec();
+  const auto body_angle_rad = body.rotation().angle_rad(ut_sec);
+  const auto spin_rad_per_s = body.rotation().rate_rad_per_s();
+  const CoordFrameSnapshot surface{{ut_sec, {}, origin}, body_angle_rad, spin_rad_per_s};
+  const auto sample = universe.sample_live_craft(id, origin);
+  if (!sample) return false;
+  const auto center = surface.to_local(universe.origins_, {ut_sec, sample->state, origin});
+  const auto distance_meters = center.position.length();
+  if (!(distance_meters > 0)) return false;
+
+  auto &entry = universe.craft_.at(id);
+  auto &craft = *entry.craft;
+  auto *source = find(id);
+  const auto weld = source ? source->members.at(id).weld : settings_.weld;
+  auto colliders = entry.colliders.empty() ? craft.part_colliders() : entry.colliders;
+  physics::AssemblySnapshot stopped{id, surface, universe.sample_craft_parts(id, surface), weld};
+  auto &terrain = terrain_profiles_.at(body.id());
+  TerrainForecast::Motion placement;
+  placement.rotation = {std::numeric_limits<double>::infinity()};
+  for (std::size_t i = 0; i < stopped.parts.size(); ++i) {
+    const auto &pose = stopped.parts[i].pose;
+    const auto offset_meters = pose.position_meters - center.position;
+    for (const auto &polygon : colliders[i].polygons)
+      for (const auto vertex : polygon)
+        placement.extent_m =
+            std::max(placement.extent_m, (offset_meters + vertex.rotate(pose.angle_rad)).length());
+    placement.parts.push_back(
+        {craft.parts()[i].part_id(), offset_meters, pose.angle_rad, colliders[i].polygons}
+    );
+  }
+  const auto outward = center.position / distance_meters;
+  const double extent_meters = placement.extent_m;
+  const double upper_meters = terrain.radius_m() + terrain.maximum_relief_m() + extent_meters +
+                              TERRAIN_INSTALL_MARGIN_METERS;
+  const double lower_meters =
+      std::max(0.0, terrain.radius_m() - terrain.maximum_relief_m() - extent_meters);
+  // project the committed pose onto the physical surface along the local radial.
+  // use the clearance side of the bracket so the ordinary solver starts outside.
+  const auto resting = forecast_terrain(
+      terrain,
+      std::move(placement),
+      0,
+      1,
+      [&](double fraction) -> std::optional<CoordState> {
+        return CoordState{
+            {std::lerp(upper_meters, lower_meters, fraction) * outward, 0},
+            (lower_meters - upper_meters) * outward,
+            0
+        };
+      },
+      [](double, double) { return std::optional{0.0}; }
+  );
+  if (!resting.contact && !resting.possible_contact) return false;
+  const auto resting_center_meters =
+      std::lerp(upper_meters, lower_meters, resting.certified_through_ut_sec) * outward;
+  for (auto &part : stopped.parts) {
+    part.pose.position_meters += resting_center_meters - center.position;
+    part.velocity_m_per_s = {};
+    part.angular_velocity_rad_per_s = 0;
+  }
+
+  const auto seed = surface.from_local(universe.origins_, {resting_center_meters, {}}, origin);
+  const auto representation = source        ? source->world.representation()
+                              : rails_only_ ? CollisionRepresentation::compound
+                                            : CollisionRepresentation::detailed;
+  Active::Frame frame{SurfaceFrame(body.rotation(), seed)};
+  auto destination =
+      source
+          ? std::make_unique<Active>(*source, universe.origins_, representation, std::move(frame))
+          : std::make_unique<Active>(
+                id,
+                settings_.substeps,
+                universe.origins_,
+                seed,
+                settings_.recenter,
+                representation,
+                std::move(frame)
+            );
+  const auto into_world =
+      CoordTransform::between(universe.origins_, surface, destination->world.snapshot());
+  destination->world.import_assembly(craft, stopped, into_world, colliders);
+  destination->anchor_id = id;
+  destination->members.emplace(
+      id, source ? source->members.at(id) : Member{weld, LocalPhysicsPolicy::event_driven, {}, true}
+  );
+
+  const auto footprint = TerrainProfile::swept_coverage(
+      resting_center_meters, resting_center_meters, extent_meters + TERRAIN_INSTALL_MARGIN_METERS
+  );
+  destination->world.prepare_terrain(
+      body.id(), terrain, std::span(&footprint, 1), std::span(&footprint, 1)
+  );
+  auto timing = source ? source->world.contact_timing() : physics::ContactTiming{};
+  std::erase_if(timing.terrain_episodes, [&](const auto &item) {
+    return item.first.second != body.id();
+  });
+  std::erase_if(timing.terrain_contacts, [&](const auto &item) {
+    return item.segment.body != body.id();
+  });
+  timing.terrain_episodes.insert_or_assign(
+      {id, body.id()}, physics::TerrainContactEpisode{ut_sec, 0, true}
+  );
+  destination->world.inherit_contact_timing(std::move(timing));
+  destination->surface_admitted = true;
+  auto &member = destination->members.at(id);
+  member.quiet_since_ut.reset();
+  member.shadow_quiet_interrupted = true;
+  const auto momentum_kg_m2_per_s =
+      destination->world.assembly_motion(id).angular_momentum_kg_m2_per_s;
+  const bool replace = source && source->members.size() == 1;
+  if (!replace) active_.reserve(active_.size() + 1);
+
+  assign_solver_authority(entry, *destination);
+  if (replace) {
+    *std::ranges::find(active_, source, &std::unique_ptr<Active>::get) = std::move(destination);
+  } else {
+    if (source) {
+      source->world.remove_craft(id);
+      source->members.erase(id);
+      if (source->anchor_id == id) choose_anchor(universe, *source);
+    }
+    active_.push_back(std::move(destination));
+  }
+  entry.colliders = std::move(colliders);
+  released_shadows_.erase(id);
+  craft.newtonian().set_solved_attitude(
+      craft.newtonian().angle_rad(), spin_rad_per_s, momentum_kg_m2_per_s
+  );
+  craft.install_orbit_seed(seed);
+  entry.published_seed = seed;
+  entry.published_seed_revision = craft.seed_revision();
+  entry.last_valid = seed;
+  invalidate_encounter_envelopes();
+  return true;
+}
+
 std::optional<TimedEventCandidate> PhysicsManager::instant_ground_event(
     const Universe &universe, CraftId craft_id, const TerrainForecast &forecast
 ) const {
@@ -1580,10 +1724,10 @@ std::vector<std::pair<CraftId, TerrainForecast>> PhysicsManager::forecast_ground
     double shape_turn_extent = 0;
     if (sample_world) {
       const auto &start = local->world.snapshot();
-      const auto motion = local->world.assembly_motion(id).center_of_mass;
+      const auto assembly = local->world.assembly_motion(id);
       seed = start.origin;
-      local_center = motion.position;
-      local_velocity = motion.velocity;
+      local_center = assembly.center_of_mass.position;
+      local_velocity = assembly.center_of_mass.velocity;
       if (integrates) {
         const auto &input = prepared->inputs.at(id);
         Vec2d force;
@@ -1595,7 +1739,9 @@ std::vector<std::pair<CraftId, TerrainForecast>> PhysicsManager::forecast_ground
           );
         if (mass.total_mass_kg > 0) local_acceleration = force / mass.total_mass_kg;
       }
-      assumptions.spin_rad_per_s = start.angular_velocity_rad_per_s;
+      if (mass.moment_of_inertia_kg_m2 > 0)
+        assumptions.spin_rad_per_s =
+            assembly.angular_momentum_kg_m2_per_s / mass.moment_of_inertia_kg_m2;
     }
     for (std::size_t i = 0; i < craft.parts().size(); ++i) {
       const auto &part = craft.parts()[i];

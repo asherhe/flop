@@ -45,7 +45,7 @@ public:
   double duration_sec{};
 };
 
-TEST_CASE("Terrain limits a prefix before a later rapid craft encounter", "[terrain]") {
+TEST_CASE("Terrain impact commits before a later rapid craft encounter", "[terrain]") {
   Universe world({.bodies = {{"Ground", 1000, 0.001, 1e30, {}}}, .physics = {.enabled = true}});
   const auto falling = add_craft(world, {1020, 0}, {-100, 0});
   auto plugin = std::make_unique<CountSettlement>();
@@ -55,21 +55,22 @@ TEST_CASE("Terrain limits a prefix before a later rapid craft encounter", "[terr
   (void)add_craft(world, {3000, 0}, {});
   (void)add_craft(world, {3400, 0}, {-1000, 0});
   const auto result = UniverseTickAccess::tick(world, 0.5);
-  REQUIRE(result.blocked);
-  CHECK(result.blocked->reason == TickBlockReason::terrain_unresolved);
-  CHECK(result.blocked->craft_id == falling);
-  CHECK(world.ut_sec() > 0);
-  CHECK(world.ut_sec() < 0.3);
+  INFO((result.blocked ? result.blocked->detail : ""));
+  REQUIRE_FALSE(result.blocked);
+  CHECK(world.ut_sec() == Catch::Approx(0.5));
   CHECK(counts.evaluations == 1);
   CHECK(counts.settlements == 1);
   CHECK(counts.duration_sec == Catch::Approx(world.ut_sec()));
-  CHECK(std::ranges::any_of(result.candidates, [&](const TimedEventCandidate &event) {
-    return event.craft_id == falling && event.reason == TimedEventReason::localized_collision &&
-           event.body.has_value() && event.terrain_contact.has_value();
-  }));
-  CHECK(std::ranges::none_of(result.facts, [](const TickFact &fact) {
-    return std::holds_alternative<PartCollision>(fact) || std::holds_alternative<WarpChanged>(fact);
-  }));
+  const auto ground = std::ranges::find_if(result.candidates, [&](const auto &event) {
+    return event.craft_id == falling && event.instant_ground;
+  });
+  REQUIRE(ground != result.candidates.end());
+  REQUIRE(ground->terrain_contact);
+  const auto craft = std::ranges::find_if(result.facts, [](const TickFact &fact) {
+    return std::holds_alternative<PartCollision>(fact);
+  });
+  REQUIRE(craft != result.facts.end());
+  CHECK(ground->ut_sec < std::get<PartCollision>(*craft).ut_sec);
 }
 
 TEST_CASE("Independent ground impacts commit once while a powered craft settles fuel once") {
@@ -142,6 +143,48 @@ TEST_CASE("Independent ground impacts commit once while a powered craft settles 
   }
 }
 
+TEST_CASE("Orbital terrain strikes stop at the surface before the end of the step", "[terrain]") {
+  constexpr double radius_meters = 1000;
+  Universe world({
+      .bodies = {{"Ground", radius_meters, 8, 1e30, {}}},
+      .physics = {.enabled = true},
+  });
+  Vec2d position_meters;
+  Vec2d velocity_m_per_s;
+  double dt_sec;
+  SECTION("direct orbital strike") {
+    position_meters = {1250, 0};
+    velocity_m_per_s = {-1500, 600};
+    dt_sec = 0.2;
+  }
+  SECTION("both ends of the interval lie outside the planet") {
+    position_meters = {1250, 300};
+    velocity_m_per_s = {-2e7, 0};
+    dt_sec = 0.000125;
+    REQUIRE((position_meters + dt_sec * velocity_m_per_s).length() > radius_meters + 10);
+  }
+  const auto id = add_craft(world, position_meters, velocity_m_per_s);
+  const auto result = UniverseTickAccess::tick(world, dt_sec);
+  INFO((result.blocked ? result.blocked->detail : ""));
+  REQUIRE_FALSE(result.blocked);
+  CHECK(world.ut_sec() == Catch::Approx(dt_sec));
+  REQUIRE(std::ranges::count_if(result.candidates, &TimedEventCandidate::instant_ground) == 1);
+  const auto event = std::ranges::find_if(result.candidates, &TimedEventCandidate::instant_ground);
+  CHECK(event->ut_sec > 0);
+  CHECK(event->ut_sec < dt_sec);
+  const auto *local = test::UniversePhysicsAccess::neighborhood(world, id);
+  REQUIRE(local);
+  CHECK(local->has_terrain());
+  const auto state = world.sample_live_craft(id, world.origin_id("Ground"))->state;
+  CHECK(state.velocity.length() < 1);
+  TerrainProfile terrain{"Ground", radius_meters};
+  const auto longitude_rad = std::atan2(state.position.y, state.position.x);
+  const auto clearance_meters =
+      state.position.length() - radius_meters - terrain.elevation(longitude_rad);
+  CHECK(clearance_meters > 0.5);
+  CHECK(clearance_meters < 3);
+}
+
 TEST_CASE("A loaded craft carries touchdown eligibility through bounces until support") {
   Universe world({.bodies = {{"Ground", 1000, 8, 1e30, {}}}});
   const auto id = add_craft(world, {1100, 0}, {});
@@ -196,8 +239,8 @@ TEST_CASE("An instant craft impulse exposes a new terrain candidate", "[terrain]
   const auto target = add_craft(world, {1040, 0}, {10, 0});
   const auto striker = add_craft(world, {1065, 0}, {-1000, 0});
   const auto result = UniverseTickAccess::tick(world, 0.2);
-  REQUIRE(result.blocked);
-  CHECK(result.blocked->reason == TickBlockReason::terrain_unresolved);
+  INFO((result.blocked ? result.blocked->detail : ""));
+  REQUIRE_FALSE(result.blocked);
   auto contacts = result.facts | std::views::filter([](const TickFact &fact) {
                     const auto *collision = std::get_if<PartCollision>(&fact);
                     return collision && collision->response == CollisionResponse::instant;
@@ -213,7 +256,14 @@ TEST_CASE("An outward impulse at a terrain limit exposes a new craft candidate",
   Universe world({.bodies = {{"Ground", 1000, 0.001, 1e30, {}}}, .physics = {.enabled = true}});
   const auto approaching = add_craft(world, {1020, 0}, {-100, 0});
   const auto peer = add_craft(world, {1100, 0}, {});
+  const CoordFrameSnapshot frame{{0, {{1020, 0}, {}}, world.origin_id("Ground")}};
+  std::vector<std::unique_ptr<physics::PhysicsNeighborhood>> occupied;
+  while (!physics::PhysicsNeighborhood::at_world_capacity())
+    occupied.push_back(
+        std::make_unique<physics::PhysicsNeighborhood>(world.orbital_origins(), frame)
+    );
   REQUIRE(UniverseTickAccess::tick(world, 0.5).blocked);
+  occupied.clear();
   const auto before = world.sample_live_craft(approaching).value();
   UniverseTickAccess::install_seed(
       world,
@@ -253,8 +303,9 @@ TEST_CASE("A current terrain contact stays visible with a rapid craft contact", 
   const auto target = add_craft(world, {990, 0}, {});
   const auto striker = add_craft(world, {992, 0}, {-1000, 0});
   const auto result = UniverseTickAccess::tick(world, 0.1);
-  REQUIRE(result.blocked);
-  CHECK(world.ut_sec() == 0);
+  INFO((result.blocked ? result.blocked->detail : ""));
+  REQUIRE_FALSE(result.blocked);
+  CHECK(world.ut_sec() == Catch::Approx(0.1));
   CHECK(std::ranges::any_of(result.candidates, [&](const TimedEventCandidate &event) {
     return event.craft_id == target && event.body && event.terrain_contact && event.ut_sec == 0;
   }));
@@ -262,9 +313,10 @@ TEST_CASE("A current terrain contact stays visible with a rapid craft contact", 
     return event.craft_id == target && event.peer == striker &&
            event.reason == TimedEventReason::localized_collision && event.ut_sec == 0;
   }));
-  CHECK(std::ranges::none_of(result.facts, [](const TickFact &fact) {
-    return std::holds_alternative<PartCollision>(fact);
-  }));
+  CHECK(std::ranges::count_if(result.facts, [](const TickFact &fact) {
+          const auto *collision = std::get_if<PartCollision>(&fact);
+          return collision && collision->contact_phase == ContactPhase::first_impact;
+        }) == 1);
 }
 
 } // namespace
