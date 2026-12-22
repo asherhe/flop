@@ -96,6 +96,7 @@ public:
     Frame frame;
     physics::PhysicsNeighborhood world;
     std::map<CraftId, Member> members;
+    bool surface_admitted{};
 
     Active(
         CraftId anchor,
@@ -162,6 +163,16 @@ public:
   void collect_inputs(Universe &universe, Step &step);
   [[nodiscard]] std::vector<std::pair<CraftId, TerrainForecast>> forecast_ground(
       Universe &universe, const Step &step, double end_ut
+  );
+  [[nodiscard]] std::vector<SurfaceAdmission> surface_admission(
+      Universe &universe,
+      const Step &step,
+      double end_ut_sec,
+      std::span<const std::pair<CraftId, TerrainForecast>> ground,
+      const std::set<CraftId> &refused
+  );
+  [[nodiscard]] SurfaceAdmission apply_surface_admission(
+      Universe &universe, SurfaceAdmission admission
   );
   [[nodiscard]] std::vector<std::pair<CraftId, CraftId>> prepared_clear_pass_links(
       const Universe &universe
@@ -256,7 +267,8 @@ private:
       Universe &universe,
       CraftId id,
       const orbit::OrbitState &center,
-      std::optional<orbit::OriginId> surface_origin
+      std::optional<orbit::OriginId> surface_origin,
+      CollisionRepresentation representation = CollisionRepresentation::detailed
   );
   void ensure_members(
       Universe &universe,

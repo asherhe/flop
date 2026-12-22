@@ -30,6 +30,7 @@ add_executable(flop_core_tests
     world/instant_collision_tests.cpp
     world/local_frame_tests.cpp
     world/surface_frame_tests.cpp
+    world/surface_admission_tests.cpp
     world/terrain_tests.cpp
     world/terrain_forecast_tests.cpp
     world/terrain_selection_tests.cpp

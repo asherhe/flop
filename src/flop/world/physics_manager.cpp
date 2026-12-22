@@ -26,6 +26,20 @@ constexpr double RAILS_POSITION_ERROR_METERS = 0.001;
 constexpr double RAILS_ANGLE_ERROR_RAD = 0.001;
 constexpr double RAILS_VELOCITY_ERROR_M_PER_S = 0.01;
 constexpr double RAILS_SPIN_ERROR_RAD_PER_S = 0.01;
+// provisional until representative contact and transfer measurements are available
+constexpr double SURFACE_ENTRY_CLEARANCE_METERS = 45.0;
+constexpr double SURFACE_RELEASE_CLEARANCE_METERS = 90.0;
+constexpr double SURFACE_ENTRY_SPEED_M_PER_S = 55.0;
+constexpr double SURFACE_RELEASE_SPEED_M_PER_S = 85.0;
+constexpr double SURFACE_ENTRY_PART_SPEED_M_PER_S = 75.0;
+constexpr double SURFACE_RELEASE_PART_SPEED_M_PER_S = 125.0;
+constexpr double SURFACE_PREPARATION_LEAD_SEC = 0.5;
+constexpr double SURFACE_GROUP_EXTENT_METERS = 8000.0;
+constexpr int SURFACE_ADMISSION_SAMPLES = 16;
+constexpr int SURFACE_ADMISSION_REFINEMENTS = 12;
+constexpr double SURFACE_ADMISSION_SPEED_MARGIN_M_PER_S = 0.25;
+constexpr double SURFACE_APPROACH_SPEED_ALLOWANCE_M_PER_S = 1000.0;
+
 
 void combine_hash(std::size_t &digest, auto value) {
   digest ^= std::hash<decltype(value)>{}(value) + 0x9e3779b9 + (digest << 6) + (digest >> 2);
@@ -117,7 +131,8 @@ PhysicsManager::Active::Active(
         origins,
         std::visit([](const auto &value) { return value.snapshot(); }, frame),
         representation
-    ) {}
+    ),
+    surface_admitted(source.surface_admitted && std::holds_alternative<SurfaceFrame>(frame)) {}
 
 std::optional<PhysicsManager::PreparedFrameStep> PhysicsManager::Active::prepare_frame(
     const orbit::OriginHierarchy &origins, double next_ut_sec, bool retry
@@ -566,8 +581,8 @@ bool PhysicsManager::transfer_frame(
   auto *source = find(member);
   if (physics::PhysicsNeighborhood::at_world_capacity()) return false;
   if (!source) {
-    if (!settings_.enabled || rails_only_ || !universe.find_craft(member) ||
-        universe.craft_is_frozen(member))
+    if (!settings_.enabled || !universe.find_craft(member) || universe.craft_is_frozen(member) ||
+        (rails_only_ && (!body || controlled(universe, member))))
       return false;
     const auto &entry = universe.craft_.at(member);
     if (entry.colliders.empty() && !has_geometry(*entry.craft)) return false;
@@ -575,7 +590,11 @@ bool PhysicsManager::transfer_frame(
     if (!sample) return false;
     const auto surface = body ? std::optional{universe.origin_id(*body)} : std::nullopt;
     auto awake = make_managed_shadow(
-        universe, member, {sample->ut_sec, sample->state, sample->output_origin_id}, surface
+        universe,
+        member,
+        {sample->ut_sec, sample->state, sample->output_origin_id},
+        surface,
+        rails_only_ ? CollisionRepresentation::compound : CollisionRepresentation::detailed
     );
     if (!awake->world.rigid_increment_within_cap(member, {}, 0)) return false;
     active_.push_back(std::move(awake));
@@ -1032,8 +1051,9 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
       const auto id = ids[index];
       auto *source = owners[index];
       if (!source) continue;
-      if (!checkpoint && source->members.at(id).managed && !controlled(universe, id) &&
-          !requires_physics(universe, id, true) && !instant_participant(id, now)) {
+      if (!checkpoint && !source->surface_admitted && source->members.at(id).managed &&
+          !controlled(universe, id) && !requires_physics(universe, id, true) &&
+          !instant_participant(id, now)) {
         transfers.push_back({id, source, nullptr});
         prepared(source).inputs.erase(id);
         continue;
@@ -1593,6 +1613,319 @@ std::vector<std::pair<CraftId, TerrainForecast>> PhysicsManager::forecast_ground
   }
   return pending;
 }
+
+std::vector<SurfaceAdmission> PhysicsManager::surface_admission(
+    Universe &universe,
+    const Step &step,
+    double end_ut_sec,
+    std::span<const std::pair<CraftId, TerrainForecast>> ground,
+    const std::set<CraftId> &refused
+) {
+  std::vector<SurfaceAdmission> decisions;
+  if (!settings_.enabled) return decisions;
+  const auto ut_sec = universe.ut_sec();
+  const auto &origins = universe.origins_;
+  for (const auto craft_id : universe.craft_order()) {
+    if (universe.craft_is_frozen(craft_id) || refused.contains(craft_id) ||
+        (rails_only_ && controlled(universe, craft_id)))
+      continue;
+    const auto *resident = find(craft_id);
+    if (resident && resident->anchor_id != craft_id) continue;
+    const auto &craft = universe.craft(craft_id);
+    const auto radius_meters = interaction_radius(universe, craft_id);
+    if (!radius_meters) continue;
+    const auto is_surface = resident && std::holds_alternative<SurfaceFrame>(resident->frame);
+    if (is_surface && !resident->surface_admitted) continue;
+    const auto prepared = std::ranges::find_if(step.neighborhoods, [&](const auto &item) {
+      return item.first == resident;
+    });
+    const auto *inputs = prepared == step.neighborhoods.end() ? nullptr : &prepared->second;
+    const bool has_load = has_actuation(craft.newtonian().pending_part_loads());
+    const auto group_is_coupled = resident && resident->members.size() > 1;
+    const bool touching =
+        resident && std::ranges::any_of(resident->members, [&](const auto &member) {
+          return resident->world.has_touching_contacts(member.first);
+        });
+
+    for (std::size_t index = 0; index < universe.bodies_.size(); ++index) {
+      const auto &body = universe.bodies_[index];
+      const auto origin_id = universe.body_origin_ids_[index];
+      if (is_surface && resident->world.snapshot().origin.origin_id != origin_id) continue;
+      const auto contact = std::ranges::find_if(ground, [&](const auto &entry) {
+        return entry.first == craft_id && entry.second.motion.body == body.id() &&
+               entry.second.contact && !entry.second.contact->approximate &&
+               entry.second.ut_sec <= ut_sec + SURFACE_PREPARATION_LEAD_SEC;
+      });
+      const auto approach_ut_sec =
+          contact == ground.end() ? std::optional<double>{} : std::optional{contact->second.ut_sec};
+      if (!resident && !has_load && !approach_ut_sec) continue;
+
+      try {
+        const auto local_motion = resident
+                                      ? resident->world.assembly_motion(craft_id).center_of_mass
+                                      : orbit::StateVectors{};
+        Vec2d local_acceleration_m_per_s2;
+        if (inputs && inputs->inputs.contains(craft_id)) {
+          const auto &assembly = inputs->inputs.at(craft_id);
+          Vec2d force_newtons;
+          for (std::size_t i = 0; i < assembly.accelerations_m_per_s2.size(); ++i)
+            force_newtons += assembly.part_masses_kg[i] * assembly.accelerations_m_per_s2[i];
+          for (const auto &load : assembly.loads)
+            force_newtons += load.force_in_part_newtons.rotate(
+                resident->world.part_state(craft_id, load.part_index).pose.angle_rad
+            );
+          local_acceleration_m_per_s2 = force_newtons / craft.mass_properties().total_mass_kg;
+        }
+        const auto sample = [&](double at_ut_sec) -> std::optional<orbit::StateVectors> {
+          if (resident) {
+            const auto frame = at_ut_sec == ut_sec ? std::optional{resident->world.snapshot()}
+                               : inputs && inputs->frame_step
+                                   ? inputs->frame_step->snapshot_at(at_ut_sec)
+                                   : std::nullopt;
+            if (!frame) return {};
+            const auto dt_sec = at_ut_sec - ut_sec;
+            const orbit::StateVectors state{
+                local_motion.position + dt_sec * local_motion.velocity +
+                    (0.5 * dt_sec * dt_sec) * local_acceleration_m_per_s2,
+                local_motion.velocity + dt_sec * local_acceleration_m_per_s2
+            };
+            return frame->from_local(origins, state, origin_id).state;
+          }
+          auto state = craft.state_at(at_ut_sec);
+          const auto offset = origins.offset(craft.origin_id(), origin_id, at_ut_sec);
+          state.position += offset.position;
+          state.velocity += offset.velocity;
+          return state;
+        };
+        const auto initial = sample(ut_sec);
+        if (!initial) continue;
+        const auto current_distance_meters = initial->position.length();
+        const auto candidate_distance_meters = body.config().radius_meters +
+                                               TerrainProfile::maximum_elevation_m +
+                                               *radius_meters + SURFACE_RELEASE_CLEARANCE_METERS;
+        const auto horizon_ut_sec = std::min(end_ut_sec, ut_sec + SURFACE_PREPARATION_LEAD_SEC);
+        if (!is_surface &&
+            current_distance_meters >
+                candidate_distance_meters +
+                    (initial->velocity.length() + SURFACE_APPROACH_SPEED_ALLOWANCE_M_PER_S) *
+                        (horizon_ut_sec - ut_sec))
+          continue;
+        const double spin_rad_per_s = body.rotation().rate_rad_per_s();
+        const auto &geometry = universe.craft_.at(craft_id).colliders;
+        const auto &profile =
+            terrain_profiles_.try_emplace(body.id(), body.name(), body.config().radius_meters)
+                .first;
+        double part_motion_m_per_s = 0;
+        double group_extent_meters = *radius_meters;
+        const auto center_velocity_m_per_s =
+            initial->velocity - spin_rad_per_s * initial->position.perpendicular();
+        if (resident) {
+          const auto local_frame = resident->world.snapshot();
+          const CoordFrameSnapshot surface_frame{
+              {ut_sec, {{}, {}}, origin_id}, body.rotation().angle_rad(ut_sec), spin_rad_per_s
+          };
+          const auto to_surface = CoordTransform::between(origins, local_frame, surface_frame);
+          for (const auto &[member_id, member] : resident->members) {
+            const auto &vehicle = universe.craft(member_id);
+            const auto &colliders = universe.craft_.at(member_id).colliders;
+            for (std::size_t part_index = 0; part_index < vehicle.parts().size(); ++part_index) {
+              const auto state =
+                  to_surface.transform_state(resident->world.part_state(member_id, part_index));
+              const auto &polygons = colliders.empty()
+                                         ? vehicle.parts()[part_index].colliders.polygons
+                                         : colliders[part_index].polygons;
+              double part_radius_meters = 0;
+              for (const auto &polygon : polygons)
+                for (const auto vertex : polygon)
+                  part_radius_meters = std::max(part_radius_meters, vertex.length());
+              const auto offset_meters = state.pose.position_meters -
+                                         initial->position.rotate(-surface_frame.orientation_rad);
+              group_extent_meters =
+                  std::max(group_extent_meters, offset_meters.length() + part_radius_meters);
+              const auto relative_m_per_s =
+                  state.velocity_m_per_s -
+                  center_velocity_m_per_s.rotate(-surface_frame.orientation_rad);
+              part_motion_m_per_s = std::max(
+                  part_motion_m_per_s,
+                  relative_m_per_s.length() +
+                      std::abs(state.angular_velocity_rad_per_s) * part_radius_meters
+              );
+            }
+          }
+        } else {
+          part_motion_m_per_s =
+              std::abs(craft.newtonian().angular_velocity_rad_per_s() - spin_rad_per_s) *
+              *radius_meters;
+        }
+
+        const auto assess = [&](double at_ut_sec) -> std::optional<SurfaceAdmission> {
+          const auto state = sample(at_ut_sec);
+          if (!state) return {};
+          const auto distance_meters = state->position.length();
+          if (!(distance_meters > 0)) return {};
+          const auto surface_velocity_m_per_s =
+              state->velocity - spin_rad_per_s * state->position.perpendicular();
+          const auto outward = state->position / distance_meters;
+          const double longitude_rad = std::atan2(state->position.y, state->position.x) -
+                                       body.rotation().angle_rad(at_ut_sec);
+          const auto relief_meters =
+              profile->second
+                  .bounds(
+                      TerrainProfile::swept_coverage(
+                          state->position.rotate(-body.rotation().angle_rad(at_ut_sec)),
+                          state->position.rotate(-body.rotation().angle_rad(at_ut_sec)),
+                          *radius_meters
+                      )
+                  )
+                  .maximum_m;
+          const double clearance_meters =
+              distance_meters - body.config().radius_meters - relief_meters - *radius_meters;
+          const auto tangent_m_per_s = surface_velocity_m_per_s.dot(outward.perpendicular());
+          const double radial_m_per_s = surface_velocity_m_per_s.dot(outward);
+          const auto terrain_ahead_meters = profile->second.elevation(
+              longitude_rad + tangent_m_per_s * SURFACE_PREPARATION_LEAD_SEC / distance_meters
+          );
+          const auto terrain_here_meters = profile->second.elevation(longitude_rad);
+          const auto closing_m_per_s = std::max(
+              0.0,
+              -radial_m_per_s +
+                  (terrain_ahead_meters - terrain_here_meters) / SURFACE_PREPARATION_LEAD_SEC
+          );
+          return SurfaceAdmission{
+              craft_id,
+              body.id(),
+              at_ut_sec,
+              SurfaceAdmission::Decision::enter,
+              clearance_meters,
+              surface_velocity_m_per_s.length(),
+              closing_m_per_s,
+              surface_velocity_m_per_s.length() + part_motion_m_per_s,
+              group_extent_meters,
+              approach_ut_sec
+          };
+        };
+        const auto representable = [&](const SurfaceAdmission &admission) {
+          return admission.part_speed_m_per_s +
+                         local_acceleration_m_per_s2.length() * SURFACE_PREPARATION_LEAD_SEC <
+                     physics::NEIGHBORHOOD_MAXIMUM_LINEAR_SPEED_M_PER_S &&
+                 admission.extent_meters <= SURFACE_GROUP_EXTENT_METERS;
+        };
+        const auto eligible = [&](const SurfaceAdmission &admission) {
+          const double reach_meters =
+              SURFACE_ENTRY_CLEARANCE_METERS +
+              SURFACE_PREPARATION_LEAD_SEC *
+                  (admission.closing_speed_m_per_s +
+                   0.5 * SURFACE_PREPARATION_LEAD_SEC * local_acceleration_m_per_s2.length());
+          const bool stays_near =
+              admission.clearance_meters +
+                  SURFACE_PREPARATION_LEAD_SEC *
+                      std::sqrt(
+                          std::max(
+                              0.0,
+                              admission.surface_speed_m_per_s * admission.surface_speed_m_per_s -
+                                  std::pow(admission.closing_speed_m_per_s, 2)
+                          )
+                      ) <
+              SURFACE_RELEASE_CLEARANCE_METERS;
+          return admission.clearance_meters <= reach_meters &&
+                 admission.surface_speed_m_per_s <= SURFACE_ENTRY_SPEED_M_PER_S &&
+                 admission.part_speed_m_per_s <= SURFACE_ENTRY_PART_SPEED_M_PER_S &&
+                 (stays_near || approach_ut_sec);
+        };
+        auto current = assess(ut_sec);
+        if (!current) continue;
+        if (is_surface) {
+          const auto future = assess(horizon_ut_sec);
+          const bool far_or_fast = current->clearance_meters > SURFACE_RELEASE_CLEARANCE_METERS ||
+                                   current->surface_speed_m_per_s > SURFACE_RELEASE_SPEED_M_PER_S ||
+                                   current->part_speed_m_per_s > SURFACE_RELEASE_PART_SPEED_M_PER_S;
+          current->decision =
+              !representable(*current) || (far_or_fast && !touching && !group_is_coupled &&
+                                           (!future || !eligible(*future)))
+                  ? SurfaceAdmission::Decision::release
+                  : SurfaceAdmission::Decision::retain;
+          decisions.push_back(*current);
+          break;
+        }
+        if (eligible(*current)) {
+          if (!representable(*current)) current->decision = SurfaceAdmission::Decision::refuse;
+          decisions.push_back(*current);
+          continue;
+        }
+
+        const auto predicted_eligible = [&](const SurfaceAdmission &admission) {
+          return eligible(admission) && representable(admission) &&
+                 admission.surface_speed_m_per_s <=
+                     SURFACE_ENTRY_SPEED_M_PER_S - SURFACE_ADMISSION_SPEED_MARGIN_M_PER_S &&
+                 admission.part_speed_m_per_s <=
+                     SURFACE_ENTRY_PART_SPEED_M_PER_S - SURFACE_ADMISSION_SPEED_MARGIN_M_PER_S;
+        };
+        // Search the prepared interval as well as its beginning. A braking
+        // craft can become suitable before it leaves the clearance envelope.
+        double previous_ut_sec = ut_sec;
+        for (int i = 1; i <= SURFACE_ADMISSION_SAMPLES && horizon_ut_sec > ut_sec; ++i) {
+          const auto at_ut_sec =
+              std::lerp(ut_sec, horizon_ut_sec, static_cast<double>(i) / SURFACE_ADMISSION_SAMPLES);
+          auto next = assess(at_ut_sec);
+          if (next && predicted_eligible(*next)) {
+            for (int refine = 0; refine < SURFACE_ADMISSION_REFINEMENTS; ++refine) {
+              const auto middle_ut_sec = std::midpoint(previous_ut_sec, next->ut_sec);
+              auto middle = assess(middle_ut_sec);
+              if (middle && predicted_eligible(*middle)) next = middle;
+              else previous_ut_sec = middle_ut_sec;
+            }
+            decisions.push_back(*next);
+            break;
+          }
+          previous_ut_sec = at_ut_sec;
+        }
+      } catch (const std::domain_error &) {
+      } catch (const std::runtime_error &) {
+      } catch (const std::invalid_argument &) {}
+    }
+  }
+  return decisions;
+}
+
+SurfaceAdmission PhysicsManager::apply_surface_admission(
+    Universe &universe, SurfaceAdmission admission
+) {
+  auto *resident = find(admission.craft_id);
+  if (admission.decision == SurfaceAdmission::Decision::enter && resident &&
+      resident->surface_admitted)
+    return admission;
+  if (admission.decision == SurfaceAdmission::Decision::release && !resident) return admission;
+  const auto index = static_cast<std::uint32_t>(admission.body) - 1;
+  const auto name = admission.decision == SurfaceAdmission::Decision::enter
+                        ? std::optional<std::string_view>{universe.bodies_.at(index).name()}
+                        : std::nullopt;
+  if (admission.decision == SurfaceAdmission::Decision::enter && resident) {
+    const auto diagnostics = surface_admission(universe, Step{}, universe.ut_sec(), {}, {});
+    const auto actual = std::ranges::find_if(diagnostics, [&](const SurfaceAdmission &decision) {
+      return decision.craft_id == admission.craft_id && decision.body == admission.body;
+    });
+    if (actual == diagnostics.end() || actual->decision != SurfaceAdmission::Decision::enter) {
+      admission.decision = SurfaceAdmission::Decision::refuse;
+    } else {
+      admission.clearance_meters = actual->clearance_meters;
+      admission.surface_speed_m_per_s = actual->surface_speed_m_per_s;
+      admission.closing_speed_m_per_s = actual->closing_speed_m_per_s;
+      admission.part_speed_m_per_s = actual->part_speed_m_per_s;
+      admission.extent_meters = actual->extent_meters;
+    }
+  }
+  if (admission.decision == SurfaceAdmission::Decision::enter ||
+      admission.decision == SurfaceAdmission::Decision::release) {
+    if (!transfer_frame(universe, admission.craft_id, name)) {
+      admission.decision = SurfaceAdmission::Decision::refuse;
+    } else {
+      find(admission.craft_id)->surface_admitted = name.has_value();
+    }
+  }
+  admission.ut_sec = universe.ut_sec();
+  return admission;
+}
+
 std::optional<BlockedTick> PhysicsManager::solve(
     Universe &universe,
     Step &step,
@@ -2579,7 +2912,8 @@ std::unique_ptr<PhysicsManager::Active> PhysicsManager::make_managed_shadow(
     Universe &universe,
     CraftId id,
     const orbit::OrbitState &center,
-    std::optional<orbit::OriginId> surface_origin
+    std::optional<orbit::OriginId> surface_origin,
+    CollisionRepresentation representation
 ) {
   std::optional<Active::Frame> frame;
   if (surface_origin) {
@@ -2597,7 +2931,7 @@ std::unique_ptr<PhysicsManager::Active> PhysicsManager::make_managed_shadow(
       universe.origins_,
       center,
       settings_.recenter,
-      CollisionRepresentation::detailed,
+      representation,
       std::move(frame)
   );
   auto &entry = universe.craft_.at(id);

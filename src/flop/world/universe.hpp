@@ -164,6 +164,21 @@ struct ActuationCeased {
   bool autosteer{};
 };
 
+struct SurfaceAdmission {
+  enum class Decision { enter, retain, release, refuse };
+
+  CraftId craft_id;
+  BodyId body;
+  double ut_sec;
+  Decision decision;
+  double clearance_meters;
+  double surface_speed_m_per_s;
+  double closing_speed_m_per_s;
+  double part_speed_m_per_s;
+  double extent_meters;
+  std::optional<double> approach_ut_sec;
+};
+
 using TickFact = std::variant<
     AppliedSOICrossing,
     WarpChanged,
@@ -176,6 +191,7 @@ using TickFact = std::variant<
     ActuationCeased,
     PartCollision,
     ContactRefinementDiagnostic,
+    SurfaceAdmission,
     InstantCollisionDiagnostic,
     InstantScanDiagnostic>;
 
@@ -193,6 +209,7 @@ struct TimedEventCandidate {
   std::optional<CraftId> peer;
   std::optional<BodyId> body;
   std::optional<TerrainForecast::Contact> terrain_contact;
+  std::optional<SurfaceAdmission> surface_admission;
 };
 
 struct TickResult {
@@ -386,6 +403,7 @@ private:
     bool actuation_prepared{};
     std::set<CraftId> changed;
     std::vector<TimedEventCandidate> terrain_candidates;
+    std::set<CraftId> refused_surface_admission;
   };
   std::optional<BlockedTick> advance_motion_segment(
       double end_ut_sec, MotionInterval &interval, std::vector<TickFact> &facts

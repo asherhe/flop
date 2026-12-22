@@ -860,7 +860,9 @@ TickResult Universe::advance_motion(
     return result;
   }
 
-  MotionInterval interval{ut_sec_, dt_sec, pilot_locked, apply_held, recover, false, false, {}, {}};
+  MotionInterval interval{
+      ut_sec_, dt_sec, pilot_locked, apply_held, recover, false, false, {}, {}, {}
+  };
   if (prepared_plugins_ && prepared_plugins_->start_ut_sec == interval.start &&
       prepared_plugins_->dt_sec == dt_sec && prepared_plugins_->pilot_locked == pilot_locked)
     interval.subdivided = prepared_plugins_->subdivided;
@@ -962,6 +964,19 @@ TickResult Universe::advance_motion(
           interval.terrain_candidates.end()
       );
       if (result.blocked) break;
+      bool changed_surface = false;
+      for (const auto &candidate : interval.terrain_candidates) {
+        if (!candidate.surface_admission || candidate.ut_sec != ut_sec_) continue;
+        interval.subdivided = true;
+        prepare_subdivided_actuation(interval, result.facts);
+        const auto admission =
+            physics_manager_->apply_surface_admission(*this, *candidate.surface_admission);
+        result.facts.emplace_back(admission);
+        if (admission.decision != SurfaceAdmission::Decision::enter)
+          interval.refused_surface_admission.insert(admission.craft_id);
+        changed_surface = true;
+      }
+      if (changed_surface) continue;
       if (!interval.terrain_candidates.empty() && ++coverage_prefixes == 64) {
         result.blocked = BlockedTick{
             interval.terrain_candidates.front().craft_id,
@@ -1321,13 +1336,39 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
              forecast.contact}
         );
     }
+    for (const auto &admission : physics_manager_->surface_admission(
+             *this, physics_step, next_ut_sec, ground, interval.refused_surface_admission
+         )) {
+      if (admission.decision == SurfaceAdmission::Decision::retain ||
+          admission.decision == SurfaceAdmission::Decision::refuse) {
+        facts.emplace_back(admission);
+        if (admission.decision == SurfaceAdmission::Decision::refuse)
+          interval.refused_surface_admission.insert(admission.craft_id);
+        continue;
+      }
+      interval.terrain_candidates.push_back(
+          {admission.ut_sec,
+           TimedEventReason::admission_opportunity,
+           admission.craft_id,
+           {},
+           admission.body,
+           {},
+           admission}
+      );
+    }
     const auto terrain_limit = event_limit(interval.terrain_candidates, next_ut_sec);
     std::erase_if(interval.terrain_candidates, [&](const TimedEventCandidate &candidate) {
-      return candidate.reason == TimedEventReason::coverage_limit
+      return candidate.reason != TimedEventReason::localized_collision
                  ? candidate.ut_sec != terrain_limit
                  : candidate.ut_sec - terrain_limit > 1e-7;
     });
     if (terrain_limit == ut_sec_ && !interval.terrain_candidates.empty()) {
+      if (std::ranges::any_of(
+              interval.terrain_candidates, [](const TimedEventCandidate &candidate) {
+                return candidate.surface_admission.has_value();
+              }
+          ))
+        return {};
       const auto id = interval.terrain_candidates.front().craft_id;
       for (auto i = first_recovery_fact; i < last_recovery_fact; ++i)
         std::visit([&](auto &fact) { fact.ut_sec = ut_sec_; }, facts[i]);
