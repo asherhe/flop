@@ -129,6 +129,157 @@ TEST_CASE("Supported craft retire their solver and hold their position at high w
   CHECK((live->state.position.rotate(-angle_rad) - site.position_meters).length() < 1e-9);
 }
 
+TEST_CASE("Thrust wakes landed motion and settles fuel once after a failed wake", "[terrain]") {
+  using namespace craft::plugin;
+  constexpr double radius_meters = 1000;
+  constexpr double thrust_newtons = 600;
+  constexpr double dt_sec = 0.06;
+  Universe world({
+      .bodies = {{"Ground", radius_meters, 8, 100, {}}},
+      .resources = {{"Fuel", "Fuel", 1.0, craft::ResourceFlow::stage}},
+      .physics = {.enabled = true},
+  });
+  TerrainProfile terrain{"Ground", radius_meters};
+  const Vec2d position_meters{radius_meters + terrain.elevation(0) + 1.4, 0};
+  const physics::PartColliders shape{.polygons = {{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}}};
+  const auto id = world.add_craft(
+      {"Lander",
+       craft::CraftOrbitState{"Ground", {position_meters, {}}, 0},
+       {},
+       {{"Pod",
+         "pod",
+         "Pod",
+         {},
+         0,
+         {},
+         {{"CommandPlugin", true, CommandConfig{}},
+          {"EnginePlugin", true, EngineConfig{100.0, thrust_newtons, {1, 0}, {{"Fuel", 1.0}}}},
+          {"ResourceContainerPlugin",
+           true,
+           ResourceConfig{{{"Fuel", 5.0}}, {{"Fuel", 5.0}}, {}}}}}},
+       true},
+      {{"Pod", "Pod", 10, true, {}, {}, shape}}
+  );
+  const auto session = world.open_control(id);
+  REQUIRE(session);
+  test::UniversePhysicsAccess::set_landed(
+      world, id, {world.body("Ground").id(), position_meters, 0}
+  );
+  auto &vehicle = *static_cast<CraftAccess &>(world).mutable_craft(id);
+  auto observer = std::make_unique<CountSettlement>();
+  const auto &counts = *observer;
+  craft::test::PartPluginAccess::install(vehicle.part("pod"), std::move(observer));
+  const auto *fuel = vehicle.part("pod").get_plugin<ResourcePlugin>()->find_slot("Fuel");
+  REQUIRE(fuel);
+  world.control(*session)->submit(SetThrottle{1});
+
+  const CoordFrameSnapshot frame{{0, {position_meters, {}}, world.origin_id("Ground")}};
+  std::vector<std::unique_ptr<physics::PhysicsNeighborhood>> occupied;
+  while (!physics::PhysicsNeighborhood::at_world_capacity())
+    occupied.push_back(
+        std::make_unique<physics::PhysicsNeighborhood>(world.orbital_origins(), frame)
+    );
+  const auto blocked = UniverseTickAccess::tick(world, dt_sec);
+  REQUIRE(blocked.blocked);
+  CHECK(blocked.blocked->reason == TickBlockReason::world_capacity);
+  CHECK(world.ut_sec() == 0);
+  REQUIRE(world.landed_state(id));
+  CHECK(fuel->amount_units == 5);
+  CHECK(counts.evaluations == 0);
+  CHECK(counts.settlements == 0);
+  occupied.clear();
+
+  const auto launched = UniverseTickAccess::tick(world, dt_sec);
+  INFO((launched.blocked ? launched.blocked->detail : ""));
+  REQUIRE_FALSE(launched.blocked);
+  CHECK_FALSE(world.landed_state(id));
+  CHECK(counts.evaluations == 1);
+  CHECK(counts.settlements == 1);
+  CHECK(counts.duration_sec == Catch::Approx(dt_sec));
+  CHECK(fuel->amount_units == Catch::Approx(5 - dt_sec * thrust_newtons / (100 * 9.8)));
+  const auto sample = world.sample_live_craft(id, world.origin_id("Ground"));
+  REQUIRE(sample);
+  CHECK(sample->state.position.length() > position_meters.length());
+}
+
+TEST_CASE("Encounter admission wakes only the parked craft in the approach", "[terrain]") {
+  constexpr double radius_meters = 1000;
+  constexpr double day_length_sec = 100;
+  Universe world({
+      .bodies = {{"Ground", radius_meters, 8, day_length_sec, {}}},
+      .physics = {.enabled = true},
+  });
+  TerrainProfile terrain{"Ground", radius_meters};
+  const Vec2d position_meters{radius_meters + terrain.elevation(0) + 1.2, 0};
+  const auto body = world.body("Ground").id();
+  const auto parked = add_craft(world, position_meters, {});
+  const auto neighbor = add_craft(world, position_meters.rotate(0.025), {});
+  const auto distant = add_craft(world, -position_meters, {});
+  test::UniversePhysicsAccess::set_landed(world, parked, {body, position_meters, 0});
+  test::UniversePhysicsAccess::set_landed(
+      world, neighbor, {body, position_meters.rotate(0.025), 0.025}
+  );
+  test::UniversePhysicsAccess::set_landed(
+      world, distant, {body, -position_meters, std::numbers::pi}
+  );
+  const auto visitor_position = position_meters + Vec2d{5, 0};
+  const auto visitor = add_craft(
+      world,
+      visitor_position,
+      Vec2d{-12, visitor_position.x * 2 * std::numbers::pi / day_length_sec}
+  );
+
+  const auto result = UniverseTickAccess::tick(world, 0.03);
+  INFO((result.blocked ? result.blocked->detail : ""));
+  REQUIRE_FALSE(result.blocked);
+  CHECK_FALSE(world.landed_state(parked));
+  const auto *resident = test::UniversePhysicsAccess::neighborhood(world, parked);
+  REQUIRE(resident);
+  CHECK(resident == test::UniversePhysicsAccess::neighborhood(world, visitor));
+  CHECK(resident->has_terrain());
+  CHECK(world.landed_state(neighbor));
+  CHECK(world.landed_state(distant));
+  CHECK_FALSE(test::UniversePhysicsAccess::neighborhood(world, neighbor));
+  CHECK_FALSE(test::UniversePhysicsAccess::neighborhood(world, distant));
+}
+
+TEST_CASE("Acquiring control wakes a parked craft at its committed pose", "[terrain]") {
+  Universe world({
+      .bodies = {{"Ground", 1000, 8, 100, {}}},
+      .physics = {.enabled = true},
+  });
+  const Vec2d position_meters{1002, 0};
+  const physics::PartColliders shape{.polygons = {{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}}};
+  const auto id = world.add_craft(
+      {"Lander",
+       craft::CraftOrbitState{"Ground", {position_meters, {}}, 0},
+       {},
+       {{"Pod",
+         "pod",
+         "Pod",
+         {},
+         0,
+         {},
+         {{"CommandPlugin", true, craft::plugin::CommandConfig{}}}}},
+       true},
+      {{"Pod", "Pod", 10, true, {}, {}, shape}}
+  );
+  test::UniversePhysicsAccess::set_landed(
+      world, id, {world.body("Ground").id(), position_meters, 0.3}
+  );
+  REQUIRE_FALSE(UniverseTickAccess::tick(world, 10).blocked);
+  const auto before = *world.sample_live_craft(id);
+  REQUIRE(world.open_control(id));
+  CHECK_FALSE(world.landed_state(id));
+  const auto *resident = test::UniversePhysicsAccess::neighborhood(world, id);
+  REQUIRE(resident);
+  CHECK(resident->has_terrain());
+  const auto after = *world.sample_live_craft(id);
+  CHECK(after.ut_sec == before.ut_sec);
+  CHECK(after.state == before.state);
+  CHECK(resident->assembly_motion(id).center_of_mass.velocity.length() < 1e-8);
+}
+
 TEST_CASE("Terrain impact commits before a later rapid craft encounter", "[terrain]") {
   Universe world({.bodies = {{"Ground", 1000, 0.001, 1e30, {}}}, .physics = {.enabled = true}});
   const auto falling = add_craft(world, {1020, 0}, {-100, 0});

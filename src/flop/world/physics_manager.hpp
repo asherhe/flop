@@ -164,6 +164,7 @@ public:
   [[nodiscard]] const physics::PhysicsNeighborhood *neighborhood(CraftId id) const noexcept;
   void collect_inputs(Universe &universe, Step &step);
   void settle_supported_craft(Universe &universe);
+  [[nodiscard]] bool wake_landed(Universe &universe, CraftId id);
   [[nodiscard]] bool resolve_ground_event(
       Universe &universe, const TimedEventCandidate &event, std::vector<TickFact> &facts
   );
@@ -278,6 +279,8 @@ private:
     std::vector<physics::PartColliders> geometry{};
     std::map<CraftId, Member>::node_type incoming;
   };
+  [[nodiscard]] std::unique_ptr<Active> make_landed_neighbor(Universe &universe, CraftId id);
+  void complete_landed_wake(Universe &universe, CraftId id, Active &local);
   [[nodiscard]] std::unique_ptr<Active> make_managed_shadow(
       Universe &universe,
       CraftId id,

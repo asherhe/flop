@@ -15,6 +15,9 @@ struct UniversePhysicsAccess {
   static void set_landed(Universe &universe, CraftId id, LandedState state) {
     auto &entry = universe.craft_.at(id);
     entry.landed = state;
+    const auto session_id = universe.session_for_craft(id);
+    if (const auto *session = universe.control(session_id))
+      entry.landed_control = std::pair{session_id, session->attachment_revision()};
     entry.motion_authority = Universe::MotionAuthority::landed;
     universe.publish_tick(universe.ut_sec());
   }

@@ -441,6 +441,7 @@ std::optional<ControlSessionId> Universe::open_control(CraftId craft) {
   const auto id = static_cast<ControlSessionId>(next_session_id_++);
   sessions_.emplace(id, std::unique_ptr<ControlSession>(new ControlSession(id, craft, *this)));
   craft_sessions_.emplace(craft, id);
+  (void)physics_manager_->wake_landed(*this, craft);
   return id;
 }
 

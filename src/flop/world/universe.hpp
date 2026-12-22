@@ -472,6 +472,7 @@ private:
     std::optional<FrozenState> frozen;
     MotionAuthority motion_authority{MotionAuthority::rails};
     std::optional<LandedState> landed{};
+    std::optional<std::pair<ControlSessionId, std::uint64_t>> landed_control{};
     std::optional<double> last_airtime_reset_ut_sec{};
     std::optional<TerrainContact> pending_touchdown{};
 
