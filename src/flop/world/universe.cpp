@@ -402,6 +402,7 @@ bool Universe::craft_is_frozen(CraftId id) const noexcept {
 }
 
 bool Universe::craft_has_sustained_support(CraftId id) const {
+  if (landed_state(id)) return true;
   const auto *world = physics_manager_->neighborhood(id);
   return world && world->has_sustained_support(id);
 }
@@ -1116,6 +1117,7 @@ TickResult Universe::advance_motion(
       record_advance_failure(error);
     }
   }
+  if (ut_sec_ > interval.start) physics_manager_->settle_supported_craft(*this);
   std::ranges::stable_sort(result.candidates, {}, [](const TimedEventCandidate &candidate) {
     return std::tuple{
         candidate.ut_sec, candidate.reason, candidate.craft_id, candidate.peer, candidate.body

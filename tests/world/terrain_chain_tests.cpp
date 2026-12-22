@@ -534,6 +534,7 @@ TEST_CASE(
   REQUIRE(resident->has_touching_contacts(id));
   SECTION("resting craft stays quiet") {
     const auto at_rest = [&] {
+      if (universe.landed_state(id)) return true;
       const auto part = resident->part_state(id, 0);
       return universe.craft_has_sustained_support(id) && part.velocity_m_per_s.length() < 0.05 &&
              std::abs(part.angular_velocity_rad_per_s) < 0.05;
@@ -541,7 +542,7 @@ TEST_CASE(
     for (int i = 0; i < 1000 && !at_rest(); ++i) {
       REQUIRE_FALSE(test::UniverseTickAccess::tick(universe, 0.01).blocked);
       resident = test::UniversePhysicsAccess::neighborhood(universe, id);
-      REQUIRE(resident);
+      REQUIRE((resident || universe.landed_state(id)));
     }
     REQUIRE(at_rest());
     for (int i = 0; i < 50; ++i) {

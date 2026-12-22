@@ -1508,6 +1508,59 @@ std::vector<PhysicsManager::Pair> PhysicsManager::prepared_clear_pass_links(
 }
 
 
+void PhysicsManager::settle_supported_craft(Universe &universe) {
+  std::vector<std::pair<CraftId, LandedState>> resting;
+  for (const auto &local : active_) {
+    if (!local->surface_admitted) continue;
+    const auto body = local->world.terrain_body();
+    if (!body) continue;
+    const auto &frame = local->world.snapshot();
+    const auto timing = local->world.contact_timing();
+    for (const auto &[id, member] : local->members) {
+      const auto &entry = universe.craft_.at(id);
+      if (!entry.solver_owns_motion() || local->world.has_touching_contacts(id, false) ||
+          instant_participant(id, universe.ut_sec()))
+        continue;
+      const auto support = timing.terrain_episodes.find({id, *body});
+      if (support == timing.terrain_episodes.end() ||
+          support->second.quiet_sec < physics::SUPPORT_QUIET_SEC)
+        continue;
+      const auto required = mandatory_reasons(universe, id, true);
+      if (required &
+          (reason_bit(MandatoryReason::actuation) | reason_bit(MandatoryReason::autosteer) |
+           reason_bit(MandatoryReason::pending_part_load) | reason_bit(MandatoryReason::contact)))
+        continue;
+      const auto motion = local->world.assembly_motion(id).center_of_mass;
+      const auto &craft = *entry.craft;
+      const auto relative_spin_rad_per_s =
+          craft.newtonian().angular_velocity_rad_per_s() - frame.angular_velocity_rad_per_s;
+      const auto extent_meters = interaction_radius(universe, id).value_or(0);
+      if (motion.velocity.length() + std::abs(relative_spin_rad_per_s) * extent_meters >
+          physics::SUPPORT_NORMAL_SPEED_METERS_PER_SEC)
+        continue;
+      resting.emplace_back(
+          id,
+          LandedState{
+              *body,
+              motion.position + frame.origin_offset_meters.rotate(-frame.orientation_rad),
+              shortest_angle_delta(frame.orientation_rad, craft.newtonian().angle_rad())
+          }
+      );
+    }
+  }
+  for (const auto &[id, landed] : resting) {
+    auto &entry = universe.craft_.at(id);
+    entry.landed = landed;
+    entry.motion_authority = Universe::MotionAuthority::landed;
+    entry.last_valid = universe.landed_frame(landed, universe.ut_sec()).origin;
+    std::erase_if(universe.encounters_, [&](const auto &pair) {
+      return pair.first.first == id || pair.first.second == id;
+    });
+    release_craft(universe, id);
+  }
+  if (!resting.empty()) universe.publish_tick(universe.ut_sec());
+}
+
 bool PhysicsManager::resolve_ground_event(
     Universe &universe, const TimedEventCandidate &event, std::vector<TickFact> &facts
 ) {

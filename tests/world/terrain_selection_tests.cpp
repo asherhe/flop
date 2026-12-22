@@ -75,6 +75,60 @@ TEST_CASE("Landed motion follows the body analytically across long intervals", "
   CHECK_FALSE(test::UniversePhysicsAccess::neighborhood(world, id));
 }
 
+TEST_CASE("Supported craft retire their solver and hold their position at high warp", "[terrain]") {
+  constexpr double radius_meters = 1000;
+  constexpr double day_length_sec = 100;
+  TerrainProfile terrain{"Planet", radius_meters};
+  Universe world({
+      .bodies = {{"Planet", radius_meters, 8, day_length_sec, {}}},
+      .physics = {.enabled = true},
+  });
+  const auto distance_meters = radius_meters + terrain.elevation(0) + 2;
+  const auto velocity_m_per_s = Vec2d{-10, distance_meters * 2 * std::numbers::pi / day_length_sec};
+  const physics::PartColliders shape{
+      .polygons = {{{-0.5, -0.5}, {0.5, -0.5}, {0.5, 0.5}, {-0.5, 0.5}}}
+  };
+  const auto id = world.add_craft(
+      {"Lander",
+       craft::CraftOrbitState{"Planet", {{distance_meters, 0}, velocity_m_per_s}, 0},
+       {},
+       {{"Pod",
+         "pod",
+         "Pod",
+         {},
+         0,
+         {},
+         {{"CommandPlugin", true, craft::plugin::CommandConfig{}}}}},
+       true},
+      {{"Pod", "Pod", 10, true, {}, {}, shape}}
+  );
+  SECTION("passive") {}
+  SECTION("controlled") {
+    REQUIRE(world.open_control(id));
+  }
+  REQUIRE_FALSE(UniverseTickAccess::tick(world, 0.23).blocked);
+  for (int i = 0; i < 600 && !world.landed_state(id); ++i) {
+    const auto tick = UniverseTickAccess::tick(world, 1.0 / 60);
+    INFO((tick.blocked ? tick.blocked->detail : ""));
+    REQUIRE_FALSE(tick.blocked);
+  }
+  REQUIRE(world.landed_state(id));
+  const auto site = *world.landed_state(id);
+  REQUIRE_FALSE(test::UniversePhysicsAccess::neighborhood(world, id));
+  world.submit(StepWarp{20});
+  REQUIRE_FALSE(world.step(StepRequest::service).blocked);
+  CHECK(world.warp().rails_only);
+  REQUIRE_FALSE(UniverseTickAccess::tick(world, 1e8).blocked);
+  REQUIRE(world.landed_state(id));
+  CHECK(world.landed_state(id)->position_meters == site.position_meters);
+  CHECK(world.landed_state(id)->attitude_rad == site.attitude_rad);
+  CHECK_FALSE(test::UniversePhysicsAccess::neighborhood(world, id));
+  const auto live = world.sample_live_craft(id, world.origin_id("Planet"));
+  REQUIRE(live);
+  const auto angle_rad = world.body("Planet").rotation().angle_rad(world.ut_sec());
+  CHECK((live->state.position.rotate(-angle_rad) - site.position_meters).length() < 1e-9);
+}
+
 TEST_CASE("Terrain impact commits before a later rapid craft encounter", "[terrain]") {
   Universe world({.bodies = {{"Ground", 1000, 0.001, 1e30, {}}}, .physics = {.enabled = true}});
   const auto falling = add_craft(world, {1020, 0}, {-100, 0});

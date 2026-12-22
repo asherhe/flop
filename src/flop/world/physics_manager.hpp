@@ -163,6 +163,7 @@ public:
 
   [[nodiscard]] const physics::PhysicsNeighborhood *neighborhood(CraftId id) const noexcept;
   void collect_inputs(Universe &universe, Step &step);
+  void settle_supported_craft(Universe &universe);
   [[nodiscard]] bool resolve_ground_event(
       Universe &universe, const TimedEventCandidate &event, std::vector<TickFact> &facts
   );
