@@ -3,6 +3,7 @@
 #include <functional>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -50,6 +51,9 @@ struct CameraGesture {
   bool cycle_view{};
 
   bool apply_focus(camera::State &camera, const world::Universe &universe) const;
+  [[nodiscard]] std::optional<std::string_view> apply_reference(
+      camera::State &camera, const world::Universe &universe
+  ) const;
 };
 
 struct TonemapGesture {

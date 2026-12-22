@@ -232,12 +232,11 @@ bool present_frame(
       if (!view::camera::available(camera.reference(), input.active))
         camera.convert_reference(view::camera::Reference::free, universe);
     }
-    bool cycled_active_view = false;
+    std::optional<std::string_view> cycle_announcement;
     for (const auto &gesture : input.camera) {
       auto &camera = camera_for(gesture.view);
       if (gesture.cycle_view) {
-        camera.cycle_reference(gesture.view, universe);
-        cycled_active_view |= gesture.view == input.active;
+        cycle_announcement = gesture.apply_reference(camera, universe);
         continue;
       }
       if (gesture.focus) {
@@ -255,14 +254,7 @@ bool present_frame(
       const auto name = focus_name(universe, *announced_focus);
       if (!name.empty()) state.announcement.show(std::format("Focus: {}", name));
     }
-    if (cycled_active_view) {
-      using view::camera::Reference;
-      switch (camera_for(input.active).reference()) {
-      case Reference::free: state.announcement.show("Free view"); break;
-      case Reference::surface: state.announcement.show("Surface view"); break;
-      case Reference::craft: state.announcement.show("Craft view"); break;
-      }
-    }
+    if (cycle_announcement) state.announcement.show(std::string(*cycle_announcement));
     const auto &settings = input.active == view::ViewMode::map ? state.views.map.post_process
                                                                : state.views.flight.post_process;
     const auto previous = settings.effective_exposure_stops();

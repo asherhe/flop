@@ -86,6 +86,19 @@ bool CameraGesture::apply_focus(camera::State &camera, const world::Universe &un
   return camera.frame_focus(target, universe, view, preserve_span);
 }
 
+std::optional<std::string_view> CameraGesture::apply_reference(
+    camera::State &camera, const world::Universe &universe
+) const {
+  if (!cycle_view) return std::nullopt;
+  camera.cycle_reference(view, universe);
+  switch (camera.reference()) {
+  case camera::Reference::free: return "Free view";
+  case camera::Reference::surface: return "Surface view";
+  case camera::Reference::craft: return "Craft view";
+  }
+  return std::nullopt;
+}
+
 void TonemapGesture::apply(ViewState &views) const {
   auto &settings = view == ViewMode::map ? views.map.post_process : views.flight.post_process;
   auto &stops = settings.exposure_stops;

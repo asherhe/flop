@@ -8,6 +8,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#include "flop/view/announcement.hpp"
 #include "flop/view/input_router.hpp"
 
 namespace {
@@ -775,11 +776,18 @@ TEST_CASE("V targets the minimap camera under the pointer") {
   camera::State flight_camera{std::string{"Root"}};
   camera::State map_camera{std::string{"Root"}};
   using camera::Reference;
-  const auto apply = [&](const RoutedInput &input) {
+  Announcement announcement;
+  const auto apply = [&](const RoutedInput &input,
+                         std::initializer_list<std::string_view> expected) {
+    REQUIRE(input.camera.size() == expected.size());
+    auto text = expected.begin();
     for (const auto &gesture : input.camera) {
       REQUIRE(gesture.cycle_view);
       auto &camera = gesture.view == ViewMode::map ? map_camera : flight_camera;
-      camera.cycle_reference(gesture.view, world);
+      const auto message = gesture.apply_reference(camera, world);
+      REQUIRE(message);
+      announcement.show(std::string(*message));
+      CHECK(announcement.draw().text == *text++);
     }
   };
 
@@ -794,7 +802,7 @@ TEST_CASE("V targets the minimap camera under the pointer") {
   REQUIRE(inside.camera.size() == 3);
   for (const auto &gesture : inside.camera)
     CHECK(gesture.view == ViewMode::map);
-  apply(inside);
+  apply(inside, {"Surface view", "Free view", "Surface view"});
   CHECK(map_camera.reference() == Reference::surface);
   CHECK(flight_camera.reference() == Reference::free);
 
@@ -809,7 +817,7 @@ TEST_CASE("V targets the minimap camera under the pointer") {
   REQUIRE(outside.camera.size() == 3);
   for (const auto &gesture : outside.camera)
     CHECK(gesture.view == ViewMode::flight);
-  apply(outside);
+  apply(outside, {"Surface view", "Craft view", "Free view"});
   CHECK(flight_camera.reference() == Reference::free);
   CHECK(map_camera.reference() == Reference::surface);
 
@@ -818,6 +826,7 @@ TEST_CASE("V targets the minimap camera under the pointer") {
       route(router, context, {PointerMotion{{25, 20}, {}}, KeyInput{InputKey::v, true}});
   CHECK(consumed.camera.empty());
   REQUIRE(consumed.field.size() == 1);
+  CHECK(announcement.draw().text == "Free view");
   CHECK(map_camera.reference() == Reference::surface);
   CHECK(flight_camera.reference() == Reference::free);
 }
