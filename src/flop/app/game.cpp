@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <format>
 #include <iterator>
 #include <set>
@@ -24,15 +25,20 @@ std::vector<std::string> GameUpdate::collision_announcements(
       const bool crash = ground->first_impact &&
                          ground->incoming_m_per_s.length() >= physics::CRASH_SPEED_METERS_PER_SEC;
       if (!crash && !ground->sustained_support) continue;
-      const std::array involved{ground->part.craft};
-      if (ground->controlled_at_impact && ground->airborne_sec <= physics::TOUCHDOWN_AIRTIME_SEC &&
-          mode == view::ViewMode::flight &&
-          view::collision_visible(universe, camera, viewport, involved))
-        continue;
       const auto *craft = universe.find_craft(ground->part.craft);
       const auto bodies = universe.bodies();
       const auto body = std::ranges::find(bodies, ground->terrain.body, &world::CelestialBody::id);
       if (!craft || body == bodies.end()) continue;
+      const double radius_meters = body->config().radius_meters;
+      const double gravity_m_per_s2 =
+          body->gravitational_parameter() / radius_meters / radius_meters;
+      const double airtime_gate_sec =
+          std::sqrt(2 * physics::TOUCHDOWN_REFERENCE_HEIGHT_METERS / gravity_m_per_s2);
+      const std::array involved{ground->part.craft};
+      if (ground->controlled_at_impact && ground->airborne_sec <= airtime_gate_sec &&
+          mode == view::ViewMode::flight &&
+          view::collision_visible(universe, camera, viewport, involved))
+        continue;
       announcements.push_back(std::format(
           "{} {} {}", craft->name(), crash ? "crashed into" : "touched down on", body->name()
       ));

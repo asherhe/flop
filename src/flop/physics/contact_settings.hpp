@@ -14,7 +14,8 @@ inline constexpr double SUPPORT_NORMAL_SPEED_METERS_PER_SEC = 0.5;
 inline constexpr double CONTACT_EPISODE_RELEASE_SEC = 0.02;
 
 // provisional announcement cutoffs
-inline constexpr double TOUCHDOWN_AIRTIME_SEC = 5.0;
+inline constexpr double TOUCHDOWN_REFERENCE_HEIGHT_METERS = 50.0;
+inline constexpr double TOUCHDOWN_SEQUENCE_GAP_SEC = 5.0;
 inline constexpr double CRASH_SPEED_METERS_PER_SEC = 10.0;
 
 } // namespace flop::physics

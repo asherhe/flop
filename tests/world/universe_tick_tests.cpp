@@ -2370,10 +2370,21 @@ TEST_CASE("Collision announcements use the flight viewport and include unpiloted
   CHECK(update.collision_announcements(universe, view::ViewMode::flight, camera, {800, 600}).size() == 1);
 }
 
-TEST_CASE("Ground impact announcements use visibility, control, airtime and relative speed") {
+TEST_CASE("Ground announcements use surface gravity, visibility, control and relative speed") {
   using namespace flop;
   using namespace flop::world;
-  world::test::CollisionFixture fixture{world::test::CollisionFixture::Kind::centered, 1};
+  double surface_gravity_m_per_s2 = 9.8;
+  double below_gate_sec = 3.19;
+  double above_gate_sec = 3.20;
+  SECTION("Earth-like gravity") {}
+  SECTION("low gravity") {
+    surface_gravity_m_per_s2 = 1.62;
+    below_gate_sec = 7.85;
+    above_gate_sec = 7.86;
+  }
+  world::test::CollisionFixture fixture{
+      world::test::CollisionFixture::Kind::centered, 1, 10, true, surface_gravity_m_per_s2
+  };
   const auto id = fixture.ids.front();
   const auto &universe = fixture.universe;
   const view::camera::State camera{id};
@@ -2395,7 +2406,7 @@ TEST_CASE("Ground impact announcements use visibility, control, airtime and rela
       .continued = false,
       .closing_speed_meters_per_sec = 5,
       .first_impact = true,
-      .airborne_sec = 5.0,
+      .airborne_sec = below_gate_sec,
       .controlled_at_impact = true
   }));
   const auto announce = [&](const view::camera::State &viewpoint) {
@@ -2410,7 +2421,7 @@ TEST_CASE("Ground impact announcements use visibility, control, airtime and rela
   ground.controlled_at_impact = false;
   CHECK(announce(camera) == touchdown);
   ground.controlled_at_impact = true;
-  ground.airborne_sec = 5.01;
+  ground.airborne_sec = above_gate_sec;
   CHECK(announce(camera) == touchdown);
   ground.incoming_m_per_s = {-6, 8};
   ground.first_impact = true;

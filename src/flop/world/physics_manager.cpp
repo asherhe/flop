@@ -2499,7 +2499,7 @@ void PhysicsManager::publish_collisions(
       contact.controlled_at_impact = session && session->attached();
       auto &pending = entry.pending_touchdown;
       if (!pending || pending->terrain.body != contact.terrain.body ||
-          contact.airborne_sec > physics::TOUCHDOWN_AIRTIME_SEC) {
+          contact.airborne_sec > physics::TOUCHDOWN_SEQUENCE_GAP_SEC) {
         pending = contact;
       } else if (contact.incoming_m_per_s.length() >= physics::CRASH_SPEED_METERS_PER_SEC) {
         pending->incoming_m_per_s = contact.incoming_m_per_s;
