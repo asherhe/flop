@@ -7,7 +7,6 @@
 #include <optional>
 #include <set>
 #include <span>
-#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -68,13 +67,20 @@ using AssemblySteps = std::map<world::CraftId, AssemblyStep>;
 
 using ContactPair = std::pair<world::CraftId, world::CraftId>;
 
+struct TerrainContactKey {
+  world::CraftId craft;
+  std::uint64_t part_id;
+  world::TerrainSegmentId segment;
+  auto operator<=>(const TerrainContactKey &) const = default;
+};
+
 struct ContactTiming {
   std::set<ContactPair> pairs;
   double planned_duration{};
   double quiet_duration{};
   std::set<ContactPair> loaded_pairs;
   // terrain history is solver-local and never forms a craft encounter pair
-  std::set<std::tuple<world::CraftId, std::uint64_t, world::TerrainSegmentId>> terrain_contacts;
+  std::set<TerrainContactKey> terrain_contacts;
 };
 
 struct NeighborhoodContactSample {

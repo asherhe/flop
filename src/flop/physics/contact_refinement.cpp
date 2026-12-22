@@ -421,7 +421,7 @@ void ContactRefinement::remove(world::CraftId id) {
     return pair.first == id || pair.second == id;
   });
   std::erase_if(timing_.terrain_contacts, [&](const auto &contact) {
-    return std::get<0>(contact) == id;
+    return contact.craft == id;
   });
   if (timing_.pairs.empty() && timing_.loaded_pairs.empty() && timing_.terrain_contacts.empty())
     timing_ = {};
@@ -460,7 +460,7 @@ NeighborhoodContactSample ContactRefinement::observe(
             bodies[craft_index].craft,
             *static_cast<const craft::PartId *>(b2Shape_GetUserData(craft_shape))
         };
-        const auto key = std::tuple{part.craft, part.part.numeric(), *segment->terrain};
+        const TerrainContactKey key{part.craft, part.part.numeric(), *segment->terrain};
         const auto normal = ground_first ? contact.manifold.normal : b2Neg(contact.manifold.normal);
         for (int k = 0; k < contact.manifold.pointCount; ++k) {
           const auto &point = contact.manifold.points[k];
