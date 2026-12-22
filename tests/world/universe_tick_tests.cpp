@@ -2395,7 +2395,7 @@ TEST_CASE("Ground impact announcements use visibility, control, airtime and rela
       .continued = false,
       .closing_speed_meters_per_sec = 5,
       .first_impact = true,
-      .airborne_sec = 30.0,
+      .airborne_sec = 5.0,
       .controlled_at_impact = true
   }));
   const auto announce = [&](const view::camera::State &viewpoint) {
@@ -2406,7 +2406,7 @@ TEST_CASE("Ground impact announcements use visibility, control, airtime and rela
   ground.controlled_at_impact = false;
   CHECK(announce(camera) == touchdown);
   ground.controlled_at_impact = true;
-  ground.airborne_sec = 30.01;
+  ground.airborne_sec = 5.01;
   CHECK(announce(camera) == touchdown);
   ground.incoming_m_per_s = {-6, 8};
   CHECK(announce(camera) == crash);
