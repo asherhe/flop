@@ -40,6 +40,7 @@ struct State {
 
   [[nodiscard]] const Focus &anchor() const { return anchor_; }
   [[nodiscard]] Reference reference() const { return reference_; }
+  [[nodiscard]] std::optional<double> frozen_angle_rad() const { return frozen_angle_rad_; }
   [[nodiscard]] static double clamp_span(double span, ViewMode view);
   [[nodiscard]] Vec2d world_offset(const world::Universe &universe) const;
 
@@ -93,6 +94,8 @@ private:
   double offset_axes_at_epoch_rad_{};
   bool angle_transition_pending_{};
   std::optional<Tween> angle_tween_;
+  std::optional<double> frozen_angle_rad_;
+  bool angle_unfreezing_{};
 
   void advance_angle(double real_elapsed, const world::Universe &universe);
   std::optional<FocusTween> focus_tween_;

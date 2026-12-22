@@ -15,6 +15,8 @@ namespace flop::view::camera {
 namespace {
 
 constexpr double tween_sec = 0.25;
+// provisional distances from the body center, as multiples of the camera span
+constexpr double polar_threshold_span = 0.05;
 
 double offset_axes_rad(const State &state, const world::Universe &universe) {
   const auto *craft = std::get_if<world::CraftId>(&state.anchor());
@@ -37,27 +39,43 @@ double offset_axes_rad(const State &state, const world::Universe &universe) {
   return 0;
 }
 
-std::optional<double> angle_rad(const State &state, const world::Universe &universe) {
+struct SurfaceCenter {
+  Vec2d radial;
+  double spin_rad;
+};
+
+std::optional<SurfaceCenter> surface_center(const State &state, const world::Universe &universe) {
+  const auto *name = std::get_if<std::string>(&state.anchor());
+  Vec2d radial = state.world_offset(universe);
+  if (!name) {
+    const auto sample = universe.sample_live_craft(std::get<world::CraftId>(state.anchor()));
+    if (!sample) return std::nullopt;
+    name = &universe.orbital_origins().origin(sample->output_origin_id).name;
+    radial += sample->state.position;
+  }
+  if (!universe.find_body_id(*name)) return std::nullopt;
+  return SurfaceCenter{radial, universe.body(*name).rotation().angle_rad(universe.ut_sec())};
+}
+
+std::optional<double> derived_angle_rad(const State &state, const world::Universe &universe) {
   switch (state.reference()) {
   case Reference::free: return 0;
   case Reference::surface: {
-    const auto *name = std::get_if<std::string>(&state.anchor());
-    Vec2d radial = state.world_offset(universe);
-    if (!name) {
-      const auto sample = universe.sample_live_craft(std::get<world::CraftId>(state.anchor()));
-      if (!sample) return std::nullopt;
-      name = &universe.orbital_origins().origin(sample->output_origin_id).name;
-      radial += sample->state.position;
-    }
-    if (radial == Vec2d{} || !universe.find_body_id(*name)) return std::nullopt;
-    const double spin = universe.body(*name).rotation().angle_rad(universe.ut_sec());
-    radial = radial.rotate(-spin);
+    const auto center = surface_center(state, universe);
+    if (!center || center->radial == Vec2d{}) return std::nullopt;
+    const auto radial = center->radial.rotate(-center->spin_rad);
     const double longitude_rad = std::atan2(radial.y, radial.x);
-    return shortest_angle_delta(0, longitude_rad + spin - std::numbers::pi / 2);
+    return shortest_angle_delta(0, longitude_rad + center->spin_rad - std::numbers::pi / 2);
   }
   case Reference::craft: return offset_axes_rad(state, universe);
   }
   return 0;
+}
+
+std::optional<double> angle_rad(const State &state, const world::Universe &universe) {
+  if (state.reference() == Reference::surface && state.frozen_angle_rad())
+    return state.frozen_angle_rad();
+  return derived_angle_rad(state, universe);
 }
 
 } // namespace
@@ -110,6 +128,8 @@ void State::convert_reference(Reference reference, const world::Universe &univer
   // rebase the axes at this epoch so conversion retains the exact offset
   offset = world_offset(universe);
   reference_ = reference;
+  frozen_angle_rad_.reset();
+  angle_unfreezing_ = false;
   offset_axes_at_epoch_rad_ = offset_axes_rad(*this, universe);
   angle_transition_pending_ = true;
   advance_angle(0, universe);
@@ -168,7 +188,29 @@ bool State::frame_focus(
 }
 
 void State::advance_angle(double real_elapsed, const world::Universe &universe) {
-  const auto target = angle_rad(*this, universe);
+  const auto center =
+      reference_ == Reference::surface ? surface_center(*this, universe) : std::nullopt;
+  if (!center) {
+    frozen_angle_rad_.reset();
+    angle_unfreezing_ = false;
+  } else {
+    const double distance = center->radial.length();
+    if (distance <= polar_threshold_span * lens_span_meters &&
+        (!frozen_angle_rad_ || angle_unfreezing_)) {
+      frozen_angle_rad_ = orientation_rad;
+      angle_unfreezing_ = false;
+      angle_tween_.reset();
+    } else if (
+        frozen_angle_rad_ && !angle_unfreezing_ && distance > polar_threshold_span * lens_span_meters
+    ) {
+      angle_unfreezing_ = true;
+      const auto target = derived_angle_rad(*this, universe);
+      if (target) angle_tween_ = Tween{orientation_rad, *target};
+    }
+  }
+
+  const auto target =
+      angle_unfreezing_ ? derived_angle_rad(*this, universe) : angle_rad(*this, universe);
   const bool transition = std::exchange(angle_transition_pending_, false);
   if (!target) {
     angle_tween_.reset();
@@ -177,19 +219,33 @@ void State::advance_angle(double real_elapsed, const world::Universe &universe) 
   if (transition) angle_tween_ = Tween{orientation_rad, *target};
   if (angle_tween_) {
     auto &tween = *angle_tween_;
+    const double previous_t = std::min(tween.elapsed_sec / tween_sec, 1.0);
+    const double previous_progress = previous_t * previous_t * (3.0 - 2.0 * previous_t);
     tween.elapsed_sec += std::max(0.0, real_elapsed);
     if (tween.elapsed_sec < tween_sec) {
       const double t = tween.elapsed_sec / tween_sec;
       const double progress = t * t * (3.0 - 2.0 * t);
-      orientation_rad =
-          tween.start_angle_rad +
-          shortest_angle_delta(tween.start_angle_rad, tween.target_angle_rad) * progress +
-          shortest_angle_delta(tween.target_angle_rad, *target);
+      if (angle_unfreezing_) {
+        const double remaining = 1.0 - previous_progress;
+        const double fraction =
+            remaining > 0.0 ? std::clamp((progress - previous_progress) / remaining, 0.0, 1.0)
+                            : 1.0;
+        orientation_rad += shortest_angle_delta(orientation_rad, *target) * fraction;
+      } else {
+        orientation_rad =
+            tween.start_angle_rad +
+            shortest_angle_delta(tween.start_angle_rad, tween.target_angle_rad) * progress +
+            shortest_angle_delta(tween.target_angle_rad, *target);
+      }
       return;
     }
     angle_tween_.reset();
   }
   orientation_rad = *target;
+  if (angle_unfreezing_) {
+    frozen_angle_rad_.reset();
+    angle_unfreezing_ = false;
+  }
 }
 
 void State::advance_focus(double real_elapsed, const world::Universe &universe) {

@@ -1399,3 +1399,161 @@ TEST_CASE("Rotated picking and the steering handle agree on the world bearing") 
   CHECK(menu.projected(map.viewport, map.projection, map.camera_position_meters)
             .drawable_offset.approx(pixels));
 }
+
+TEST_CASE("Surface view freezes the entry angle and keeps polar pan deltas stable") {
+  using namespace flop;
+  using namespace flop::view;
+  world::Universe world({.bodies = {{"Root", 1000, 1, 100, {}}}});
+  camera::State camera{std::string{"Root"}};
+  camera.offset = {7.5, 0};
+  camera.lens_span_meters = 100;
+  camera.convert_reference(camera::Reference::surface, world);
+  camera.advance_focus(0.25, world);
+  const double entry_angle = camera.orientation_rad;
+  const Viewport viewport{400, 400};
+  for (const double pixels : {-10.0, -10.0, -10.0, -10.0}) {
+    const auto before = camera.world_offset(world);
+    const auto shift = -camera.projection(viewport).unproject_direction({0, pixels}) / 4.0;
+    camera.update({.pan_y = pixels}, viewport, viewport, ViewMode::map, world);
+    CHECK(camera.world_offset(world).approx(before + shift));
+    REQUIRE(camera.frozen_angle_rad());
+    CHECK(camera.orientation_rad == Catch::Approx(entry_angle));
+    camera.advance_focus(0.1, world);
+    CHECK(camera.orientation_rad == Catch::Approx(entry_angle));
+  }
+  CHECK(camera.world_offset(world).x < 0);
+}
+
+TEST_CASE("Surface polar threshold freezes and tweens out") {
+  using namespace flop;
+  using namespace flop::view;
+  world::Universe world({.bodies = {{"Root", 1000, 1, 100, {}}}});
+  camera::State camera{std::string{"Root"}};
+  camera.offset = {4, 0};
+  camera.lens_span_meters = 100;
+  camera.convert_reference(camera::Reference::surface, world);
+  camera.advance_focus(0.25, world);
+  REQUIRE(camera.frozen_angle_rad());
+  const double entry_angle = camera.orientation_rad;
+  for (const Vec2d center : {Vec2d{0, 4.5}, Vec2d{-4.5, 0}, Vec2d{0, -5}, Vec2d{5, 0}}) {
+    camera.offset = center;
+    camera.advance_focus(0.3, world);
+    REQUIRE(camera.frozen_angle_rad());
+    CHECK(camera.orientation_rad == Catch::Approx(entry_angle));
+  }
+  camera.offset = {5.1, 0};
+  camera.advance_focus(0, world);
+  CHECK(camera.orientation_rad == Catch::Approx(entry_angle));
+  REQUIRE(camera.frozen_angle_rad());
+  camera.advance_focus(0.125, world);
+  CHECK(camera.orientation_rad == Catch::Approx(-std::numbers::pi / 4));
+  REQUIRE(camera.frozen_angle_rad());
+  camera.offset = {0, 6};
+  camera.advance_focus(0, world);
+  CHECK(camera.orientation_rad == Catch::Approx(-std::numbers::pi / 4));
+  camera.offset = {5.1, 0};
+  camera.advance_focus(0.125, world);
+  CHECK(camera.world_offset(world).approx({5.1, 0}));
+  CHECK(camera.lens_span_meters == 100);
+  CHECK(camera.orientation_rad == Catch::Approx(-std::numbers::pi / 2));
+  CHECK_FALSE(camera.frozen_angle_rad());
+  camera.offset = {0, 40};
+  camera.advance_focus(0, world);
+  CHECK_FALSE(camera.frozen_angle_rad());
+  CHECK(camera.orientation_rad == Catch::Approx(0).margin(1e-12));
+}
+
+TEST_CASE("Returning to the polar entry region interrupts the exit tween") {
+  using namespace flop;
+  using namespace flop::view;
+  world::Universe world({.bodies = {{"Root", 1000, 1, 100, {}}}});
+  camera::State camera{std::string{"Root"}};
+  camera.offset = {};
+  camera.lens_span_meters = 100;
+  camera.convert_reference(camera::Reference::surface, world);
+  camera.advance_focus(0.25, world);
+  camera.offset = {60, 0};
+  camera.advance_focus(0.125, world);
+  const double interrupted = camera.orientation_rad;
+  camera.offset = {0, 4};
+  camera.advance_focus(0.25, world);
+  REQUIRE(camera.frozen_angle_rad());
+  CHECK(camera.orientation_rad == Catch::Approx(interrupted));
+  CHECK(*camera.frozen_angle_rad() == Catch::Approx(interrupted));
+}
+
+TEST_CASE("Surface polar zoom retains its pivot and frozen angle") {
+  using namespace flop;
+  using namespace flop::view;
+  world::Universe world({.bodies = {{"Root", 1000, 1, 100, {}}}});
+  camera::State camera{std::string{"Root"}};
+  camera.offset = {1, 1};
+  camera.lens_span_meters = 100;
+  camera.convert_reference(camera::Reference::surface, world);
+  camera.advance_focus(0.25, world);
+  REQUIRE(camera.frozen_angle_rad());
+  const auto angle = camera.orientation_rad;
+  const Viewport viewport{400, 400};
+  const Vec2d cursor{210, 195};
+  for (double zoom : {1.0, -1.0, 0.5}) {
+    const auto before = camera.pick(cursor, viewport, viewport, world);
+    REQUIRE(before);
+    camera.update({.zoom = zoom, .zoom_pivot = cursor}, viewport, viewport, ViewMode::map, world);
+    const auto after = camera.pick(cursor, viewport, viewport, world);
+    REQUIRE(after);
+    CHECK(after->approx(*before, 0, 1e-10));
+    CHECK(camera.orientation_rad == Catch::Approx(angle));
+    REQUIRE(camera.frozen_angle_rad());
+  }
+
+  camera::State exiting{std::string{"Root"}};
+  exiting.offset = {2.5, 0};
+  exiting.lens_span_meters = 100;
+  exiting.convert_reference(camera::Reference::surface, world);
+  exiting.advance_focus(0.25, world);
+  const Vec2d exit_cursor{300, 200};
+  const auto before_exit = exiting.pick(exit_cursor, viewport, viewport, world);
+  REQUIRE(before_exit);
+  exiting.update({.zoom = 6, .zoom_pivot = exit_cursor}, viewport, viewport, ViewMode::map, world);
+  const auto after_exit = exiting.pick(exit_cursor, viewport, viewport, world);
+  REQUIRE(after_exit);
+  CHECK(after_exit->approx(*before_exit, 0, 1e-10));
+  CHECK(exiting.orientation_rad == Catch::Approx(0));
+  REQUIRE(exiting.frozen_angle_rad());
+  exiting.advance_focus(0.125, world);
+  CHECK(exiting.orientation_rad != Catch::Approx(0));
+}
+
+TEST_CASE("Polar reference conversion preserves center and span for a craft anchor") {
+  using namespace flop;
+  using namespace flop::view;
+  world::Universe world({.bodies = {{"Root", 1000, 1, 100, {}}}});
+  const auto id = world.add_craft(
+      {"Test",
+       craft::CraftOrbitState{"Root", {{1050, 0}, {0, 10}}, 0},
+       {},
+       {{"Pod", "a", "A", {}, 0, {}, {}}},
+       true},
+      {{"Pod", "Pod", 1, true, {}}}
+  );
+  camera::State camera{id};
+  camera.offset = {-1048, 0};
+  camera.lens_span_meters = 100;
+  const auto center = camera.world_offset(world);
+  camera.convert_reference(camera::Reference::surface, world);
+  REQUIRE(camera.frozen_angle_rad());
+  for (double elapsed : {0.0, 0.125, 0.125}) {
+    camera.advance_focus(elapsed, world);
+    CHECK(camera.world_offset(world).approx(center));
+    CHECK(camera.lens_span_meters == 100);
+  }
+  const double before = camera.orientation_rad;
+  camera.convert_reference(camera::Reference::craft, world);
+  CHECK_FALSE(camera.frozen_angle_rad());
+  CHECK(camera.orientation_rad == before);
+  for (double elapsed : {0.0, 0.125, 0.125}) {
+    camera.advance_focus(elapsed, world);
+    CHECK(camera.world_offset(world).approx(center));
+    CHECK(camera.lens_span_meters == 100);
+  }
+}
