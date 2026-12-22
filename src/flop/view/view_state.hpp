@@ -18,7 +18,7 @@ enum class ViewMode : std::uint8_t { flight, map };
 
 struct FlightViewState {
   world::CraftId subject{};
-  CameraState camera;
+  camera::State camera;
   PostProcessSettings post_process{.view_exposure_stops = 1.0f};
   SolarExposure solar_exposure;
   std::map<std::string, TerrainView> terrain_views;
@@ -95,7 +95,7 @@ private:
 
 struct MapViewState {
   world::CraftId subject{};
-  CameraState camera{{}, CameraZoom::map};
+  camera::State camera{{}, camera::CameraZoom::map};
   MapPresentation presentation;
   // Map objects own their edge treatment. Fullscreen SMAA softens the planet grid.
   PostProcessSettings post_process{.antialiasing = false, .view_exposure_stops = 2.0f};

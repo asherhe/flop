@@ -1297,7 +1297,7 @@ TEST_CASE("Flight visibility follows the camera across local physics and rails")
   REQUIRE_FALSE(UniversePhysicsAccess::neighborhood(universe)->contains(b));
   REQUIRE_FALSE(UniversePhysicsAccess::neighborhood(universe)->contains(c));
 
-  view::CameraState camera{a};
+  view::camera::State camera{a};
   camera.lens_span_meters = 24;
   const view::FlightBuildInputs context{
       universe, a, {{"Sun", "white", {}, {}, {}}, {"Hamswell", "white", {}, {}, {}}}
@@ -1346,7 +1346,7 @@ TEST_CASE("Flight sprites and mounted lights follow committed Box2D part poses")
   craft.control().set_throttle(1);
   REQUIRE_FALSE(UniverseTickAccess::tick(universe, DT_SEC).blocked);
 
-  view::CameraState camera{id};
+  view::camera::State camera{id};
   camera.position_meters = {0.4, -0.6};
   camera.orientation_rad = 0.3;
   const view::FlightBuildInputs context{

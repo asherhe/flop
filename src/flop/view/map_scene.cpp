@@ -683,7 +683,7 @@ std::span<const MapEncounter> MapEncounterForecast::update(
   return encounters_;
 }
 
-CameraState make_map_camera(
+camera::State make_map_camera(
     const world::Universe &universe, world::CraftId craft_id, Viewport viewport
 ) {
   const auto &origins = universe.orbital_origins();
@@ -691,7 +691,7 @@ CameraState make_map_camera(
   const auto catalog = origins.origins();
   const auto root = std::ranges::find_if(catalog, [](const auto &frame) { return !frame.parent; });
   const auto &primary = craft ? origins.origin(craft->output_origin_id) : *root;
-  CameraState camera{craft ? Focus{craft_id} : Focus{primary.name}, CameraZoom::map};
+  camera::State camera{craft ? Focus{craft_id} : Focus{primary.name}, camera::CameraZoom::map};
   const double distance = craft ? craft->state.position.length() : 0.0;
   const double radius = universe.body(primary.name).config().radius_meters;
   const int short_side = std::min(viewport.width, viewport.height);

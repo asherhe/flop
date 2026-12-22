@@ -2250,7 +2250,7 @@ TEST_CASE("Collision announcements retain both first impacts alongside a warp st
   update.facts.emplace_back(
       PhysicsStop{pilot, fixture.ids[1], universe.ut_sec(), PhysicsStopReason::interaction, true}
   );
-  const flop::view::CameraState camera{pilot};
+  const flop::view::camera::State camera{pilot};
   auto announced =
       update.collision_announcements(universe, flop::view::ViewMode::map, camera, {800, 600});
   std::ranges::sort(announced);
@@ -2266,7 +2266,7 @@ TEST_CASE("Collision announcements use the flight viewport and include unpiloted
   using namespace flop::world;
   test::CollisionFixture fixture(test::CollisionFixture::Kind::three, 1);
   auto &universe = fixture.universe;
-  const view::CameraState camera{fixture.ids[0]};
+  const view::camera::State camera{fixture.ids[0]};
   app::GameUpdate update;
   PartCollision collision{};
   collision.episode = CollisionEpisodeId{1};
@@ -2288,7 +2288,7 @@ TEST_CASE("Collision announcements use the flight viewport and include unpiloted
   CHECK(
       update.collision_announcements(universe, view::ViewMode::flight, camera, {800, 600}).empty()
   );
-  view::CameraState remote{fixture.ids[0]};
+  view::camera::State remote{fixture.ids[0]};
   remote.position_meters = {1000, 0};
   const auto flight =
       update.collision_announcements(universe, view::ViewMode::flight, remote, {800, 600});
@@ -2304,7 +2304,7 @@ TEST_CASE("Collision announcements use the flight viewport and include unpiloted
                   "striker collision with left striker", "striker collision with left striker"
               })
   );
-  const view::CameraState unavailable_camera;
+  const view::camera::State unavailable_camera;
   CHECK(
       update.collision_announcements(universe, view::ViewMode::map, unavailable_camera, {0, 0}) ==
       map
@@ -2315,10 +2315,10 @@ TEST_CASE("Collision announcements use the flight viewport and include unpiloted
   collision.contact_phase = ContactPhase::first_impact;
   collision.point_meters = {1000, 0};
   update.facts.emplace_back(collision);
-  view::CameraState edge{fixture.ids[0]};
+  view::camera::State edge{fixture.ids[0]};
   edge.position_meters = {10.5, 0};
   CHECK(update.collision_announcements(universe, view::ViewMode::flight, edge, {800, 600}).empty());
-  view::CameraState rotated{fixture.ids[0]};
+  view::camera::State rotated{fixture.ids[0]};
   rotated.position_meters = edge.position_meters;
   rotated.orientation_rad = std::numbers::pi / 2;
   CHECK(

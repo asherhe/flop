@@ -1376,7 +1376,7 @@ TEST_CASE("Maneuver context menus use the captured trajectory point or node") {
     );
     CHECK_FALSE(edited.context_menu);
     REQUIRE(planner.nodes().size() == 2);
-    view::CameraState camera{craft};
+    view::camera::State camera{craft};
     auto frame = build_map_view({universe, craft, camera, size});
     editor.draw(frame, map.viewport, camera, planner, universe, {}, true);
     REQUIRE(frame.maneuver.editor);

@@ -70,7 +70,7 @@ TEST_CASE("The map hides subterranean periapsis and apoapsis outside the primary
        {view::OrbitMarkerKind::periapsis, valid},
        {view::OrbitMarkerKind::apoapsis, outside}}
   }};
-  view::CameraState camera{std::string{"Child"}};
+  view::camera::State camera{std::string{"Child"}};
   camera.lens_span_meters = 6 * soi;
   const auto frame = view::build_map_view(
       {world, flop::world::CraftId::invalid, camera, {800, 600}, paths}
@@ -382,7 +382,7 @@ TEST_CASE("Flight projection and picking stay aligned when the anchor frame chan
   config.parts.front().plugins.push_back({"Sprite", true, sprite});
   before.add_craft(config, parts);
   after.add_craft(config, parts);
-  view::CameraState camera{id};
+  view::camera::State camera{id};
   camera.position_meters = {1, -1};
   const std::vector<config::BodyVisualConfig> visuals{
       {"Root", "white", {}, {}, {}}, {"Child", "white", {}, {}, {}}
@@ -433,7 +433,7 @@ TEST_CASE("Flight readouts follow the viewed craft and its committed resources")
     REQUIRE(row != frame.resource_table->rows.end());
     return std::stod(row->amount);
   };
-  view::CameraState camera{pilot};
+  view::camera::State camera{pilot};
   const auto pilot_frame = view::build_flight(camera, {world, pilot, scene.body_visuals});
   CHECK(shown_fuel(pilot_frame) == Catch::Approx(fuel(pilot)).margin(0.51));
   camera.focus_on(viewed);
@@ -480,7 +480,7 @@ TEST_CASE("Frame extraction tracks camera and enabled visual plugins without adv
   const auto id = scene.craft.front();
   const double ut = world.ut_sec();
   const auto revision = world.craft(id).seed_revision();
-  flop::view::CameraState camera{id};
+  flop::view::camera::State camera{id};
   const auto first = flop::view::build_flight(camera, {world, id, scene.body_visuals});
   REQUIRE_FALSE(first.sprites.empty());
   const auto sprite = first.sprites.front();
@@ -519,7 +519,7 @@ TEST_CASE("Focus relative projection preserves metre offsets at 1e11 metres") {
        {"Pod", "b", "B", {2, 0}, 0, {}, {{"Sprite", true, sprite}}}}, true
   };
   const auto id = world.add_craft(config, {{"Pod", "Pod", 1, true, {}}});
-  view::CameraState camera{id};
+  view::camera::State camera{id};
   const auto frame = view::build_flight(
       camera, {world, id, {{"Root", "white", {}, {}, {}}}}
   );
@@ -561,7 +561,7 @@ TEST_CASE("Map approaches use the selected body's state in the forecast path fra
     CHECK((event.target_position_meters + primary_world).approx(target_world));
     CHECK(event.separation_meters == Catch::Approx((craft_local + primary_world - target_world).length()));
     if (target == "Root") CHECK(event.separation_meters > 0);
-    const view::CameraState camera{std::string{"Root"}};
+    const view::camera::State camera{std::string{"Root"}};
     const auto frame = view::build_map_view(
         {world, world::CraftId::invalid, camera, {800, 600}, {}, {}, {}, events}
     );
@@ -588,7 +588,7 @@ TEST_CASE("Map approach groups preserve event identity, time order and miss dist
   using namespace flop;
   world::Universe world({.bodies = {{"Root", 1000, 100, 86400, {}}}});
   const auto root = world.origin_id("Root");
-  const view::CameraState camera{std::string{"Root"}};
+  const view::camera::State camera{std::string{"Root"}};
   constexpr view::Viewport viewport{800, 600};
   const auto event = [&](double time, double miss) {
     return view::MapEncounter{
@@ -664,7 +664,7 @@ TEST_CASE("Map approach groups preserve event identity, time order and miss dist
   REQUIRE(events.size() == 1);
   CHECK(events.front().ut_sec == Catch::Approx(a.ut_sec));
   CHECK(b.ut_sec > prefix.searched_through());
-  const view::CameraState overview{std::string{"Root"}};
+  const view::camera::State overview{std::string{"Root"}};
   const auto prefix_frame = view::build_map_view(
       {system, world::CraftId::invalid, overview, viewport, {}, {}, {}, events}
   );
@@ -714,7 +714,7 @@ TEST_CASE("A verified lunar capture enters the forecast when its pass becomes cu
   const auto eligible = trajectory.encounters(world, view::Focus{target});
   REQUIRE(eligible.size() == 1);
   CHECK(eligible.front().ut_sec == Catch::Approx(period / 4));
-  const view::CameraState camera{std::string{"Root"}};
+  const view::camera::State camera{std::string{"Root"}};
   const auto early_frame = view::build_map_view({world, ship, camera, {800, 600}, early, {}, {}, eligible});
   CHECK(std::ranges::none_of(early_frame.draw.orbit_markers, [](const auto &m) {
     return m.kind == view::OrbitMarkerKind::soi_capture;
@@ -794,7 +794,7 @@ TEST_CASE("Flight autosteer directions use the committed native orbit and camera
       {{"Pod", "Pod", 1, true, {}}}
   );
   const std::vector<config::BodyVisualConfig> visuals{{"Root", "white", {}, {}, {}}};
-  view::CameraState camera{id};
+  view::camera::State camera{id};
   CHECK_FALSE(
       flop::view::build_flight(camera, {world, flop::world::CraftId::invalid, visuals})
           .hud.auto_steer
@@ -1073,12 +1073,12 @@ TEST_CASE("Craft refocus preserves span and pan cancels the tween") {
   auto &world = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto craft = scene.craft.front();
-  const auto zoom = GENERATE(view::CameraZoom::flight, view::CameraZoom::map);
+  const auto zoom = GENERATE(view::camera::CameraZoom::flight, view::camera::CameraZoom::map);
   const bool already_focused = GENERATE(false, true);
-  view::CameraState camera{
+  view::camera::State camera{
       already_focused ? view::Focus{craft} : view::Focus{std::string{"Hamswell"}}, zoom
   };
-  camera.lens_span_meters = zoom == view::CameraZoom::flight ? 100 : 100000;
+  camera.lens_span_meters = zoom == view::camera::CameraZoom::flight ? 100 : 100000;
   camera.position_meters = {100, 200};
   const auto span = camera.lens_span_meters;
   REQUIRE(camera.frame_focus(view::Focus{craft}, world, {1280, 720}, true));
@@ -1107,7 +1107,7 @@ TEST_CASE("Map recenter preserves the current anchor and span") {
   const auto scene = test::orbital_scene();
   auto &world = *scene.universe;
   const view::Focus anchor{std::string{"Hamswell"}};
-  view::CameraState camera{anchor, view::CameraZoom::map};
+  view::camera::State camera{anchor, view::camera::CameraZoom::map};
   camera.position_meters = {100, 200};
   camera.lens_span_meters = 100000;
   REQUIRE_FALSE(scene.craft.empty());
@@ -1131,7 +1131,7 @@ TEST_CASE("Flight refocus targets the active craft and preserves span") {
   auto &world = *scene.universe;
   REQUIRE_FALSE(scene.craft.empty());
   const auto craft = scene.craft.front();
-  view::CameraState camera{std::string{"Hamswell"}, view::CameraZoom::flight};
+  view::camera::State camera{std::string{"Hamswell"}, view::camera::CameraZoom::flight};
   camera.position_meters = {100, 200};
   camera.lens_span_meters = 100;
   const view::CameraGesture refocus{

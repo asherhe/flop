@@ -11,7 +11,9 @@
 
 namespace flop::view {
 
-class CameraState;
+namespace camera {
+struct State;
+}
 struct MapViewSnapshot;
 struct MapViewport;
 struct PresentedMap;
@@ -69,7 +71,7 @@ public:
   void draw(
       MapViewSnapshot &frame,
       const MapViewport &viewport,
-      const CameraState &camera,
+      const camera::State &camera,
       const app::ManeuverPlanner &planner,
       const world::Universe &universe,
       const std::optional<Focus> &target,

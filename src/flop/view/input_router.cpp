@@ -81,7 +81,7 @@ const LabelAction *find_label_action(platform::InputKey key) {
 } // namespace
 
 bool CameraGesture::apply_focus(
-    CameraState &camera, const world::Universe &universe, Viewport viewport
+    camera::State &camera, const world::Universe &universe, Viewport viewport
 ) const {
   if (!focus) return false;
   const auto &target = preserve_span && view == ViewMode::map ? camera.anchor() : *focus;

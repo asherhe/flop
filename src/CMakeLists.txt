@@ -28,6 +28,7 @@ add_library(flop_core STATIC
     flop/physics/contact_refinement.cpp
     flop/physics/instant_response.cpp
     flop/view/auto_steer.cpp
+    flop/view/camera.cpp
     flop/view/flight_view.cpp
     flop/view/visible_terrain.cpp
     flop/view/screen.cpp

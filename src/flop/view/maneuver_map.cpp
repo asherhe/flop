@@ -713,7 +713,7 @@ std::span<const TrajectoryPath> ManeuverMap::update_preview(
 void ManeuverMap::draw(
     MapViewSnapshot &frame,
     const MapViewport &viewport,
-    const CameraState &camera,
+    const camera::State &camera,
     const app::ManeuverPlanner &planner,
     const world::Universe &universe,
     const std::optional<Focus> &target,

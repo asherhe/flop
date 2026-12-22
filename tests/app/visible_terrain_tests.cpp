@@ -87,7 +87,7 @@ TEST_CASE("Flight terrain fills the solid side of rotated viewport extremes", "[
   visual.color = "#729DE0";
   const std::vector visuals{visual};
   std::map<std::string, TerrainView> views;
-  CameraState camera{std::string{"Planet"}};
+  camera::State camera{std::string{"Planet"}};
   camera.position_meters = {100000, 0};
   const auto inside = [](Vec2d p, Vec2d a, Vec2d b, Vec2d c) {
     const double x = (b - a).cross(p - a);
