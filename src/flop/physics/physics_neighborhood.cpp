@@ -165,8 +165,8 @@ struct CraftAssembly {
   [[nodiscard]] world::CoordState part_state(std::size_t part_index) const;
   [[nodiscard]] std::vector<world::CoordState> part_states() const;
   [[nodiscard]] AssemblyMotion motion(double frame_spin = 0) const;
-  [[nodiscard]] bool has_touching_contacts() const;
-  [[nodiscard]] bool had_contact_impulse() const;
+  [[nodiscard]] bool has_touching_contacts(bool include_terrain = true) const;
+  [[nodiscard]] bool had_contact_impulse(bool include_terrain = true) const;
   [[nodiscard]] std::vector<WeldSeparation> weld_separations() const;
 };
 
@@ -386,14 +386,13 @@ AssemblyMotion CraftAssembly::motion(double frame_spin) const {
   return {{center, momentum / total_mass_kg}, angular_momentum};
 }
 
-bool CraftAssembly::has_touching_contacts() const {
-  return std::ranges::any_of(bodies, [](b2BodyId body) {
-    b2ContactData contact;
-    return b2Body_GetContactData(body, &contact, 1) > 0;
-  });
-}
-
-bool CraftAssembly::had_contact_impulse() const {
+bool CraftAssembly::has_touching_contacts(bool include_terrain) const {
+  if (include_terrain) {
+    return std::ranges::any_of(bodies, [](b2BodyId body) {
+      b2ContactData contact;
+      return b2Body_GetContactData(body, &contact, 1) > 0;
+    });
+  }
   std::vector<b2ContactData> contacts;
   for (const auto body : bodies) {
     const int capacity = b2Body_GetContactCapacity(body);
@@ -401,6 +400,25 @@ bool CraftAssembly::had_contact_impulse() const {
     contacts.resize(capacity);
     const int count = b2Body_GetContactData(body, contacts.data(), capacity);
     for (const auto &contact : std::span(contacts).first(count)) {
+      if (b2Shape_GetType(contact.shapeIdA) != b2_chainSegmentShape &&
+          b2Shape_GetType(contact.shapeIdB) != b2_chainSegmentShape)
+        return true;
+    }
+  }
+  return false;
+}
+
+bool CraftAssembly::had_contact_impulse(bool include_terrain) const {
+  std::vector<b2ContactData> contacts;
+  for (const auto body : bodies) {
+    const int capacity = b2Body_GetContactCapacity(body);
+    if (capacity == 0) continue;
+    contacts.resize(capacity);
+    const int count = b2Body_GetContactData(body, contacts.data(), capacity);
+    for (const auto &contact : std::span(contacts).first(count)) {
+      if (!include_terrain && (b2Shape_GetType(contact.shapeIdA) == b2_chainSegmentShape ||
+                               b2Shape_GetType(contact.shapeIdB) == b2_chainSegmentShape))
+        continue;
       for (int index = 0; index < contact.manifold.pointCount; ++index) {
         if (contact.manifold.points[index].totalNormalImpulse > 0) return true;
       }
@@ -686,6 +704,7 @@ struct PhysicsNeighborhood::Solver {
   struct TerrainChain {
     b2BodyId body{};
     std::vector<b2ShapeId> shapes;
+    std::vector<ContactShape> contact_shapes;
     std::shared_ptr<const world::TerrainChunk> samples;
     ~TerrainChain() {
       if (b2Body_IsValid(body)) b2DestroyBody(body);
@@ -696,10 +715,12 @@ struct PhysicsNeighborhood::Solver {
   b2WorldId world;
   std::optional<world::BodyId> terrain_body;
   std::map<std::int64_t, std::unique_ptr<TerrainChain>> terrain;
+  std::uint64_t terrain_revision{};
   std::map<world::CraftId, std::unique_ptr<CraftAssembly>> assemblies;
   ContactRefinement refinement;
   std::vector<NeighborhoodContactSample> contact_samples;
   std::set<world::CraftId> impacted_craft;
+  std::set<world::CraftId> impacted_by_terrain;
   int world_steps{};
   world::ContactRefinementStats contact_stats;
 
@@ -739,7 +760,7 @@ SolverInputs PhysicsNeighborhood::Solver::sample_gravity(
 bool PhysicsNeighborhood::Solver::coast(
     const CompoundInterval &interval, double begin, double end
 ) const try {
-  if (!refinement.timing().pairs.empty()) return false;
+  if (!terrain.empty() || !refinement.timing().pairs.empty()) return false;
   const auto start_frame = interval.sample(begin);
   if (!start_frame) return false;
   const auto end_frame = interval.motion.end();
@@ -826,8 +847,9 @@ void PhysicsNeighborhood::Solver::advance(
   contact_stats = {};
   contact_samples.clear();
   impacted_craft.clear();
+  impacted_by_terrain.clear();
   const bool compound = representation == world::CollisionRepresentation::compound;
-  if (!compound && assemblies.size() < 2) {
+  if (!compound && assemblies.size() < 2 && terrain.empty()) {
     refinement = {};
     b2World_Step(world, static_cast<float>(duration), substeps);
     world_steps = 1;
@@ -848,6 +870,10 @@ void PhysicsNeighborhood::Solver::advance(
       );
     }
   }
+  for (const auto &[index, chain] : terrain)
+    bodies.push_back(
+        {chain->body, {}, representation, chain->contact_shapes, b2Vec2_zero, 0, true}
+    );
   refinement.begin(bodies);
   double elapsed = 0;
   double window_end = compound ? 0 : duration;
@@ -861,7 +887,7 @@ void PhysicsNeighborhood::Solver::advance(
           break;
         refreshed = sample_gravity(*compound_interval, begin_ut + elapsed);
         inputs = &refreshed;
-        for (std::size_t i = 0; i < bodies.size(); ++i) {
+        for (std::size_t i = 0; i < inputs->bodies.size(); ++i) {
           bodies[i].acceleration = inputs->bodies[i].acceleration;
           bodies[i].angular_acceleration = inputs->bodies[i].angular_acceleration;
         }
@@ -888,7 +914,7 @@ void PhysicsNeighborhood::Solver::advance(
     const double remaining = window_end - elapsed;
     const double load_turn = -frame_spin * elapsed;
     if (inputs && load_turn != 0 && !inputs->loads.empty()) {
-      for (std::size_t i = 0; i < bodies.size(); ++i) {
+      for (std::size_t i = 0; i < inputs->bodies.size(); ++i) {
         const auto &update = inputs->bodies[i];
         bodies[i].acceleration = solver_vector(
             (from_solver(update.gravity_force_newtons) + update.force_newtons.rotate(load_turn)) /
@@ -932,7 +958,14 @@ void PhysicsNeighborhood::Solver::advance(
         }
       }
     }
-    if (!sample.nearby.empty() || !sample.impulses.empty())
+    for (const auto &contact : sample.terrain) {
+      if (contact.normal_impulse_newton_sec <= 0) continue;
+      impacted_by_terrain.insert(contact.part.craft);
+      if (changed && !contact.continued && begin_ut + elapsed > begin_ut &&
+          contact.incoming_m_per_s.dot(contact.outward_normal) < -REFORECAST_SPEED_CHANGE_M_PER_S)
+        changed->insert(contact.part.craft);
+    }
+    if (!sample.nearby.empty() || !sample.impulses.empty() || !sample.terrain.empty())
       contact_samples.push_back(std::move(sample));
     if (changed && !changed->empty()) {
       *stopped_ut = begin_ut + elapsed;
@@ -1135,9 +1168,29 @@ void PhysicsNeighborhood::prepare_terrain(
     if (b2Chain_GetSegments(chain_id, chain->shapes.data(), count) != count)
       throw std::domain_error("Terrain chain segment associations are incomplete");
     chain->samples = samples;
+    chain->contact_shapes.reserve(chain->shapes.size());
+    for (std::size_t i = 0; i < chain->shapes.size(); ++i) {
+      const auto id = chain->shapes[i];
+      const auto segment = b2Shape_GetChainSegment(id);
+      b2Polygon polygon{};
+      polygon.count = 2;
+      polygon.vertices[0] = segment.segment.point1;
+      polygon.vertices[1] = segment.segment.point2;
+      chain->contact_shapes.push_back(
+          {polygon,
+           b2MakeProxy(polygon.vertices, polygon.count, 0),
+           std::max(b2Length(polygon.vertices[0]), b2Length(polygon.vertices[1])),
+           segment,
+           world::TerrainSegmentId{body, samples->first_segment + static_cast<std::int64_t>(i)},
+           id}
+      );
+    }
     staged.emplace(index, std::move(chain));
   }
-  std::erase_if(solver_->terrain, [&](const auto &item) { return !retained.contains(item.first); });
+  const auto removed = std::erase_if(solver_->terrain, [&](const auto &item) {
+    return !retained.contains(item.first);
+  });
+  if (removed || !staged.empty()) ++solver_->terrain_revision;
   solver_->terrain.merge(staged);
   if (solver_->terrain.empty()) solver_->terrain_body.reset();
   else solver_->terrain_body = body;
@@ -1179,8 +1232,8 @@ AssemblyMotion PhysicsNeighborhood::assembly_motion(world::CraftId id) const {
   return solver_->assembly(id).motion(frame_.angular_velocity_rad_per_s);
 }
 
-bool PhysicsNeighborhood::has_touching_contacts(world::CraftId id) const {
-  return solver_->assembly(id).has_touching_contacts();
+bool PhysicsNeighborhood::has_touching_contacts(world::CraftId id, bool include_terrain) const {
+  return solver_->assembly(id).has_touching_contacts(include_terrain);
 }
 
 bool PhysicsNeighborhood::has_touching_contacts(world::CraftId a, world::CraftId b) const {
@@ -1203,9 +1256,11 @@ bool PhysicsNeighborhood::has_touching_contacts(world::CraftId a, world::CraftId
   return false;
 }
 
-bool PhysicsNeighborhood::had_contact_impulse(world::CraftId id) const {
+bool PhysicsNeighborhood::had_contact_impulse(world::CraftId id, bool include_terrain) const {
   const auto &assembly = solver_->assembly(id);
-  return solver_->impacted_craft.contains(id) || assembly.had_contact_impulse();
+  return solver_->impacted_craft.contains(id) ||
+         (include_terrain && solver_->impacted_by_terrain.contains(id)) ||
+         assembly.had_contact_impulse(include_terrain);
 }
 
 std::vector<NeighborhoodContactSample> PhysicsNeighborhood::take_contact_samples() {
@@ -1471,6 +1526,8 @@ struct PhysicsNeighborhood::Rollback::State {
   std::vector<std::uint8_t> image;
   std::vector<std::pair<b2ShapeId, void *>> shape_data;
   ContactRefinement refinement;
+  std::uint64_t terrain_revision;
+  const Solver *owner;
 };
 
 PhysicsNeighborhood::Rollback::Rollback(std::unique_ptr<State> state) : state_(std::move(state)) {}
@@ -1482,6 +1539,8 @@ PhysicsNeighborhood::Rollback PhysicsNeighborhood::save_for_rollback() const {
   auto state = std::make_unique<Rollback::State>();
   state->frame = frame_;
   state->refinement = solver_->refinement;
+  state->terrain_revision = solver_->terrain_revision;
+  state->owner = solver_.get();
   const int needed = b2World_GetSnapshot(solver_->world, nullptr, 0);
   if (needed <= 0) throw std::runtime_error("Could not snapshot a physics world between steps");
   state->image.resize(needed);
@@ -1501,13 +1560,18 @@ PhysicsNeighborhood::Rollback PhysicsNeighborhood::save_for_rollback() const {
 
 void PhysicsNeighborhood::restore(const Rollback &saved) {
   auto &state = *saved.state_;
+  if (state.owner != solver_.get() || state.terrain_revision != solver_->terrain_revision)
+    throw std::logic_error("Cannot restore a snapshot across a committed terrain change");
   if (!b2World_RestoreFromSnapshot(solver_->world, state.image.data(), static_cast<int>(state.image.size())))
     throw std::runtime_error("Could not restore a physics world snapshot");
   // Box2D snapshots retain contact caches and shape IDs but clear host pointers.
   for (const auto &[shape, data] : state.shape_data) b2Shape_SetUserData(shape, data);
+  // the snapshot preserves chain and shape ids, so the canonical segment
+  // associations stay valid without restoring a host pointer on each edge
   solver_->refinement = state.refinement;
   solver_->contact_samples.clear();
   solver_->impacted_craft.clear();
+  solver_->impacted_by_terrain.clear();
   solver_->contact_stats = {};
   solver_->world_steps = 0;
   frame_ = state.frame;
@@ -1595,6 +1659,7 @@ void PhysicsNeighborhood::synchronize_compound(
   solver_->contact_stats = {};
   solver_->contact_samples.clear();
   solver_->impacted_craft.clear();
+  solver_->impacted_by_terrain.clear();
   frame_ = end;
   awaiting_frame_finish_ = true;
 }

@@ -68,6 +68,7 @@ public:
     std::map<CraftId, Outcome> outcomes;
     std::vector<physics::NeighborhoodContactSample> contacts;
     bool ground_certified{};
+    std::optional<std::pair<BodyId, double>> terrain_coverage;
   };
 
   struct Step {

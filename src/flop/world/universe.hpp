@@ -192,6 +192,7 @@ using TickFact = std::variant<
     PartCollision,
     ContactRefinementDiagnostic,
     SurfaceAdmission,
+    TerrainContact,
     InstantCollisionDiagnostic,
     InstantScanDiagnostic>;
 

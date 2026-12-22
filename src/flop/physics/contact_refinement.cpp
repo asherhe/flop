@@ -192,7 +192,7 @@ double ContactRefinement::plan(
 
   double checkpoint = remaining;
   double after_checkpoint = 0;
-  ContactPair checkpoint_pair{};
+  std::optional<ContactPair> checkpoint_pair;
   double loaded_target = FINE_STEP_CEILING_SEC;
   auto active_pairs = timing_.loaded_pairs;
   bool loaded = !active_pairs.empty();
@@ -203,11 +203,15 @@ double ContactRefinement::plan(
     unresolved_limit = checkpoint;
   }
 
-  visit_swept_overlaps(std::span(shapes_), [&](const SweptShape &a, const SweptShape &b) {
+  visit_swept_overlaps(std::span(shapes_), [&](const SweptShape &first, const SweptShape &second) {
+    const bool reverse = bodies[second.body].terrain;
+    const auto &a = reverse ? second : first;
+    const auto &b = reverse ? first : second;
     const auto &ba = bodies[a.body];
     const auto &bb = bodies[b.body];
-    if (ba.craft == bb.craft) return;
-    const ContactPair pair = std::minmax(ba.craft, bb.craft);
+    if (bb.terrain || (!ba.terrain && ba.craft == bb.craft)) return;
+    std::optional<ContactPair> pair;
+    if (!ba.terrain) pair = std::minmax(ba.craft, bb.craft);
     const auto &ma = motion_[a.body];
     const auto &mb = motion_[b.body];
     const Vec2d relative_velocity = to_vector(mb.velocity) - to_vector(ma.velocity);
@@ -254,7 +258,12 @@ double ContactRefinement::plan(
       shorten_unresolved(std::min(FINE_STEP_CEILING_SEC, remaining * 0.5));
       return;
     }
-    const auto manifold = b2CollidePolygons(&a.shape->polygon, &b.shape->polygon, transform);
+    b2SimplexCache cache{};
+    const auto manifold = a.shape->chain
+                              ? b2CollideChainSegmentAndPolygon(
+                                    &*a.shape->chain, &b.shape->polygon, transform, &cache
+                                )
+                              : b2CollidePolygons(&a.shape->polygon, &b.shape->polygon, transform);
 
     bool at_contact = false;
     for (int i = 0; i < manifold.pointCount; ++i) {
@@ -270,7 +279,7 @@ double ContactRefinement::plan(
           point.separation < -QUIET_CONTACT_DEPTH_METERS) {
         loaded_target =
             std::min(loaded_target, limited_duration(point_speed, surface_acceleration));
-        active_pairs.insert(pair);
+        if (pair) active_pairs.insert(*pair);
         loaded = true;
       }
     }
@@ -332,7 +341,7 @@ double ContactRefinement::plan(
       );
       break;
     case CastState::overlapping:
-      active_pairs.insert(pair);
+      if (pair) active_pairs.insert(*pair);
       loaded_target =
           std::min(loaded_target, limited_duration(surface_speed, surface_acceleration));
       loaded = true;
@@ -360,8 +369,11 @@ double ContactRefinement::plan(
     } else if (
         timing_.quiet_duration >= QUIET_CONTACT_TIME_SEC &&
         timing_.planned_duration >= FINE_STEP_CEILING_SEC
-    )
+    ) {
+      auto terrain_contacts = std::move(timing_.terrain_contacts);
       timing_ = {};
+      timing_.terrain_contacts = std::move(terrain_contacts);
+    }
 
     if (loaded || timing_.planned_duration > 0) {
       timing_.planned_duration = timing_.planned_duration > 0
@@ -373,7 +385,7 @@ double ContactRefinement::plan(
   if (checkpoint <= planned) {
     planned = checkpoint;
     if (after_checkpoint > 0) {
-      timing_.pairs.insert(checkpoint_pair);
+      if (checkpoint_pair) timing_.pairs.insert(*checkpoint_pair);
       timing_.planned_duration = timing_.planned_duration > 0
                                      ? std::min(timing_.planned_duration, after_checkpoint)
                                      : after_checkpoint;
@@ -386,7 +398,8 @@ double ContactRefinement::plan(
 }
 
 void ContactRefinement::inherit(ContactTiming source) {
-  if (source.pairs.empty()) return;
+  if (source.pairs.empty() && source.terrain_contacts.empty()) return;
+  timing_.terrain_contacts.merge(source.terrain_contacts);
   timing_.pairs.merge(source.pairs);
   if (source.planned_duration > 0) {
     if (timing_.planned_duration > 0) {
@@ -407,13 +420,18 @@ void ContactRefinement::remove(world::CraftId id) {
   std::erase_if(timing_.loaded_pairs, [&](const auto &pair) {
     return pair.first == id || pair.second == id;
   });
-  if (timing_.pairs.empty() && timing_.loaded_pairs.empty()) timing_ = {};
+  std::erase_if(timing_.terrain_contacts, [&](const auto &contact) {
+    return std::get<0>(contact) == id;
+  });
+  if (timing_.pairs.empty() && timing_.loaded_pairs.empty() && timing_.terrain_contacts.empty())
+    timing_ = {};
 }
 
 NeighborhoodContactSample ContactRefinement::observe(
     std::span<const ContactBody> bodies, double start_ut, double end_ut, double duration
 ) {
-  NeighborhoodContactSample observation{start_ut, end_ut, {}, {}};
+  NeighborhoodContactSample observation{start_ut, end_ut, {}, {}, {}};
+  auto previous_terrain = std::exchange(timing_.terrain_contacts, {});
   timing_.loaded_pairs.clear();
   timing_.quiet_duration += duration;
   for (std::size_t i = 0; i < bodies.size(); ++i) {
@@ -427,6 +445,45 @@ NeighborhoodContactSample ContactRefinement::observe(
       const auto other = body_index_.find(b2StoreBodyId(b2Shape_GetBody(contact.shapeIdB)));
       if (other == body_index_.end()) continue;
       const auto j = other->second;
+      if (bodies[i].terrain || bodies[j].terrain) {
+        const bool ground_first = bodies[i].terrain;
+        const auto terrain_index = ground_first ? i : j;
+        const auto craft_index = ground_first ? j : i;
+        const auto shape = ground_first ? contact.shapeIdA : contact.shapeIdB;
+        const auto craft_shape = ground_first ? contact.shapeIdB : contact.shapeIdA;
+        const auto &segments = bodies[terrain_index].shapes;
+        const auto segment = std::ranges::find_if(segments, [&](const ContactShape &candidate) {
+          return B2_ID_EQUALS(candidate.id, shape);
+        });
+        if (segment == segments.end() || !segment->terrain) continue;
+        const world::CollisionPart part{
+            bodies[craft_index].craft,
+            *static_cast<const craft::PartId *>(b2Shape_GetUserData(craft_shape))
+        };
+        const auto key = std::tuple{part.craft, part.part.numeric(), *segment->terrain};
+        const auto normal = ground_first ? contact.manifold.normal : b2Neg(contact.manifold.normal);
+        for (int k = 0; k < contact.manifold.pointCount; ++k) {
+          const auto &point = contact.manifold.points[k];
+          if (point.separation > CONTACT_SAMPLE_DISTANCE_METERS && point.totalNormalImpulse <= 0)
+            continue;
+          timing_.terrain_contacts.insert(key);
+          const auto &craft_motion = motion_[craft_index];
+          const auto lever = ground_first ? point.anchorB : point.anchorA;
+          const auto velocity = b2Add(craft_motion.velocity, b2CrossSV(craft_motion.spin, lever));
+          observation.terrain.push_back(
+              {*segment->terrain,
+               part,
+               start_ut,
+               {},
+               to_vector(b2Add(craft_motion.center, lever)),
+               to_vector(normal),
+               to_vector(velocity),
+               point.totalNormalImpulse,
+               previous_terrain.contains(key)}
+          );
+        }
+        continue;
+      }
       if (bodies[i].craft == bodies[j].craft) continue;
       const world::CollisionPart part_a{
           bodies[i].craft,

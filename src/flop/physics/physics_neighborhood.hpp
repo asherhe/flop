@@ -7,6 +7,7 @@
 #include <optional>
 #include <set>
 #include <span>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -72,6 +73,8 @@ struct ContactTiming {
   double planned_duration{};
   double quiet_duration{};
   std::set<ContactPair> loaded_pairs;
+  // terrain history is solver-local and never forms a craft encounter pair
+  std::set<std::tuple<world::CraftId, std::uint64_t, world::TerrainSegmentId>> terrain_contacts;
 };
 
 struct NeighborhoodContactSample {
@@ -79,6 +82,7 @@ struct NeighborhoodContactSample {
   double end_ut_sec{};
   std::vector<world::PartCollision> impulses;
   std::vector<ContactPair> nearby;
+  std::vector<world::TerrainContact> terrain;
 };
 
 struct TerrainSegment {
@@ -151,9 +155,9 @@ public:
   [[nodiscard]] std::vector<world::CoordState> part_states(world::CraftId id) const;
   [[nodiscard]] AssemblyMotion assembly_motion(world::CraftId id) const;
   [[nodiscard]] Vec2d recenter_offset(double threshold_meters) const;
-  [[nodiscard]] bool has_touching_contacts(world::CraftId id) const;
+  [[nodiscard]] bool has_touching_contacts(world::CraftId id, bool include_terrain = true) const;
   [[nodiscard]] bool has_touching_contacts(world::CraftId a, world::CraftId b) const;
-  [[nodiscard]] bool had_contact_impulse(world::CraftId id) const;
+  [[nodiscard]] bool had_contact_impulse(world::CraftId id, bool include_terrain = true) const;
   [[nodiscard]] std::vector<NeighborhoodContactSample> take_contact_samples();
   [[nodiscard]] int last_world_steps() const noexcept;
   [[nodiscard]] world::ContactRefinementStats contact_refinement_stats() const noexcept;

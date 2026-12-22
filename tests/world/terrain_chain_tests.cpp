@@ -10,6 +10,9 @@
 #include "flop/world/surface_frame.hpp"
 #include "flop/world/universe.hpp"
 
+#include "support/universe_physics_access.hpp"
+#include "support/universe_tick_access.hpp"
+
 namespace {
 
 using namespace flop;
@@ -127,6 +130,131 @@ TEST_CASE("Terrain retirement retains occupied chunks after coverage moves") {
   scene.world.remove_craft(id);
   scene.world.prepare_terrain(scene.body, scene.profile, {}, {});
   CHECK_FALSE(scene.world.has_terrain());
+}
+
+
+TEST_CASE("Terrain contact refinement preserves segment history across a solver retry") {
+  TerrainWorld scene;
+  const std::array ranges{TerrainInterval{-0.02, 0.02}};
+  scene.world.prepare_terrain(scene.body, scene.profile, ranges, ranges);
+  const auto radius_meters = scene.profile.radius_m() + scene.profile.elevation(0) + 0.6;
+  const physics::PartColliders geometry{
+      .polygons = {{{-0.5, -0.5}, {0.5, -0.5}, {0.5, 0.5}, {-0.5, 0.5}}}
+  };
+  const orbit::StateVectors state{
+      {radius_meters, 0}, {-30, 2 * std::numbers::pi * radius_meters / 100}
+  };
+  const auto id = scene.universe.add_craft(
+      {"Pod",
+       craft::CraftOrbitState{"Planet", state, 0},
+       {},
+       {{"Pod", "pod", "Pod", {}, 0, {}, {}}}},
+      {{"Pod", "Pod", 10, true, {}, {}, geometry}}
+  );
+  scene.world.add_craft(
+      scene.universe.craft(id),
+      {0, state, scene.origin},
+      std::span(&geometry, 1),
+      {5, 4, 0.6f, 0.6f}
+  );
+  const auto saved = scene.world.save_for_rollback();
+  const auto run = [&] {
+    const auto step = scene.frame.prepare_step(0.02);
+    const physics::AssemblySteps inputs{{id, {{}, {10}, {{}}}}};
+    (void)scene.world.step_in_frame(
+        inputs,
+        step.motion().end(),
+        [&](double ut_sec) { return step.snapshot_at(ut_sec); },
+        4,
+        false
+    );
+    CHECK(scene.world.last_world_steps() > 1);
+    std::vector<TerrainContact> contacts;
+    for (auto &sample : scene.world.take_contact_samples()) {
+      CHECK(sample.impulses.empty());
+      CHECK(sample.nearby.empty());
+      contacts.insert(contacts.end(), sample.terrain.begin(), sample.terrain.end());
+    }
+    return contacts;
+  };
+  const auto expected = run();
+  REQUIRE_FALSE(expected.empty());
+  scene.profile.evict();
+  scene.world.restore(saved);
+  const auto retried = run();
+  REQUIRE(retried.size() == expected.size());
+  for (std::size_t i = 0; i < expected.size(); ++i) {
+    CHECK(retried[i].terrain == expected[i].terrain);
+    CHECK(retried[i].terrain.body == scene.body);
+    CHECK(retried[i].part.part == expected[i].part.part);
+    CHECK(retried[i].ut_sec == expected[i].ut_sec);
+    CHECK(retried[i].continued == expected[i].continued);
+    CHECK(retried[i].normal_impulse_newton_sec == expected[i].normal_impulse_newton_sec);
+  }
+}
+
+TEST_CASE(
+    "A passive approach steps against installed terrain before analytic coast can skip contact"
+) {
+  TerrainWorld scene;
+  const double radius_meters = scene.profile.radius_m() + scene.profile.elevation(0) + 2.0;
+  const physics::PartColliders geometry{
+      .polygons = {{{-0.5, -0.5}, {0.5, -0.5}, {0.5, 0.5}, {-0.5, 0.5}}}
+  };
+  Universe universe{{.bodies = {{"Planet", 1000, 8, 100, {}}}, .physics = {.enabled = true}}};
+  const auto id = universe.add_craft(
+      {"Pod",
+       craft::CraftOrbitState{
+           "Planet", {{radius_meters, 0}, {-10, 2 * std::numbers::pi * radius_meters / 100}}, 0
+       },
+       {},
+       {{"Pod", "pod", "Pod", {}, 0, {}, {}}}},
+      {{"Pod", "Pod", 10, true, {}, {}, geometry}}
+  );
+  const auto result = test::UniverseTickAccess::tick(universe, 0.23);
+  REQUIRE_FALSE(result.blocked);
+  CHECK(std::ranges::any_of(result.facts, [&](const TickFact &fact) {
+    const auto *contact = std::get_if<TerrainContact>(&fact);
+    return contact && contact->part.craft == id && contact->terrain.body == scene.body &&
+           contact->normal_impulse_newton_sec > 0;
+  }));
+  CHECK(std::ranges::none_of(result.facts, [](const TickFact &fact) {
+    return std::holds_alternative<PartCollision>(fact) || std::holds_alternative<WarpChanged>(fact);
+  }));
+
+  const auto *resident = test::UniversePhysicsAccess::neighborhood(universe, id);
+  REQUIRE(resident);
+  for (int i = 0; i < 200 && !resident->has_touching_contacts(id); ++i) {
+    REQUIRE_FALSE(test::UniverseTickAccess::tick(universe, 0.005).blocked);
+    resident = test::UniversePhysicsAccess::neighborhood(universe, id);
+    REQUIRE(resident);
+  }
+  REQUIRE(resident->has_touching_contacts(id));
+  auto &craft = *static_cast<CraftAccess &>(universe).mutable_craft(id);
+  const auto &frame = resident->snapshot();
+  const auto outward = frame.origin_offset_meters.rotate(-frame.orientation_rad) +
+                       resident->assembly_motion(id).center_of_mass.position;
+  const auto part_angle_rad = resident->part_state(id, 0).pose.angle_rad;
+  craft.newtonian().apply_force_at_part(
+      0, {}, (5000 / outward.length()) * outward.rotate(-part_angle_rad)
+  );
+  const auto departure = test::UniverseTickAccess::tick(universe, 0.42);
+  REQUIRE_FALSE(departure.blocked);
+  CHECK(std::ranges::any_of(departure.facts, [](const TickFact &fact) {
+    const auto *admission = std::get_if<SurfaceAdmission>(&fact);
+    return admission && admission->decision == SurfaceAdmission::Decision::retain;
+  }));
+  const auto release = test::UniverseTickAccess::tick(universe, 0.01);
+  INFO((release.blocked ? release.blocked->detail : ""));
+  REQUIRE_FALSE(release.blocked);
+  const auto released_surface = [](const TickFact &fact) {
+    const auto *admission = std::get_if<SurfaceAdmission>(&fact);
+    return admission && admission->decision == SurfaceAdmission::Decision::release;
+  };
+  CHECK(
+      (std::ranges::any_of(departure.facts, released_surface) ||
+       std::ranges::any_of(release.facts, released_surface))
+  );
 }
 
 } // namespace

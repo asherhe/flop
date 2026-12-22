@@ -9,6 +9,7 @@
 
 #include "flop/math/vec2.hpp"
 #include "flop/world/body_id.hpp"
+#include "flop/world/part_collision.hpp"
 
 namespace flop::world {
 
@@ -37,6 +38,19 @@ struct TerrainSegmentId {
   BodyId body;
   std::int64_t index;
   auto operator<=>(const TerrainSegmentId &) const = default;
+};
+
+struct TerrainContact {
+  TerrainSegmentId terrain;
+  CollisionPart part;
+  double ut_sec;
+  CoordFrameSnapshot frame;
+  Vec2d point_meters;
+  Vec2d outward_normal;
+  Vec2d incoming_m_per_s;
+  double normal_impulse_newton_sec;
+  bool continued;
+  bool approximate_frame{};
 };
 
 struct TerrainBounds {

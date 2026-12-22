@@ -319,8 +319,8 @@ std::set<CraftId> PhysicsManager::Active::solve(
   const auto &candidate = step.frame_step->motion().end();
   step.contacts = world.take_contact_samples();
   for (auto &sample : step.contacts) {
-    if (sample.impulses.empty()) continue;
-    const auto time = sample.impulses.front().ut_sec;
+    if (sample.impulses.empty() && sample.terrain.empty()) continue;
+    const auto time = sample.start_ut_sec;
     const auto snapshot = step.frame_step->snapshot_at(time);
     auto frame = snapshot.value_or(step.frame_step->motion().begin());
     if (!snapshot) {
@@ -331,6 +331,10 @@ std::set<CraftId> PhysicsManager::Active::solve(
     for (auto &impulse : sample.impulses) {
       impulse.frame = frame;
       impulse.approximate_frame = !snapshot;
+    }
+    for (auto &contact : sample.terrain) {
+      contact.frame = frame;
+      contact.approximate_frame = !snapshot;
     }
   }
   for (auto &[id, outcome] : step.outcomes) {
@@ -623,7 +627,12 @@ bool PhysicsManager::transfer_frame(
     copy_assembly(universe, id, source->world, destination->world);
     if (!destination->world.rigid_increment_within_cap(id, {}, 0)) return false;
   }
-  destination->world.inherit_contact_timing(source->world.contact_timing());
+  auto timing = source->world.contact_timing();
+  if (!std::holds_alternative<SurfaceFrame>(source->frame) ||
+      !std::holds_alternative<SurfaceFrame>(destination->frame) ||
+      source->world.snapshot().origin.origin_id != destination->world.snapshot().origin.origin_id)
+    timing.terrain_contacts.clear();
+  destination->world.inherit_contact_timing(std::move(timing));
   destination->members = std::move(source->members);
   for (auto &[id, resident] : destination->members)
     resident.shadow_quiet_real_sec = 0;
@@ -1148,7 +1157,7 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
 void PhysicsManager::certify_coast(
     Universe &universe, const Active &local, NeighborhoodStep &step, double end_ut
 ) {
-  if (!local.world.contact_timing().pairs.empty()) return;
+  if (local.world.has_terrain() || !local.world.contact_timing().pairs.empty()) return;
   for (auto a = step.inputs.begin(); a != step.inputs.end(); ++a) {
     if (local.world.has_touching_contacts(a->first)) return;
     const auto first_radius = interaction_radius(universe, a->first);
@@ -1178,10 +1187,16 @@ void PhysicsManager::commit_transfers(
   if (transfers.empty()) return;
   std::map<std::pair<Active *, Active *>, physics::ContactTiming> contact_timing;
   for (const auto &move : transfers) {
-    if (move.source && move.destination && !move.source->world.contact_timing().pairs.empty())
-      contact_timing.try_emplace(
-          {move.source, move.destination}, move.source->world.contact_timing()
-      );
+    if (!move.source || !move.destination) continue;
+    const auto &source_timing = move.source->world.contact_timing();
+    if (source_timing.pairs.empty() && source_timing.terrain_contacts.empty()) continue;
+    auto [entry, inserted] =
+        contact_timing.try_emplace(std::pair{move.source, move.destination}, source_timing);
+    if (inserted && (!std::holds_alternative<SurfaceFrame>(move.source->frame) ||
+                     !std::holds_alternative<SurfaceFrame>(move.destination->frame) ||
+                     move.source->world.snapshot().origin.origin_id !=
+                         move.destination->world.snapshot().origin.origin_id))
+      entry->second.terrain_contacts.clear();
   }
   for (auto &[id, source, destination, geometry, incoming] : transfers) {
     if (!source) {
@@ -1429,6 +1444,23 @@ std::vector<std::pair<CraftId, TerrainForecast>> PhysicsManager::forecast_ground
       motion.body = body.id();
       motion.rotation = body.rotation();
       const auto key = std::pair{id, body.id()};
+      if ((prepared && prepared->terrain_coverage &&
+           prepared->terrain_coverage->first == body.id() &&
+           prepared->terrain_coverage->second >= end_ut) ||
+          (end_ut == now && local && local->world.terrain_body() == body.id())) {
+        terrain_plans_.insert_or_assign(
+            key,
+            TerrainForecast{
+                std::move(motion),
+                TerrainForecast::State::clear,
+                end_ut,
+                end_ut,
+                TerrainForecast::Clearance::resident_coverage,
+                {}
+            }
+        );
+        continue;
+      }
       const auto previous = terrain_plans_.find(key);
       if (!integrates && loads.empty() && previous != terrain_plans_.end()) {
         const auto &forecast = previous->second;
@@ -1648,8 +1680,8 @@ std::optional<BlockedTick> PhysicsManager::prepare_ground(
             entry.colliders.empty() ? entry.craft->parts()[i].colliders : entry.colliders[i];
         for (const auto &polygon : geometry.polygons) {
           for (const auto vertex : polygon) {
-            // The center of each solver body may move at the velocity cap.
-            // Include the full part extent under any rotation.
+            // the center of each solver body may move at the velocity cap.
+            // include the full part extent under any rotation.
             extent_meters = std::max(extent_meters, relative.length() + 2 * vertex.length());
           }
         }
@@ -1677,6 +1709,10 @@ std::optional<BlockedTick> PhysicsManager::prepare_ground(
       return BlockedTick{
           resident->anchor_id, end_ut_sec, ut_sec, TickBlockReason::terrain_unresolved, error.what()
       };
+    }
+    if (resident->world.has_terrain()) {
+      prepared.terrain_coverage = {body.id(), limit_ut_sec};
+      prepared.certified_coast.clear();
     }
     if (limit_ut_sec < end_ut_sec)
       candidates.push_back(
@@ -1938,7 +1974,7 @@ std::vector<SurfaceAdmission> PhysicsManager::surface_admission(
                  admission.part_speed_m_per_s <=
                      SURFACE_ENTRY_PART_SPEED_M_PER_S - SURFACE_ADMISSION_SPEED_MARGIN_M_PER_S;
         };
-        // Search the prepared interval as well as its beginning. A braking
+        // search the prepared interval as well as its beginning. a braking
         // craft can become suitable before it leaves the clearance envelope.
         double previous_ut_sec = ut_sec;
         for (int i = 1; i <= SURFACE_ADMISSION_SAMPLES && horizon_ut_sec > ut_sec; ++i) {
@@ -1970,8 +2006,14 @@ SurfaceAdmission PhysicsManager::apply_surface_admission(
 ) {
   auto *resident = find(admission.craft_id);
   if (admission.decision == SurfaceAdmission::Decision::enter && resident &&
-      resident->surface_admitted)
+      resident->surface_admitted) {
+    const auto index = static_cast<std::uint32_t>(admission.body) - 1;
+    admission.decision =
+        resident->world.snapshot().origin.origin_id == universe.body_origin_ids_.at(index)
+            ? SurfaceAdmission::Decision::retain
+            : SurfaceAdmission::Decision::refuse;
     return admission;
+  }
   if (admission.decision == SurfaceAdmission::Decision::release && !resident) return admission;
   const auto index = static_cast<std::uint32_t>(admission.body) - 1;
   const auto name = admission.decision == SurfaceAdmission::Decision::enter
@@ -1994,11 +2036,14 @@ SurfaceAdmission PhysicsManager::apply_surface_admission(
   }
   if (admission.decision == SurfaceAdmission::Decision::enter ||
       admission.decision == SurfaceAdmission::Decision::release) {
-    if (!transfer_frame(universe, admission.craft_id, name)) {
-      admission.decision = SurfaceAdmission::Decision::refuse;
-    } else {
-      find(admission.craft_id)->surface_admitted = name.has_value();
-    }
+    bool transferred = false;
+    try {
+      transferred = transfer_frame(universe, admission.craft_id, name);
+    } catch (const std::domain_error &) {
+    } catch (const std::runtime_error &) {
+    } catch (const std::invalid_argument &) {}
+    if (transferred) find(admission.craft_id)->surface_admitted = name.has_value();
+    else admission.decision = SurfaceAdmission::Decision::refuse;
   }
   admission.ut_sec = universe.ut_sec();
   return admission;
@@ -2012,8 +2057,9 @@ std::optional<BlockedTick> PhysicsManager::solve(
     const std::function<std::optional<BlockedTick>(double)> &prepare_prefix
 ) {
   const auto can_shorten = [](const auto &entry) {
-    return entry.first->compound() ? entry.second.certified_coast.empty()
-                                   : entry.first->members.size() > 1;
+    return entry.first->compound()
+               ? entry.second.certified_coast.empty()
+               : entry.first->members.size() > 1 || entry.first->world.has_terrain();
   };
   step.reached_ut = limit;
   if (limit == end_ut && std::ranges::none_of(step.neighborhoods, can_shorten)) {
@@ -2046,6 +2092,7 @@ std::optional<BlockedTick> PhysicsManager::solve(
     slice.certified_coast = original.certified_coast;
     slice.outcomes = original.outcomes;
     slice.ground_certified = original.ground_certified;
+    slice.terrain_coverage = original.terrain_coverage;
     if (step.reached_ut < end_ut) {
       for (auto &[id, input] : slice.inputs) {
         if (local.compound()) continue;
@@ -2177,6 +2224,8 @@ void PhysicsManager::finish(
 
 void PhysicsManager::publish_collisions(NeighborhoodStep &step, std::vector<TickFact> &facts) {
   for (auto &sample : step.contacts) {
+    for (auto &contact : sample.terrain)
+      if (contact.normal_impulse_newton_sec > 0) facts.emplace_back(std::move(contact));
     for (auto &impulse : sample.impulses) {
       const Pair pair{impulse.first.craft, impulse.second.craft};
       auto episode = collision_episodes_.find(pair);
@@ -3193,7 +3242,7 @@ PhysicsManager::MandatoryReasons PhysicsManager::mandatory_reasons(
 
   const auto *local = find(id);
   if (!local) return reasons;
-  if (local->world.has_touching_contacts(id) || local->world.had_contact_impulse(id))
+  if (local->world.has_touching_contacts(id, false) || local->world.had_contact_impulse(id, false))
     reasons |= reason_bit(MandatoryReason::contact);
   const auto &member = local->members.at(id);
   if (universe.craft_.at(id).solver_owns_motion() &&

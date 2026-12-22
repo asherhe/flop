@@ -14,6 +14,9 @@ struct ContactShape {
   b2Polygon polygon;
   b2ShapeProxy proxy;
   float radius_meters;
+  std::optional<b2ChainSegment> chain;
+  std::optional<world::TerrainSegmentId> terrain;
+  b2ShapeId id{};
 };
 
 struct ContactBody {
@@ -23,6 +26,7 @@ struct ContactBody {
   std::span<const ContactShape> shapes;
   b2Vec2 acceleration;
   float angular_acceleration;
+  bool terrain{};
 };
 
 class ContactRefinement {
