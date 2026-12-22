@@ -12,7 +12,7 @@
 #include "flop/math/vec2.hpp"
 #include "flop/platform/frame_input.hpp"
 #include "flop/view/auto_steer.hpp"
-#include "flop/view/focus.hpp"
+#include "flop/view/camera.hpp"
 #include "flop/view/lighting.hpp"
 #include "flop/view/orthographic_projection.hpp"
 #include "flop/view/visible_terrain.hpp"
@@ -33,68 +33,13 @@ struct FlightBuildInputs {
   std::map<std::string, TerrainView> *terrain_views{};
 };
 struct FlightDrawData;
-struct CameraState;
 // Tests whether either involved craft overlaps the current flight camera viewport.
 [[nodiscard]] bool collision_visible(
     const world::Universe &universe,
-    const CameraState &camera,
+    const camera::State &camera,
     Viewport viewport,
     const world::PartCollision &collision
 );
-enum class CameraZoom { flight, map };
-struct CameraState {
-  explicit CameraState(Focus anchor = {}, CameraZoom zoom = CameraZoom::flight) :
-      anchor_(std::move(anchor)), zoom_(zoom) {}
-  CameraState(CameraState &&) noexcept = default;
-  CameraState &operator=(CameraState &&) noexcept = default;
-
-  [[nodiscard]] const Focus &anchor() const { return anchor_; }
-  [[nodiscard]] double clamp_span(double span) const;
-
-  void focus_on(const Focus &object) {
-    anchor_ = object;
-    position_meters = {};
-    focus_tween_.reset();
-  }
-
-  bool frame_focus(const Focus &object, const world::Universe &universe, Viewport viewport);
-  void advance_focus(double real_elapsed);
-  // Update the flight presentation offset after the latest committed world tick.
-  void advance_shake(const world::Universe &universe, Viewport drawable, double real_elapsed);
-  [[nodiscard]] Vec2d shake_offset_pixels() const noexcept { return shake_offset_pixels_; }
-
-  Vec2d position_meters{};
-  double lens_span_meters{14.4};
-  double orientation_rad{};
-
-  // input uses logical pixels; the viewport uses drawable pixels
-  void update(
-      const platform::CameraInput &input,
-      int logical_width,
-      int logical_height,
-      int pixel_width,
-      int pixel_height
-  );
-
-  // return the picked position relative to the focus, in metres
-  [[nodiscard]] std::optional<Vec2d> pick(Vec2d pixels, Viewport logical, Viewport drawable) const;
-  [[nodiscard]] OrthographicProjection projection(Viewport drawable) const;
-  [[nodiscard]] Vec2d offset_to_sun(const world::Universe &universe) const;
-
-private:
-  struct FocusTween {
-    Vec2d start_position_meters;
-    double start_span_meters;
-    double target_span_meters;
-    double elapsed_sec{};
-  };
-
-  Vec2d shake_offset_pixels_{};
-  double shake_time_sec_{};
-  Focus anchor_;
-  CameraZoom zoom_;
-  std::optional<FocusTween> focus_tween_;
-};
 struct SceneMaterials {
   std::vector<std::shared_ptr<const craft::plugin::SpriteConfig>> sprites;
   std::vector<std::shared_ptr<const craft::plugin::ParticleConfig>> particles;
@@ -102,7 +47,7 @@ struct SceneMaterials {
 
 [[nodiscard]] SceneMaterials collect_materials(const world::Universe &universe);
 [[nodiscard]] FlightDrawData build_flight(
-    const CameraState &camera, const FlightBuildInputs &context
+    const camera::State &camera, const FlightBuildInputs &context
 );
 
 struct PointF {
@@ -206,6 +151,10 @@ struct PostProcessSettings {
 struct FlightDrawData {
   double ut_sec{};
   Viewport viewport{};
+  // camera span across the smaller drawable dimension and the camera orientation,
+  // used to frame the star background. Zero span disables the background.
+  double span_meters{};
+  double orientation_rad{};
   PostProcessSettings post_process;
   std::vector<std::pair<world::CraftId, Vec2d>> craft_pixels;
   std::vector<PlanetDraw> planets;

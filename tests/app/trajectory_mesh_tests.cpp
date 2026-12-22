@@ -12,7 +12,7 @@ namespace {
 using Catch::Approx;
 using flop::Vec2d;
 using flop::view::build_trajectory_mesh;
-using flop::view::CameraState;
+using flop::view::camera::State;
 using flop::view::OrthographicProjection;
 
 constexpr OrthographicProjection projection{{200, 100}, 1.0};

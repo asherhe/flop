@@ -22,6 +22,7 @@ std::optional<InputKey> input_key(SDL_Keycode key) {
   case SDLK_P: return InputKey::p;
   case SDLK_S: return InputKey::s;
   case SDLK_T: return InputKey::t;
+  case SDLK_V: return InputKey::v;
   case SDLK_W: return InputKey::w;
   case SDLK_X: return InputKey::x;
   case SDLK_Z: return InputKey::z;

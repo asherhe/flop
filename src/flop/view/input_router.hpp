@@ -3,6 +3,7 @@
 #include <functional>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -46,6 +47,13 @@ struct CameraGesture {
   Viewport logical;
   Viewport drawable;
   std::optional<Focus> focus{};
+  bool preserve_span{};
+  bool cycle_view{};
+
+  bool apply_focus(camera::State &camera, const world::Universe &universe) const;
+  [[nodiscard]] std::optional<std::string_view> apply_reference(
+      camera::State &camera, const world::Universe &universe
+  ) const;
 };
 
 struct TonemapGesture {
@@ -131,7 +139,7 @@ private:
     std::optional<std::size_t> pressed_row{};
   };
 
-  void game_key(const platform::KeyInput &key, RoutedInput &result);
+  void game_key(const platform::KeyInput &key, ViewMode camera_view, RoutedInput &result);
 
   input::GestureRecognizer gestures_;
   bool gesture_captured_{};

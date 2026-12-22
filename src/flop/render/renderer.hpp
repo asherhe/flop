@@ -48,6 +48,7 @@ class PipelineCache;
 class PostProcessor;
 class MapPass;
 class UiPass;
+class BackgroundPass;
 namespace material {
 class MaterialRegistry;
 enum class DrawKind;
@@ -149,6 +150,7 @@ private:
   std::unique_ptr<TerrainPass> terrain_pass_;
   std::unique_ptr<material::MaterialRegistry> materials_;
   std::unique_ptr<PostProcessor> post_processor_;
+  std::unique_ptr<BackgroundPass> background_pass_;
   std::unique_ptr<MapPass> map_pass_;
   std::unique_ptr<UiPass> ui_pass_;
   PreparedMaterialCache sprite_materials_, particle_materials_;

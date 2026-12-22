@@ -188,8 +188,8 @@ inline constexpr std::size_t map_forecast_horizon_passes = 8;
     double ut
 );
 
-[[nodiscard]] CameraState make_map_camera(
-    const world::Universe &universe, world::CraftId craft_id, Viewport viewport
+[[nodiscard]] camera::State make_map_camera(
+    const world::Universe &universe, world::CraftId craft_id
 );
 struct CraftRoute {
   world::CraftId craft;
@@ -200,7 +200,7 @@ struct CraftRoute {
 struct MapBuildInputs {
   const world::Universe &universe;
   world::CraftId subject;
-  const CameraState &camera;
+  const camera::State &camera;
   Viewport viewport;
   std::span<const TrajectoryPath> trajectories = {};
   std::span<const BodyOrbitPath> body_orbits = {};

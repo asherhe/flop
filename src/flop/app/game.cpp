@@ -12,7 +12,7 @@ namespace flop::app {
 std::vector<std::string> GameUpdate::collision_announcements(
     const world::Universe &universe,
     view::ViewMode mode,
-    const view::CameraState &camera,
+    const view::camera::State &camera,
     view::Viewport viewport
 ) const {
   std::set<world::CollisionEpisodeId> episodes;

@@ -14,6 +14,7 @@
 #include <tuple>
 #include <utility>
 
+#include "flop/render/background_pass.hpp"
 #include "flop/render/pipeline_cache.hpp"
 #include "flop/render/planet_pass.hpp"
 #include "flop/render/shader/binding.hpp"
@@ -934,7 +935,9 @@ std::vector<view::PresentedMapLabel> MapPass::record(
     const view::MapViewport &viewport,
     const view::PostProcessSettings &settings,
     UiPass &ui,
-    const view::ManeuverEditorLayout *editor
+    const view::ManeuverEditorLayout *editor,
+    BackgroundPass *background,
+    view::BackgroundFraming background_framing
 ) {
   resize(map.viewport);
   std::vector<view::MapOrbitStripDraw> connectors;
@@ -1034,6 +1037,11 @@ std::vector<view::PresentedMapLabel> MapPass::record(
   std::unique_ptr<SDL_GPURenderPass, decltype(&SDL_EndGPURenderPass)> bodies{
       body_pass, SDL_EndGPURenderPass
   };
+  // draw the star field first so map bodies and orbits draw over it; the map's own
+  // post-process exposure then fades or reveals it just as in flight view.
+  if (background && background_framing.viewport.width > 0 &&
+      background_framing.viewport.height > 0 && background_framing.tiles_per_pixel > 0.0)
+    background->record(commands, body_pass, background_framing);
   SDL_BindGPUGraphicsPipeline(body_pass, drawing_->body_pipeline);
   shader::push_uniforms(
       commands, drawing_->camera, camera_uniforms(map.viewport), drawing_->scratch

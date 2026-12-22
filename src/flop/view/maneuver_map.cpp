@@ -210,8 +210,7 @@ double preview_horizon(const orbit::OriginHierarchy &origins, const orbit::Orbit
 }
 
 Vec2d screen_direction(Vec2d direction, const OrthographicProjection &projection) {
-  auto result = direction.rotate(-projection.orientation_rad);
-  result.y = -result.y;
+  const auto result = projection.project_direction(direction);
   return result / result.length();
 }
 
@@ -457,7 +456,7 @@ bool ManeuverMap::route(
             draft,
             grip->attachment,
             edge->pixels,
-            grip->direction,
+            map->projection.unproject_direction(grip->direction),
             grip->axis,
             grip->epoch,
             grip->arm_sign
@@ -472,7 +471,13 @@ bool ManeuverMap::route(
   if (!motion && !release) return false;
   const auto pixels = motion ? motion->pixels : edge->pixels;
   if (is_finite(pixels) && drag_->axis != time_axis) {
-    drag_->displacement = (pixels - drag_->start).dot(drag_->direction);
+    const auto &projection = map->projection;
+    const auto drawable = map->viewport.drawable;
+    const auto delta = drawable_pixels(pixels - drag_->start, map->logical, drawable);
+    const auto drawable_axis = projection.project_direction(drag_->direction);
+    const auto logical_axis = drawable_pixels(drawable_axis, drawable, map->logical);
+    drag_->displacement =
+        projection.unproject_direction(delta).dot(drag_->direction) * logical_axis.length();
   } else if (is_finite(pixels) && (pixels - drag_->start).length() >= 2) {
     const auto clamped = map->clamp_to_map(pixels);
     if (const auto position = map->viewport.to_target(clamped, map->logical)) {
@@ -713,7 +718,7 @@ std::span<const TrajectoryPath> ManeuverMap::update_preview(
 void ManeuverMap::draw(
     MapViewSnapshot &frame,
     const MapViewport &viewport,
-    const CameraState &camera,
+    const camera::State &camera,
     const app::ManeuverPlanner &planner,
     const world::Universe &universe,
     const std::optional<Focus> &target,
@@ -772,7 +777,7 @@ void ManeuverMap::draw(
       auto position = site.state.position;
       position += origins.offset(site.origin_id, attachment, site.ut_sec).position;
       const auto origin = origins.offset(attachment, anchor->origin_id, frame.ut_sec).position -
-                          anchor->state.position - camera.position_meters;
+                          anchor->state.position - frame.camera_position_meters;
       const auto center = viewport.to_drawable(
           frame.projection.project(origin + position),
           static_cast<int>(std::max(direction_length_pixels, 1.5 * handle_length_pixels) + 16)

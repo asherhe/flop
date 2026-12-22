@@ -12,7 +12,9 @@
 
 namespace flop::view {
 enum class ViewMode : std::uint8_t;
-struct CameraState;
+namespace camera {
+struct State;
+}
 struct Viewport;
 } // namespace flop::view
 
@@ -31,7 +33,7 @@ struct GameUpdate {
   [[nodiscard]] std::vector<std::string> collision_announcements(
       const world::Universe &universe,
       view::ViewMode mode,
-      const view::CameraState &camera,
+      const view::camera::State &camera,
       view::Viewport viewport
   ) const;
 };

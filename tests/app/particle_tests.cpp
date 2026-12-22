@@ -72,7 +72,7 @@ TEST_CASE("Engine emits both the core and the trail") {
   CHECK(batches.front().frame.origin == nozzle_frame.origin);
   CHECK(batches.front().frame.origin_offset_meters == nozzle_frame.origin_offset_meters);
   const auto first_age = batches.front().particles->particles().front().age_sec;
-  flop::view::CameraState camera{id};
+  flop::view::camera::State camera{id};
   const auto first = flop::view::build_flight(camera, {world, id, scene.body_visuals, &world.particles()});
   const auto second = flop::view::build_flight(camera, {world, id, scene.body_visuals, &world.particles()});
   CHECK(first.particles.size() == world.particles().particle_count());

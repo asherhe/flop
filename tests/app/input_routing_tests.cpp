@@ -8,6 +8,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#include "flop/view/announcement.hpp"
 #include "flop/view/input_router.hpp"
 
 namespace {
@@ -225,6 +226,7 @@ TEST_CASE("Map labels use displayed pixels and keep focus and targeting separate
   CHECK(click.commands.empty());
   REQUIRE(click.camera.size() == 1);
   CHECK(click.camera.front().focus == body);
+  CHECK_FALSE(click.camera.front().preserve_span);
   CHECK(click.selection.hovered == MapLabelId{body});
   CHECK(click.selection.pinned == std::vector<MapLabelId>{body});
   CHECK(click.selection.target == body);
@@ -691,4 +693,140 @@ TEST_CASE("Autosteer gesture ends on focus loss, view switch and widget consumpt
     context.field_focused = false;
   }
   CHECK(route(router, context, {KeyInput{InputKey::e, false}}).commands.empty());
+}
+
+TEST_CASE("Refocus routes a single press to the active view and respects text focus") {
+  const auto mode = GENERATE(ViewMode::flight, ViewMode::map);
+  InputRouter router;
+  auto context = mode == ViewMode::flight ? flight : map;
+  const auto result = route(
+      router,
+      context,
+      {KeyInput{InputKey::f, true}, KeyInput{InputKey::f, true, true}, KeyInput{InputKey::f, false}}
+  );
+  REQUIRE(result.camera.size() == 1);
+  CHECK(result.camera[0].view == mode);
+  CHECK(result.camera[0].focus == Focus{context.pilot});
+  CHECK(result.camera[0].preserve_span);
+  context.field_focused = true;
+  CHECK(route(router, context, {KeyInput{InputKey::f, true}}).camera.empty());
+  context.field_focused = false;
+  context.pilot = world::CraftId::invalid;
+  CHECK(route(router, context, {KeyInput{InputKey::f, true}}).camera.empty());
+}
+
+TEST_CASE("Map focus takes precedence over craft refocus in the same input batch") {
+  InputRouter router;
+  auto shown = presented;
+  const Focus body{std::string("Child")};
+  shown.labels.push_back({body, {40, 60, 32, 32}, {}});
+  auto context = map;
+  context.presented_map = &shown;
+  const auto result = route(
+      router,
+      context,
+      {KeyInput{InputKey::f, true}, PointerMotion{{20, 20}, {}}, KeyInput{InputKey::f, true}}
+  );
+  REQUIRE(result.camera.size() == 1);
+  CHECK(result.camera.front().focus == body);
+  CHECK_FALSE(result.camera.front().preserve_span);
+}
+
+TEST_CASE("V routes a camera view cycle only for an unconsumed press") {
+  InputRouter router;
+  const auto mode = GENERATE(ViewMode::flight, ViewMode::map);
+  auto context = mode == ViewMode::flight ? flight : map;
+  world::Universe world({.bodies = {{"Root", 1000, 1, 100, {}}}});
+  camera::State camera{std::string{"Root"}};
+  camera.offset = {1000, 0};
+  using camera::Reference;
+  for (const auto expected :
+       {Reference::surface, mode == ViewMode::flight ? Reference::craft : Reference::free}) {
+    const auto routed = route(router, context, {KeyInput{InputKey::v, true}});
+    REQUIRE(routed.camera.size() == 1);
+    CHECK(routed.camera.front().view == mode);
+    REQUIRE(routed.camera.front().cycle_view);
+    const double previous = camera.orientation_rad;
+    camera.cycle_reference(routed.camera.front().view, world);
+    CHECK(camera.reference() == expected);
+    CHECK(camera.orientation_rad == previous);
+    camera.advance_focus(0.125, world);
+    CHECK(camera.orientation_rad != previous);
+    camera.advance_focus(0.125, world);
+    CHECK(route(router, context, {KeyInput{InputKey::v, true, true}}).camera.empty());
+    CHECK(route(router, context, {KeyInput{InputKey::v, false}}).camera.empty());
+  }
+  if (mode == ViewMode::flight) {
+    const auto routed = route(router, context, {KeyInput{InputKey::v, true}});
+    REQUIRE(routed.camera.size() == 1);
+    camera.cycle_reference(routed.camera.front().view, world);
+    CHECK(camera.reference() == Reference::free);
+  }
+  context.field_focused = true;
+  const auto typed = route(router, context, {KeyInput{InputKey::v, true}});
+  CHECK(typed.camera.empty());
+  CHECK(typed.field.size() == 1);
+}
+
+TEST_CASE("V targets the minimap camera under the pointer") {
+  InputRouter router;
+  auto context = flight;
+  context.presented_map = &presented;
+  world::Universe world({.bodies = {{"Root", 1000, 1, 100, {}}}});
+  camera::State flight_camera{std::string{"Root"}};
+  camera::State map_camera{std::string{"Root"}};
+  using camera::Reference;
+  Announcement announcement;
+  const auto apply = [&](const RoutedInput &input,
+                         std::initializer_list<std::string_view> expected) {
+    REQUIRE(input.camera.size() == expected.size());
+    auto text = expected.begin();
+    for (const auto &gesture : input.camera) {
+      REQUIRE(gesture.cycle_view);
+      auto &camera = gesture.view == ViewMode::map ? map_camera : flight_camera;
+      const auto message = gesture.apply_reference(camera, world);
+      REQUIRE(message);
+      announcement.show(std::string(*message));
+      CHECK(announcement.draw().text == *text++);
+    }
+  };
+
+  const auto inside = route(
+      router,
+      context,
+      {PointerMotion{{25, 20}, {}},
+       KeyInput{InputKey::v, true},
+       KeyInput{InputKey::v, true},
+       KeyInput{InputKey::v, true}}
+  );
+  REQUIRE(inside.camera.size() == 3);
+  for (const auto &gesture : inside.camera)
+    CHECK(gesture.view == ViewMode::map);
+  apply(inside, {"Surface view", "Free view", "Surface view"});
+  CHECK(map_camera.reference() == Reference::surface);
+  CHECK(flight_camera.reference() == Reference::free);
+
+  const auto outside = route(
+      router,
+      context,
+      {PointerMotion{{1, 1}, {}},
+       KeyInput{InputKey::v, true},
+       KeyInput{InputKey::v, true},
+       KeyInput{InputKey::v, true}}
+  );
+  REQUIRE(outside.camera.size() == 3);
+  for (const auto &gesture : outside.camera)
+    CHECK(gesture.view == ViewMode::flight);
+  apply(outside, {"Surface view", "Craft view", "Free view"});
+  CHECK(flight_camera.reference() == Reference::free);
+  CHECK(map_camera.reference() == Reference::surface);
+
+  context.field_focused = true;
+  const auto consumed =
+      route(router, context, {PointerMotion{{25, 20}, {}}, KeyInput{InputKey::v, true}});
+  CHECK(consumed.camera.empty());
+  REQUIRE(consumed.field.size() == 1);
+  CHECK(announcement.draw().text == "Free view");
+  CHECK(map_camera.reference() == Reference::surface);
+  CHECK(flight_camera.reference() == Reference::free);
 }

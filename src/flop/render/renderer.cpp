@@ -14,6 +14,7 @@
 #include <SDL3/SDL.h>
 
 #include "flop/craft/plugins/plugins.hpp"
+#include "flop/render/background_pass.hpp"
 #include "flop/render/map_pass.hpp"
 #include "flop/render/material/registry.hpp"
 #include "flop/render/pipeline_cache.hpp"
@@ -500,8 +501,16 @@ Renderer::Renderer(
         SDL_GetGPUSwapchainTextureFormat(device_, window_),
         sprite_sampler_
     );
+    background_pass_ = std::make_unique<BackgroundPass>(
+        device_,
+        shader_registry_.find("shader:background"),
+        shader_format_,
+        *pipelines_,
+        scene_format
+    );
   } catch (...) {
     textures_.reset();
+    background_pass_.reset();
     pipelines_.reset();
     if (sprite_sampler_) SDL_ReleaseGPUSampler(device_, sprite_sampler_);
     SDL_ReleaseWindowFromGPUDevice(device_, window_);
@@ -520,6 +529,7 @@ Renderer::~Renderer() {
     map_pass_.reset();
     ui_pass_.reset();
     post_processor_.reset();
+    background_pass_.reset();
     pipelines_.reset();
     textures_.reset();
     flight_targets_.reset();
@@ -591,6 +601,7 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
 ) {
   if (!output || drawable.width <= 0 || drawable.height <= 0) return std::nullopt;
   post_processor_->prepare(*textures_);
+  background_pass_->prepare(*textures_);
   std::vector<const PreparedMaterial *> sprites;
   sprites.reserve(frame.sprites.size());
   for (const auto &sprite : frame.sprites)
@@ -703,6 +714,17 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
     );
     auto *pass = scene_pass.get();
     if (!pass) throw failure("SDL_BeginGPURenderPass");
+    // draw the star field first so geometry draws over it; the exposure stage in
+    // post fades it near the sun and reveals it in deep space.
+    if (frame.span_meters > 0.0) {
+      const auto framing = view::BackgroundFraming::make(
+          frame.span_meters,
+          frame.orientation_rad,
+          {static_cast<int>(targets.width), static_cast<int>(targets.height)},
+          {}
+      );
+      background_pass_->record(commands, pass, framing);
+    }
     if (draw_geometry) {
       if (draw_terrain)
         terrain_pass_->draw(commands, pass, camera, frame.terrain, uniform_scratch_);
@@ -1033,6 +1055,16 @@ std::optional<view::PresentedMap> Renderer::present_map(
   std::optional<view::AutoSteerLayout> auto_steer;
   if (flight) auto_steer = record_flight(frame.commands, frame.output, drawable, *flight, {});
   const auto &editor = frame_data.maneuver.editor;
+  // frame the star field for the full map from its projection, in the map scene
+  // viewport. The map post-process exposure then fades or reveals it.
+  background_pass_->prepare(*textures_);
+  const auto &map_projection = frame_data.projection;
+  const int map_smaller = std::min(map.viewport.width, map.viewport.height);
+  const double map_span_meters =
+      map_projection.pixels_per_meter > 0.0 ? map_smaller / map_projection.pixels_per_meter : 0.0;
+  const auto map_background = view::BackgroundFraming::make(
+      map_span_meters, map_projection.orientation_rad, map.viewport, {}
+  );
   auto labels = map_pass_->record(
       frame.commands,
       frame.output,
@@ -1040,7 +1072,9 @@ std::optional<view::PresentedMap> Renderer::present_map(
       viewport,
       settings,
       ui_pass(),
-      editor && viewport.covers_drawable() ? &*editor : nullptr
+      editor && viewport.covers_drawable() ? &*editor : nullptr,
+      background_pass_.get(),
+      map_background
   );
   // Put announcements above either map presentation. The inset covers part of flight UI, so
   // recording the announcement with flight would hide it under the map.
