@@ -285,15 +285,37 @@ std::optional<LiveOrbitSample> Universe::sample_live_craft(CraftId id) const {
   return sample_craft_orbit(found->second, found->second.published_seed.origin_id);
 }
 
+const LandedState *Universe::landed_state(CraftId id) const noexcept {
+  const auto entry = craft_.find(id);
+  return entry != craft_.end() && entry->second.landed ? &*entry->second.landed : nullptr;
+}
+
+CoordFrameSnapshot Universe::landed_frame(const LandedState &landed, double ut_sec) const {
+  const auto index = static_cast<std::uint32_t>(landed.body) - 1;
+  const auto rotation = bodies_.at(index).rotation();
+  const auto angle_rad = rotation.angle_rad(ut_sec);
+  const auto spin_rad_per_s = rotation.rate_rad_per_s();
+  const auto position_meters = landed.position_meters.rotate(angle_rad);
+  return {
+      {ut_sec,
+       {position_meters, spin_rad_per_s * position_meters.perpendicular()},
+       body_origin_ids_.at(index)},
+      angle_rad + landed.attitude_rad,
+      spin_rad_per_s
+  };
+}
+
 LiveOrbitSample Universe::sample_craft_orbit(
     const CraftEntry &entry, orbit::OriginId output_origin_id
 ) const {
   if (entry.frozen && !entry.frozen->last_valid)
     throw std::domain_error("Frozen craft has no valid committed state");
-  const auto &seed = entry.frozen ? *entry.frozen->last_valid : entry.published_seed;
+  const auto seed = entry.landed   ? landed_frame(*entry.landed, ut_sec_).origin
+                    : entry.frozen ? *entry.frozen->last_valid
+                                   : entry.published_seed;
   const auto primary_origin_id = seed.origin_id;
   orbit::StateVectors state;
-  if (entry.frozen) {
+  if (entry.frozen || entry.landed) {
     state = seed.state;
   } else if (entry.craft->seed_revision() == entry.published_seed_revision) {
     state = entry.craft->state_at(ut_sec_);
@@ -368,7 +390,8 @@ CraftId Universe::add_craft(
 const orbit::OrbitForecast *Universe::predict_craft(
     CraftId id, double end_ut, std::size_t search_steps
 ) {
-  if (!std::isfinite(end_ut) || end_ut < ut_sec_ || craft_is_frozen(id)) return nullptr;
+  if (!std::isfinite(end_ut) || end_ut < ut_sec_ || craft_is_frozen(id) || landed_state(id))
+    return nullptr;
   auto *craft = mutable_craft(id);
   return craft ? &craft->predict_patches(ut_sec_, end_ut, search_steps) : nullptr;
 }
@@ -497,7 +520,7 @@ void Universe::reconcile_actuation(std::vector<TickFact> &facts) {
     const auto capability = vehicle.actuation_capability();
     const bool throttle_requested = control.throttle() > 0.0;
     ActuationCeased ceased{id, ut_sec()};
-    if (!capability.can_actuate_throttle && throttle_requested) {
+    if (!capability.can_actuate_throttle && throttle_requested && !landed_state(id)) {
       control.set_throttle(0);
       ceased.throttle = true;
     }
@@ -596,6 +619,17 @@ void Universe::publish_tick(double ut_sec) noexcept {
   physics_manager_->invalidate_encounter_envelopes();
   for (auto &[id, entry] : craft_) {
     if (entry.frozen) continue;
+    if (entry.landed) {
+      const auto frame = landed_frame(*entry.landed, ut_sec);
+      const auto inertia_kg_m2 = entry.craft->mass_properties().moment_of_inertia_kg_m2;
+      entry.craft->newtonian().set_solved_attitude(
+          frame.orientation_rad,
+          frame.angular_velocity_rad_per_s,
+          inertia_kg_m2 * frame.angular_velocity_rad_per_s
+      );
+      entry.published_seed = frame.origin;
+      continue;
+    }
     entry.published_seed = entry.craft->orbit_state();
     const auto &seed = entry.published_seed;
     const double radius = seed.state.position.length();
@@ -1134,15 +1168,18 @@ void Universe::prepare_subdivided_actuation(
   for (const auto id : craft_order_) {
     if (craft_is_frozen(id) || prepared_plugins_->neighborhoods.contains(id)) continue;
     auto &craft = *craft_.at(id).craft;
-    const auto state = craft.state_at(interval.start);
+    const auto seed =
+        landed_state(id)
+            ? landed_frame(*landed_state(id), interval.start).origin
+            : orbit::OrbitState{interval.start, craft.state_at(interval.start), craft.origin_id()};
     const auto inertia = craft.mass_properties().moment_of_inertia_kg_m2;
     craft.tick_part_plugins({
         interval.start,
         interval.duration,
-        craft.origin_id(),
-        state,
+        seed.origin_id,
+        seed.state,
         interval.pilot_locked,
-        orbit::orbital_orientation(state),
+        orbit::orbital_orientation(seed.state),
         autosteer_actuation_permitted(id),
     });
     prepared_plugins_->neighborhoods.try_emplace(id, inertia);
@@ -1169,6 +1206,7 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
 
   for (const auto id : craft_order_) {
     const auto &entry = craft_.at(id);
+    if (entry.landed) continue;
     const auto &craft = *entry.craft;
     const bool live = entry.solver_owns_motion();
     if (live && !recover) continue;
@@ -1553,6 +1591,26 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
       registered.tick_part_plugins(step.endpoint);
       registered.settle_prepared(dt_sec);
       prepared_plugins_->settled_rails.insert(step.id);
+    }
+  }
+
+  if (!interval.subdivided) {
+    for (const auto id : craft_order_) {
+      auto &entry = craft_.at(id);
+      if (!entry.landed || prepared_plugins_->settled_rails.contains(id)) continue;
+      const auto frame = landed_frame(*entry.landed, next_ut_sec);
+      entry.craft->tick_part_plugins(
+          {next_ut_sec,
+           dt_sec,
+           frame.origin.origin_id,
+           frame.origin.state,
+           pilot_locked,
+           orbit::orbital_orientation(frame.origin.state),
+           autosteer_actuation_permitted(id)}
+      );
+      entry.craft->settle_prepared(dt_sec);
+      entry.craft->newtonian().clear_part_loads();
+      prepared_plugins_->settled_rails.insert(id);
     }
   }
 

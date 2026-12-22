@@ -913,6 +913,7 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
     if ((universe.craft_is_frozen(id) && !waking.contains(id)) ||
         std::ranges::find(excluded, id) != excluded.end())
       continue;
+    if (universe.landed_state(id)) continue;
     const auto radius = interaction_radius(universe, id);
     auto *owner = find(id);
     if (!radius && !owner) continue;
@@ -1745,7 +1746,7 @@ std::vector<std::pair<CraftId, TerrainForecast>> PhysicsManager::forecast_ground
   };
   for (const auto id : universe.craft_order()) {
     auto &entry = universe.craft_.at(id);
-    if (entry.frozen) continue;
+    if (entry.frozen || entry.landed) continue;
     auto &craft = *entry.craft;
     const auto *local = find(id);
     const NeighborhoodStep *prepared = nullptr;
@@ -2211,8 +2212,8 @@ std::vector<SurfaceAdmission> PhysicsManager::surface_admission(
   const auto ut_sec = universe.ut_sec();
   const auto &origins = universe.origins_;
   for (const auto craft_id : universe.craft_order()) {
-    if (universe.craft_is_frozen(craft_id) || refused.contains(craft_id) ||
-        (rails_only_ && controlled(universe, craft_id)))
+    if (universe.landed_state(craft_id) || universe.craft_is_frozen(craft_id) ||
+        refused.contains(craft_id) || (rails_only_ && controlled(universe, craft_id)))
       continue;
     const auto *resident = find(craft_id);
     if (resident && resident->anchor_id != craft_id) continue;
@@ -2794,9 +2795,13 @@ bool PhysicsManager::instant_participant(CraftId id, double now_ut_sec) const {
 orbit::StateVectors PhysicsManager::instant_trajectory_state(
     Universe &universe, CraftId id, double at, orbit::OriginId origin_id
 ) {
-  auto &craft = *universe.craft_.at(id).craft;
-  const auto &patches =
-      craft.predict_patches(universe.ut_sec(), at).segments;
+  auto &entry = universe.craft_.at(id);
+  if (entry.landed) {
+    const auto frame = universe.landed_frame(*entry.landed, at);
+    return frame.from_local(universe.origins_, {}, origin_id).state;
+  }
+  auto &craft = *entry.craft;
+  const auto &patches = craft.predict_patches(universe.ut_sec(), at).segments;
   const auto sample = patches.sample_at(at, universe.origins_);
   if (!sample) throw std::domain_error("Rapid-pass forecast does not reach the sample epoch");
   auto state = sample->state;
@@ -2815,10 +2820,14 @@ physics::InstantCraftState PhysicsManager::instant_state(
   auto &entry = universe.craft_.at(id);
   auto &craft = *entry.craft;
   const auto mass = craft.mass_properties();
-  const double spin = mass.moment_of_inertia_kg_m2 > 0
-                          ? craft.newtonian().angular_momentum_kg_m2_per_s() /
-                                mass.moment_of_inertia_kg_m2
-                          : 0;
+  const auto landed_frame =
+      entry.landed ? std::optional{universe.landed_frame(*entry.landed, approach_ut_sec)}
+                   : std::nullopt;
+  const double spin =
+      landed_frame ? landed_frame->angular_velocity_rad_per_s
+      : mass.moment_of_inertia_kg_m2 > 0
+          ? craft.newtonian().angular_momentum_kg_m2_per_s() / mass.moment_of_inertia_kg_m2
+          : 0;
   const auto state = instant_trajectory_state(universe, id, approach_ut_sec, origin_id);
   physics::InstantCraftState result;
   result.center_meters = state.position;
@@ -2828,7 +2837,8 @@ physics::InstantCraftState PhysicsManager::instant_state(
   result.inertia_kg_m2 = mass.moment_of_inertia_kg_m2;
   result.interaction_radius_meters = interaction_radius(universe, id).value_or(0);
   const double angle =
-      craft.newtonian().angle_rad() + spin * (approach_ut_sec - universe.ut_sec());
+      landed_frame ? landed_frame->orientation_rad
+                   : craft.newtonian().angle_rad() + spin * (approach_ut_sec - universe.ut_sec());
   const auto parts = craft.parts();
   result.parts.reserve(parts.size());
   for (std::size_t i = 0; i < parts.size(); ++i) {
@@ -2954,6 +2964,7 @@ void PhysicsManager::scan_instant_encounters(
     for (std::size_t b = a + 1; b < candidates.size(); ++b) {
       const auto &first = candidates[a];
       const auto &second = candidates[b];
+      if (universe.landed_state(first.id) && universe.landed_state(second.id)) continue;
       const Pair pair{first.id, second.id};
       const double combined = first.radius + second.radius;
       const double distance = (second.state.position - first.state.position).length();
@@ -3595,7 +3606,8 @@ void PhysicsManager::ensure_members(
   if (!settings_.enabled || rails_only_) return;
   std::vector<std::pair<CraftId, bool>> requests;
   for (const auto id : universe.craft_ids()) {
-    if (find(id) || std::ranges::find(excluded, id) != excluded.end()) continue;
+    if (universe.landed_state(id) || find(id) || std::ranges::find(excluded, id) != excluded.end())
+      continue;
     const auto session_id = universe.session_for_craft(id);
     const auto *session = universe.control(session_id);
     bool needed = requires_physics(universe, id, true);

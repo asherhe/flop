@@ -88,6 +88,56 @@ CraftInteraction Universe::predict_craft_interaction(
       end_ut_sec == ut_sec_
   };
   if (result.complete || a.frozen || b.frozen) return result;
+  if (a.landed && b.landed) {
+    result.time_to_impact_sec.reset();
+    result.searched_through_ut_sec = end_ut_sec;
+    result.complete = true;
+    return result;
+  }
+  if (a.landed || b.landed) {
+    auto &airborne = a.landed ? b : a;
+    const auto &parked = a.landed ? *a.landed : *b.landed;
+    const auto frame = landed_frame(parked, ut_sec_);
+    if (airborne.craft->seed_revision() != airborne.published_seed_revision) return result;
+    const auto &patches = airborne.craft->predict_patches(ut_sec_, end_ut_sec, step_limit).segments;
+    for (const auto &patch : patches.patches) {
+      const auto begin_ut_sec = std::max(ut_sec_, patch.begin_ut);
+      const auto limit_ut_sec = std::min(end_ut_sec, patch.end_ut);
+      if (limit_ut_sec <= begin_ut_sec) continue;
+      if (begin_ut_sec > result.searched_through_ut_sec) break;
+      const auto approaches = orbit::closest_approaches_to_rotating_point(
+          origins_,
+          patch.orbit,
+          frame.origin,
+          frame.angular_velocity_rad_per_s,
+          begin_ut_sec,
+          limit_ut_sec,
+          step_limit
+      );
+      result.searched_through_ut_sec = approaches.searched_through;
+      if (!result.encounter) {
+        for (const auto &event : approaches.encounters) {
+          const double gap_meters = (event.first.position - event.second.position).length();
+          if (gap_meters > combined_radius_meters) continue;
+          result.encounter = CraftApproach{event.ut, gap_meters};
+          break;
+        }
+      }
+      if (approaches.searched_through < limit_ut_sec) break;
+    }
+    result.complete = result.searched_through_ut_sec == end_ut_sec && patches.patch_at(end_ut_sec);
+    if (!result.encounter && result.searched_through_ut_sec > ut_sec_) {
+      const auto ut_sec = result.searched_through_ut_sec;
+      if (const auto sample = patches.sample_at(ut_sec, origins_)) {
+        const auto parked_state =
+            landed_frame(parked, ut_sec).from_local(origins_, {}, sample->native_origin_id);
+        const auto gap_meters = (sample->state.position - parked_state.state.position).length();
+        if (gap_meters <= combined_radius_meters)
+          result.encounter = CraftApproach{ut_sec, gap_meters};
+      }
+    }
+    return result;
+  }
   // a failed step may have left an unpublished working orbit
   if (a.craft->seed_revision() != a.published_seed_revision ||
       b.craft->seed_revision() != b.published_seed_revision)

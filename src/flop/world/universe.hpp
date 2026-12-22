@@ -164,6 +164,12 @@ struct ActuationCeased {
   bool autosteer{};
 };
 
+struct LandedState {
+  BodyId body;
+  Vec2d position_meters;
+  double attitude_rad;
+};
+
 struct SurfaceAdmission {
   enum class Decision { enter, retain, release, refuse };
 
@@ -322,6 +328,8 @@ public:
   // references stay valid. the craft retains this Universe as its UniverseContext.
   CraftId add_craft(craft::CraftConfig config, std::vector<craft::PartTypeConfig> part_types = {});
 
+  [[nodiscard]] const LandedState *landed_state(CraftId id) const noexcept;
+
   // Extend the prediction cache of a single craft without exposing mutable craft access.
   [[nodiscard]] const orbit::OrbitForecast *predict_craft(
       CraftId id, double end_ut, std::size_t search_steps
@@ -453,7 +461,7 @@ private:
     std::optional<orbit::OrbitState> last_valid;
     std::uint64_t seed_revision;
   };
-  enum class MotionAuthority : std::uint8_t { rails, neighborhood, compound };
+  enum class MotionAuthority : std::uint8_t { rails, neighborhood, compound, landed };
 
   struct CraftEntry {
     std::unique_ptr<craft::Craft> craft;
@@ -463,14 +471,17 @@ private:
     std::optional<orbit::OrbitState> last_valid;
     std::optional<FrozenState> frozen;
     MotionAuthority motion_authority{MotionAuthority::rails};
+    std::optional<LandedState> landed{};
     std::optional<double> last_airtime_reset_ut_sec{};
     std::optional<TerrainContact> pending_touchdown{};
 
     [[nodiscard]] bool solver_owns_motion() const noexcept {
-      return motion_authority != MotionAuthority::rails;
+      return motion_authority == MotionAuthority::neighborhood ||
+             motion_authority == MotionAuthority::compound;
     }
   };
 
+  [[nodiscard]] CoordFrameSnapshot landed_frame(const LandedState &landed, double ut_sec) const;
   [[nodiscard]] LiveOrbitSample sample_craft_orbit(
       const CraftEntry &entry, orbit::OriginId output_origin_id
   ) const;

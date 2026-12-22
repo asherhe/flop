@@ -59,6 +59,17 @@ inline constexpr std::size_t DEFAULT_ENCOUNTER_STEP_LIMIT = 250000;
     std::size_t step_limit = DEFAULT_ENCOUNTER_STEP_LIMIT
 );
 
+// the second state rotates at a fixed rate about its own origin
+[[nodiscard]] EncounterSearchResult closest_approaches_to_rotating_point(
+    const OriginHierarchy &origins,
+    const OrbitState &orbit,
+    const OrbitState &point,
+    double spin_rad_per_s,
+    double begin_ut,
+    double end_ut,
+    std::size_t step_limit = DEFAULT_ENCOUNTER_STEP_LIMIT
+);
+
 // Compare the orbit with a body center. Report both states in the orbit's
 // frame, including the origin offset and velocity at the encounter time.
 [[nodiscard]] EncounterSearchResult closest_approaches_to_origin(

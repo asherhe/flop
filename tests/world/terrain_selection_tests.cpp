@@ -48,6 +48,33 @@ public:
   double duration_sec{};
 };
 
+TEST_CASE("Landed motion follows the body analytically across long intervals", "[terrain]") {
+  constexpr double day_length_sec = 8;
+  Universe world({
+      .bodies = {{"Ground", 1000, 8, day_length_sec, {}}},
+      .physics = {.enabled = true},
+  });
+  const auto id = add_craft(world, {1002, 0}, {});
+  const Vec2d position_meters{1002, -0.001};
+  test::UniversePhysicsAccess::set_landed(
+      world, id, {world.body("Ground").id(), position_meters, -0.6}
+  );
+  REQUIRE_FALSE(UniverseTickAccess::tick(world, 8000000002.0).blocked);
+  const auto sample = world.sample_live_craft(id, world.origin_id("Ground"));
+  REQUIRE(sample);
+  CHECK(sample->state.position.x == Catch::Approx(0.001).margin(1e-9));
+  CHECK(sample->state.position.y == Catch::Approx(1002));
+  const auto velocity_m_per_s =
+      (2 * std::numbers::pi / day_length_sec) * sample->state.position.perpendicular();
+  CHECK((sample->state.velocity - velocity_m_per_s).length() < 1e-10);
+  const CoordFrameSnapshot frame{{world.ut_sec(), {}, world.origin_id("Ground")}};
+  const auto parts = world.sample_craft_parts(id, frame);
+  REQUIRE(parts.size() == 1);
+  CHECK(parts.front().pose.angle_rad == Catch::Approx(std::numbers::pi / 2 - 0.6));
+  CHECK_FALSE(world.predict_craft(id, world.ut_sec() + 1, 100));
+  CHECK_FALSE(test::UniversePhysicsAccess::neighborhood(world, id));
+}
+
 TEST_CASE("Terrain impact commits before a later rapid craft encounter", "[terrain]") {
   Universe world({.bodies = {{"Ground", 1000, 0.001, 1e30, {}}}, .physics = {.enabled = true}});
   const auto falling = add_craft(world, {1020, 0}, {-100, 0});

@@ -429,7 +429,8 @@ std::span<const TrajectoryPath> MapTrajectory::update(
 ) {
   const auto committed = universe.sample_live_craft(id);
   const auto *active = universe.find_craft(id);
-  if (!committed || !active || committed->craft->seed_revision != active->seed_revision()) {
+  if (!committed || !active || universe.landed_state(id) ||
+      committed->craft->seed_revision != active->seed_revision()) {
     forecast_ = {};
     request_.reset();
     sampled_revision_.reset();
@@ -548,7 +549,8 @@ std::span<const MapEncounter> MapEncounterForecast::update(
     const auto craft_id = std::get<world::CraftId>(*target);
     const auto *craft = universe.find_craft(craft_id);
     const auto committed = universe.sample_live_craft(craft_id);
-    if (craft && committed && craft->seed_revision() == committed->craft->seed_revision) {
+    if (craft && committed && !universe.landed_state(craft_id) &&
+        craft->seed_revision() == committed->craft->seed_revision) {
       revision = committed->craft->seed_revision;
       double horizon = now;
       for (const auto &path : paths) {

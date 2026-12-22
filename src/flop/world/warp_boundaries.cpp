@@ -106,13 +106,18 @@ std::optional<PhysicsManager::EncounterEnvelope> PhysicsManager::build_envelope(
   if (!sample) return {};
   const auto &origins = universe.origins_;
   const auto &native = origins.origin(sample->output_origin_id);
-  const auto native_travel = travel_bound(sample->state, native.gravitational_parameter, dt);
+  const bool landed = universe.landed_state(id) != nullptr;
+  const auto native_travel =
+      landed ? std::optional{std::min(
+                   2 * sample->state.position.length(), sample->state.velocity.length() * dt
+               )}
+             : travel_bound(sample->state, native.gravitational_parameter, dt);
   if (!native_travel) return {};
-  if (native.parent &&
+  if (!landed && native.parent &&
       !(sample->state.position.length() + *native_travel < native.sphere_of_influence_radius))
     return {};
   for (const auto &child : origins.origins()) {
-    if (child.parent != native.id) continue;
+    if (landed || child.parent != native.id) continue;
     const auto &motion = body_samples_[static_cast<std::size_t>(child.id)];
     if (!motion) return {};
     const auto child_travel = travel_bound(*motion, native.gravitational_parameter, dt);
@@ -200,6 +205,7 @@ std::vector<PhysicsManager::Boundary> PhysicsManager::boundaries(
   std::vector<Boundary> due;
   for (auto first = candidates.begin(); first != candidates.end(); ++first) {
     for (auto second = std::next(first); second != candidates.end(); ++second) {
+      if (universe.landed_state(first->id) && universe.landed_state(second->id)) continue;
       const Pair pair{first->id, second->id};
       const double combined_radius = first->radius + second->radius;
       const bool may_warn =

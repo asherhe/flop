@@ -12,6 +12,13 @@
 namespace flop::world::test {
 
 struct UniversePhysicsAccess {
+  static void set_landed(Universe &universe, CraftId id, LandedState state) {
+    auto &entry = universe.craft_.at(id);
+    entry.landed = state;
+    entry.motion_authority = Universe::MotionAuthority::landed;
+    universe.publish_tick(universe.ut_sec());
+  }
+
   static auto publish_contacts(Universe &universe, physics::NeighborhoodContactSample sample) {
     PhysicsManager::NeighborhoodStep step;
     step.contacts.push_back(std::move(sample));

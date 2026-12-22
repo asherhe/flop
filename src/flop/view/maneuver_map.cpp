@@ -66,7 +66,7 @@ std::optional<app::ManeuverSite> pick_live_site(
 ) {
   if (!std::isfinite(ut) || ut < universe.ut_sec()) return {};
   const auto *craft = universe.find_craft(craft_id);
-  if (!craft) return {};
+  if (!craft || universe.landed_state(craft_id)) return {};
   if (!periodic_epoch && ut == universe.ut_sec())
     return app::verified_maneuver_site(universe, craft_id, ut);
 

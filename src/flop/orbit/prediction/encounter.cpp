@@ -1,5 +1,6 @@
 #include "flop/orbit/prediction/encounter.hpp"
 
+#include <numbers>
 #include <stdexcept>
 
 #include "flop/orbit/origin.hpp"
@@ -25,12 +26,17 @@ public:
       const OriginHierarchy &origins,
       const OrbitState &first,
       OriginId second_frame,
-      const OrbitState *second
+      const OrbitState *second,
+      std::optional<double> spin_rad_per_s = {}
   ) :
       first_mu_(origins.origin(first.origin_id).gravitational_parameter),
       second_mu_(origins.origin(second_frame).gravitational_parameter), first_(first_mu_, first) {
     double step = detail::local_time_scale(first.state, first_mu_);
-    if (second) {
+    if (spin_rad_per_s) {
+      rotating_ = *second;
+      spin_rad_per_s_ = *spin_rad_per_s;
+
+    } else if (second) {
       second_.emplace(second_mu_, *second);
       step = std::min(step, detail::local_time_scale(second->state, second_mu_));
     }
@@ -70,7 +76,26 @@ public:
     sample.ut = ut;
     sample.first = first_.state_at(ut);
     add_motion(sample, sample.first, first_mu_, 1);
-    if (second_) {
+    if (rotating_) {
+      const double rate = std::abs(spin_rad_per_s_);
+      const double angle =
+          rate > 0
+              ? spin_rad_per_s_ * std::remainder(ut - rotating_->epoch, 2 * std::numbers::pi / rate)
+              : 0;
+      const auto position = rotating_->state.position.rotate(angle);
+      const auto velocity = spin_rad_per_s_ * position.perpendicular();
+      const auto acceleration = -(rate * rate) * position;
+      const auto jerk = spin_rad_per_s_ * acceleration.perpendicular();
+      sample.second = {position, velocity};
+      sample.position_scale += position.length();
+      sample.velocity_scale += velocity.length();
+      sample.motion.acceleration -= acceleration;
+      sample.motion.jerk -= jerk;
+      sample.motion.max_acceleration += rate * velocity.length();
+      sample.motion.max_jerk += rate * acceleration.length();
+      sample.motion.max_snap += rate * jerk.length();
+
+    } else if (second_) {
       sample.second = second_->state_at(ut);
       add_motion(sample, sample.second, second_mu_, -1);
     }
@@ -130,6 +155,8 @@ private:
   double second_mu_;
   UniversalPropagator first_;
   std::optional<UniversalPropagator> second_;
+  std::optional<OrbitState> rotating_;
+  double spin_rad_per_s_{};
   std::vector<Arc> offsets_;
   double refinement_cell_;
 };
@@ -211,6 +238,20 @@ EncounterSearchResult closest_approaches_in_first_origin(
   }
   detail::validate_interval(begin_ut, end_ut);
   const TranslatedEncounterSearch search(origins, first, second.origin_id, &second);
+  return find_approaches(search, begin_ut, end_ut, step_limit);
+}
+
+EncounterSearchResult closest_approaches_to_rotating_point(
+    const OriginHierarchy &origins,
+    const OrbitState &orbit,
+    const OrbitState &point,
+    double spin_rad_per_s,
+    double begin_ut,
+    double end_ut,
+    std::size_t step_limit
+) {
+  detail::validate_interval(begin_ut, end_ut);
+  const TranslatedEncounterSearch search(origins, orbit, point.origin_id, &point, spin_rad_per_s);
   return find_approaches(search, begin_ut, end_ut, step_limit);
 }
 

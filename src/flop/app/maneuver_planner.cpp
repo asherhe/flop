@@ -616,7 +616,7 @@ void ManeuverPlanner::update_plans(world::Universe &universe) {
 std::optional<ManeuverSite> verified_maneuver_site(
     const world::Universe &universe, world::CraftId id, double ut_sec
 ) {
-  if (!std::isfinite(ut_sec) || ut_sec < universe.ut_sec()) return {};
+  if (!std::isfinite(ut_sec) || ut_sec < universe.ut_sec() || universe.landed_state(id)) return {};
   const auto committed = universe.sample_live_craft(id);
   if (!committed || !committed->craft) return {};
   if (ut_sec == committed->ut_sec)
