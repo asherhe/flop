@@ -40,6 +40,15 @@ struct TerrainSegmentId {
   auto operator<=>(const TerrainSegmentId &) const = default;
 };
 
+// a simultaneous point in the body-fixed contact frame
+struct TerrainContactPoint {
+  std::int64_t segment;
+  craft::PartId part;
+  Vec2d point_body_fixed_m;
+  Vec2d outward_normal_body_fixed;
+  Vec2d incoming_body_fixed_m_per_s;
+};
+
 struct TerrainContact {
   TerrainSegmentId terrain;
   CollisionPart part;
@@ -56,6 +65,8 @@ struct TerrainContact {
   bool sustained_support{};
   double airborne_sec{};
   bool controlled_at_impact{};
+  CollisionResponse response{CollisionResponse::ordinary};
+  std::vector<TerrainContactPoint> simultaneous{};
 };
 
 struct TerrainBounds {

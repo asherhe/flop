@@ -37,19 +37,11 @@ struct TerrainForecast {
     std::vector<craft::PartLoad> prepared_loads;
   };
 
-  enum class Fallback { unresolved_sweep, solver_motion, missing_motion };
+  enum class Fallback { unresolved_sweep, solver_motion, missing_motion, surface_unavailable };
 
-  struct ContactPoint {
-    std::int64_t segment;
-    craft::PartId part;
-    Vec2d point_body_fixed_m;
-    Vec2d outward_normal_body_fixed;
-    Vec2d incoming_body_fixed_m_per_s;
-  };
-
-  struct Contact : ContactPoint {
+  struct Contact : TerrainContactPoint {
     bool approximate;
-    std::vector<ContactPoint> simultaneous{};
+    std::vector<TerrainContactPoint> simultaneous{};
     std::optional<Fallback> fallback{};
   };
 

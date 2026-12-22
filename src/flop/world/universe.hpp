@@ -192,6 +192,13 @@ struct SurfaceGrouping {
   std::optional<Decline> decline;
 };
 
+struct TerrainCollisionDiagnostic {
+  CraftId craft_id;
+  BodyId body;
+  double ut_sec;
+  TerrainForecast::Fallback reason;
+};
+
 using TickFact = std::variant<
     AppliedSOICrossing,
     WarpChanged,
@@ -207,6 +214,7 @@ using TickFact = std::variant<
     SurfaceAdmission,
     SurfaceGrouping,
     TerrainContact,
+    TerrainCollisionDiagnostic,
     InstantCollisionDiagnostic,
     InstantScanDiagnostic>;
 

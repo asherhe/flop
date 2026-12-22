@@ -1507,7 +1507,9 @@ std::vector<PhysicsManager::Pair> PhysicsManager::prepared_clear_pass_links(
 }
 
 
-bool PhysicsManager::resolve_ground_event(Universe &universe, const TimedEventCandidate &event) {
+bool PhysicsManager::resolve_ground_event(
+    Universe &universe, const TimedEventCandidate &event, std::vector<TickFact> &facts
+) {
   assert(event.instant_ground && event.ut_sec == universe.ut_sec());
   if (physics::PhysicsNeighborhood::at_world_capacity()) return false;
 
@@ -1568,6 +1570,48 @@ bool PhysicsManager::resolve_ground_event(Universe &universe, const TimedEventCa
       [](double, double) { return std::optional{0.0}; }
   );
   if (!resting.contact && !resting.possible_contact) return false;
+  const auto &forecast_contact = *event.terrain_contact;
+  auto contact = forecast_contact.fallback
+                     ? (resting.contact ? *resting.contact : *resting.possible_contact)
+                     : forecast_contact;
+  const auto sample_incoming = [&](TerrainContactPoint &point) {
+    const auto part = std::ranges::find(craft.parts(), point.part, &craft::Part::part_id);
+    if (part == craft.parts().end()) return;
+    const auto &state = stopped.parts[part - craft.parts().begin()];
+    point.incoming_body_fixed_m_per_s =
+        state.velocity_m_per_s +
+        state.angular_velocity_rad_per_s *
+            (point.point_body_fixed_m - state.pose.position_meters).perpendicular();
+  };
+  sample_incoming(contact);
+  for (auto &point : contact.simultaneous)
+    sample_incoming(point);
+  // select the strongest point in the committed motion for the primary fact
+  const auto normal_speed = [](const TerrainContactPoint &point) {
+    return point.incoming_body_fixed_m_per_s.dot(point.outward_normal_body_fixed);
+  };
+  const auto primary = std::ranges::min_element(contact.simultaneous, {}, normal_speed);
+  if (primary != contact.simultaneous.end() && normal_speed(*primary) < normal_speed(contact))
+    std::swap(static_cast<TerrainContactPoint &>(contact), *primary);
+  NeighborhoodStep contacts;
+  contacts.contacts.emplace_back().terrain.push_back(
+      {.terrain = {body.id(), contact.segment},
+       .part = {id, contact.part},
+       .ut_sec = ut_sec,
+       .frame = surface,
+       .point_meters = contact.point_body_fixed_m,
+       .outward_normal = contact.outward_normal_body_fixed,
+       .incoming_m_per_s = contact.incoming_body_fixed_m_per_s,
+       .normal_impulse_newton_sec =
+           craft.mass_properties().total_mass_kg *
+           std::max(0.0, -center.velocity.dot(contact.outward_normal_body_fixed)),
+       .continued = false,
+       .approximate_frame = forecast_contact.approximate,
+       .closing_speed_meters_per_sec = std::max(0.0, -normal_speed(contact)),
+       .first_impact = true,
+       .response = CollisionResponse::instant,
+       .simultaneous = std::move(contact.simultaneous)}
+  );
   const auto resting_center_meters =
       std::lerp(upper_meters, lower_meters, resting.certified_through_ut_sec) * outward;
   for (auto &part : stopped.parts) {
@@ -1626,6 +1670,7 @@ bool PhysicsManager::resolve_ground_event(Universe &universe, const TimedEventCa
       destination->world.assembly_motion(id).angular_momentum_kg_m2_per_s;
   const bool replace = source && source->members.size() == 1;
   if (!replace) active_.reserve(active_.size() + 1);
+  facts.reserve(facts.size() + 1 + static_cast<bool>(forecast_contact.fallback));
 
   assign_solver_authority(entry, *destination);
   if (replace) {
@@ -1648,6 +1693,11 @@ bool PhysicsManager::resolve_ground_event(Universe &universe, const TimedEventCa
   entry.published_seed_revision = craft.seed_revision();
   entry.last_valid = seed;
   invalidate_encounter_envelopes();
+  publish_collisions(universe, contacts, facts);
+  if (forecast_contact.fallback)
+    facts.emplace_back(
+        TerrainCollisionDiagnostic{id, body.id(), ut_sec, *forecast_contact.fallback}
+    );
   return true;
 }
 

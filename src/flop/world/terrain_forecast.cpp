@@ -142,7 +142,7 @@ TerrainForecast forecast_terrain(
         const auto b = ground_vertex(segment + 1);
         const auto tangent = b - a;
         const auto point = closest_point(a, b, feature);
-        return TerrainForecast::ContactPoint{
+        return TerrainContactPoint{
             canonical(segment),
             part,
             point,
@@ -153,8 +153,8 @@ TerrainForecast forecast_terrain(
       };
 
   const auto contact_at = [&](const CoordState &state, double at) {
-    std::vector<TerrainForecast::ContactPoint> contacts;
-    const auto add = [&](TerrainForecast::ContactPoint point) {
+    std::vector<TerrainContactPoint> contacts;
+    const auto add = [&](TerrainContactPoint point) {
       if (std::ranges::none_of(contacts, [&](const auto &other) {
             return point.part == other.part && point.segment == other.segment;
           }))

@@ -881,7 +881,9 @@ TickResult Universe::advance_motion(
   const auto record_advance_failure = [&](const std::exception &error) {
     const bool committed_impact = std::ranges::any_of(result.facts, [](const TickFact &fact) {
       const auto *collision = std::get_if<PartCollision>(&fact);
+      const auto *ground = std::get_if<TerrainContact>(&fact);
       return (collision && collision->response == CollisionResponse::instant) ||
+             (ground && ground->response == CollisionResponse::instant) ||
              std::holds_alternative<InstantCollisionDiagnostic>(fact);
     });
     if (ut_sec_ == interval.start && !committed_impact) throw;
@@ -1000,10 +1002,18 @@ TickResult Universe::advance_motion(
           continue;
         interval.subdivided = true;
         prepare_subdivided_actuation(interval, result.facts);
-        if (physics_manager_->resolve_ground_event(*this, candidate)) {
+        if (physics_manager_->resolve_ground_event(*this, candidate, result.facts)) {
           interval.changed.insert(candidate.craft_id);
           continue;
         }
+        result.facts.emplace_back(
+            TerrainCollisionDiagnostic{
+                candidate.craft_id,
+                *candidate.body,
+                ut_sec_,
+                TerrainForecast::Fallback::surface_unavailable
+            }
+        );
         result.blocked = BlockedTick{
             candidate.craft_id,
             next_ut_sec,
@@ -1015,6 +1025,16 @@ TickResult Universe::advance_motion(
       }
       if (result.blocked) break;
       if (!interval.terrain_candidates.empty() && ++coverage_prefixes == 64) {
+        const auto &candidate = interval.terrain_candidates.front();
+        if (candidate.body)
+          result.facts.emplace_back(
+              TerrainCollisionDiagnostic{
+                  candidate.craft_id,
+                  *candidate.body,
+                  ut_sec_,
+                  TerrainForecast::Fallback::missing_motion
+              }
+          );
         result.blocked = BlockedTick{
             interval.terrain_candidates.front().craft_id,
             next_ut_sec,
