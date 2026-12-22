@@ -389,6 +389,9 @@ bool PhysicsManager::report_boundaries(
     Step membership;
     result.blocked = prepare(universe, membership, universe.ut_sec(), true, {}, {}, due_links);
     if (!result.blocked) {
+      result.facts.insert(
+          result.facts.end(), membership.surface_grouping.begin(), membership.surface_grouping.end()
+      );
       for (const auto &[first, second] : due_links) {
         reported_physics_[{first, second}] = true;
         if (!pair_needs_detail(universe, {first, second})) continue;

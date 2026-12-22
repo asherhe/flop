@@ -73,6 +73,7 @@ public:
 
   struct Step {
     std::vector<std::pair<Active *, NeighborhoodStep>> neighborhoods;
+    std::vector<SurfaceGrouping> surface_grouping;
     double reached_ut{};
     std::set<CraftId> changed;
 
@@ -295,6 +296,8 @@ private:
       const std::map<CraftId, orbit::OrbitState> &waking,
       std::span<const Pair> forced_links,
       std::map<Pair, double> &linked_until,
+      std::set<Pair> &mandatory_links,
+      std::set<Pair> &proximity_links,
       bool checkpoint,
       std::span<const Pair> prepared_links
   );
@@ -402,6 +405,8 @@ private:
   std::optional<double> envelope_epoch_;
   std::map<Pair, double> warned_entries_;
   std::map<Pair, double> linked_until_;
+  std::set<Pair> mandatory_links_;
+  std::set<Pair> proximity_links_;
   // Observed when a shadow is released or deferred, for detecting a new attach request.
   // The session itself is owned by Universe and is unaffected by solver lifetime.
   struct ReleasedShadow {

@@ -42,6 +42,20 @@ struct UniversePhysicsAccess {
     return result;
   }
 
+  static StepResult regroup_after_contact(Universe &universe, CraftId first, CraftId second) {
+    PhysicsManager::Step membership;
+    const PhysicsManager::Pair link = std::minmax(first, second);
+    StepResult result;
+    result.blocked = universe.physics_manager_->prepare(
+        universe, membership, universe.ut_sec(), true, {}, {}, std::span(&link, 1), true
+    );
+    if (!result.blocked)
+      result.facts.insert(
+          result.facts.end(), membership.surface_grouping.begin(), membership.surface_grouping.end()
+      );
+    return result;
+  }
+
   static void enable(
       Universe &universe,
       CraftId id,

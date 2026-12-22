@@ -35,6 +35,9 @@ constexpr double SURFACE_ENTRY_PART_SPEED_M_PER_S = 75.0;
 constexpr double SURFACE_RELEASE_PART_SPEED_M_PER_S = 125.0;
 constexpr double SURFACE_PREPARATION_LEAD_SEC = 0.5;
 constexpr double SURFACE_GROUP_EXTENT_METERS = 8000.0;
+// provisional: roughly one terrain chunk for entry, with the terrain retention margin for release
+constexpr double SURFACE_PROXIMITY_RADIUS_METERS = 512.0;
+constexpr double SURFACE_PROXIMITY_RELEASE_MARGIN_METERS = 64.0;
 constexpr int SURFACE_ADMISSION_SAMPLES = 16;
 constexpr int SURFACE_ADMISSION_REFINEMENTS = 12;
 constexpr double SURFACE_ADMISSION_SPEED_MARGIN_M_PER_S = 0.25;
@@ -494,6 +497,8 @@ void PhysicsManager::add_craft(
   primary()->add(
       entry, {universe.ut_sec_, center.state, center.output_origin_id}, colliders, weld, policy
   );
+  for (const auto &[other, member] : primary()->members)
+    if (other != craft_id && !member.managed) mandatory_links_.insert(std::minmax(craft_id, other));
   if (policy == LocalPhysicsPolicy::manual) assign_solver_authority(entry, *primary());
 }
 
@@ -789,6 +794,8 @@ std::optional<BlockedTick> PhysicsManager::prepare(
   std::vector<Transfer> transfers;
   std::vector<CraftId> deferred;
   std::map<Pair, double> linked_until;
+  std::set<Pair> mandatory_links;
+  std::set<Pair> proximity_links;
   CraftId current = CraftId::invalid;
   const auto rollback = [&] {
     for (const auto &[id, source, destination, geometry, incoming] : transfers)
@@ -824,6 +831,8 @@ std::optional<BlockedTick> PhysicsManager::prepare(
               waking,
               forced_links,
               linked_until,
+              mandatory_links,
+              proximity_links,
               checkpoint,
               prepared_links
           )) {
@@ -846,6 +855,8 @@ std::optional<BlockedTick> PhysicsManager::prepare(
   }
   commit_transfers(universe, step, transfers);
   linked_until_ = std::move(linked_until);
+  mandatory_links_ = std::move(mandatory_links);
+  proximity_links_ = std::move(proximity_links);
   for (const auto id : deferred)
     if (!find(id)) remember_released_shadow(universe, id);
   std::erase_if(released_shadows_, [&](const auto &entry) {
@@ -876,6 +887,8 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
     const std::map<CraftId, orbit::OrbitState> &waking,
     std::span<const Pair> forced_links,
     std::map<Pair, double> &linked_until,
+    std::set<Pair> &mandatory_links,
+    std::set<Pair> &proximity_links,
     bool checkpoint,
     std::span<const Pair> prepared_links
 ) {
@@ -909,15 +922,35 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
     }
     return index;
   };
+  const auto link_mandatory = [&](std::size_t a, std::size_t b) {
+    mandatory_links.insert(std::minmax(ids[a], ids[b]));
+    parent[root(b)] = root(a);
+  };
+  std::map<const Active *, std::vector<std::size_t>> proximity_worlds;
+  for (const auto &[first, second] : proximity_links_) {
+    auto *owner = find(first);
+    if (owner && owner == find(second)) proximity_worlds.try_emplace(owner);
+  }
+  for (std::size_t i = 0; i < ids.size(); ++i) {
+    const auto found = proximity_worlds.find(owners[i]);
+    if (found != proximity_worlds.end()) found->second.push_back(i);
+  }
+  for (const auto &[first, second] : mandatory_links_) {
+    const auto a = std::ranges::find(ids, first) - ids.begin();
+    const auto b = std::ranges::find(ids, second) - ids.begin();
+    if (a < std::ssize(ids) && b < std::ssize(ids) && owners[a] && owners[a] == owners[b])
+      link_mandatory(a, b);
+  }
   if (checkpoint) {
-    // Existing components already own their links. An impulse can only add
-    // links before the next regular membership boundary handles separation.
     linked_until = linked_until_;
-    std::map<Active *, std::size_t> first_member;
-    for (std::size_t i = 0; i < ids.size(); ++i) {
-      if (!owners[i]) continue;
-      const auto [first, inserted] = first_member.try_emplace(owners[i], i);
-      if (!inserted) parent[root(i)] = root(first->second);
+    for (const auto &[local, members] : proximity_worlds) {
+      for (std::size_t i = 0; i < members.size(); ++i) {
+        for (std::size_t j = i + 1; j < members.size(); ++j) {
+          const auto a = members[i];
+          const auto b = members[j];
+          if (local->world.has_touching_contacts(ids[a], ids[b])) link_mandatory(a, b);
+        }
+      }
     }
     for (const auto &[first, second] : forced_links) {
       const auto a = std::ranges::find(ids, first);
@@ -925,107 +958,312 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
       if (a == ids.end() || b == ids.end()) continue;
       // Known limitation (audit c2aa72c, finding 3). Checkpoint regrouping
       // honors forced links even for suppressed pairs. This is deferred.
-      parent[root(b - ids.begin())] = root(a - ids.begin());
+      link_mandatory(a - ids.begin(), b - ids.begin());
       linked_until[{first, second}] = now + ENCOUNTER_COOLDOWN_SEC;
     }
   } else {
-  const double resident_horizon = now + ADMISSION_LEAD_SEC;
-  const double other_horizon = std::max(next_ut_sec, resident_horizon);
-  const double resident_end = std::ceil(resident_horizon / ADMISSION_LEAD_SEC) * ADMISSION_LEAD_SEC;
-  const double other_end = std::ceil(other_horizon / ADMISSION_LEAD_SEC) * ADMISSION_LEAD_SEC;
-  const EnvelopeRow *resident_row = nullptr;
-  const EnvelopeRow *other_row = nullptr;
-  for (std::size_t a = 0; a < ids.size(); ++a) {
-    for (std::size_t b = a + 1; b < ids.size(); ++b) {
-      const bool resident = owners[a] && owners[a] == owners[b];
-      const bool pinned = resident && !owners[a]->members.at(ids[a]).managed &&
-                          !owners[b]->members.at(ids[b]).managed;
-      const bool touching = resident && owners[a]->world.has_touching_contacts(ids[a], ids[b]);
-      const bool forced =
-          std::ranges::find(forced_links, Pair{ids[a], ids[b]}) != forced_links.end();
-      current = ids[a];
-      const double horizon = resident ? resident_horizon : other_horizon;
-      const double forecast_end = resident ? resident_end : other_end;
-      const double radius =
-          radii[a] + radii[b] + BASELINE_MARGIN_METERS + (resident ? RELEASE_MARGIN_METERS : 0);
-      const Pair pair{ids[a], ids[b]};
-      bool linked = touching || forced || std::ranges::binary_search(prepared_links, pair);
-      const auto plan = instant_plans_.find(pair);
-      const bool retain_shared = resident && plan != instant_plans_.end() && plan->second.pending_event();
-      // Known limitation (audit c2aa72c, finding 3). A forced admission
-      // involving either craft can release suppression for a resolved pair.
-      // Maintaining suppression across forced regrouping is deferred.
-      if (plan != instant_plans_.end() && plan->second.kind == InstantPlan::Kind::resolved &&
-          std::ranges::any_of(forced_links, [&](const Pair &link) {
-            return link.first == ids[a] || link.second == ids[a] || link.first == ids[b] ||
-                   link.second == ids[b];
-          }))
-        plan->second.kind = InstantPlan::Kind::ordinary_handoff;
-      if (!pinned && !linked && !instant_suppressed(pair) && radii[a] > 0 && radii[b] > 0) {
-        auto *&row = resident ? resident_row : other_row;
-        if (!row) row = &prepare_envelope_row(universe, forecast_end);
-        if (!clearly_separated((*row)[envelope_indices[a]], (*row)[envelope_indices[b]], radius)) {
-          const auto pair_state = universe.predict_craft_interaction(
-              ids[a],
-              ids[b],
-              radii[a] + radii[b] + (resident ? RELEASE_MARGIN_METERS : 0),
-              forecast_end
-          );
-          linked = pair_state.within_baseline ||
-                   (pair_state.encounter && pair_state.encounter->ut_sec <= horizon) ||
-                   (pair_state.time_to_impact_sec &&
-                    *pair_state.time_to_impact_sec <= ADMISSION_LEAD_SEC);
-          const bool unclear =
-              !pair_state.complete && pair_state.searched_through_ut_sec <= horizon;
-          if (resident && unclear) linked = true;
-          if (!resident && !linked && unclear && advances &&
-              pair_state.searched_through_ut_sec <= next_ut_sec && !waking.contains(ids[a]) &&
-              !waking.contains(ids[b])) {
-            return BlockedTick{
+    // a shared solver can contain several independent mandatory components
+    // use their previous connectivity for interaction retention and cooldown
+    std::vector<std::size_t> previous_component(ids.size());
+    for (std::size_t i = 0; i < ids.size(); ++i)
+      previous_component[i] = root(i);
+    std::iota(parent.begin(), parent.end(), 0);
+    mandatory_links.clear();
+    const double resident_horizon = now + ADMISSION_LEAD_SEC;
+    const double other_horizon = std::max(next_ut_sec, resident_horizon);
+    const double resident_end =
+        std::ceil(resident_horizon / ADMISSION_LEAD_SEC) * ADMISSION_LEAD_SEC;
+    const double other_end = std::ceil(other_horizon / ADMISSION_LEAD_SEC) * ADMISSION_LEAD_SEC;
+    const EnvelopeRow *resident_row = nullptr;
+    const EnvelopeRow *other_row = nullptr;
+    for (std::size_t a = 0; a < ids.size(); ++a) {
+      for (std::size_t b = a + 1; b < ids.size(); ++b) {
+        const bool shared = owners[a] && owners[a] == owners[b];
+        const bool resident = shared && (!proximity_worlds.contains(owners[a]) ||
+                                         previous_component[a] == previous_component[b]);
+        const Pair pair{ids[a], ids[b]};
+        const bool pinned = resident && !owners[a]->members.at(ids[a]).managed &&
+                            !owners[b]->members.at(ids[b]).managed;
+        const bool touching = shared && owners[a]->world.has_touching_contacts(ids[a], ids[b]);
+        const bool forced =
+            std::ranges::find(forced_links, Pair{ids[a], ids[b]}) != forced_links.end();
+        current = ids[a];
+        const double horizon = resident ? resident_horizon : other_horizon;
+        const double forecast_end = resident ? resident_end : other_end;
+        const double radius =
+            radii[a] + radii[b] + BASELINE_MARGIN_METERS + (resident ? RELEASE_MARGIN_METERS : 0);
+        bool linked = touching || forced || std::ranges::binary_search(prepared_links, pair);
+        const auto plan = instant_plans_.find(pair);
+        const bool retain_shared =
+            resident && plan != instant_plans_.end() && plan->second.pending_event();
+        // Known limitation (audit c2aa72c, finding 3). A forced admission
+        // involving either craft can release suppression for a resolved pair.
+        // Maintaining suppression across forced regrouping is deferred.
+        if (plan != instant_plans_.end() && plan->second.kind == InstantPlan::Kind::resolved &&
+            std::ranges::any_of(forced_links, [&](const Pair &link) {
+              return link.first == ids[a] || link.second == ids[a] || link.first == ids[b] ||
+                     link.second == ids[b];
+            }))
+          plan->second.kind = InstantPlan::Kind::ordinary_handoff;
+        if (!pinned && !linked && !instant_suppressed(pair) && radii[a] > 0 && radii[b] > 0) {
+          auto *&row = resident ? resident_row : other_row;
+          if (!row) row = &prepare_envelope_row(universe, forecast_end);
+          if (!clearly_separated(
+                  (*row)[envelope_indices[a]], (*row)[envelope_indices[b]], radius
+              )) {
+            const auto pair_state = universe.predict_craft_interaction(
                 ids[a],
-                next_ut_sec,
-                pair_state.searched_through_ut_sec,
-                TickBlockReason::incomplete_coverage,
-                "Craft interaction search could not clear the requested interval"
-            };
+                ids[b],
+                radii[a] + radii[b] + (resident ? RELEASE_MARGIN_METERS : 0),
+                forecast_end
+            );
+            linked = pair_state.within_baseline ||
+                     (pair_state.encounter && pair_state.encounter->ut_sec <= horizon) ||
+                     (pair_state.time_to_impact_sec &&
+                      *pair_state.time_to_impact_sec <= ADMISSION_LEAD_SEC);
+            const bool unclear =
+                !pair_state.complete && pair_state.searched_through_ut_sec <= horizon;
+            if (resident && unclear) linked = true;
+            if (!resident && !linked && unclear && advances &&
+                pair_state.searched_through_ut_sec <= next_ut_sec && !waking.contains(ids[a]) &&
+                !waking.contains(ids[b])) {
+              return BlockedTick{
+                  ids[a],
+                  next_ut_sec,
+                  pair_state.searched_through_ut_sec,
+                  TickBlockReason::incomplete_coverage,
+                  "Craft interaction search could not clear the requested interval"
+              };
+            }
           }
         }
+        if (linked) linked_until[pair] = now + ENCOUNTER_COOLDOWN_SEC;
+        if (resident && !linked) {
+          const auto last = linked_until_.find(pair);
+          if (last != linked_until_.end() && last->second > now) linked_until[pair] = last->second;
+        }
+        if (pinned || retain_shared || linked_until.contains(pair)) link_mandatory(a, b);
       }
-      if (linked) linked_until[pair] = now + ENCOUNTER_COOLDOWN_SEC;
-      if (resident && !linked) {
-        const auto last = linked_until_.find(pair);
-        if (last != linked_until_.end() && last->second > now) linked_until[pair] = last->second;
-      }
-      if (pinned || retain_shared || linked_until.contains(pair)) parent[root(b)] = root(a);
+    }
+
+    std::vector<std::size_t> component_sizes(ids.size());
+    for (std::size_t i = 0; i < ids.size(); ++i)
+      ++component_sizes[root(i)];
+    // Keep a settling singleton in the anchor solver until it can leave cleanly.
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+      const auto *local = owners[i];
+      if (!local || local->anchor_id == ids[i] || component_sizes[root(i)] != 1 ||
+          !requires_physics(universe, ids[i], true))
+        continue;
+      const auto anchor = std::ranges::find(ids, local->anchor_id);
+      if (anchor != ids.end() &&
+          (!proximity_worlds.contains(local) ||
+           previous_component[i] == previous_component[anchor - ids.begin()]))
+        link_mandatory(anchor - ids.begin(), i);
     }
   }
 
-  std::vector<std::size_t> component_sizes(ids.size());
+  const auto sample = [&](CraftId id) {
+    if (const auto found = waking.find(id); found != waking.end()) return found->second;
+    const auto state = universe.sample_live_craft(id);
+    if (!state) throw std::domain_error("Neighborhood member has no committed orbital state");
+    return orbit::OrbitState{state->ut_sec, state->state, state->output_origin_id};
+  };
+  const auto body_frame = [&](const Active &local) {
+    const auto &frame = local.world.snapshot();
+    return CoordFrameSnapshot{
+        {now, {}, frame.origin.origin_id}, frame.orientation_rad, frame.angular_velocity_rad_per_s
+    };
+  };
+  const auto surface_position = [&](std::size_t member, const CoordFrameSnapshot &frame) {
+    const auto *owner = owners[member];
+    if (!owner) return frame.to_local(universe.origins_, sample(ids[member])).position;
+    return CoordTransform::between(universe.origins_, owner->world.snapshot(), frame)
+        .transform_point(owner->world.assembly_motion(ids[member]).center_of_mass.position);
+  };
+  const auto surface_extent_meters = [&](std::span<const std::size_t> members,
+                                         const CoordFrameSnapshot &frame) {
+    std::vector<Vec2d> positions;
+    positions.reserve(members.size());
+    double extent_meters = 0;
+    for (const auto member : members) {
+      const auto position = surface_position(member, frame);
+      for (std::size_t i = 0; i < positions.size(); ++i) {
+        extent_meters = std::max(
+            extent_meters, (position - positions[i]).length() + radii[member] + radii[members[i]]
+        );
+      }
+      extent_meters = std::max(extent_meters, 2 * radii[member]);
+      positions.push_back(position);
+    }
+    return extent_meters;
+  };
+  using Decline = SurfaceGrouping::Decline;
+  const auto surface_fit = [&](std::span<const std::size_t> members,
+                               const Active &local,
+                               bool proximity,
+                               bool retaining) -> std::optional<Decline> {
+    const auto &frame = local.world.snapshot();
+    for (const auto member : members) {
+      const auto *owner = owners[member];
+      if (proximity && (!owner || !owner->surface_admitted)) return Decline::motion;
+      if (owner && owner->surface_admitted &&
+          owner->world.snapshot().origin.origin_id != frame.origin.origin_id)
+        return Decline::body;
+      const auto id = ids[member];
+      const auto &vehicle = universe.craft(id);
+      const auto &geometry = universe.craft_.at(id).colliders;
+      const auto transform = owner ? std::optional{CoordTransform::between(
+                                         universe.origins_, owner->world.snapshot(), frame
+                                     )}
+                                   : std::nullopt;
+      if (proximity) {
+        const auto center =
+            transform->transform_motion(owner->world.assembly_motion(id).center_of_mass);
+        const auto limit_m_per_s =
+            retaining ? SURFACE_RELEASE_SPEED_M_PER_S : SURFACE_ENTRY_SPEED_M_PER_S;
+        if (center.velocity.length() > limit_m_per_s) return Decline::motion;
+        if (center.position.length() + radii[member] > SURFACE_GROUP_EXTENT_METERS)
+          return Decline::extent;
+        const auto position_meters = surface_position(member, body_frame(local));
+        const auto &body = universe.body(universe.origins_.origin(frame.origin.origin_id).name);
+        auto &terrain = terrain_profiles_.at(body.id());
+        const auto longitude_rad = std::atan2(position_meters.y, position_meters.x);
+        const auto clearance_meters = position_meters.length() - body.config().radius_meters -
+                                      terrain.elevation(longitude_rad) - radii[member];
+        if (clearance_meters > SURFACE_RELEASE_CLEARANCE_METERS) return Decline::motion;
+      }
+      const auto sampled =
+          owner ? std::vector<CoordState>{} : vehicle.sample_parts(sample(id), frame);
+      for (std::size_t part = 0; part < vehicle.parts().size(); ++part) {
+        const auto state =
+            owner ? transform->transform_state(owner->world.part_state(id, part)) : sampled[part];
+        const auto &polygons =
+            geometry.empty() ? vehicle.parts()[part].colliders.polygons : geometry[part].polygons;
+        double radius_meters = 0;
+        for (const auto &polygon : polygons)
+          for (const auto vertex : polygon)
+            radius_meters = std::max(radius_meters, vertex.length());
+        const auto speed_m_per_s = state.velocity_m_per_s.length() +
+                                   std::abs(state.angular_velocity_rad_per_s) * radius_meters;
+        if (!(speed_m_per_s < physics::NEIGHBORHOOD_MAXIMUM_LINEAR_SPEED_M_PER_S))
+          return Decline::representability;
+        if (proximity && speed_m_per_s > (retaining ? SURFACE_RELEASE_PART_SPEED_M_PER_S
+                                                    : SURFACE_ENTRY_PART_SPEED_M_PER_S))
+          return Decline::motion;
+      }
+    }
+    return {};
+  };
+
+  std::vector<std::vector<std::size_t>> components(ids.size());
   for (std::size_t i = 0; i < ids.size(); ++i)
-    ++component_sizes[root(i)];
-  // Keep a settling singleton in the anchor solver until it can leave cleanly.
-  for (std::size_t i = 0; i < ids.size(); ++i) {
-    const auto *local = owners[i];
-    if (!local || local->anchor_id == ids[i] || component_sizes[root(i)] != 1 ||
-        !requires_physics(universe, ids[i], true))
-      continue;
-    const auto anchor = std::ranges::find(ids, local->anchor_id);
-    if (anchor != ids.end()) parent[root(i)] = root(anchor - ids.begin());
+    components[root(i)].push_back(i);
+
+  std::vector<bool> proximity_components(ids.size());
+  struct ProximityLink {
+    std::size_t first;
+    std::size_t second;
+    double distance_meters;
+    bool retained;
+  };
+  std::vector<ProximityLink> candidates;
+  for (std::size_t a = 0; a < ids.size(); ++a) {
+    if (!owners[a]) continue;
+    for (std::size_t b = a + 1; b < ids.size(); ++b) {
+      if (!owners[b] || root(a) == root(b)) continue;
+      const auto *surface = owners[a]->surface_admitted ? owners[a] : owners[b];
+      if (!surface->surface_admitted) continue;
+      const auto frame = body_frame(*surface);
+      const auto distance_meters =
+          (surface_position(a, frame) - surface_position(b, frame)).length();
+      const bool retained =
+          owners[a] == owners[b] && proximity_links_.contains(Pair{ids[a], ids[b]});
+      if (retained || distance_meters <= SURFACE_PROXIMITY_RADIUS_METERS)
+        candidates.push_back({a, b, distance_meters, retained});
+    }
+  }
+  // favor still-valid links before considering new neighbors, then prefer shorter links
+  std::ranges::sort(candidates, {}, [](const ProximityLink &link) {
+    return std::tuple{!link.retained, link.distance_meters, link.first, link.second};
+  });
+  for (const auto &[a, b, distance_meters, retained] : candidates) {
+    const auto first = root(a);
+    const auto second = root(b);
+    if (first == second) continue;
+    const auto *surface = owners[a]->surface_admitted ? owners[a] : owners[b];
+    auto members = components[first];
+    members.insert(members.end(), components[second].begin(), components[second].end());
+    const auto extent_meters = surface_extent_meters(members, body_frame(*surface));
+    const auto limit_meters =
+        SURFACE_PROXIMITY_RADIUS_METERS + (retained ? SURFACE_PROXIMITY_RELEASE_MARGIN_METERS : 0);
+    std::optional<Decline> decline;
+    if (distance_meters > limit_meters) decline = Decline::distance;
+    else if (extent_meters > SURFACE_GROUP_EXTENT_METERS) decline = Decline::extent;
+    else decline = surface_fit(members, *surface, true, retained);
+    if (decline == Decline::extent && extent_meters <= SURFACE_GROUP_EXTENT_METERS &&
+        owners[b] != surface && owners[b]->surface_admitted)
+      decline = surface_fit(members, *owners[b], true, retained);
+    step.surface_grouping.push_back(
+        {ids[a],
+         ids[b],
+         now,
+         SurfaceGrouping::Reason::proximity,
+         distance_meters,
+         extent_meters,
+         decline}
+    );
+    if (decline) continue;
+    proximity_links.emplace(ids[a], ids[b]);
+    proximity_components[first] = true;
+    parent[second] = first;
+    components[first] = std::move(members);
+    components[second].clear();
   }
 
+  for (const auto &[first, second] : mandatory_links) {
+    const auto a = std::ranges::find(ids, first) - ids.begin();
+    const auto b = std::ranges::find(ids, second) - ids.begin();
+    const auto *surface = owners[a] && owners[a]->surface_admitted ? owners[a] : owners[b];
+    if (!surface || !surface->surface_admitted) continue;
+    const auto frame = body_frame(*surface);
+    step.surface_grouping.push_back(
+        {first,
+         second,
+         now,
+         SurfaceGrouping::Reason::mandatory,
+         (surface_position(a, frame) - surface_position(b, frame)).length(),
+         surface_extent_meters(components[root(a)], frame),
+         {}}
+    );
   }
 
   struct Cluster {
     std::vector<std::size_t> members;
     Active *destination{};
+    const Active *surface_frame{};
     std::size_t retained_bodies{};
+    bool retains_surface{};
   };
   std::map<std::size_t, Cluster> clusters;
   for (std::size_t i = 0; i < ids.size(); ++i)
     clusters[root(i)].members.push_back(i);
 
-  // Each solver offers its anchor's component. The heaviest offer keeps its bodies
-  // and contact cache, with ties settled by the existing solver order.
+  // a split component can reuse its body's frame even when the original solver
+  // stays with a different component
+  for (auto &[key, cluster] : clusters) {
+    for (const auto member : cluster.members) {
+      const auto *local = owners[member];
+      if (local && local->surface_admitted &&
+          !surface_fit(cluster.members, *local, proximity_components[key], true)) {
+        cluster.surface_frame = local;
+        break;
+      }
+    }
+  }
+
+  // each solver offers its anchor's component. prefer suitable static terrain,
+  // then the offer that keeps the most bodies and their contact cache
   for (const auto &local : active_) {
     const auto anchor = std::ranges::find(ids, local->anchor_id);
     std::size_t candidate = ids.size();
@@ -1035,12 +1273,18 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
       candidate = first - owners.begin();
     }
     if (candidate == ids.size()) continue;
-    auto &cluster = clusters.at(root(candidate));
+    const auto key = root(candidate);
+    auto &cluster = clusters.at(key);
     std::size_t bodies = 0;
     for (const auto member : cluster.members)
       if (owners[member] == local.get()) bodies += universe.craft(ids[member]).parts().size();
-    if (bodies > cluster.retained_bodies) {
+    const bool surface = local->surface_admitted && cluster.surface_frame &&
+                         !surface_fit(cluster.members, *local, proximity_components[key], true);
+    const bool suitable = surface || (!cluster.surface_frame &&
+                                      (!local->surface_admitted || cluster.members.size() == 1));
+    if (suitable && (surface > cluster.retains_surface || bodies > cluster.retained_bodies)) {
       cluster.retained_bodies = bodies;
+      cluster.retains_surface = surface;
       cluster.destination = local.get();
     }
   }
@@ -1050,12 +1294,6 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
                step.neighborhoods, local, &std::pair<Active *, NeighborhoodStep>::first
     )
         ->second;
-  };
-  const auto sample = [&](CraftId id) {
-    if (const auto found = waking.find(id); found != waking.end()) return found->second;
-    const auto state = universe.sample_live_craft(id);
-    if (!state) throw std::domain_error("Neighborhood member has no committed orbital state");
-    return orbit::OrbitState{state->ut_sec, state->state, state->output_origin_id};
   };
   for (auto &[key, cluster] : clusters) {
     if (cluster.members.size() == 1) {
@@ -1103,8 +1341,10 @@ std::optional<BlockedTick> PhysicsManager::stage_regrouping(
           ids[controlled_member == cluster.members.end() ? cluster.members.front()
                                                          : *controlled_member];
       const auto *source = find(current);
-      const auto *retained_frame = cluster.destination;
-      if (!retained_frame && source && std::holds_alternative<SurfaceFrame>(source->frame))
+      const auto *retained_frame =
+          cluster.destination ? cluster.destination : cluster.surface_frame;
+      if (!retained_frame && source && !source->surface_admitted &&
+          std::holds_alternative<SurfaceFrame>(source->frame))
         retained_frame = source;
       auto local =
           retained_frame
@@ -2159,7 +2399,12 @@ std::optional<BlockedTick> PhysicsManager::reconsider_checkpoint(
   if (auto blocked = rebound_links(universe, changed, end_ut, links, facts)) return blocked;
   if (links.empty()) return {};
   Step membership;
-  return prepare(universe, membership, universe.ut_sec(), true, {}, {}, links, true);
+  auto blocked = prepare(universe, membership, universe.ut_sec(), true, {}, {}, links, true);
+  if (!blocked)
+    facts.insert(
+        facts.end(), membership.surface_grouping.begin(), membership.surface_grouping.end()
+    );
+  return blocked;
 }
 
 void PhysicsManager::synchronize_committed_masses(

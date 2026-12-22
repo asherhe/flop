@@ -179,6 +179,19 @@ struct SurfaceAdmission {
   std::optional<double> approach_ut_sec;
 };
 
+struct SurfaceGrouping {
+  enum class Reason { mandatory, proximity };
+  enum class Decline { distance, body, motion, extent, representability };
+
+  CraftId first;
+  CraftId second;
+  double ut_sec;
+  Reason reason;
+  double distance_meters;
+  double extent_meters;
+  std::optional<Decline> decline;
+};
+
 using TickFact = std::variant<
     AppliedSOICrossing,
     WarpChanged,
@@ -192,6 +205,7 @@ using TickFact = std::variant<
     PartCollision,
     ContactRefinementDiagnostic,
     SurfaceAdmission,
+    SurfaceGrouping,
     TerrainContact,
     InstantCollisionDiagnostic,
     InstantScanDiagnostic>;

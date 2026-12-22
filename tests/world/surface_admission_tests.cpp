@@ -19,7 +19,7 @@ using test::UniverseTickAccess;
 
 struct SurfaceFlight {
   static constexpr double radius_meters = 10000;
-  static constexpr double day_length_sec = 100;
+  double day_length_sec = 100;
   const std::vector<physics::PartColliders> geometry{
       {.polygons = {{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}}}
   };
@@ -29,16 +29,23 @@ struct SurfaceFlight {
       .physics = {.enabled = true},
   }};
 
-  CraftId add(double clearance_meters, Vec2d surface_velocity_m_per_s, bool resident = true) {
-    const auto distance_meters = radius_meters + terrain.elevation(0) + clearance_meters;
+  CraftId add(
+      double clearance_meters,
+      Vec2d surface_velocity_m_per_s,
+      bool resident = true,
+      double longitude_rad = 0
+  ) {
+    const auto distance_meters =
+        radius_meters + terrain.elevation(longitude_rad) + clearance_meters;
     const auto rotation_speed_m_per_s = 2 * std::numbers::pi * distance_meters / day_length_sec;
+    const auto epoch_sec = universe.ut_sec();
+    const auto angle_rad = longitude_rad + 2 * std::numbers::pi * epoch_sec / day_length_sec;
+    const auto position_meters = Vec2d{distance_meters, 0}.rotate(angle_rad);
+    const auto velocity_m_per_s =
+        (surface_velocity_m_per_s + Vec2d{0, rotation_speed_m_per_s}).rotate(angle_rad);
     const auto id = universe.add_craft(
         {"Vehicle",
-         craft::CraftOrbitState{
-             "Planet",
-             {{distance_meters, 0}, surface_velocity_m_per_s + Vec2d{0, rotation_speed_m_per_s}},
-             0
-         },
+         craft::CraftOrbitState{"Planet", {position_meters, velocity_m_per_s}, epoch_sec},
          {},
          {{"Pod", "pod", "Pod", {}, 0, {}, {}}}},
         {{"Pod", "Pod", 10, true, {}, {}, geometry.front()}}
@@ -150,6 +157,176 @@ TEST_CASE("An oversized surface group remains external with terrain forecasting"
     return admission && admission->decision == SurfaceAdmission::Decision::refuse &&
            admission->extent_meters > 8000;
   }));
+}
+
+TEST_CASE("Nearby surface craft share static terrain across the longitude seam") {
+  SurfaceFlight flight;
+  const auto first = flight.add(20, {}, true, std::numbers::pi - 0.005);
+  const auto second = flight.add(20, {}, true, -std::numbers::pi + 0.005);
+  const auto result = UniverseTickAccess::tick(flight.universe, 0.004);
+  REQUIRE_FALSE(result.blocked);
+  const auto *shared = UniversePhysicsAccess::neighborhood(flight.universe, first);
+  REQUIRE(shared);
+  CHECK(shared == UniversePhysicsAccess::neighborhood(flight.universe, second));
+  CHECK(shared->has_terrain());
+  CHECK(flight.in_surface_frame(first));
+  const auto grouping = std::ranges::find_if(result.facts, [](const TickFact &fact) {
+    const auto *link = std::get_if<SurfaceGrouping>(&fact);
+    return link && link->reason == SurfaceGrouping::Reason::proximity && !link->decline;
+  });
+  REQUIRE(grouping != result.facts.end());
+  const auto &link = std::get<SurfaceGrouping>(*grouping);
+  CHECK(link.first == first);
+  CHECK(link.second == second);
+  CHECK(link.distance_meters == Catch::Approx(100).margin(2));
+}
+
+TEST_CASE("Distant craft retain independent worlds over the same terrain body") {
+  SurfaceFlight flight;
+  const auto first = flight.add(20, {}, true, 0);
+  const auto second = flight.add(20, {}, true, 0.3);
+  REQUIRE_FALSE(UniverseTickAccess::tick(flight.universe, 0.004).blocked);
+  const auto *left = UniversePhysicsAccess::neighborhood(flight.universe, first);
+  const auto *right = UniversePhysicsAccess::neighborhood(flight.universe, second);
+  REQUIRE(left);
+  REQUIRE(right);
+  REQUIRE(left->has_terrain());
+  REQUIRE(right->has_terrain());
+  CHECK(left->terrain_body() == right->terrain_body());
+  CHECK(left != right);
+}
+
+TEST_CASE("A mandatory contact link can displace proximity in a bounded surface chain") {
+  SurfaceFlight flight;
+  std::vector<CraftId> chain;
+  for (int index = 0; index < 21; ++index)
+    chain.push_back(flight.add(33, {}, true, 0.047 * index));
+  const auto result = UniverseTickAccess::tick(flight.universe, 0.004);
+  REQUIRE_FALSE(result.blocked);
+  CHECK(
+      UniversePhysicsAccess::neighborhood(flight.universe, chain.front()) !=
+      UniversePhysicsAccess::neighborhood(flight.universe, chain.back())
+  );
+  const auto declined = std::ranges::find_if(result.facts, [](const TickFact &fact) {
+    const auto *link = std::get_if<SurfaceGrouping>(&fact);
+    return link && link->reason == SurfaceGrouping::Reason::proximity &&
+           link->decline == SurfaceGrouping::Decline::extent && link->extent_meters > 8000;
+  });
+  REQUIRE(declined != result.facts.end());
+  const auto edge = std::get<SurfaceGrouping>(*declined);
+  const auto mandatory =
+      UniversePhysicsAccess::regroup_after_contact(flight.universe, edge.first, edge.second);
+  REQUIRE_FALSE(mandatory.blocked);
+  CHECK(
+      UniversePhysicsAccess::neighborhood(flight.universe, edge.first) ==
+      UniversePhysicsAccess::neighborhood(flight.universe, edge.second)
+  );
+  CHECK(
+      UniversePhysicsAccess::neighborhood(flight.universe, chain.front()) !=
+      UniversePhysicsAccess::neighborhood(flight.universe, chain.back())
+  );
+  CHECK(std::ranges::any_of(mandatory.facts, [&](const TickFact &fact) {
+    const auto *link = std::get_if<SurfaceGrouping>(&fact);
+    return link && link->reason == SurfaceGrouping::Reason::mandatory &&
+           link->first == edge.first && link->second == edge.second && !link->decline;
+  }));
+}
+
+TEST_CASE("Surface neighbors keep their world inside the proximity release band") {
+  SurfaceFlight flight{.day_length_sec = 5000};
+  const auto first = flight.add(32, {}, true, 0);
+  const auto second = flight.add(32, {0, 10}, true, 0.050);
+  REQUIRE_FALSE(UniverseTickAccess::tick(flight.universe, 0.004).blocked);
+  const auto *shared = UniversePhysicsAccess::neighborhood(flight.universe, first);
+  REQUIRE(shared);
+  REQUIRE(shared == UniversePhysicsAccess::neighborhood(flight.universe, second));
+  for (int i = 0; i < 30; ++i) {
+    REQUIRE_FALSE(UniverseTickAccess::tick(flight.universe, 0.1).blocked);
+    CHECK(shared == UniversePhysicsAccess::neighborhood(flight.universe, first));
+    CHECK(shared == UniversePhysicsAccess::neighborhood(flight.universe, second));
+  }
+  const auto separation_meters = (flight.universe.sample_live_craft(first)->state.position -
+                                  flight.universe.sample_live_craft(second)->state.position)
+                                     .length();
+  REQUIRE(separation_meters > 512);
+  REQUIRE(separation_meters < 576);
+  for (int i = 0; i < 60; ++i) {
+    REQUIRE_FALSE(UniverseTickAccess::tick(flight.universe, 0.1).blocked);
+    if (UniversePhysicsAccess::neighborhood(flight.universe, first) !=
+        UniversePhysicsAccess::neighborhood(flight.universe, second))
+      break;
+  }
+  CHECK(
+      UniversePhysicsAccess::neighborhood(flight.universe, first) !=
+      UniversePhysicsAccess::neighborhood(flight.universe, second)
+  );
+}
+
+TEST_CASE("A fast projectile keeps its external terrain sweep beside a surface resident") {
+  SurfaceFlight flight;
+  const auto lander = flight.add(33, {});
+  REQUIRE_FALSE(UniverseTickAccess::tick(flight.universe, 0.004).blocked);
+  REQUIRE(flight.in_surface_frame(lander));
+  const auto projectile = flight.add(25, {-1400, 1000}, false, 0.007);
+  const auto result = UniverseTickAccess::tick(flight.universe, 0.06);
+  REQUIRE(result.blocked);
+  CHECK(result.blocked->reason == TickBlockReason::terrain_unresolved);
+  CHECK(result.blocked->craft_id == projectile);
+  CHECK(std::ranges::any_of(result.candidates, [&](const TimedEventCandidate &candidate) {
+    return candidate.craft_id == projectile && candidate.terrain_contact.has_value();
+  }));
+  CHECK_FALSE(UniversePhysicsAccess::neighborhood(flight.universe, projectile));
+  CHECK(flight.in_surface_frame(lander));
+  CHECK(UniversePhysicsAccess::neighborhood(flight.universe, lander)->has_terrain());
+}
+
+TEST_CASE("An arriving surface craft wakes its interaction target alone") {
+  SurfaceFlight flight;
+  const auto arrival = flight.add(20, {0, 8});
+  REQUIRE_FALSE(UniverseTickAccess::tick(flight.universe, 0.004).blocked);
+  REQUIRE(flight.in_surface_frame(arrival));
+  constexpr double target_longitude_rad = 0.00032;
+  const auto target = flight.add(
+      20 + flight.terrain.elevation(0) - flight.terrain.elevation(target_longitude_rad),
+      {},
+      false,
+      target_longitude_rad
+  );
+  const auto parked = flight.add(33, {}, false, 0.009);
+  const auto farther_parked = flight.add(33, {}, false, 0.055);
+  REQUIRE_FALSE(UniverseTickAccess::tick(flight.universe, 0.004).blocked);
+  CHECK(
+      UniversePhysicsAccess::neighborhood(flight.universe, target) ==
+      UniversePhysicsAccess::neighborhood(flight.universe, arrival)
+  );
+  CHECK(UniversePhysicsAccess::neighborhood(flight.universe, arrival)->has_terrain());
+  CHECK_FALSE(UniversePhysicsAccess::neighborhood(flight.universe, parked));
+  CHECK_FALSE(UniversePhysicsAccess::neighborhood(flight.universe, farther_parked));
+}
+
+TEST_CASE("Ordinary interaction favors the suitable surface world over a larger comoving world") {
+  SurfaceFlight flight;
+  const auto visitor = flight.add(155, {});
+  const auto companion = flight.add(168, {}, false);
+  UniversePhysicsAccess::add(flight.universe, companion, flight.geometry, {5, 4, 0.6f, 0.6f});
+  const auto lander = flight.add(20, {});
+  REQUIRE_FALSE(UniverseTickAccess::tick(flight.universe, 0.004).blocked);
+  REQUIRE_FALSE(flight.in_surface_frame(visitor));
+  REQUIRE(
+      UniversePhysicsAccess::neighborhood(flight.universe, visitor) ==
+      UniversePhysicsAccess::neighborhood(flight.universe, companion)
+  );
+  const auto *surface = UniversePhysicsAccess::neighborhood(flight.universe, lander);
+  REQUIRE(surface);
+  REQUIRE(surface->has_terrain());
+
+  const auto encounter = UniversePhysicsAccess::admit_encounter(flight.universe, visitor, lander);
+  REQUIRE_FALSE(encounter.blocked);
+  CHECK(UniversePhysicsAccess::neighborhood(flight.universe, lander) == surface);
+  CHECK(UniversePhysicsAccess::neighborhood(flight.universe, visitor) == surface);
+  CHECK(UniversePhysicsAccess::neighborhood(flight.universe, companion) == surface);
+  REQUIRE_FALSE(UniverseTickAccess::tick(flight.universe, 0.004).blocked);
+  CHECK(UniversePhysicsAccess::neighborhood(flight.universe, lander)->has_terrain());
 }
 
 } // namespace

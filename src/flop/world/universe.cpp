@@ -1246,6 +1246,9 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
           physics_manager_->prepare(*this, physics_step, next_ut_sec, recover, excluded, waking))
     return blocked;
 
+  facts.insert(
+      facts.end(), physics_step.surface_grouping.begin(), physics_step.surface_grouping.end()
+  );
   const auto first_recovery_fact = facts.size();
   for (auto &[failure, last_valid] : freezing) {
     auto &entry = craft_.at(failure.craft_id);
@@ -1303,6 +1306,7 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
     PhysicsManager::Step regrouped;
     blocked = physics_manager_->prepare(*this, regrouped, next_ut_sec, recover, excluded, waking, {}, false, links);
     if (blocked) break;
+    facts.insert(facts.end(), regrouped.surface_grouping.begin(), regrouped.surface_grouping.end());
     physics_step = std::move(regrouped);
   }
   if (!blocked) {
