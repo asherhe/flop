@@ -37,13 +37,20 @@ struct TerrainForecast {
     std::vector<craft::PartLoad> prepared_loads;
   };
 
-  struct Contact {
+  enum class Fallback { unresolved_sweep, solver_motion, missing_motion };
+
+  struct ContactPoint {
     std::int64_t segment;
     craft::PartId part;
     Vec2d point_body_fixed_m;
     Vec2d outward_normal_body_fixed;
     Vec2d incoming_body_fixed_m_per_s;
+  };
+
+  struct Contact : ContactPoint {
     bool approximate;
+    std::vector<ContactPoint> simultaneous{};
+    std::optional<Fallback> fallback{};
   };
 
   Motion motion;
@@ -52,6 +59,7 @@ struct TerrainForecast {
   double certified_through_ut_sec;
   std::optional<Clearance> clearance;
   std::optional<Contact> contact;
+  std::optional<Contact> possible_contact{};
 };
 
 // Samples and acceleration bounds describe the same body-relative motion in inertial

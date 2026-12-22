@@ -125,6 +125,55 @@ TEST_CASE("A physical segment meets a leading craft part before its center", "[t
   CHECK(clear.state == State::clear);
 }
 
+TEST_CASE("A rotating terrain sweep gathers simultaneous part contacts", "[terrain]") {
+  TerrainProfile terrain("Forecast", 1000);
+  const double surface_meters = terrain.radius_m() + terrain.elevation(0);
+  TerrainForecast::Motion motion;
+  motion.rotation = {1e30};
+  motion.parts = {
+      {craft::PartId("left"), {}, 0, {{{0, -2}, {0.1, -1}, {0, -1}}}},
+      {craft::PartId("right"), {}, 0, {{{0, -2}, {0, -1}, {-0.1, -1}}}}
+  };
+  const auto result = forecast_terrain(
+      terrain,
+      std::move(motion),
+      0,
+      1,
+      [&](double ut_sec) -> std::optional<CoordState> {
+        return CoordState{{{surface_meters + 1, 0}, -2 * ut_sec}, {}, -2};
+      },
+      [](double, double) { return std::optional{0.0}; }
+  );
+  REQUIRE(result.contact);
+  CHECK(result.ut_sec > 0.1);
+  CHECK(result.ut_sec < 0.8);
+  CHECK(std::ranges::any_of(result.contact->simultaneous, [&](const auto &point) {
+    return point.part != result.contact->part;
+  }));
+}
+
+TEST_CASE("An uncertain terrain sweep retains its last safe contact candidate", "[terrain]") {
+  TerrainProfile terrain("Forecast", 1000);
+  const double surface_meters = terrain.radius_m() + terrain.elevation(0);
+  TerrainForecast::Motion motion;
+  motion.rotation = {std::numeric_limits<double>::infinity()};
+  motion.position_uncertainty_m = 0.5;
+  const auto result = forecast_terrain(
+      terrain,
+      std::move(motion),
+      0,
+      1,
+      [&](double ut_sec) -> std::optional<CoordState> {
+        return CoordState{{{surface_meters + 1 - ut_sec, 0}, 0}, {-1, 0}, 0};
+      },
+      [](double, double) { return std::optional{0.0}; }
+  );
+  CHECK_FALSE(result.contact);
+  REQUIRE(result.possible_contact);
+  CHECK(result.possible_contact->fallback == TerrainForecast::Fallback::solver_motion);
+  CHECK(result.certified_through_ut_sec == Approx(0.5).margin(0.05));
+}
+
 TEST_CASE("Unresolved terrain motion leaves only a certified prefix", "[terrain]") {
   TerrainProfile terrain("Forecast", 1000);
   const auto result = forecast(terrain, {1200, 0}, {}, 1, {}, 1e30, 0.25);

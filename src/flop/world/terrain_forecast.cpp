@@ -136,69 +136,79 @@ TerrainForecast forecast_terrain(
     return visit(craft::PartId{}, Vec2d{}, 0.0, std::span<const Vec2d>(&origin, 1));
   };
 
-  const auto record_contact = [&](std::int64_t segment,
-                                  craft::PartId part,
-                                  Vec2d feature,
-                                  const CoordState &state,
-                                  double ut) {
-    const auto a = ground_vertex(segment);
-    const auto b = ground_vertex(segment + 1);
-    const auto tangent = b - a;
-    const auto point = closest_point(a, b, feature);
-    result.contact = TerrainForecast::Contact{
-        canonical(segment),
-        part,
-        point,
-        -tangent.perpendicular() / tangent.length(),
-        state.velocity_m_per_s +
-            state.angular_velocity_rad_per_s * (point - state.pose.position_meters).perpendicular(),
-        uncertainty > 0 && ut > begin_ut
-    };
-    result.ut_sec = ut;
-    result.state = ut == begin_ut ? State::current_attention : State::attention;
-  };
+  const auto contact_point =
+      [&](std::int64_t segment, craft::PartId part, Vec2d feature, const CoordState &state) {
+        const auto a = ground_vertex(segment);
+        const auto b = ground_vertex(segment + 1);
+        const auto tangent = b - a;
+        const auto point = closest_point(a, b, feature);
+        return TerrainForecast::ContactPoint{
+            canonical(segment),
+            part,
+            point,
+            -tangent.perpendicular() / tangent.length(),
+            state.velocity_m_per_s + state.angular_velocity_rad_per_s *
+                                         (point - state.pose.position_meters).perpendicular()
+        };
+      };
 
   const auto contact_at = [&](const CoordState &state, double at) {
-    return for_polygons(
-        [&](craft::PartId part, Vec2d offset, double angle, std::span<const Vec2d> polygon) {
-          std::vector<Vec2d> at_pose;
-          at_pose.reserve(polygon.size());
-          for (const auto vertex : polygon) {
-            const auto point = state.pose.position_meters +
-                               (offset + vertex.rotate(angle)).rotate(state.pose.angle_rad);
-            at_pose.push_back(point);
-            const auto longitude = std::atan2(point.y, point.x);
-            if (point.length() <= terrain.radius_m() + terrain.elevation(longitude) + rounding) {
-              record_contact(
-                  static_cast<std::int64_t>(std::floor(longitude / sample_angle)),
-                  part,
-                  point,
-                  state,
-                  at
-              );
-              return true;
-            }
-          }
-          const auto coverage = TerrainProfile::swept_coverage(
-              state.pose.position_meters, state.pose.position_meters, extent + rounding
-          );
-          const auto first =
-              static_cast<std::int64_t>(std::floor(coverage.begin_rad / sample_angle));
-          const auto last = static_cast<std::int64_t>(std::floor(coverage.end_rad / sample_angle));
-          if (last - first >= max_segments_per_span) return false;
-          for (auto segment = first; segment <= last; ++segment) {
-            const auto a = ground_vertex(segment);
-            const auto b = ground_vertex(segment + 1);
-            if (separated(at_pose, a, b, rounding)) continue;
-            const auto feature = std::ranges::min_element(at_pose, {}, [&](Vec2d point) {
-              return (point - closest_point(a, b, point)).length();
-            });
-            record_contact(segment, part, *feature, state, at);
-            return true;
-          }
-          return false;
-        }
+    std::vector<TerrainForecast::ContactPoint> contacts;
+    const auto add = [&](TerrainForecast::ContactPoint point) {
+      if (std::ranges::none_of(contacts, [&](const auto &other) {
+            return point.part == other.part && point.segment == other.segment;
+          }))
+        contacts.push_back(std::move(point));
+    };
+    const auto coverage = TerrainProfile::swept_coverage(
+        state.pose.position_meters, state.pose.position_meters, extent + rounding
     );
+    const auto first = static_cast<std::int64_t>(std::floor(coverage.begin_rad / sample_angle));
+    const auto last = static_cast<std::int64_t>(std::floor(coverage.end_rad / sample_angle));
+    for_polygons([&](
+                     craft::PartId part, Vec2d offset, double angle, std::span<const Vec2d> polygon
+                 ) {
+      std::vector<Vec2d> at_pose;
+      at_pose.reserve(polygon.size());
+      for (const auto vertex : polygon) {
+        const auto point = state.pose.position_meters +
+                           (offset + vertex.rotate(angle)).rotate(state.pose.angle_rad);
+        at_pose.push_back(point);
+        const auto longitude = std::atan2(point.y, point.x);
+        if (point.length() <= terrain.radius_m() + terrain.elevation(longitude) + rounding)
+          add(contact_point(
+              static_cast<std::int64_t>(std::floor(longitude / sample_angle)), part, point, state
+          ));
+      }
+      if (last - first >= max_segments_per_span) return false;
+      for (auto segment = first; segment <= last; ++segment) {
+        const auto a = ground_vertex(segment);
+        const auto b = ground_vertex(segment + 1);
+        if (separated(at_pose, a, b, rounding)) continue;
+        const auto feature = std::ranges::min_element(at_pose, {}, [&](Vec2d point) {
+          return (point - closest_point(a, b, point)).length();
+        });
+        add(contact_point(segment, part, *feature, state));
+      }
+      return false;
+    });
+    if (contacts.empty()) return false;
+    const auto strongest = std::ranges::min_element(contacts, {}, [](const auto &point) {
+      return point.incoming_body_fixed_m_per_s.dot(point.outward_normal_body_fixed);
+    });
+    std::ranges::iter_swap(contacts.begin(), strongest);
+    const auto primary = contacts.front();
+    contacts.erase(contacts.begin());
+    result.contact = TerrainForecast::Contact{
+        primary,
+        uncertainty > 0 && at > begin_ut,
+        std::move(contacts),
+        uncertainty > 0 && at > begin_ut ? std::optional{TerrainForecast::Fallback::solver_motion}
+                                         : std::nullopt
+    };
+    result.ut_sec = at;
+    result.state = at == begin_ut ? State::current_attention : State::attention;
+    return true;
   };
 
   const auto valid_sample = [&](double at) -> std::optional<CoordState> {
@@ -221,7 +231,9 @@ TerrainForecast forecast_terrain(
                           const std::optional<CoordState> &left,
                           const std::optional<CoordState> &right) -> bool {
     if (!left || budget-- <= 0) return false;
+    const auto mid = std::midpoint(lo, hi);
     const double duration = hi - lo;
+    const bool last_span = duration <= contact_time_tolerance_sec || mid <= lo || mid >= hi;
     const auto bound = max_acceleration(lo, hi);
     if (right && bound && std::isfinite(*bound) && *bound >= 0) {
       const auto from = left->pose.position_meters;
@@ -264,7 +276,7 @@ TerrainForecast forecast_terrain(
               extent * (spin_bound * spin_bound + path.max_angular_acceleration) * chord_scale;
           // Both endpoint polygons are in this hull. The acceleration bound
           // encloses every moving vertex between them.
-          const bool intersects = for_polygons([&](craft::PartId,
+          const bool intersects = for_polygons([&](craft::PartId part,
                                                    Vec2d offset,
                                                    double angle,
                                                    std::span<const Vec2d> poly) {
@@ -277,8 +289,22 @@ TerrainForecast forecast_terrain(
             }
             const auto hull = convex_hull(std::move(points));
             for (auto segment = first; segment <= last; ++segment) {
-              if (!separated(hull, ground_vertex(segment), ground_vertex(segment + 1), margin))
-                return true;
+              const auto a = ground_vertex(segment);
+              const auto b = ground_vertex(segment + 1);
+              if (separated(hull, a, b, margin)) continue;
+              if (last_span) {
+                const auto feature = std::ranges::min_element(hull, {}, [&](Vec2d point) {
+                  return (point - closest_point(a, b, point)).length();
+                });
+                result.possible_contact = TerrainForecast::Contact{
+                    contact_point(segment, part, *feature, start),
+                    true,
+                    {},
+                    uncertainty > 0 ? TerrainForecast::Fallback::solver_motion
+                                    : TerrainForecast::Fallback::unresolved_sweep
+                };
+              }
+              return true;
             }
             return false;
           });
@@ -287,8 +313,7 @@ TerrainForecast forecast_terrain(
       }
     }
 
-    const auto mid = std::midpoint(lo, hi);
-    if (duration <= contact_time_tolerance_sec || mid <= lo || mid >= hi) {
+    if (last_span) {
       if (right) (void)contact_at(fixed(*right, hi), hi);
       return false;
     }
