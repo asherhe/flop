@@ -282,14 +282,17 @@ private:
     std::vector<physics::PartColliders> geometry{};
     std::map<CraftId, Member>::node_type incoming;
   };
-  [[nodiscard]] std::unique_ptr<Active> make_landed_neighbor(Universe &universe, CraftId id);
+  [[nodiscard]] std::unique_ptr<Active> make_landed_neighbor(
+      Universe &universe, CraftId id, bool register_geometry = true
+  );
   void complete_landed_wake(Universe &universe, CraftId id, Active &local, LandedWakeReason reason);
   [[nodiscard]] std::unique_ptr<Active> make_managed_shadow(
       Universe &universe,
       CraftId id,
       const orbit::OrbitState &center,
       std::optional<orbit::OriginId> surface_origin,
-      CollisionRepresentation representation = CollisionRepresentation::detailed
+      CollisionRepresentation representation = CollisionRepresentation::detailed,
+      bool register_geometry = true
   );
   void ensure_members(
       Universe &universe,

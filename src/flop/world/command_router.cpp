@@ -63,8 +63,13 @@ std::vector<CommandRouter::Result> CommandRouter::drain(
                     using T = std::decay_t<decltype(value)>;
                     if constexpr (std::is_same_v<T, ActivateStage>) {
                       if (pilot_locked_) return Status::pilot_locked;
-                      return access_->activate_stage(craft_id) ? Status::applied
-                                                               : Status::unsupported;
+                      switch (access_->activate_stage(craft_id)) {
+                      case StageResult::applied: return Status::applied;
+                      case StageResult::pilot_locked: return Status::pilot_locked;
+                      case StageResult::admission_failed: return Status::stage_admission_failed;
+                      case StageResult::unsupported: return Status::unsupported;
+                      }
+                      return Status::unsupported;
                     } else if constexpr (std::is_same_v<T, ToggleVelocityReference>) {
                       const auto reference = recipient->velocity_reference();
                       recipient->set_velocity_reference(

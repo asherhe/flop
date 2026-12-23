@@ -66,7 +66,6 @@ private:
   bool capturing_{};
 };
 
-// applies the rated torque to its host part, scaled by the shared steering level
 class DecouplerPlugin : public PartPlugin {
 public:
   explicit DecouplerPlugin(DecouplerConfig config, bool enabled = true) :
@@ -86,6 +85,7 @@ private:
   bool consumed_;
 };
 
+// applies the rated torque to its host part, scaled by the shared steering level
 class ReactionWheelPlugin : public PartPlugin {
 public:
   ReactionWheelPlugin(ReactionWheelConfig config, bool enabled) :

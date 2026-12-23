@@ -533,14 +533,17 @@ private:
   [[nodiscard]] LiveOrbitSample sample_craft_orbit(
       const CraftEntry &entry, orbit::OriginId output_origin_id
   ) const;
-  struct SeparationImpulse {
+  struct StageRelease {
     std::size_t part_index;
-    std::size_t interface_part_index;
+    std::size_t other_index;
+    craft::PartAttachmentConfig link;
     Vec2d point_meters;
-    Vec2d impulse_kg_m_per_s;
+    Vec2d direction;
+    double impulse_kg_m_per_s;
   };
-  bool activate_stage(CraftId id) override;
-  void separate_craft(CraftId id, std::span<const SeparationImpulse> impulses);
+  StageResult activate_stage(CraftId id) override;
+  void separate_craft(CraftId id, std::span<const StageRelease> releases);
+  void invalidate_prepared_plugins(CraftId id) noexcept;
   void publish_tick(double ut_sec) noexcept;
   void update_velocity_references() noexcept;
   void update_velocity_reference(

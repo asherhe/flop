@@ -40,6 +40,7 @@ public:
     // the command cannot apply in the current state (e.g. a locked throttle command)
     unsupported,
     pilot_locked,
+    stage_admission_failed,
   };
   struct Result {
     ControlSessionId session;

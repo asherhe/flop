@@ -1706,15 +1706,16 @@ void PhysicsManager::settle_supported_craft(Universe &universe) {
 }
 
 std::unique_ptr<PhysicsManager::Active> PhysicsManager::make_landed_neighbor(
-    Universe &universe, CraftId id
+    Universe &universe, CraftId id, bool register_geometry
 ) {
   const auto &landed = *universe.landed_state(id);
   const auto frame = universe.landed_frame(landed, universe.ut_sec());
   const auto representation = !rails_only_ && needs_detail(universe, id)
                                   ? CollisionRepresentation::detailed
                                   : CollisionRepresentation::compound;
-  auto local =
-      make_managed_shadow(universe, id, frame.origin, frame.origin.origin_id, representation);
+  auto local = make_managed_shadow(
+      universe, id, frame.origin, frame.origin.origin_id, representation, register_geometry
+  );
   if (!landed.part_poses.empty()) {
     physics::AssemblySnapshot assembly{id, frame, {}, settings_.weld};
     assembly.parts.reserve(landed.part_poses.size());
@@ -3864,7 +3865,8 @@ std::unique_ptr<PhysicsManager::Active> PhysicsManager::make_managed_shadow(
     CraftId id,
     const orbit::OrbitState &center,
     std::optional<orbit::OriginId> surface_origin,
-    CollisionRepresentation representation
+    CollisionRepresentation representation,
+    bool register_geometry
 ) {
   std::optional<Active::Frame> frame;
   if (surface_origin) {
@@ -3886,9 +3888,13 @@ std::unique_ptr<PhysicsManager::Active> PhysicsManager::make_managed_shadow(
       std::move(frame)
   );
   auto &entry = universe.craft_.at(id);
-  const auto colliders = entry.colliders.empty() ? entry.craft->part_colliders() : entry.colliders;
-  local->add(entry, center, colliders, settings_.weld, LocalPhysicsPolicy::event_driven);
-  local->members.at(id).managed = true;
+  auto colliders = entry.colliders.empty() ? entry.craft->part_colliders() : entry.colliders;
+  local->world.add_craft(*entry.craft, center, colliders, settings_.weld);
+  local->members.emplace(
+      id,
+      Member{.weld = settings_.weld, .policy = LocalPhysicsPolicy::event_driven, .managed = true}
+  );
+  if (register_geometry) entry.colliders = std::move(colliders);
   return local;
 }
 

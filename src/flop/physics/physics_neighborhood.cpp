@@ -264,6 +264,7 @@ std::unique_ptr<CraftAssembly> make_assembly(
           ((states[i].pose.position_meters - center).cross(states[i].velocity_m_per_s - velocity) +
            inertias[i] * states[i].angular_velocity_rad_per_s);
     }
+    assembly->bodies.reserve(1);
     const auto body = create_body(
         world_id,
         {{center - from_solver(mass.center).rotate(angle), angle},
@@ -1099,6 +1100,150 @@ void PhysicsNeighborhood::import_assembly(
   );
 }
 
+
+struct PhysicsNeighborhood::AssemblyReplacement::Pending {
+  decltype(Solver::assemblies) assemblies;
+};
+
+PhysicsNeighborhood::AssemblyReplacement::AssemblyReplacement(
+    PhysicsNeighborhood &neighborhood, world::CraftId original
+) : neighborhood_(neighborhood), original_(original), pending_(std::make_unique<Pending>()) {
+  if (neighborhood.awaiting_frame_finish_ || !neighborhood.contains(original))
+    throw std::logic_error("Assembly replacement requires a committed original");
+}
+
+PhysicsNeighborhood::AssemblyReplacement::~AssemblyReplacement() = default;
+
+void PhysicsNeighborhood::AssemblyReplacement::add(
+    const craft::Craft &craft,
+    const AssemblySnapshot &snapshot,
+    std::span<const PartColliders> geometry
+) {
+  auto &solver = *neighborhood_.solver_;
+  const auto id = snapshot.craft;
+  if (pending_->assemblies.contains(id) || (id != original_ && solver.assemblies.contains(id)))
+    throw std::logic_error("Duplicate replacement assembly");
+  const auto installed = geometry.empty() ? craft.part_colliders() : std::vector<PartColliders>{};
+  if (geometry.empty()) geometry = installed;
+  pending_->assemblies.emplace(
+      id,
+      make_assembly(
+          solver.world,
+          craft,
+          snapshot.parts,
+          geometry,
+          snapshot.weld,
+          solver.representation,
+          solver.surface_frame,
+          true
+      )
+  );
+}
+
+void PhysicsNeighborhood::AssemblyReplacement::apply_impulses(std::span<const Impulse> impulses) {
+  double requested_kg_m_per_s = 0;
+  for (const auto &impulse : impulses)
+    requested_kg_m_per_s = std::max(requested_kg_m_per_s, impulse.magnitude_kg_m_per_s);
+  if (requested_kg_m_per_s == 0) return;
+
+  struct BodyIncrement {
+    b2BodyId body;
+    Vec2d velocity_m_per_s;
+    double spin_rad_per_s;
+    Vec2d linear_per_impulse{};
+    double angular_per_impulse{};
+  };
+  std::map<int, BodyIncrement> increments;
+  for (const auto &impulse : impulses) {
+    if (impulse.magnitude_kg_m_per_s == 0) continue;
+    const auto &assembly = *pending_->assemblies.at(impulse.craft);
+    const auto body = assembly.bodies.at(assembly.compound() ? 0 : impulse.part_index);
+    const auto entry = increments
+                           .try_emplace(
+                               body.index1,
+                               BodyIncrement{
+                                   body,
+                                   from_solver(b2Body_GetLinearVelocity(body)),
+                                   b2Body_GetAngularVelocity(body)
+                               }
+                           )
+                           .first;
+    auto &increment = entry->second;
+    const auto center = b2Body_GetWorldCenter(body);
+    const auto point = from_solver(solver_vector(impulse.point_meters));
+    const Vec2d lever_meters{point.x - center.x, point.y - center.y};
+    // normalize before summing so even a request beyond solver precision can be capped
+    const auto direction =
+        (impulse.magnitude_kg_m_per_s / requested_kg_m_per_s) * impulse.direction;
+    increment.linear_per_impulse += direction / b2Body_GetMass(body);
+    increment.angular_per_impulse +=
+        lever_meters.cross(direction) / b2Body_GetRotationalInertia(body);
+  }
+
+  const double speed_cap_m_per_s = b2World_GetMaxLinearSpeed(neighborhood_.solver_->world);
+  // Box2D squares angular speed and the integrated rotation in float
+  const double spin_cap_rad_per_s = std::sqrt(std::numeric_limits<float>::max() / 2.0);
+  const auto fits = [&](double magnitude_kg_m_per_s) {
+    return std::ranges::all_of(increments, [&](const auto &entry) {
+      const auto &body = entry.second;
+      const auto velocity_m_per_s =
+          body.velocity_m_per_s + magnitude_kg_m_per_s * body.linear_per_impulse;
+      const double spin_rad_per_s =
+          body.spin_rad_per_s + magnitude_kg_m_per_s * body.angular_per_impulse;
+      return velocity_m_per_s.length() <= speed_cap_m_per_s &&
+             std::abs(spin_rad_per_s) <= spin_cap_rad_per_s &&
+             b2LengthSquared(solver_vector(velocity_m_per_s)) <=
+                 speed_cap_m_per_s * speed_cap_m_per_s;
+    });
+  };
+  // an out-of-budget base velocity must never be clipped by a separation impulse
+  if (!fits(0)) return;
+
+  double magnitude_kg_m_per_s = requested_kg_m_per_s;
+  for (const auto &[index, body] : increments) {
+    const auto linear = body.linear_per_impulse.length();
+    const auto angular = std::abs(body.angular_per_impulse);
+    if (linear > 0)
+      magnitude_kg_m_per_s = std::min(magnitude_kg_m_per_s, 2 * speed_cap_m_per_s / linear);
+    if (angular > 0)
+      magnitude_kg_m_per_s = std::min(magnitude_kg_m_per_s, 2 * spin_cap_rad_per_s / angular);
+  }
+  if (!fits(magnitude_kg_m_per_s)) {
+    double lower_kg_m_per_s = 0;
+    double upper_kg_m_per_s = magnitude_kg_m_per_s;
+    for (int i = 0; i < 48; ++i) {
+      const double midpoint_kg_m_per_s =
+          lower_kg_m_per_s + (upper_kg_m_per_s - lower_kg_m_per_s) / 2;
+      if (fits(midpoint_kg_m_per_s)) lower_kg_m_per_s = midpoint_kg_m_per_s;
+      else upper_kg_m_per_s = midpoint_kg_m_per_s;
+    }
+    magnitude_kg_m_per_s = lower_kg_m_per_s;
+  }
+
+  // apply the combined increments so the solver cannot cap one side between impulses
+  for (const auto &[index, body] : increments) {
+    b2Body_SetLinearVelocity(
+        body.body,
+        solver_vector(body.velocity_m_per_s + magnitude_kg_m_per_s * body.linear_per_impulse)
+    );
+    b2Body_SetAngularVelocity(
+        body.body,
+        solver_scalar(body.spin_rad_per_s + magnitude_kg_m_per_s * body.angular_per_impulse)
+    );
+  }
+}
+
+AssemblyMotion PhysicsNeighborhood::AssemblyReplacement::motion(world::CraftId id) const {
+  return pending_->assemblies.at(id)->motion(neighborhood_.frame_.angular_velocity_rad_per_s);
+}
+
+void PhysicsNeighborhood::AssemblyReplacement::commit(ContactTiming timing) noexcept {
+  auto &solver = *neighborhood_.solver_;
+  solver.assemblies.erase(original_);
+  solver.assemblies.merge(pending_->assemblies);
+  solver.refinement.remove(original_);
+  neighborhood_.inherit_contact_timing(std::move(timing));
+}
 
 bool PhysicsNeighborhood::has_terrain() const noexcept {
   return !solver_->terrain.empty();

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <numbers>
 #include <stdexcept>
 #include <string>
@@ -392,119 +393,107 @@ CraftId Universe::add_craft(
     throw;
   }
   ++next_craft_id_;
-  if (template_instance) separate_craft(id, {});
+  if (template_instance) {
+    try {
+      separate_craft(id, {});
+    } catch (...) {
+      craft_.erase(id);
+      craft_order_.pop_back();
+      --next_craft_id_;
+      throw;
+    }
+  }
   update_velocity_references();
   physics_manager_->invalidate_encounter_envelopes();
   return id;
 }
 
-bool Universe::activate_stage(CraftId id) {
-  auto &vehicle = *craft_.at(id).craft;
-  if (!vehicle.has_command_plugin() || vehicle.stages_.empty() || craft_is_frozen(id)) return false;
-  auto actions = std::move(vehicle.stages_.front());
-  vehicle.stages_.erase(vehicle.stages_.begin());
+StageResult Universe::activate_stage(CraftId id) {
+  if (warp().rails_only) return StageResult::pilot_locked;
+  auto *vehicle = mutable_craft(id);
+  if (!vehicle || !vehicle->has_command_plugin() || vehicle->stages_.empty() || craft_is_frozen(id))
+    return StageResult::unsupported;
 
-  struct Release {
-    std::size_t part_index;
-    craft::PartAttachmentConfig link;
-  };
-  std::vector<Release> releases;
+  std::vector<StageRelease> releases;
   std::vector<craft::plugin::EnginePlugin *> engines;
   std::vector<craft::plugin::DecouplerPlugin *> consumed;
-  std::vector<SeparationImpulse> impulses;
   bool failed = false;
-  for (const auto &action : actions) {
-    craft::plugin::PartPlugin *plugin = nullptr;
-    for (auto &part : vehicle.parts_)
-      if ((plugin = part.find_plugin(action))) break;
-    if (auto *engine = dynamic_cast<craft::plugin::EnginePlugin *>(plugin)) {
-      engines.push_back(engine);
-      continue;
-    }
-    auto *decoupler = dynamic_cast<craft::plugin::DecouplerPlugin *>(plugin);
-    if (!decoupler || !decoupler->enabled() || decoupler->consumed() ||
-        std::ranges::find(consumed, decoupler) != consumed.end()) {
-      failed = true;
-      break;
-    }
-    consumed.push_back(decoupler);
-    const auto &part = decoupler->part();
-    const auto &config = decoupler->config();
-    const auto link = std::ranges::find(
-        part.attachments, config.detach_node, &craft::PartAttachmentConfig::node_name
-    );
-    if (link != part.attachments.end()) releases.push_back({decoupler->part_index(), *link});
-  }
-
-  if (!releases.empty()) {
-    if (!physics_manager_->wake_landed(*this, id, LandedWakeReason::staging)) return false;
-    if (!physics_manager_->find(id) && (!craft_.at(id).colliders.empty() ||
-                                        std::ranges::all_of(vehicle.parts_, [](const auto &part) {
-                                          return !part.colliders.polygons.empty();
-                                        }))) {
-      if (physics::PhysicsNeighborhood::at_world_capacity()) return false;
-      const auto &registered_geometry = craft_.at(id).colliders;
-      const auto geometry =
-          registered_geometry.empty() ? vehicle.part_colliders() : registered_geometry;
-      const auto &settings = physics_manager_->settings_;
-      physics_manager_->start(
-          *this,
-          id,
-          id,
-          geometry,
-          settings.weld,
-          settings.recenter,
-          settings.substeps,
-          LocalPhysicsPolicy::event_driven
+  try {
+    for (const auto &action : vehicle->stages_.front()) {
+      craft::plugin::PartPlugin *plugin = nullptr;
+      for (auto &part : vehicle->parts_)
+        if ((plugin = part.find_plugin(action))) break;
+      if (auto *engine = dynamic_cast<craft::plugin::EnginePlugin *>(plugin)) {
+        engines.push_back(engine);
+        continue;
+      }
+      auto *decoupler = dynamic_cast<craft::plugin::DecouplerPlugin *>(plugin);
+      if (!decoupler || !decoupler->enabled() || decoupler->consumed() ||
+          std::ranges::find(consumed, decoupler) != consumed.end()) {
+        failed = true;
+        break;
+      }
+      consumed.push_back(decoupler);
+      const auto &part = decoupler->part();
+      const auto &config = decoupler->config();
+      const auto link = std::ranges::find(
+          part.attachments, config.detach_node, &craft::PartAttachmentConfig::node_name
       );
-      physics_manager_->find(id)->members.at(id).managed = true;
+      if (link == part.attachments.end()) continue;
+      const auto other = std::ranges::find(vehicle->parts_, link->attach_part_id, &craft::Part::id);
+      const auto node = std::ranges::find(
+          part.attachment_nodes, config.detach_node, &craft::AttachmentNodeConfig::name
+      );
+      if (other == vehicle->parts_.end() || node == part.attachment_nodes.end())
+        throw std::invalid_argument("Invalid stage attachment");
+      releases.push_back(
+          {decoupler->part_index(),
+           static_cast<std::size_t>(other - vehicle->parts_.begin()),
+           *link,
+           part.position_meters + node->position_meters.rotate(part.angle_rad),
+           (config.direction / config.direction.length()).rotate(part.angle_rad),
+           config.impulse_kg_m_per_s}
+      );
     }
+
+    if (releases.empty()) {
+      vehicle->stages_.erase(vehicle->stages_.begin());
+      if (!engines.empty()) invalidate_prepared_plugins(id);
+    } else {
+      separate_craft(id, releases);
+    }
+  } catch (const std::exception &) {
+    return StageResult::admission_failed;
   }
-  for (auto *decoupler : consumed) {
+  for (auto *decoupler : consumed)
     decoupler->consume();
-    const auto &part = decoupler->part();
-    const auto &config = decoupler->config();
-    const auto link = std::ranges::find(
-        part.attachments, config.detach_node, &craft::PartAttachmentConfig::node_name
-    );
-    if (link == part.attachments.end()) continue;
-    const auto other = std::ranges::find(vehicle.parts_, link->attach_part_id, &craft::Part::id);
-    const auto node = std::ranges::find(
-        part.attachment_nodes, config.detach_node, &craft::AttachmentNodeConfig::name
-    );
-    const auto point_meters = part.position_meters + node->position_meters.rotate(part.angle_rad);
-    const auto impulse_kg_m_per_s =
-        config.impulse_kg_m_per_s *
-        (config.direction / config.direction.length()).rotate(part.angle_rad);
-    impulses.push_back(
-        {decoupler->part_index(), decoupler->part_index(), point_meters, impulse_kg_m_per_s}
-    );
-    impulses.push_back(
-        {static_cast<std::size_t>(other - vehicle.parts_.begin()),
-         decoupler->part_index(),
-         point_meters,
-         -impulse_kg_m_per_s}
-    );
-  }
+  for (auto *engine : engines)
+    engine->set_enabled(true);
+  return failed ? StageResult::unsupported : StageResult::applied;
+}
+
+void Universe::invalidate_prepared_plugins(CraftId id) noexcept {
+  if (!prepared_plugins_) return;
+  if (prepared_plugins_->neighborhoods.erase(id))
+    craft_.at(id).craft->newtonian().discard_prepared_part_loads();
+}
+
+void Universe::separate_craft(CraftId id, std::span<const StageRelease> releases) {
+  auto &entry = craft_.at(id);
+  auto &vehicle = *entry.craft;
+  // stage attachment edits separately so the original links can be restored by swapping
+  std::vector<std::vector<craft::PartAttachmentConfig>> attachments;
+  attachments.reserve(vehicle.parts_.size());
+  for (const auto &part : vehicle.parts_)
+    attachments.push_back(part.attachments);
   for (const auto &release : releases) {
-    auto &part = vehicle.parts_[release.part_index];
-    auto &other = vehicle.part(release.link.attach_part_id);
-    std::erase_if(part.attachments, [&](const auto &link) {
+    std::erase_if(attachments[release.part_index], [&](const auto &link) {
       return link.node_name == release.link.node_name;
     });
-    std::erase_if(other.attachments, [&](const auto &link) {
+    std::erase_if(attachments[release.other_index], [&](const auto &link) {
       return link.node_name == release.link.attach_node_name;
     });
   }
-  for (auto *engine : engines)
-    engine->set_enabled(true);
-  if (!releases.empty()) separate_craft(id, impulses);
-  return !failed;
-}
-
-void Universe::separate_craft(CraftId id, std::span<const SeparationImpulse> impulses) {
-  auto &entry = craft_.at(id);
-  auto &vehicle = *entry.craft;
   const auto count = vehicle.parts_.size();
   std::vector<std::size_t> component(count, count);
   std::vector<std::vector<std::size_t>> groups;
@@ -514,8 +503,10 @@ void Universe::separate_craft(CraftId id, std::span<const SeparationImpulse> imp
     component[start] = groups.size() - 1;
     group.push_back(start);
     for (std::size_t cursor = 0; cursor < group.size(); ++cursor) {
-      for (const auto &link : vehicle.parts_[group[cursor]].attachments) {
+      for (const auto &link : attachments[group[cursor]]) {
         const auto other = std::ranges::find(vehicle.parts_, link.attach_part_id, &craft::Part::id);
+        if (other == vehicle.parts_.end())
+          throw std::invalid_argument("Unknown part attachment target");
         const auto index = static_cast<std::size_t>(other - vehicle.parts_.begin());
         if (component[index] != count) continue;
         component[index] = component[start];
@@ -524,28 +515,64 @@ void Universe::separate_craft(CraftId id, std::span<const SeparationImpulse> imp
     }
     std::ranges::sort(group);
   }
-  if (groups.size() == 1 && impulses.empty()) return;
+  if (groups.size() == 1 && releases.empty()) return;
 
   auto *local = physics_manager_->find(id);
-  auto assembly = local ? std::optional(local->world.export_assembly(id)) : std::nullopt;
-  if (assembly && !entry.solver_owns_motion()) {
-    const auto origin = entry.published_seed.origin_id;
-    const auto sample = sample_craft_orbit(entry, origin);
-    assembly->parts = vehicle.sample_parts({ut_sec_, sample.state, origin}, assembly->frame);
-  }
-  auto timing = local ? local->world.contact_timing() : physics::ContactTiming{};
-  std::vector<std::pair<Vec2d, Vec2d>> local_impulses;
-  if (assembly) {
-    for (const auto &impulse : impulses) {
-      const auto &source = vehicle.parts_[impulse.interface_part_index];
-      const auto &pose = assembly->parts[impulse.interface_part_index].pose;
-      const double angle_rad = pose.angle_rad - source.angle_rad;
-      local_impulses.emplace_back(
-          pose.position_meters + (impulse.point_meters - source.position_meters).rotate(angle_rad),
-          impulse.impulse_kg_m_per_s.rotate(angle_rad)
+  std::unique_ptr<PhysicsManager::Active> admitted;
+  std::optional<TickFact> wake;
+  const bool landed = entry.landed.has_value();
+  const bool has_geometry =
+      !entry.colliders.empty() || std::ranges::all_of(vehicle.parts_, [](const auto &part) {
+        return !part.colliders.polygons.empty();
+      });
+  const auto origin = entry.published_seed.origin_id;
+  const auto state = sample_craft_orbit(entry, origin).state;
+  if (!releases.empty() && !local && (landed || has_geometry)) {
+    if (physics::PhysicsNeighborhood::at_world_capacity()) {
+      if (landed)
+        landed_facts_.emplace_back(
+            LandedWakeDiagnostic{
+                id,
+                entry.landed->body,
+                ut_sec_,
+                LandedWakeReason::staging,
+                TickBlockReason::world_capacity
+            }
+        );
+      throw std::runtime_error("Staging requires a physics world");
+    }
+    if (landed) {
+      wake.emplace(LandedWake{id, *entry.landed, ut_sec_, LandedWakeReason::staging});
+      landed_facts_.reserve(landed_facts_.size() + 1);
+      admitted = physics_manager_->make_landed_neighbor(*this, id, false);
+      if (const auto history = physics_manager_->landed_support_.find(id);
+          history != physics_manager_->landed_support_.end())
+        admitted->world.inherit_contact_timing(history->second);
+    } else {
+      const auto &settings = physics_manager_->settings_;
+      const orbit::OrbitState seed{ut_sec_, state, origin};
+      admitted = std::make_unique<PhysicsManager::Active>(
+          id, settings.substeps, origins_, seed, settings.recenter
+      );
+      const auto geometry = entry.colliders.empty() ? vehicle.part_colliders() : entry.colliders;
+      admitted->world.add_craft(vehicle, seed, geometry, settings.weld);
+      admitted->members.emplace(
+          id,
+          PhysicsManager::Member{
+              .weld = settings.weld, .policy = LocalPhysicsPolicy::event_driven, .managed = true
+          }
       );
     }
+    physics_manager_->active_.reserve(physics_manager_->active_.size() + 1);
+    local = admitted.get();
   }
+
+  if (local && local->world.snapshot().origin.epoch != ut_sec_)
+    throw std::logic_error("Staging requires a solver at the committed epoch");
+  auto assembly = local ? std::optional(local->world.export_assembly(id)) : std::nullopt;
+  if (assembly && !landed && !entry.solver_owns_motion())
+    assembly->parts = vehicle.sample_parts({ut_sec_, state, origin}, assembly->frame);
+  auto timing = local ? local->world.contact_timing() : physics::ContactTiming{};
 
   auto identity_group = std::size_t{0};
   for (std::size_t index = 0; index < count; ++index) {
@@ -561,179 +588,292 @@ void Universe::separate_craft(CraftId id, std::span<const SeparationImpulse> imp
       mass.moment_of_inertia_kg_m2 > 0
           ? motion.angular_momentum_kg_m2_per_s() / mass.moment_of_inertia_kg_m2
           : 0;
-  const auto origin = entry.published_seed.origin_id;
-  const auto state = sample_craft_orbit(entry, origin).state;
-  const auto *command = vehicle.find_auto_steer_command();
-  const auto auto_steer_mode = command ? command->auto_steer_mode() : craft::AutoSteerMode::manual;
-  const auto auto_steer_enabled = command && command->auto_steer_enabled();
-  const double auto_steer_target_rad = command ? command->auto_steer_target_rad() : 0;
+  const auto *auto_steer_command = vehicle.find_auto_steer_command();
+  const auto auto_steer_mode =
+      auto_steer_command ? auto_steer_command->auto_steer_mode() : craft::AutoSteerMode::manual;
+  const auto auto_steer_enabled = auto_steer_command && auto_steer_command->auto_steer_enabled();
+  const double auto_steer_target_rad =
+      auto_steer_command ? auto_steer_command->auto_steer_target_rad() : 0;
 
-  std::vector<std::pair<CraftId, CraftEntry>> fragments;
+  auto next_craft_id = next_craft_id_;
+  std::vector<CraftId> fragment_ids;
+  fragment_ids.reserve(groups.size());
+  decltype(craft_) fragments;
   fragments.reserve(groups.size());
-  for (std::size_t group_index = 0; group_index < groups.size(); ++group_index) {
-    const auto fragment_id =
-        group_index == identity_group ? id : static_cast<CraftId>(next_craft_id_++);
-    auto fragment = std::unique_ptr<craft::Craft>(
-        new craft::Craft(vehicle, static_cast<std::uint64_t>(fragment_id))
-    );
-    const auto &group = groups[group_index];
-    fragment->parts_.reserve(group.size());
-    fragment->part_inertia_per_mass_m2_.reserve(group.size());
-    std::vector<physics::PartColliders> geometry;
-    for (const auto index : group) {
-      auto &part = fragment->parts_.emplace_back(std::move(vehicle.parts_[index]));
-      for (const auto &plugin : part.installed_plugins())
-        plugin->set_part_index(fragment->parts_.size() - 1);
-      fragment->part_inertia_per_mass_m2_.push_back(vehicle.part_inertia_per_mass_m2_[index]);
-      if (!entry.colliders.empty()) geometry.push_back(entry.colliders[index]);
-    }
-    fragment->resources_ = craft::CraftResources(fragment->parts_, *this);
-    for (const auto &stage : vehicle.stages_) {
-      const auto owns_action = [&](const auto &action) {
-        return std::ranges::any_of(fragment->parts_, [&](const auto &part) {
-          return part.find_plugin(action) != nullptr;
-        });
-      };
-      if (impulses.empty()) {
-        // a template can define stages across disjoint assemblies; each spawns with its own actions
+  craft_.reserve(craft_.size() + groups.size() - 1);
+  craft_order_.reserve(craft_order_.size() + groups.size() - 1);
+
+  std::optional<physics::PhysicsNeighborhood::AssemblyReplacement> replacement_assembly;
+  std::map<CraftId, PhysicsManager::Member> members;
+  if (local) replacement_assembly.emplace(local->world, id);
+
+  const auto remaining = std::span(vehicle.stages_).subspan(releases.empty() ? 0 : 1);
+  try {
+    for (std::size_t group_index = 0; group_index < groups.size(); ++group_index) {
+      const auto fragment_id =
+          group_index == identity_group ? id : static_cast<CraftId>(next_craft_id++);
+      auto fragment = std::unique_ptr<craft::Craft>(
+          new craft::Craft(vehicle, static_cast<std::uint64_t>(fragment_id))
+      );
+      const auto &group = groups[group_index];
+      fragment->parts_.reserve(group.size());
+      fragment->part_inertia_per_mass_m2_.reserve(group.size());
+      for (const auto &stage : remaining) {
         std::vector<craft::PluginId> actions;
-        std::ranges::copy_if(stage, std::back_inserter(actions), owns_action);
+        std::ranges::copy_if(stage, std::back_inserter(actions), [&](const auto &action) {
+          return std::ranges::any_of(group, [&](const auto index) {
+            return vehicle.parts_[index].find_plugin(action) != nullptr;
+          });
+        });
         if (!actions.empty()) fragment->stages_.push_back(std::move(actions));
-      } else if (std::ranges::any_of(stage, owns_action)) {
-        fragment->stages_.push_back(stage);
+      }
+      if (fragment_id == id) fragment->effect_frame_ = vehicle.effect_frame_;
+      auto &prepared = fragments
+                           .emplace(
+                               fragment_id,
+                               CraftEntry{
+                                   .craft = std::move(fragment),
+                                   .published_seed = {},
+                                   .published_seed_revision = 0,
+                                   .last_valid = {}
+                               }
+                           )
+                           .first->second;
+      fragment_ids.push_back(fragment_id);
+      auto &target = *prepared.craft;
+      for (const auto index : group) {
+        auto &part = target.parts_.emplace_back(std::move(vehicle.parts_[index]));
+        part.attachments.swap(attachments[index]);
+        target.part_inertia_per_mass_m2_.push_back(vehicle.part_inertia_per_mass_m2_[index]);
+        if (!entry.colliders.empty()) prepared.colliders.push_back(entry.colliders[index]);
+        else if (local) prepared.colliders.push_back(part.colliders);
+      }
+      target.resources_ = craft::CraftResources(target.parts_, *this);
+      if (!target.has_command_plugin()) target.control_.set_steering(0);
+    }
+    if (!local) {
+      struct FragmentMotion {
+        craft::MassProperties mass;
+        Vec2d velocity_per_impulse;
+        double angular_momentum_per_impulse{};
+      };
+      std::vector<FragmentMotion> fragment_motion;
+      fragment_motion.reserve(groups.size());
+      double requested_kg_m_per_s = 0;
+      for (const auto &release : releases)
+        requested_kg_m_per_s = std::max(requested_kg_m_per_s, release.impulse_kg_m_per_s);
+      double magnitude_kg_m_per_s = requested_kg_m_per_s;
+      for (std::size_t index = 0; index < groups.size(); ++index) {
+        auto &fragment = *fragments.at(fragment_ids[index]).craft;
+        auto &prepared =
+            fragment_motion.emplace_back(FragmentMotion{.mass = fragment.mass_properties()});
+        if (requested_kg_m_per_s == 0) continue;
+        for (const auto &release : releases) {
+          const int sign =
+              (component[release.part_index] == index) - (component[release.other_index] == index);
+          if (sign == 0) continue;
+          const auto direction =
+              (sign * (release.impulse_kg_m_per_s / requested_kg_m_per_s)) * release.direction;
+          prepared.velocity_per_impulse +=
+              direction.rotate(angle_rad) / prepared.mass.total_mass_kg;
+          prepared.angular_momentum_per_impulse +=
+              (release.point_meters - prepared.mass.center_of_mass_meters).cross(direction);
+        }
+        // with no resident solver, cap the velocity added relative to the intact assembly
+        const auto speed_per_impulse = prepared.velocity_per_impulse.length();
+        if (speed_per_impulse > 0)
+          magnitude_kg_m_per_s = std::min(
+              magnitude_kg_m_per_s,
+              physics::NEIGHBORHOOD_MAXIMUM_LINEAR_SPEED_M_PER_S / speed_per_impulse
+          );
+        const auto angular_per_impulse = std::abs(prepared.angular_momentum_per_impulse);
+        if (angular_per_impulse > 0) {
+          const double inertia_kg_m2 = prepared.mass.moment_of_inertia_kg_m2;
+          const double limit_kg_m2_per_s = std::min(
+              std::numeric_limits<double>::max() / 2,
+              std::numeric_limits<float>::max() * (inertia_kg_m2 > 0 ? inertia_kg_m2 : 1.0)
+          );
+          magnitude_kg_m_per_s =
+              std::min(magnitude_kg_m_per_s, limit_kg_m2_per_s / angular_per_impulse);
+        }
+      }
+      for (std::size_t index = 0; index < groups.size(); ++index) {
+        auto &fragment = fragments.at(fragment_ids[index]);
+        const auto &prepared = fragment_motion[index];
+        const auto offset_meters =
+            (prepared.mass.center_of_mass_meters - mass.center_of_mass_meters).rotate(angle_rad);
+        const auto velocity_m_per_s = state.velocity +
+                                      spin_rad_per_s * offset_meters.perpendicular() +
+                                      magnitude_kg_m_per_s * prepared.velocity_per_impulse;
+        const auto momentum_kg_m2_per_s =
+            prepared.mass.moment_of_inertia_kg_m2 * spin_rad_per_s +
+            magnitude_kg_m_per_s * prepared.angular_momentum_per_impulse;
+        if (!std::isfinite(momentum_kg_m2_per_s))
+          throw std::invalid_argument("Non-finite separation angular momentum");
+        fragment.craft->newtonian_ = craft::CraftNewtonian({angle_rad, momentum_kg_m2_per_s});
+        fragment.craft->newtonian_.coast(prepared.mass.moment_of_inertia_kg_m2, 0);
+        if (!std::isfinite(fragment.craft->newtonian_.angle_rad()))
+          throw std::invalid_argument("Non-finite separation attitude");
+        const orbit::OrbitState seed{
+            ut_sec_, {state.position + offset_meters, velocity_m_per_s}, origin
+        };
+        (void)orbit::UniversalPropagator(origins_.origin(origin).gravitational_parameter, seed);
+        fragment.craft->install_orbit_seed(seed);
+        fragment.published_seed = seed;
+        fragment.published_seed_revision = fragment.craft->seed_revision();
+        fragment.last_valid = seed;
       }
     }
-    if (!fragment->has_command_plugin()) fragment->control_.set_steering(0);
-    if (auto *pod = fragment->find_auto_steer_command(); pod && pod != command) {
+    if (local) {
+      auto member = local->members.at(id);
+      member.quiet_since_ut.reset();
+      member.shadow_quiet_real_sec = 0;
+      member.shadow_quiet_interrupted = true;
+      const auto old_contacts = timing.terrain_contacts;
+      const auto old_episodes = timing.terrain_episodes;
+      std::erase_if(timing.terrain_contacts, [id](const auto &contact) {
+        return contact.craft == id;
+      });
+      std::erase_if(timing.terrain_episodes, [id](const auto &episode) {
+        return episode.first.first == id;
+      });
+      std::erase_if(timing.pairs, [id](const auto &pair) {
+        return pair.first == id || pair.second == id;
+      });
+      std::erase_if(timing.craft_contact_quiet_sec, [id](const auto &pair) {
+        return pair.first.first == id || pair.first.second == id;
+      });
+
+      for (std::size_t index = 0; index < groups.size(); ++index) {
+        const auto fragment_id = fragment_ids[index];
+        const auto &fragment = fragments.at(fragment_id);
+        physics::AssemblySnapshot snapshot{fragment_id, assembly->frame, {}, assembly->weld};
+        for (const auto part_index : groups[index])
+          snapshot.parts.push_back(assembly->parts[part_index]);
+        replacement_assembly->add(*fragment.craft, snapshot, fragment.colliders);
+        auto fragment_member = member;
+        if (fragment_id != id) {
+          fragment_member.policy = LocalPhysicsPolicy::event_driven;
+          fragment_member.managed = true;
+        }
+        members.emplace(fragment_id, fragment_member);
+      }
+
+      std::vector<physics::PhysicsNeighborhood::AssemblyReplacement::Impulse> impulses;
+      for (const auto &release : releases) {
+        const auto &source = fragments.at(fragment_ids[component[release.part_index]]);
+        const auto &group = groups[component[release.part_index]];
+        const auto index = std::ranges::find(group, release.part_index) - group.begin();
+        const auto &part = source.craft->parts_[index];
+        const auto &pose = assembly->parts[release.part_index].pose;
+        const double angle_rad = pose.angle_rad - part.angle_rad;
+        const auto point_meters =
+            pose.position_meters + (release.point_meters - part.position_meters).rotate(angle_rad);
+        const auto direction = release.direction.rotate(angle_rad);
+        const auto add_impulse = [&](std::size_t part_index, Vec2d direction) {
+          const auto group_index = component[part_index];
+          const auto &group = groups[group_index];
+          const auto index = std::ranges::find(group, part_index) - group.begin();
+          impulses.push_back(
+              {fragment_ids[group_index],
+               static_cast<std::size_t>(index),
+               point_meters,
+               direction,
+               release.impulse_kg_m_per_s}
+          );
+        };
+        add_impulse(release.part_index, direction);
+        add_impulse(release.other_index, -direction);
+      }
+      replacement_assembly->apply_impulses(impulses);
+
+      for (std::size_t index = 0; index < groups.size(); ++index) {
+        const auto fragment_id = fragment_ids[index];
+        auto &fragment = fragments.at(fragment_id);
+        const auto solved = replacement_assembly->motion(fragment_id);
+        const auto seed = assembly->frame.from_local(origins_, solved.center_of_mass, origin);
+        (void)orbit::UniversalPropagator(origins_.origin(origin).gravitational_parameter, seed);
+        const auto inertia_kg_m2 = fragment.craft->mass_properties().moment_of_inertia_kg_m2;
+        const double spin_rad_per_s =
+            inertia_kg_m2 > 0 ? solved.angular_momentum_kg_m2_per_s / inertia_kg_m2 : 0;
+        if (!std::isfinite(spin_rad_per_s))
+          throw std::invalid_argument("Non-finite separation spin");
+        const double fragment_angle_rad = assembly->parts[groups[index].front()].pose.angle_rad +
+                                          assembly->frame.orientation_rad -
+                                          fragment.craft->parts_.front().angle_rad;
+        fragment.craft->newtonian_.set_solved_attitude(
+            fragment_angle_rad, spin_rad_per_s, solved.angular_momentum_kg_m2_per_s
+        );
+        fragment.craft->install_orbit_seed(seed);
+        fragment.published_seed = seed;
+        fragment.published_seed_revision = fragment.craft->seed_revision();
+        fragment.last_valid = seed;
+        PhysicsManager::assign_solver_authority(fragment, *local);
+        bool inherited_support = false;
+        for (auto contact : old_contacts) {
+          if (contact.craft != id ||
+              !std::ranges::any_of(fragment.craft->parts_, [&](const auto &part) {
+                return part.part_id().numeric() == contact.part_id;
+              }))
+            continue;
+          contact.craft = fragment_id;
+          timing.terrain_contacts.insert(contact);
+          inherited_support = true;
+        }
+        if (inherited_support) {
+          for (const auto &[key, episode] : old_episodes)
+            if (key.first == id)
+              timing.terrain_episodes.emplace(
+                  physics::TerrainContactPair{fragment_id, key.second},
+                  physics::TerrainContactEpisode{
+                      episode.last_contact_ut_sec, 0, episode.impact_observed
+                  }
+              );
+          fragment.last_airtime_reset_ut_sec = entry.last_airtime_reset_ut_sec;
+        }
+      }
+    }
+  } catch (...) {
+    // parts own the installed plugins, whose addresses and runtime state must survive a retry
+    for (std::size_t index = 0; index < fragment_ids.size(); ++index) {
+      auto &parts = fragments.at(fragment_ids[index]).craft->parts_;
+      for (std::size_t part_index = 0; part_index < parts.size(); ++part_index) {
+        const auto original = groups[index][part_index];
+        parts[part_index].attachments.swap(attachments[original]);
+        vehicle.parts_[original] = std::move(parts[part_index]);
+      }
+    }
+    throw;
+  }
+
+  // all fragments, solver bodies, and publication storage are ready
+  if (local) {
+    replacement_assembly->commit(std::move(timing));
+    local->members.erase(id);
+    local->members.merge(members);
+  }
+  if (admitted) physics_manager_->active_.push_back(std::move(admitted));
+  if (wake) {
+    physics_manager_->landed_support_.erase(id);
+    landed_facts_.push_back(std::move(*wake));
+  }
+  for (const auto fragment_id : fragment_ids) {
+    auto &fragment = *fragments.at(fragment_id).craft;
+    for (std::size_t index = 0; index < fragment.parts_.size(); ++index)
+      for (const auto &plugin : fragment.parts_[index].installed_plugins())
+        plugin->set_part_index(index);
+    if (auto *pod = fragment.find_auto_steer_command(); pod && pod != auto_steer_command) {
       pod->set_auto_steer_enabled(auto_steer_enabled, angle_rad);
       pod->set_auto_steer_mode(auto_steer_mode);
       pod->set_auto_steer_target(auto_steer_target_rad);
     }
-    if (fragment_id == id) fragment->effect_frame_ = vehicle.effect_frame_;
-
-    const auto fragment_mass = fragment->mass_properties();
-    const auto offset_meters =
-        (fragment_mass.center_of_mass_meters - mass.center_of_mass_meters).rotate(angle_rad);
-    auto velocity_m_per_s = state.velocity + spin_rad_per_s * offset_meters.perpendicular();
-    auto momentum_kg_m2_per_s = fragment_mass.moment_of_inertia_kg_m2 * spin_rad_per_s;
-    for (const auto &impulse : impulses) {
-      if (component[impulse.part_index] != group_index) continue;
-      velocity_m_per_s +=
-          impulse.impulse_kg_m_per_s.rotate(angle_rad) / fragment_mass.total_mass_kg;
-      momentum_kg_m2_per_s += (impulse.point_meters - fragment_mass.center_of_mass_meters)
-                                  .cross(impulse.impulse_kg_m_per_s);
-    }
-    fragment->newtonian_ = craft::CraftNewtonian({angle_rad, momentum_kg_m2_per_s});
-    fragment->newtonian_.coast(fragment_mass.moment_of_inertia_kg_m2, 0);
-    const orbit::OrbitState seed{
-        ut_sec_, {state.position + offset_meters, velocity_m_per_s}, origin
-    };
-    fragment->install_orbit_seed(seed);
-    const auto revision = fragment->seed_revision();
-    fragments.emplace_back(
-        fragment_id,
-        CraftEntry{
-            .craft = std::move(fragment),
-            .published_seed = seed,
-            .published_seed_revision = revision,
-            .colliders = std::move(geometry),
-            .last_valid = seed,
-        }
-    );
+    if (fragment_id != id) craft_order_.push_back(fragment_id);
   }
-  if (local && assembly) {
-    const auto member = local->members.at(id);
-    auto replacement = member;
-    replacement.quiet_since_ut.reset();
-    replacement.shadow_quiet_real_sec = 0;
-    replacement.shadow_quiet_interrupted = true;
-    local->world.remove_craft(id);
-    const auto transform = CoordTransform::between(origins_, assembly->frame, assembly->frame);
-    const auto old_contacts = timing.terrain_contacts;
-    const auto old_episodes = timing.terrain_episodes;
-    std::erase_if(timing.terrain_contacts, [id](const auto &contact) {
-      return contact.craft == id;
-    });
-    std::erase_if(timing.terrain_episodes, [id](const auto &episode) {
-      return episode.first.first == id;
-    });
-    std::erase_if(timing.pairs, [id](const auto &pair) {
-      return pair.first == id || pair.second == id;
-    });
-    std::erase_if(timing.craft_contact_quiet_sec, [id](const auto &pair) {
-      return pair.first.first == id || pair.first.second == id;
-    });
-    for (std::size_t index = 0; index < fragments.size(); ++index) {
-      auto &[fragment_id, fragment] = fragments[index];
-      physics::AssemblySnapshot snapshot{fragment_id, assembly->frame, {}, assembly->weld};
-      const auto &group = groups[index];
-      for (const auto part_index : group)
-        snapshot.parts.push_back(assembly->parts[part_index]);
-      local->world.import_assembly(*fragment.craft, snapshot, transform, fragment.colliders);
-      auto fragment_member = replacement;
-      if (fragment_id != id) {
-        fragment_member.policy = LocalPhysicsPolicy::event_driven;
-        fragment_member.managed = true;
-      }
-      local->members.insert_or_assign(fragment_id, fragment_member);
-      for (std::size_t i = 0; i < impulses.size(); ++i) {
-        const auto owner = std::ranges::find(group, impulses[i].part_index);
-        if (owner == group.end()) continue;
-        local->world.apply_impulse_at_point(
-            fragment_id,
-            static_cast<std::size_t>(owner - group.begin()),
-            local_impulses[i].first,
-            local_impulses[i].second
-        );
-      }
-      const auto solved = local->world.assembly_motion(fragment_id);
-      const auto seed = assembly->frame.from_local(origins_, solved.center_of_mass, origin);
-      const auto inertia_kg_m2 = fragment.craft->mass_properties().moment_of_inertia_kg_m2;
-      const double spin_rad_per_s =
-          inertia_kg_m2 > 0 ? solved.angular_momentum_kg_m2_per_s / inertia_kg_m2 : 0;
-      const double fragment_angle_rad = snapshot.parts.front().pose.angle_rad +
-                                        snapshot.frame.orientation_rad -
-                                        fragment.craft->parts_.front().angle_rad;
-      fragment.craft->newtonian_.set_solved_attitude(
-          fragment_angle_rad, spin_rad_per_s, solved.angular_momentum_kg_m2_per_s
-      );
-      fragment.craft->install_orbit_seed(seed);
-      fragment.published_seed = seed;
-      fragment.published_seed_revision = fragment.craft->seed_revision();
-      fragment.last_valid = seed;
-      PhysicsManager::assign_solver_authority(fragment, *local);
-      bool inherited_support = false;
-      for (auto contact : old_contacts) {
-        if (contact.craft != id ||
-            !std::ranges::any_of(fragment.craft->parts_, [&](const auto &part) {
-              return part.part_id().numeric() == contact.part_id;
-            }))
-          continue;
-        contact.craft = fragment_id;
-        timing.terrain_contacts.insert(contact);
-        inherited_support = true;
-      }
-      if (inherited_support) {
-        for (const auto &[key, episode] : old_episodes)
-          if (key.first == id)
-            timing.terrain_episodes.emplace(
-                physics::TerrainContactPair{fragment_id, key.second},
-                physics::TerrainContactEpisode{
-                    episode.last_contact_ut_sec, 0, episode.impact_observed
-                }
-            );
-        fragment.last_airtime_reset_ut_sec = entry.last_airtime_reset_ut_sec;
-      }
-    }
-    local->world.inherit_contact_timing(std::move(timing));
-  }
-  for (auto &[fragment_id, fragment] : fragments) {
-    if (fragment_id == id) entry = std::move(fragment);
-    else {
-      craft_.emplace(fragment_id, std::move(fragment));
-      craft_order_.push_back(fragment_id);
-    }
-  }
+  entry = std::move(fragments.at(id));
+  fragments.erase(id);
+  craft_.merge(fragments);
+  next_craft_id_ = next_craft_id;
+  invalidate_prepared_plugins(id);
   std::erase_if(encounters_, [id](const auto &pair) {
     return pair.first.first == id || pair.first.second == id;
   });

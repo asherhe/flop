@@ -152,6 +152,35 @@ public:
       const world::CoordTransform &into_this_frame,
       std::span<const PartColliders> geometry = {}
   );
+  // build replacement assemblies in the resident world before removing the original
+  class AssemblyReplacement {
+  public:
+    struct Impulse {
+      world::CraftId craft;
+      std::size_t part_index;
+      Vec2d point_meters;
+      Vec2d direction;
+      double magnitude_kg_m_per_s;
+    };
+
+    AssemblyReplacement(PhysicsNeighborhood &neighborhood, world::CraftId original);
+    ~AssemblyReplacement();
+    void add(
+        const craft::Craft &craft,
+        const AssemblySnapshot &snapshot,
+        std::span<const PartColliders> geometry
+    );
+    void apply_impulses(std::span<const Impulse> impulses);
+    [[nodiscard]] AssemblyMotion motion(world::CraftId id) const;
+    void commit(ContactTiming timing) noexcept;
+
+  private:
+    struct Pending;
+    PhysicsNeighborhood &neighborhood_;
+    world::CraftId original_;
+    std::unique_ptr<Pending> pending_;
+  };
+
   void remove_craft(world::CraftId id);
   // update canonical chunk coverage at a committed surface frame
   void prepare_terrain(
