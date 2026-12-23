@@ -115,8 +115,9 @@ The prior `--blackout` mode captures the same orbit at 1280 x 720 for comparison
 # Flight atmosphere depth measurement
 
 Run the same capture with `--depth` and the gray background asset root. It
-compares HDR red transmission on either side of sea level, then compares a
-terrain strip, opaque and half-transparent unlit sprites, a single-pixel sprite,
+checks that a sea-level body with haze disabled leaves the background unchanged,
+then removes the surface material and compares HDR red transmission on either
+side of sea level. It also compares a terrain strip, opaque and half-transparent unlit sprites, a single-pixel sprite,
 an additive particle, and the background at a zoomed-out tangent. The finite
 surfaces are on the flight image plane; depth 1 is the background sentinel.
 Depth values below 1 encode axial distance as `distance / (distance + focal)`.

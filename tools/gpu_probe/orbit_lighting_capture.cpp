@@ -541,6 +541,21 @@ void capture_orbits(
     body.radius_meters = 3000000;
     body.sun_intensity = 0;
     body.sun_direction = {0, 1};
+    // A body at sea level without haze must leave the flight background untouched.
+    body.radius_pixels = 300000;
+    const double focal = frame.viewport.height / (2 * std::tan(view::flight_virtual_fov_rad / 2));
+    const double eye_depth = focal / body.radius_pixels;
+    body.center_pixels = {64, 36 + body.radius_pixels * std::sqrt(1 - eye_depth * eye_depth)};
+    body.sun_intensity = 1;
+    body.visual.atmosphere.reset();
+    const auto empty = renderer.readback_scene_frame(frame);
+    frame.planets = {body};
+    const auto without_haze = renderer.readback_scene_frame(frame);
+    if (empty != without_haze) throw std::runtime_error("sea-level flight rendered a surface disc");
+    std::cout << "sea-level flight has no surface disc\n";
+    body.visual = *visual;
+    body.visual.surface_material.properties.clear();
+    frame.planets.clear();
     auto sprite_config = std::make_shared<craft::plugin::SpriteConfig>();
     sprite_config->material.material_id = "material:craft/sprite";
     sprite_config->material.settings.resources.textures.emplace(
