@@ -472,8 +472,9 @@ bool Universe::activate_stage(CraftId id) {
         part.attachment_nodes, config.detach_node, &craft::AttachmentNodeConfig::name
     );
     const auto point_meters = part.position_meters + node->position_meters.rotate(part.angle_rad);
-    const auto impulse_kg_m_per_s = (config.impulse_kg_m_per_s / config.direction.length()) *
-                                    config.direction.rotate(part.angle_rad);
+    const auto impulse_kg_m_per_s =
+        config.impulse_kg_m_per_s *
+        (config.direction / config.direction.length()).rotate(part.angle_rad);
     impulses.push_back(
         {decoupler->part_index(), decoupler->part_index(), point_meters, impulse_kg_m_per_s}
     );
@@ -587,12 +588,19 @@ void Universe::separate_craft(CraftId id, std::span<const SeparationImpulse> imp
     }
     fragment->resources_ = craft::CraftResources(fragment->parts_, *this);
     for (const auto &stage : vehicle.stages_) {
-      if (std::ranges::any_of(stage, [&](const auto &action) {
-            return std::ranges::any_of(fragment->parts_, [&](const auto &part) {
-              return part.find_plugin(action) != nullptr;
-            });
-          }))
+      const auto owns_action = [&](const auto &action) {
+        return std::ranges::any_of(fragment->parts_, [&](const auto &part) {
+          return part.find_plugin(action) != nullptr;
+        });
+      };
+      if (impulses.empty()) {
+        // a template can define stages across disjoint assemblies; each spawns with its own actions
+        std::vector<craft::PluginId> actions;
+        std::ranges::copy_if(stage, std::back_inserter(actions), owns_action);
+        if (!actions.empty()) fragment->stages_.push_back(std::move(actions));
+      } else if (std::ranges::any_of(stage, owns_action)) {
         fragment->stages_.push_back(stage);
+      }
     }
     if (!fragment->has_command_plugin()) fragment->control_.set_steering(0);
     if (auto *pod = fragment->find_auto_steer_command(); pod && pod != command) {

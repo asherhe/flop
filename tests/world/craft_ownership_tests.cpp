@@ -313,7 +313,7 @@ TEST_CASE(
   for (auto &part : config.parts)
     part.attachments.clear();
   config.instantiate_ids = true;
-  config.stages = {{"release"}};
+  config.stages = {{"booster_engine", "release"}};
   Universe universe({.bodies = {root_body()}, .resources = resource_types()});
   const auto id = universe.add_craft(std::move(config), types);
   REQUIRE(universe.craft_count() == 2);
