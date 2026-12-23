@@ -4,6 +4,15 @@ name: Testing Tank
 mass: 0.6 # t
 crossfeed: true
 
+# provisional aerodynamic areas in m^2 and angular damping in m^5/s
+aero:
+  axis: { x: 0.0, y: 1.0 }
+  axial_front: 0.09
+  axial_rear: 0.18
+  transverse: 1.30
+  application_point: { x: 0.0, y: 0.0 } # m
+  angular_damping: 0.20
+
 colliders:
   - [[-1, -1], [1, -1], [1, 1], [-1, 1]]
 

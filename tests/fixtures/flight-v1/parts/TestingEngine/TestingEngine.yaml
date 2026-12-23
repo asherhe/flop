@@ -4,6 +4,15 @@ name: Testing Engine
 mass: 1.2 # t
 crossfeed: true
 
+# provisional aerodynamic areas in m^2 and angular damping in m^5/s
+aero:
+  axis: { x: 0.0, y: 1.0 }
+  axial_front: 0.12
+  axial_rear: 0.85
+  transverse: 2.60
+  application_point: { x: 0.0, y: -0.50 } # m
+  angular_damping: 0.60
+
 colliders:
   - [[-0.75, 0.1], [0.75, 0.1], [0.75, 0.75], [-0.75, 0.75]]
   - [[-1, -0.75], [1, -0.75], [0.4, 0.1], [-0.4, 0.1]]

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "flop/orbit/origin.hpp"
+#include "flop/world/atmosphere.hpp"
 #include "flop/world/body_config.hpp"
 #include "flop/world/body_id.hpp"
 #include "flop/world/universe_context.hpp"
@@ -30,6 +31,11 @@ public:
 
   [[nodiscard]] BodyRotation rotation() const noexcept { return {config_.day_length_sec}; }
 
+  [[nodiscard]] const std::optional<Atmosphere> &atmosphere() const noexcept { return atmosphere_; }
+  [[nodiscard]] Vec2d air_velocity_m_per_s(Vec2d position_meters) const noexcept {
+    return position_meters.perpendicular() * rotation().rate_rad_per_s();
+  }
+
   // a child requires its parent's gravitational parameter; the root has none
   [[nodiscard]] orbit::OriginDefinition origin_definition(
       std::optional<double> parent_mu = std::nullopt
@@ -46,6 +52,7 @@ private:
   BodyId id_;
   double gravitational_parameter_;
   double mass_kg_;
+  std::optional<Atmosphere> atmosphere_;
 };
 
 } // namespace flop::world

@@ -21,6 +21,12 @@ struct BodyOrbitConfig {
   std::optional<OrbitResonance> resonance;
 };
 
+struct AtmosphereConfig {
+  double datum_pressure_pascals;
+  double scale_height_meters;
+  double extent_meters;
+};
+
 struct BodyConfig {
   // display name and unique identifier for body
   std::string name;
@@ -30,6 +36,7 @@ struct BodyConfig {
   // not given for root body
   std::optional<BodyOrbitConfig> orbit;
   bool tidal_locked = false;
+  std::optional<AtmosphereConfig> atmosphere{};
 };
 
 } // namespace flop::world

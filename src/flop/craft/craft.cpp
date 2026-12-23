@@ -71,6 +71,7 @@ Craft::Craft(
     part.crossfeed = type->crossfeed;
     part.attachment_nodes = type->attachment_nodes;
     part.colliders = type->colliders;
+    part.aero = type->aero;
     part_inertia_per_mass_m2_.push_back(physics::collider_specific_inertia_m2(part.colliders));
     part.attachments = placement.attachments;
     part.plugins = std::move(plugins);

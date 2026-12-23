@@ -29,6 +29,19 @@ CelestialBody::CelestialBody(
     }
   }
 
+  if (const auto &air = config_.atmosphere) {
+    if (!positive_finite(air->datum_pressure_pascals) ||
+        !positive_finite(air->scale_height_meters) || !positive_finite(air->extent_meters)) {
+      throw std::invalid_argument("Invalid celestial body atmosphere");
+    }
+    atmosphere_ = Atmosphere{
+        air->datum_pressure_pascals,
+        air->scale_height_meters,
+        config_.surface_gravity_m_per_s2,
+        air->extent_meters
+    };
+  }
+
   gravitational_parameter_ =
       config_.surface_gravity_m_per_s2 * config_.radius_meters * config_.radius_meters;
   mass_kg_ = gravitational_parameter_ / gravitational_constant;
