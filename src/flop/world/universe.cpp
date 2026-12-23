@@ -525,7 +525,12 @@ void Universe::separate_craft(CraftId id, std::span<const SeparationImpulse> imp
   if (groups.size() == 1 && impulses.empty()) return;
 
   auto *local = physics_manager_->find(id);
-  const auto assembly = local ? std::optional(local->world.export_assembly(id)) : std::nullopt;
+  auto assembly = local ? std::optional(local->world.export_assembly(id)) : std::nullopt;
+  if (assembly && !entry.solver_owns_motion()) {
+    const auto origin = entry.published_seed.origin_id;
+    const auto sample = sample_craft_orbit(entry, origin);
+    assembly->parts = vehicle.sample_parts({ut_sec_, sample.state, origin}, assembly->frame);
+  }
   auto timing = local ? local->world.contact_timing() : physics::ContactTiming{};
   std::vector<std::pair<Vec2d, Vec2d>> local_impulses;
   if (assembly) {

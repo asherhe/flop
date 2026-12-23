@@ -454,3 +454,43 @@ TEST_CASE(
   (void)universe.step(StepRequest::service);
   CHECK(universe.craft_count() == 2);
 }
+
+TEST_CASE(
+    "A rotating release preserves each installed part pose and velocity at the stage time",
+    "[staging]"
+) {
+  using namespace flop::world;
+  auto [config, types] = staging_stack(false, false);
+  std::get<flop::craft::plugin::DecouplerConfig>(config.parts[0].plugins[0].values)
+      .impulse_kg_m_per_s = 0;
+  config.initial_attitude.angular_momentum_kg_m2_per_s = 540;
+  Universe universe(
+      {.bodies = {root_body()}, .resources = resource_types(), .physics = {.enabled = true}}
+  );
+  const auto id = universe.add_craft(std::move(config), types);
+  const auto session_id = universe.open_control(id);
+  REQUIRE(session_id);
+  const auto seed = universe.sample_live_craft(id).value();
+  const CoordFrameSnapshot frame{{universe.ut_sec(), seed.state, seed.output_origin_id}};
+  const auto before = universe.sample_craft_parts(id, frame);
+  REQUIRE(before.size() == 2);
+  universe.control(*session_id)->submit(ActivateStage{});
+  (void)universe.step(StepRequest::service);
+  REQUIRE(universe.craft_count() == 2);
+  for (std::size_t index = 0; index < before.size(); ++index) {
+    const auto after = universe.sample_craft_parts(universe.craft_ids()[index], frame);
+    REQUIRE(after.size() == 1);
+    const auto pose_error_meters =
+        (after[0].pose.position_meters - before[index].pose.position_meters).length();
+    const auto velocity_error_m_per_s =
+        (after[0].velocity_m_per_s - before[index].velocity_m_per_s).length();
+    CAPTURE(index, pose_error_meters, velocity_error_m_per_s);
+    CHECK(pose_error_meters < 1e-5);
+    CHECK(after[0].pose.angle_rad == Catch::Approx(before[index].pose.angle_rad).margin(1e-6));
+    CHECK(velocity_error_m_per_s < 1e-5);
+    CHECK(
+        after[0].angular_velocity_rad_per_s ==
+        Catch::Approx(before[index].angular_velocity_rad_per_s).margin(1e-6)
+    );
+  }
+}
