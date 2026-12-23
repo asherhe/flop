@@ -403,68 +403,105 @@ CraftId Universe::add_craft(
   return id;
 }
 
-std::optional<AtmosphericPrediction> Universe::predict_atmosphere(
-    CraftId id, const orbit::OrbitPatchSegments &ballistic, double end_ut, std::size_t search_steps
+AtmosphericPrediction Universe::predict_atmosphere(
+    CraftId id,
+    const orbit::OrbitPatchSegments &ballistic,
+    double end_ut_sec,
+    std::size_t search_steps
 ) const {
-  const auto *vehicle = find_craft(id);
-  if (!vehicle || vehicle->parts().empty() || landed_state(id) || craft_is_frozen(id)) return {};
-  const auto inertia = vehicle->mass_properties().moment_of_inertia_kg_m2;
-  const auto spin = inertia > 0 ? vehicle->newtonian().angular_momentum_kg_m2_per_s() / inertia : 0;
+  using Status = AtmosphericPredictionStatus;
   AtmosphericPrediction prediction{{{}, ut_sec_}, {}, {{}, ut_sec_}};
-  for (const auto &patch : ballistic.patches) {
-    const auto &primary = body(patch.orbit.origin_id);
-    const auto begin_ut = std::max(ut_sec_, patch.begin_ut);
-    if (patch.end_ut < begin_ut) continue;
-    if (!primary.atmosphere()) {
-      prediction.incoming.patches.push_back(patch);
-      continue;
-    }
-    const auto propagator =
-        orbit::UniversalPropagator(primary.gravitational_parameter(), patch.orbit);
-    auto state = propagator.state_at(begin_ut);
-    const auto entry = in_atmosphere(primary, state)
-                           ? std::optional{begin_ut}
-                           : atmospheric_entry_ut(primary, patch.orbit, begin_ut, patch.end_ut);
-    if (!entry) {
-      prediction.incoming.patches.push_back(patch);
-      continue;
-    }
-    if (*entry > begin_ut) {
-      prediction.incoming.patches.push_back({patch.orbit, begin_ut, *entry});
-      state = propagator.state_at(*entry);
-    }
-    prediction.incoming.searched_through = *entry;
-    const AtmosphericState initial{
-        {*entry, state, patch.orbit.origin_id},
-        vehicle->newtonian().angle_rad() + spin * (*entry - ut_sec_),
-        spin,
-    };
-    world::TerrainProfile terrain(primary.name(), primary.config().radius_meters);
-    const auto clearance = [&](const orbit::OrbitState &sample) {
-      const auto &position = sample.state.position;
-      const auto altitude = position.length() - primary.config().radius_meters;
-      if (altitude > terrain.maximum_relief_m()) return altitude;
-      const auto longitude =
-          std::atan2(position.y, position.x) - primary.rotation().angle_rad(sample.epoch);
-      return altitude - terrain.elevation(longitude);
-    };
-    prediction.passage.push_back(initial.orbit);
-    const auto end = advance_atmosphere(
-        primary,
-        *vehicle,
-        initial,
-        std::min(end_ut, *entry + atmospheric_forecast_duration_sec),
-        &prediction.passage,
-        clearance
-    );
-    if (prediction.passage.size() < 2) return {};
-    if (!in_atmosphere(primary, end.orbit.state) && clearance(end.orbit) > 0) {
-      prediction.outgoing =
-          orbit::build_patches(origins_, end.orbit, end.orbit.epoch, end_ut, search_steps);
-    }
+  const auto *vehicle = find_craft(id);
+  if (!vehicle || vehicle->parts().empty() || landed_state(id) || craft_is_frozen(id) ||
+      std::ranges::none_of(bodies_, [](const auto &body) {
+        return body.atmosphere().has_value();
+      })) {
+    prediction.status = Status::no_passage;
     return prediction;
   }
-  return {};
+  try {
+    const auto inertia_kg_m2 = vehicle->mass_properties().moment_of_inertia_kg_m2;
+    const auto spin_rad_per_s =
+        inertia_kg_m2 > 0 ? vehicle->newtonian().angular_momentum_kg_m2_per_s() / inertia_kg_m2 : 0;
+    for (const auto &patch : ballistic.patches) {
+      const auto &primary = body(patch.orbit.origin_id);
+      const auto begin_ut_sec = std::max(ut_sec_, patch.begin_ut);
+      const auto limit_ut_sec = std::min({end_ut_sec, patch.end_ut, ballistic.searched_through});
+      if (limit_ut_sec < begin_ut_sec) continue;
+      if (begin_ut_sec > prediction.incoming.searched_through) break;
+      auto search = orbit::SOISearchResult{{}, limit_ut_sec};
+      std::optional<orbit::UniversalPropagator> propagator;
+      orbit::StateVectors state{};
+      if (primary.atmosphere()) {
+        propagator.emplace(primary.gravitational_parameter(), patch.orbit);
+        state = propagator->state_at(begin_ut_sec);
+        search = in_atmosphere(primary, state)
+                     ? orbit::SOISearchResult{begin_ut_sec, begin_ut_sec}
+                     : search_atmospheric_entry(
+                           primary, patch.orbit, begin_ut_sec, limit_ut_sec, search_steps
+                       );
+      }
+      if (search.searched_through > begin_ut_sec)
+        prediction.incoming.patches.push_back({patch.orbit, begin_ut_sec, search.searched_through});
+      prediction.incoming.searched_through = search.searched_through;
+      if (!search.crossing_ut) {
+        if (search.searched_through < limit_ut_sec) return prediction;
+        continue;
+      }
+
+      const auto entry_ut_sec = *search.crossing_ut;
+      if (entry_ut_sec > begin_ut_sec) state = propagator->state_at(entry_ut_sec);
+      const AtmosphericState initial{
+          {entry_ut_sec, state, patch.orbit.origin_id},
+          vehicle->newtonian().angle_rad() + spin_rad_per_s * (entry_ut_sec - ut_sec_),
+          spin_rad_per_s,
+      };
+      const TerrainProfile terrain(primary.name(), primary.config().radius_meters);
+      const auto clearance_meters = [&](const orbit::OrbitState &sample) {
+        const auto &position_meters = sample.state.position;
+        const auto altitude_meters = position_meters.length() - primary.config().radius_meters;
+        if (altitude_meters > terrain.maximum_relief_m()) return altitude_meters;
+        const auto longitude_rad = std::atan2(position_meters.y, position_meters.x) -
+                                   primary.rotation().angle_rad(sample.epoch);
+        return altitude_meters - terrain.elevation(longitude_rad);
+      };
+      prediction.passage.push_back(initial.orbit);
+      if (clearance_meters(initial.orbit) <= 0) {
+        prediction.status = Status::immediate_contact;
+        return prediction;
+      }
+      const auto end = advance_atmosphere(
+          primary,
+          *vehicle,
+          initial,
+          std::min(end_ut_sec, entry_ut_sec + atmospheric_forecast_duration_sec),
+          &prediction.passage,
+          clearance_meters
+      );
+      if (clearance_meters(end.orbit) <= 0) {
+        prediction.status = Status::passage;
+      } else if (!in_atmosphere(primary, end.orbit.state)) {
+        prediction.outgoing =
+            orbit::build_patches(origins_, end.orbit, end.orbit.epoch, end_ut_sec, search_steps);
+        if (prediction.outgoing.patch_at(end_ut_sec)) prediction.status = Status::passage;
+      } else if (end.orbit.epoch == end_ut_sec && end_ut_sec > entry_ut_sec) {
+        prediction.status = Status::passage;
+      }
+      return prediction;
+    }
+    if (prediction.incoming.searched_through == ballistic.searched_through)
+      prediction.incoming.endpoint_resolved = ballistic.endpoint_resolved;
+    if (prediction.incoming.searched_through >= end_ut_sec &&
+        (ballistic.searched_through > end_ut_sec || ballistic.endpoint_resolved))
+      prediction.status = Status::no_passage;
+  } catch (const std::domain_error &) {
+    prediction.status = Status::failed;
+  } catch (const std::runtime_error &) {
+    prediction.status = Status::failed;
+  } catch (const std::invalid_argument &) {
+    prediction.status = Status::failed;
+  }
+  return prediction;
 }
 
 const orbit::OrbitForecast *Universe::predict_craft(
@@ -1025,20 +1062,22 @@ StepResult Universe::step(StepRequest request, AdvanceInterval advance_interval)
                  std::visit([](const auto &fact) { return fact.ut_sec; }, second);
         }
     );
-    if (result.blocked) {
-      result.advanced = ut_sec() > start_ut_sec;
-      if (result.advanced || stopped) publish_limits();
-      return result;
-    }
+    bool clamped_atmosphere = false;
     if (warp().rails_only) {
       const auto limits = physics_manager_->warp_limits(*this, false);
       if (std::ranges::any_of(limits, [](const WarpLimit &limit) {
             return limit.reason == WarpLimitReason::atmosphere;
           })) {
         select_warp(CONTROLLABLE_WARP_INDEX, result);
-        break;
+        clamped_atmosphere = true;
       }
     }
+    if (result.blocked) {
+      result.advanced = ut_sec() > start_ut_sec;
+      if (result.advanced || stopped || clamped_atmosphere) publish_limits();
+      return result;
+    }
+    if (clamped_atmosphere) break;
     if (stopped) break;
   }
   if (discard_locked_held) discard_held_input();
@@ -1058,7 +1097,8 @@ TickResult Universe::advance_motion(
     bool drain_craft_commands,
     bool apply_held,
     bool recover,
-    MotionBoundaries *boundaries
+    MotionBoundaries *boundaries,
+    std::size_t atmospheric_search_steps
 ) {
   if (!std::isfinite(dt_sec) || dt_sec < 0) {
     throw std::invalid_argument("Universe tick must be finite and nonnegative");
@@ -1133,9 +1173,13 @@ TickResult Universe::advance_motion(
       }
       auto atmospheric_limit = next_ut_sec;
       bool controlled_entry = false;
+      std::optional<BlockedTick> atmospheric_coverage;
+      const bool has_atmospheres = std::ranges::any_of(bodies_, [](const auto &body) {
+        return body.atmosphere().has_value();
+      });
       for (const auto id : craft_order_) {
         const auto &entry = craft_.at(id);
-        if (entry.landed || entry.frozen) continue;
+        if (!has_atmospheres || entry.landed || entry.frozen) continue;
         try {
           const auto sample = sample_live_craft(id);
           if (!sample) continue;
@@ -1147,30 +1191,69 @@ TickResult Universe::advance_motion(
               break;
             }
             if (entry.solver_owns_motion() || (controlled && !pilot_locked)) continue;
-            const auto altitude = sample->state.position.length() - primary.config().radius_meters;
-            const auto step_sec = altitude < primary.atmosphere()->scale_height_meters
-                                      ? atmospheric_surface_step_sec
-                                      : atmospheric_max_step_sec;
-            atmospheric_limit = std::min(atmospheric_limit, ut_sec_ + step_sec);
+            const auto altitude_meters =
+                sample->state.position.length() - primary.config().radius_meters;
+            const auto step_sec = altitude_meters < primary.atmosphere()->scale_height_meters
+                                      ? atmospheric_near_surface_interval_sec
+                                      : atmospheric_coast_step_limit_sec;
+            if (ut_sec_ + step_sec < atmospheric_limit) {
+              atmospheric_limit = ut_sec_ + step_sec;
+              atmospheric_coverage.reset();
+            }
             continue;
           }
           if (entry.solver_owns_motion()) continue;
           const auto seed = orbit::OrbitState{ut_sec_, sample->state, sample->output_origin_id};
-          if (const auto ingress = atmospheric_entry_ut(primary, seed, ut_sec_, atmospheric_limit);
-              ingress && *ingress > ut_sec_) {
-            atmospheric_limit = *ingress;
-          } else if (pilot_locked && origins_.origins().size() > 1) {
-            const auto patches = orbit::build_patches(origins_, seed, ut_sec_, atmospheric_limit);
-            for (const auto &patch : patches.patches) {
-              if (patch.begin_ut <= ut_sec_ || patch.begin_ut >= atmospheric_limit) continue;
-              if (const auto ingress = atmospheric_entry_ut(
-                      body(patch.orbit.origin_id), patch.orbit, patch.begin_ut, patch.end_ut
-                  ))
-                atmospheric_limit = std::min(atmospheric_limit, *ingress);
+          const auto restrict_coverage = [&](double searched_ut_sec) {
+            if (searched_ut_sec >= atmospheric_limit) return;
+            atmospheric_limit = searched_ut_sec;
+            atmospheric_coverage = BlockedTick{
+                id,
+                next_ut_sec,
+                searched_ut_sec,
+                TickBlockReason::incomplete_coverage,
+                "Atmospheric entry search did not reach the requested UT"
+            };
+          };
+          const auto restrict_entry = [&](const CelestialBody &primary,
+                                          const orbit::OrbitState &arc,
+                                          double begin_ut_sec,
+                                          double end_ut_sec) {
+            const auto search =
+                arc.epoch == begin_ut_sec && begin_ut_sec > ut_sec_ &&
+                        in_atmosphere(primary, arc.state)
+                    ? orbit::SOISearchResult{begin_ut_sec, begin_ut_sec}
+                    : search_atmospheric_entry(
+                          primary, arc, begin_ut_sec, end_ut_sec, atmospheric_search_steps
+                      );
+            if (search.crossing_ut && *search.crossing_ut < atmospheric_limit) {
+              atmospheric_limit = *search.crossing_ut;
+              atmospheric_coverage.reset();
+            } else if (!search.crossing_ut && search.searched_through < end_ut_sec) {
+              restrict_coverage(search.searched_through);
             }
+          };
+          if (origins_.origins().size() == 1) {
+            restrict_entry(primary, seed, ut_sec_, atmospheric_limit);
+          } else {
+            const auto patches =
+                orbit::build_step_patches(origins_, seed, ut_sec_, atmospheric_limit);
+            for (const auto &patch : patches.patches) {
+              if (patch.begin_ut >= atmospheric_limit) break;
+              restrict_entry(
+                  body(patch.orbit.origin_id),
+                  patch.orbit,
+                  patch.begin_ut,
+                  std::min(patch.end_ut, atmospheric_limit)
+              );
+            }
+            restrict_coverage(patches.searched_through);
           }
-        } catch (const std::exception &) {
-          // the existing preparation pass owns invalid trajectories and recovery
+        } catch (const std::exception &error) {
+          atmospheric_limit = ut_sec_;
+          atmospheric_coverage = BlockedTick{
+              id, next_ut_sec, ut_sec_, TickBlockReason::incomplete_coverage, error.what()
+          };
         }
       }
       if (controlled_entry) break;
@@ -1294,6 +1377,11 @@ TickResult Universe::advance_motion(
         break;
       }
       if (ut_sec_ < limit || !interval.changed.empty()) continue;
+      if (atmospheric_coverage && ut_sec_ == *atmospheric_coverage->searched_through &&
+          (contacts.empty() || contacts.front().ut_sec != limit)) {
+        result.blocked = std::move(atmospheric_coverage);
+        break;
+      }
       if (contacts.empty() || contacts.front().ut_sec != limit) {
         if (limit < next_ut_sec && limit == atmospheric_limit) continue;
         break;
@@ -1456,6 +1544,7 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
           const auto start =
               has_checkpoint ? *entry.last_valid
                              : orbit::OrbitState{ut_sec_, current_state(), working_seed.origin_id};
+          if (in_atmosphere(body(start.origin_id), start.state)) return false;
           const auto seed = orbit::numerical_coast(origins_, start, next_ut_sec);
           if (!seed) return false;
           if (entry.frozen) waking.emplace(id, start);
@@ -1495,7 +1584,18 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
                 craft.newtonian().angle_rad(),
                 inertia > 0 ? craft.newtonian().angular_momentum_kg_m2_per_s() / inertia : 0,
             };
-            const auto end = advance_atmospheric_interval(primary, craft, start, next_ut_sec);
+            AtmosphericState end;
+            try {
+              end = advance_atmospheric_interval(primary, craft, start, next_ut_sec);
+            } catch (const std::exception &error) {
+              return BlockedTick{
+                  id,
+                  next_ut_sec,
+                  ut_sec_,
+                  TickBlockReason::atmospheric_integration_failed,
+                  error.what()
+              };
+            }
             steps.push_back({
                 id,
                 {next_ut_sec,
@@ -1566,7 +1666,8 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
     };
     auto failure = prepare();
     if (!failure) continue;
-    if (!recover) return failure;
+    if (!recover || failure->reason == TickBlockReason::atmospheric_integration_failed)
+      return failure;
 
     auto last_valid = entry.frozen ? entry.frozen->last_valid : entry.last_valid;
     if (!entry.frozen && (!last_valid || last_valid->epoch < ut_sec_)) {
@@ -1797,7 +1898,12 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
               step.endpoint.orbital_orientation = orbit::orbital_orientation(seed.state);
             } catch (const std::exception &error) {
               return BlockedTick{
-                  step.id, next_ut_sec, {}, TickBlockReason::invalid_trajectory, error.what()
+                  step.id,
+                  next_ut_sec,
+                  ut_sec_,
+                  step.atmospheric_start ? TickBlockReason::atmospheric_integration_failed
+                                         : TickBlockReason::invalid_trajectory,
+                  error.what()
               };
             }
           }

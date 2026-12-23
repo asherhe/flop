@@ -2167,35 +2167,45 @@ std::vector<std::pair<CraftId, TerrainForecast>> PhysicsManager::forecast_ground
               assumptions.spin_rad_per_s,
           };
           const auto &air = *primary.atmosphere();
-          const double density = air.density_kg_per_m3(-TerrainProfile::maximum_elevation_m);
-          const auto air_velocity =
+          const double density_kg_per_m3 =
+              air.density_kg_per_m3(-TerrainProfile::maximum_elevation_m);
+          const auto relative_velocity_m_per_s =
               current.velocity - primary.air_velocity_m_per_s(current.position);
-          const double spin = assumptions.spin_rad_per_s - primary.rotation().rate_rad_per_s();
-          const auto inertia_per_mass = mass.moment_of_inertia_kg_m2 / mass.total_mass_kg;
-          double projected_area_m2 = 0;
-          double angular_damping_m5_per_s = 0;
-          for (const auto &part : craft.parts()) {
-            projected_area_m2 += std::max(
-                {part.aero.transverse_m2, part.aero.axial_front_m2, part.aero.axial_rear_m2}
-            );
-            angular_damping_m5_per_s += part.aero.angular_damping_m5_per_s;
-          }
-          const double speed_bound =
-              std::hypot(air_velocity.length(), std::sqrt(inertia_per_mass) * spin) +
+          const double relative_spin_rad_per_s =
+              assumptions.spin_rad_per_s - primary.rotation().rate_rad_per_s();
+          const auto inertia_per_mass_m2 = mass.moment_of_inertia_kg_m2 / mass.total_mass_kg;
+          const auto radius_of_gyration_meters = std::sqrt(inertia_per_mass_m2);
+          const double speed_bound_m_per_s =
+              std::hypot(
+                  relative_velocity_m_per_s.length(),
+                  radius_of_gyration_meters * relative_spin_rad_per_s
+              ) +
               4 * primary.config().surface_gravity_m_per_s2 * (end_ut - now);
-          const double lever = assumptions.extent_m;
-          const double point_speed =
-              inertia_per_mass > 0
-                  ? speed_bound * std::hypot(1.0, lever / std::sqrt(inertia_per_mass))
-                  : speed_bound;
-          const double force = 0.5 * density * projected_area_m2 * point_speed * point_speed;
-          aerodynamic_acceleration_m_per_s2 = force / mass.total_mass_kg;
-          if (inertia_per_mass > 0) {
-            const double spin_bound = speed_bound / std::sqrt(inertia_per_mass);
-            assumptions.max_angular_acceleration =
-                (lever * force + density * angular_damping_m5_per_s * spin_bound) /
-                mass.moment_of_inertia_kg_m2;
+          const double spin_bound_rad_per_s = radius_of_gyration_meters > 0
+                                                  ? speed_bound_m_per_s / radius_of_gyration_meters
+                                                  : std::abs(relative_spin_rad_per_s);
+          double force_bound_newtons = 0;
+          double torque_bound_newton_meters = 0;
+          for (const auto &part : craft.parts()) {
+            const double lever_meters =
+                craft::aerodynamic_offset_meters(part, mass.center_of_mass_meters).length();
+            const double point_speed_m_per_s =
+                radius_of_gyration_meters > 0
+                    ? speed_bound_m_per_s *
+                          std::hypot(1.0, lever_meters / radius_of_gyration_meters)
+                    : speed_bound_m_per_s + lever_meters * spin_bound_rad_per_s;
+            const double force_newtons = 0.5 * density_kg_per_m3 *
+                                         craft::maximum_aerodynamic_area_m2(part.aero) *
+                                         point_speed_m_per_s * point_speed_m_per_s;
+            force_bound_newtons += force_newtons;
+            torque_bound_newton_meters +=
+                lever_meters * force_newtons +
+                density_kg_per_m3 * part.aero.angular_damping_m5_per_s * spin_bound_rad_per_s;
           }
+          aerodynamic_acceleration_m_per_s2 = force_bound_newtons / mass.total_mass_kg;
+          if (mass.moment_of_inertia_kg_m2 > 0)
+            assumptions.max_angular_acceleration_rad_per_s2 =
+                torque_bound_newton_meters / mass.moment_of_inertia_kg_m2;
         }
       }
     }
@@ -2292,6 +2302,8 @@ std::vector<std::pair<CraftId, TerrainForecast>> PhysicsManager::forecast_ground
     } catch (const std::runtime_error &) {
     } catch (const std::invalid_argument &) {}
 
+    // terrain casts and multiple bodies can request the same integrated endpoint
+    std::map<double, std::optional<AtmosphericState>> atmospheric_samples;
     for (const auto &body : universe.bodies_) {
       const auto target = universe.body_origin_ids_.at(static_cast<std::uint32_t>(body.id()) - 1);
       auto motion = assumptions;
@@ -2399,8 +2411,12 @@ std::vector<std::pair<CraftId, TerrainForecast>> PhysicsManager::forecast_ground
             try {
               if (atmospheric_start) {
                 const auto &primary = universe.body(atmospheric_start->orbit.origin_id);
-                const auto state =
-                    advance_atmospheric_interval(primary, craft, *atmospheric_start, ut);
+                auto [cached, inserted] = atmospheric_samples.try_emplace(ut);
+                if (inserted)
+                  cached->second =
+                      advance_atmospheric_interval(primary, craft, *atmospheric_start, ut);
+                if (!cached->second) return {};
+                const auto &state = *cached->second;
                 const auto offset = origins.offset(state.orbit.origin_id, target, ut);
                 return CoordState{
                     {state.orbit.state.position + offset.position, state.angle_rad},

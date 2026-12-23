@@ -12,6 +12,14 @@
 namespace flop::world::test {
 
 struct UniversePhysicsAccess {
+  static const TerrainForecast &terrain_plan(
+      Universe &universe, CraftId id, BodyId body, double end_ut_sec
+  ) {
+    const PhysicsManager::Step step;
+    (void)universe.physics_manager_->forecast_ground(universe, step, end_ut_sec);
+    return universe.physics_manager_->terrain_plans_.at({id, body});
+  }
+
   static void settle_supported(Universe &universe, CraftId id) {
     auto &local = *universe.physics_manager_->find(id);
     universe.physics_manager_->assign_solver_authority(universe.craft_.at(id), local);

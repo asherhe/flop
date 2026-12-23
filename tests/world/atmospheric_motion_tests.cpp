@@ -45,11 +45,23 @@ CraftId add_capsule(
     double angle_rad = 0,
     double momentum_kg_m2_per_s = 0,
     bool stable = true,
-    bool controlled = false
+    bool controlled = false,
+    double mass_kg = 800,
+    double collider_half_width_meters = 1,
+    double angular_damping_m5_per_s = 0.2,
+    std::optional<Vec2d> application_point_meters = {}
 ) {
-  craft::PartTypeConfig pod{"Pod", "Pod", 800, true, {}, {}};
-  pod.colliders.polygons = {{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}};
-  pod.aero = {{0, 1}, 0.2, 0.8, 1.4, {0, stable ? -0.8 : 0.8}, 0.2};
+  craft::PartTypeConfig pod{"Pod", "Pod", mass_kg, true, {}, {}};
+  const auto r = collider_half_width_meters;
+  pod.colliders.polygons = {{{-r, -r}, {r, -r}, {r, r}, {-r, r}}};
+  pod.aero = {
+      {0, 1},
+      0.2,
+      0.8,
+      1.4,
+      application_point_meters.value_or(Vec2d{0, stable ? -0.8 : 0.8}),
+      angular_damping_m5_per_s
+  };
   craft::CraftConfig config{
       "Capsule",
       craft::CraftOrbitState{"Hamswell", state, universe.ut_sec()},
@@ -155,14 +167,14 @@ TEST_CASE("Passive atmospheric advancement agrees with predicted tumbling motion
   const auto id = add_capsule(universe, {{radius_meters + 32000, 0}, {-25, 2600}}, 0.2, 20);
   constexpr double end_ut = 30;
   const auto prediction = universe.predict_atmosphere(id, nominal(universe, id, end_ut), end_ut);
-  REQUIRE(prediction);
-  REQUIRE(prediction->passage.back().epoch == end_ut);
+  REQUIRE(prediction.passage.size() >= 2);
+  REQUIRE(prediction.passage.back().epoch == end_ut);
   const auto result = UniverseTickAccess::tick(universe, end_ut);
   REQUIRE_FALSE(result.blocked);
   CHECK(universe.ut_sec() == end_ut);
   const auto actual = universe.sample_live_craft(id).value();
-  CHECK(actual.state.position.approx(prediction->passage.back().state.position, 0, 0.5));
-  CHECK(actual.state.velocity.approx(prediction->passage.back().state.velocity, 0, 0.05));
+  CHECK(actual.state.position.approx(prediction.passage.back().state.position, 0, 0.5));
+  CHECK(actual.state.velocity.approx(prediction.passage.back().state.velocity, 0, 0.05));
   CHECK(std::abs(universe.craft(id).newtonian().angular_momentum_kg_m2_per_s() - 20) > 1);
 }
 
@@ -179,10 +191,10 @@ TEST_CASE(
   CHECK(std::isinf(orbit::geometry(mu, seed).apoapsis));
   constexpr double end_ut = 1000;
   const auto prediction = universe.predict_atmosphere(id, nominal(universe, id, end_ut), end_ut);
-  REQUIRE(prediction);
-  REQUIRE_FALSE(prediction->outgoing.patches.empty());
-  const auto &last = prediction->passage.back();
-  CHECK(last == prediction->outgoing.patches.front().orbit);
+  REQUIRE(prediction.passage.size() >= 2);
+  REQUIRE_FALSE(prediction.outgoing.patches.empty());
+  const auto &last = prediction.passage.back();
+  CHECK(last == prediction.outgoing.patches.front().orbit);
   CHECK(std::abs(last.state.position.length() - shell) < 1e-3);
   CHECK(last.state.position.dot(last.state.velocity) > 0);
   CHECK(std::isfinite(orbit::geometry(mu, last).apoapsis));
@@ -204,7 +216,8 @@ TEST_CASE("Controlled entry clamps rails warp at Hamswell's atmospheric boundary
   const auto id = add_capsule(universe, {{shell + 1000, 0}, {-260, 224}}, 0, 0, true, true);
   REQUIRE(universe.open_control(id));
   const auto seed = universe.craft(id).orbit_state();
-  const auto crossing = atmospheric_entry_ut(universe.body("Hamswell"), seed, 0, 10);
+  const auto crossing =
+      search_atmospheric_entry(universe.body("Hamswell"), seed, 0, 10).crossing_ut;
   REQUIRE(crossing);
   universe.submit(StepWarp{8});
   const auto result = universe.step(StepRequest::due);
@@ -227,15 +240,19 @@ TEST_CASE("Bound craft lose orbital energy on successive atmospheric passes", "[
     return state.velocity.dot(state.velocity) / 2 - mu / state.position.length();
   };
   const auto motion = universe.predict_atmosphere(id, nominal(universe, id, 1000), 1000);
-  REQUIRE(motion);
-  REQUIRE_FALSE(motion->outgoing.patches.empty());
-  const auto first_exit = motion->passage.back().epoch;
+  REQUIRE(motion.passage.size() >= 2);
+  REQUIRE_FALSE(motion.outgoing.patches.empty());
+  const auto first_exit = motion.passage.back().epoch;
   REQUIRE_FALSE(UniverseTickAccess::tick(universe, first_exit + 1).blocked);
   const auto first = universe.sample_live_craft(id).value();
   CHECK(orbital_energy(first.state) < orbital_energy(before.state));
-  const auto next = atmospheric_entry_ut(
-      body, {first.ut_sec, first.state, first.output_origin_id}, first.ut_sec, first.ut_sec + 7000
-  );
+  const auto next = search_atmospheric_entry(
+                        body,
+                        {first.ut_sec, first.state, first.output_origin_id},
+                        first.ut_sec,
+                        first.ut_sec + 7000
+  )
+                        .crossing_ut;
   REQUIRE(next);
   CHECK(*next > first_exit + 500);
   REQUIRE_FALSE(UniverseTickAccess::tick(universe, *next + 80 - universe.ut_sec()).blocked);
@@ -247,9 +264,9 @@ TEST_CASE("A disposal forecast terminates at Hamswell terrain", "[atmosphere]") 
   const auto id = add_capsule(universe, {{radius_meters + 2500, 0}, {-65, 215}}, 0);
   constexpr double end_ut = 180;
   const auto prediction = universe.predict_atmosphere(id, nominal(universe, id, end_ut), end_ut);
-  REQUIRE(prediction);
-  REQUIRE(prediction->outgoing.patches.empty());
-  const auto hit = prediction->passage.back();
+  REQUIRE(prediction.passage.size() >= 2);
+  REQUIRE(prediction.outgoing.patches.empty());
+  const auto hit = prediction.passage.back();
   REQUIRE(hit.epoch < end_ut);
   TerrainProfile terrain("Hamswell", radius_meters);
   const double longitude = std::atan2(hit.state.position.y, hit.state.position.x) -
@@ -422,11 +439,11 @@ TEST_CASE(
   const auto perturbed =
       universe.predict_atmosphere(nearby, nominal(universe, nearby, end_ut), end_ut);
   const auto prediction_time = std::chrono::steady_clock::now() - before_prediction;
-  REQUIRE(baseline);
-  REQUIRE(perturbed);
-  REQUIRE(baseline->passage.back().epoch == perturbed->passage.back().epoch);
+  REQUIRE(baseline.passage.size() >= 2);
+  REQUIRE(perturbed.passage.size() >= 2);
+  REQUIRE(baseline.passage.back().epoch == perturbed.passage.back().epoch);
   const auto displacement =
-      (baseline->passage.back().state.position - perturbed->passage.back().state.position).length();
+      (baseline.passage.back().state.position - perturbed.passage.back().state.position).length();
   CHECK(displacement < 2);
   // separate simultaneous examples enough to keep the encounter broadphase clear
   auto fleet = make_universe();
@@ -443,4 +460,181 @@ TEST_CASE(
   const auto fleet_ms = std::chrono::duration<double, std::milli>(fleet_time).count();
   CAPTURE(displacement, prediction_ms, fleet_ms);
   CHECK(fleet.ut_sec() == end_ut);
+}
+
+TEST_CASE("Atmospheric entry retries and retains exhausted search coverage", "[atmosphere]") {
+  auto universe = make_universe();
+  const auto id = add_capsule(universe, {{radius_meters + 2 * extent_meters, 0}, {-100, 4000}});
+  const auto &body = universe.body("Hamswell");
+  const auto seed = universe.craft(id).orbit_state();
+  const double shell_meters = radius_meters + extent_meters;
+  const double end_ut_sec = 1500;
+  const auto first = orbit::first_radius_entry(mu, seed, shell_meters, 0, end_ut_sec, 1);
+  const auto retry = search_atmospheric_entry(body, seed, 0, end_ut_sec, 1);
+  REQUIRE_FALSE(first.crossing_ut);
+  REQUIRE_FALSE(retry.crossing_ut);
+  REQUIRE(retry.searched_through > first.searched_through);
+  REQUIRE(retry.searched_through < end_ut_sec);
+  const auto short_retry = search_atmospheric_entry(body, seed, 0, retry.searched_through, 1);
+  CHECK_FALSE(short_retry.crossing_ut);
+  CHECK(short_retry.searched_through == retry.searched_through);
+  REQUIRE(search_atmospheric_entry(body, seed, 0, end_ut_sec).crossing_ut);
+  const auto tick = UniverseTickAccess::atmospheric_interval(universe, end_ut_sec, 1);
+  REQUIRE(tick.blocked);
+  CHECK(tick.blocked->reason == TickBlockReason::incomplete_coverage);
+  CHECK(tick.blocked->searched_through == retry.searched_through);
+  CHECK(universe.ut_sec() == retry.searched_through);
+  const auto actual = universe.sample_live_craft(id).value();
+  CHECK(actual.state.approx(orbit::UniversalPropagator(mu, seed).state_at(universe.ut_sec())));
+}
+
+TEST_CASE("An unrepresentable atmospheric step retains the last committed motion", "[atmosphere]") {
+  auto universe = make_universe();
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 100).blocked);
+  const auto id = add_capsule(
+      universe, {{radius_meters + 3000, 0}, {-10, 220}}, 0, 1, true, false, 800, 1, 1e30
+  );
+  const auto start = universe.sample_live_craft(id).value();
+  const auto tick = UniverseTickAccess::atmospheric_interval(universe, 1, 100);
+  REQUIRE(tick.blocked);
+  CHECK(tick.blocked->reason == TickBlockReason::atmospheric_integration_failed);
+  CHECK(universe.ut_sec() == start.ut_sec);
+  CHECK(universe.sample_live_craft(id)->state == start.state);
+  CHECK(universe.craft(id).newtonian().angular_momentum_kg_m2_per_s() == 1);
+  CHECK_FALSE(universe.craft_is_frozen(id));
+}
+
+TEST_CASE("Passive atmospheric damping converges against fine steps", "[atmosphere]") {
+  auto universe = make_universe();
+  double mass_kg = 800;
+  double half_width_meters = 1;
+  double angular_damping_m5_per_s = 0.2;
+  double altitude_meters = 4000;
+  double airspeed_m_per_s = 150;
+  SECTION("high damping near corotation") {
+    angular_damping_m5_per_s = 100000;
+    airspeed_m_per_s = 0;
+  }
+  SECTION("low inertia") {
+    half_width_meters = 0.04;
+    angular_damping_m5_per_s = 60;
+  }
+  SECTION("low mass") {
+    mass_kg = 0.5;
+  }
+  SECTION("dense atmosphere") {
+    altitude_meters = 10;
+    angular_damping_m5_per_s = 3000;
+  }
+  SECTION("high speed") {
+    airspeed_m_per_s = 8500;
+    angular_damping_m5_per_s = 300;
+  }
+  const auto &body = universe.body("Hamswell");
+  const Vec2d position_meters{radius_meters + altitude_meters, 0};
+  const auto spin_rad_per_s = body.rotation().rate_rad_per_s() + 1e-5;
+  const auto id = add_capsule(
+      universe,
+      {position_meters, body.air_velocity_m_per_s(position_meters) + Vec2d{0, airspeed_m_per_s}},
+      0.1,
+      0,
+      true,
+      false,
+      mass_kg,
+      half_width_meters,
+      angular_damping_m5_per_s,
+      Vec2d{}
+  );
+  const auto &vehicle = universe.craft(id);
+  const AtmosphericState start{vehicle.orbit_state(), 0.1, spin_rad_per_s};
+  const auto end = advance_atmosphere(body, vehicle, start, 0.08);
+  const auto fine = advance_atmosphere(body, vehicle, start, 0.08, nullptr, {}, 1e-5);
+  CHECK(end.orbit.epoch == fine.orbit.epoch);
+  CHECK(end.orbit.state.position.approx(fine.orbit.state.position, 0, 0.001));
+  CHECK(end.orbit.state.velocity.approx(fine.orbit.state.velocity, 0, 0.01));
+  CHECK(end.angle_rad == Catch::Approx(fine.angle_rad).margin(1e-7));
+  CHECK(
+      end.angular_velocity_rad_per_s == Catch::Approx(fine.angular_velocity_rad_per_s).margin(1e-7)
+  );
+}
+
+TEST_CASE("A blocked tick still clamps a controlled craft at atmospheric ingress", "[atmosphere]") {
+  auto universe = make_universe(true);
+  const auto shell_meters = radius_meters + extent_meters;
+  const auto id = add_capsule(universe, {{shell_meters + 1000, 0}, {-260, 224}}, 0, 0, true, true);
+  REQUIRE(universe.open_control(id));
+  universe.submit(StepWarp{8});
+  const auto step =
+      UniverseTickAccess::step(universe, [](Universe &world, double, bool locked, bool held) {
+        const auto id = world.craft_ids().front();
+        const auto &seed = world.craft(id).orbit_state();
+        const auto entry =
+            search_atmospheric_entry(world.body("Hamswell"), seed, 0, 10).crossing_ut;
+        REQUIRE(entry);
+        auto tick = UniverseTickAccess::interval(world, *entry, locked, held);
+        REQUIRE_FALSE(tick.blocked);
+        tick.blocked = BlockedTick{
+            id, 10, world.ut_sec(), TickBlockReason::terrain_unresolved, "blocked after ingress"
+        };
+        return tick;
+      });
+  REQUIRE(step.blocked);
+  REQUIRE(step.advanced);
+  CHECK(in_atmosphere(universe.body("Hamswell"), universe.sample_live_craft(id)->state));
+  CHECK_FALSE(universe.warp().rails_only);
+  CHECK(universe.warp().warp == 20);
+}
+
+TEST_CASE("Atmospheric predictions distinguish four outcomes without a passage", "[atmosphere]") {
+  using Status = AtmosphericPredictionStatus;
+  auto universe = make_universe();
+  const auto shell_meters = radius_meters + extent_meters;
+  const auto clear = add_capsule(universe, {{shell_meters + 1000, 0}, {200, 5600}});
+  const auto incoming = add_capsule(universe, {{shell_meters + 1000, 0}, {-200, 220}});
+  TerrainProfile terrain("Hamswell", radius_meters);
+  const auto contact =
+      add_capsule(universe, {{radius_meters + terrain.elevation(0) - 1, 0}, {-2, 220}});
+  constexpr double end_ut_sec = 10;
+  CHECK(
+      universe.predict_atmosphere(clear, nominal(universe, clear, end_ut_sec), end_ut_sec).status ==
+      Status::no_passage
+  );
+  const auto immediate =
+      universe.predict_atmosphere(contact, nominal(universe, contact, end_ut_sec), end_ut_sec);
+  CHECK(immediate.status == Status::immediate_contact);
+  CHECK(immediate.passage.size() == 1);
+  CHECK(immediate.outgoing.patches.empty());
+  const auto partial =
+      universe.predict_atmosphere(incoming, nominal(universe, incoming, end_ut_sec), end_ut_sec, 0);
+  CHECK(partial.status == Status::incomplete_coverage);
+  CHECK(partial.incoming.searched_through == 0);
+  CHECK(partial.outgoing.patches.empty());
+  auto invalid = nominal(universe, incoming, end_ut_sec);
+  invalid.patches.front().orbit.state.position = {};
+  CHECK(universe.predict_atmosphere(incoming, invalid, end_ut_sec).status == Status::failed);
+}
+
+TEST_CASE("Terrain torque bounds include aerodynamic points outside the hull", "[atmosphere]") {
+  auto universe = make_universe(true);
+  const Vec2d point_meters{100, 0};
+  const auto id = add_capsule(
+      universe, {{radius_meters + 3000, 0}, {0, 350}}, 0, 0, true, false, 800, 1, 0, point_meters
+  );
+  const auto &vehicle = universe.craft(id);
+  const auto &body = universe.body("Hamswell");
+  const auto state = vehicle.orbit_state().state;
+  const auto mass = vehicle.mass_properties();
+  const auto spin_rad_per_s = -body.rotation().rate_rad_per_s();
+  const auto airspeed_m_per_s = state.velocity - body.air_velocity_m_per_s(state.position) +
+                                spin_rad_per_s * point_meters.perpendicular();
+  const auto density_kg_per_m3 = body.atmosphere()->density_kg_per_m3(3000);
+  const auto load = craft::aerodynamic_load(
+      vehicle.parts().front().aero, density_kg_per_m3, airspeed_m_per_s, spin_rad_per_s
+  );
+  const auto &plan = UniversePhysicsAccess::terrain_plan(universe, id, body.id(), 0.01);
+  CHECK(plan.motion.extent_m < 2);
+  CHECK(
+      plan.motion.max_angular_acceleration_rad_per_s2 >=
+      std::abs(point_meters.cross(load.force_newtons)) / mass.moment_of_inertia_kg_m2
+  );
 }

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <map>
 #include <stdexcept>
 #include <string_view>
 
@@ -393,6 +394,12 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
   const auto view_frame =
       camera_mount.snapshot({{result.ut_sec, {focus.position, focus.velocity}, focus.origin_id}});
 
+  const auto sun_position =
+      sun != universe.bodies().end()
+          ? universe.sample_live_body(sun->id(), focus.origin_id).value().state.position
+          : Vec2d{};
+  std::map<orbit::OriginId, Vec2d> sun_positions{{focus.origin_id, sun_position}};
+
   for (const auto &body : universe.bodies()) {
     const auto visual =
         std::ranges::find_if(visuals, [&](const auto &v) { return v.name == body.name(); });
@@ -400,10 +407,6 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
       throw std::invalid_argument("missing visual for body " + body.name());
     const auto sample = universe.sample_live_body(body.id(), focus.origin_id).value();
     const Vec2d pos = sample.state.position - focus.position - camera_offset;
-    const auto sun_position =
-        sun != universe.bodies().end()
-            ? universe.sample_live_body(sun->id(), focus.origin_id).value().state.position
-            : Vec2d{};
     const auto to_sun = sun_position - sample.state.position;
     const auto sun_distance = to_sun.length();
     const auto insolation = compute_sunlight(to_sun);
@@ -464,10 +467,10 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
     const double end_ut = sample->ut_sec + world::atmospheric_forecast_duration_sec;
     const orbit::OrbitState seed{sample->ut_sec, sample->state, sample->output_origin_id};
     const orbit::OrbitPatchSegments nominal{{{seed, sample->ut_sec, end_ut}}, end_ut};
-    if (const auto route = universe.predict_atmosphere(context.subject, nominal, end_ut)) {
-      TrajectoryPath path;
-      path.origin_id = sample->output_origin_id;
-      for (const auto &point : route->passage)
+    const auto route = universe.predict_atmosphere(context.subject, nominal, end_ut);
+    if (route.passage.size() >= 2) {
+      TrajectoryPath path{.origin_id = sample->output_origin_id, .samples = {}, .closed = false};
+      for (const auto &point : route.passage)
         path.samples.push_back({point.epoch, point.state.position});
       const auto origin =
           view_frame.to_local(universe.orbital_origins(), {sample->ut_sec, {}, path.origin_id})
@@ -517,7 +520,10 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
     Vec2d to_sun{};
     if (sun != universe.bodies().end()) {
       // subtract positions in double before the lighting calculation narrows to float
-      body_to_sun = universe.sample_live_body(sun->id(), primary).value().state.position;
+      auto [position, inserted] = sun_positions.try_emplace(primary);
+      if (inserted)
+        position->second = universe.sample_live_body(sun->id(), primary).value().state.position;
+      body_to_sun = position->second;
       to_sun = body_to_sun - craft_position;
     }
 

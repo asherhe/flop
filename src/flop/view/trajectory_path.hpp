@@ -37,7 +37,7 @@ struct TrajectoryDisplacement {
 struct TrajectoryPath {
   orbit::OriginId origin_id;
   std::vector<TrajectorySample> samples;
-  bool closed;
+  bool closed{};
   std::vector<TrajectoryMarker> markers{};
   double apsis_fade_size_meters{std::numeric_limits<double>::infinity()};
   double orbit_epoch{};

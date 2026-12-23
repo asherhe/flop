@@ -1,8 +1,21 @@
 #pragma once
 
-#include "flop/craft/parts/config.hpp"
+#include <algorithm>
+
+#include "flop/craft/parts/part.hpp"
 
 namespace flop::craft {
+
+[[nodiscard]] inline double maximum_aerodynamic_area_m2(const AeroConfig &aero) noexcept {
+  return std::max({aero.axial_front_m2, aero.axial_rear_m2, aero.transverse_m2});
+}
+
+[[nodiscard]] inline Vec2d aerodynamic_offset_meters(
+    const Part &part, Vec2d center_of_mass_meters
+) noexcept {
+  return part.position_meters - center_of_mass_meters +
+         part.aero.application_point_meters.rotate(part.angle_rad);
+}
 
 struct AerodynamicLoad {
   Vec2d force_newtons;

@@ -85,10 +85,19 @@ struct CraftOrbitStamp {
   int orbital_orientation{};
 };
 
+enum class AtmosphericPredictionStatus : std::uint8_t {
+  no_passage,
+  passage,
+  immediate_contact,
+  incomplete_coverage,
+  failed,
+};
+
 struct AtmosphericPrediction {
   orbit::OrbitPatchSegments incoming;
   std::vector<orbit::OrbitState> passage;
   orbit::OrbitPatchSegments outgoing;
+  AtmosphericPredictionStatus status{AtmosphericPredictionStatus::incomplete_coverage};
 };
 
 struct LiveOrbitSample {
@@ -135,6 +144,7 @@ enum class TickBlockReason : std::uint8_t {
   invalid_trajectory,
   world_capacity,
   terrain_unresolved,
+  atmospheric_integration_failed,
 };
 
 struct BlockedTick {
@@ -335,10 +345,10 @@ public:
   // get CelestialBody by name
   [[nodiscard]] const CelestialBody &body(std::string_view name) const;
   [[nodiscard]] const CelestialBody &body(orbit::OriginId id) const;
-  [[nodiscard]] std::optional<AtmosphericPrediction> predict_atmosphere(
+  [[nodiscard]] AtmosphericPrediction predict_atmosphere(
       CraftId id,
       const orbit::OrbitPatchSegments &ballistic,
-      double end_ut,
+      double end_ut_sec,
       std::size_t search_steps = orbit::DEFAULT_ENCOUNTER_STEP_LIMIT
   ) const;
 
@@ -470,7 +480,8 @@ private:
       bool drain_craft_commands,
       bool apply_held = false,
       bool recover = false,
-      MotionBoundaries *boundaries = nullptr
+      MotionBoundaries *boundaries = nullptr,
+      std::size_t atmospheric_search_steps = orbit::DEFAULT_ENCOUNTER_STEP_LIMIT
   );
   struct MotionInterval {
     double start;

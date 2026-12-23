@@ -490,23 +490,28 @@ std::span<const TrajectoryPath> MapTrajectory::update(
   }
 
   const auto &forecast = forecast_;
-  if (const auto atmospheric =
-          universe.predict_atmosphere(id, forecast.segments, request_->end_ut, search_steps)) {
-    auto incoming = sample_trajectory_paths(atmospheric->incoming, origins, ut);
+  const auto atmospheric =
+      universe.predict_atmosphere(id, forecast.segments, request_->end_ut, search_steps);
+  if (atmospheric.status != world::AtmosphericPredictionStatus::no_passage) {
+    auto incoming = sample_trajectory_paths(atmospheric.incoming, origins, ut);
     paths_ = std::move(incoming.paths);
-    const auto &passage = atmospheric->passage;
-    auto &path = paths_.emplace_back();
-    path.origin_id = passage.front().origin_id;
-    path.orbit_epoch = passage.front().epoch;
-    path.verified_end_ut = passage.back().epoch;
-    path.atmospheric = true;
-    path.samples.reserve(passage.size());
-    for (const auto &point : passage)
-      path.samples.push_back({point.epoch, point.state.position});
-    auto outgoing = sample_trajectory_paths(atmospheric->outgoing, origins, passage.back().epoch);
-    std::ranges::move(outgoing.paths, std::back_inserter(paths_));
-    coverage_.orbit_through = paths_.back().verified_end_ut;
-    coverage_.orbit_limited = !atmospheric->outgoing.patch_at(request_->end_ut);
+    const auto &passage = atmospheric.passage;
+    if (passage.size() >= 2) {
+      auto &path = paths_.emplace_back(
+          TrajectoryPath{.origin_id = passage.front().origin_id, .samples = {}, .closed = false}
+      );
+      path.orbit_epoch = passage.front().epoch;
+      path.verified_end_ut = passage.back().epoch;
+      path.atmospheric = true;
+      path.samples.reserve(passage.size());
+      for (const auto &point : passage)
+        path.samples.push_back({point.epoch, point.state.position});
+      auto outgoing = sample_trajectory_paths(atmospheric.outgoing, origins, passage.back().epoch);
+      std::ranges::move(outgoing.paths, std::back_inserter(paths_));
+    }
+    coverage_.orbit_through =
+        paths_.empty() ? -std::numeric_limits<double>::infinity() : paths_.back().verified_end_ut;
+    coverage_.orbit_limited = !atmospheric.outgoing.patch_at(request_->end_ut);
     sampled_revision_.reset();
     encounters_.invalidate();
     return paths_;
