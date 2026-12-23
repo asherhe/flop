@@ -494,3 +494,54 @@ TEST_CASE(
     );
   }
 }
+
+TEST_CASE(
+    "A burning booster keeps consuming while the upper engine ignites at separation", "[staging]"
+) {
+  using namespace flop::craft;
+  using namespace flop::craft::plugin;
+  using namespace flop::world;
+  auto [config, types] = staging_stack(false, false);
+  auto &upper = config.parts[0];
+  auto &booster = config.parts[1];
+  booster.plugins[0].enabled = true;
+  auto upper_engine = booster.plugins[0];
+  upper_engine.id = "upper_engine";
+  upper_engine.enabled = false;
+  upper.plugins.push_back(std::move(upper_engine));
+  auto upper_fuel = booster.plugins[1];
+  upper_fuel.id = "upper_fuel";
+  upper.plugins.push_back(std::move(upper_fuel));
+  config.stages = {{"upper_engine", "release"}};
+  Universe universe(
+      {.bodies = {root_body()}, .resources = resource_types(), .physics = {.enabled = true}}
+  );
+  const auto id = universe.add_craft(std::move(config), types);
+  const auto session_id = universe.open_control(id);
+  REQUIRE(session_id);
+  auto &session = *universe.control(*session_id);
+  session.submit(SetThrottle{0.5});
+  REQUIRE_FALSE(universe.step(StepRequest::due).blocked);
+  const auto &stack = universe.craft(id);
+  const auto booster_fuel_units = stack.resources().read(stack, 1, "NTO");
+  REQUIRE(booster_fuel_units < 50.0);
+  const auto release_ut_sec = universe.ut_sec();
+  session.submit(ActivateStage{});
+  const auto release = universe.step(StepRequest::service);
+  REQUIRE(release.commands.size() == 1);
+  REQUIRE(release.commands.front().status == CommandRouter::Status::applied);
+  REQUIRE(universe.craft_count() == 2);
+  CHECK(universe.ut_sec() == release_ut_sec);
+  const auto child = universe.craft_ids().back();
+  CHECK(universe.craft(child).control().throttle() == 0.5);
+  CHECK_FALSE(universe.open_control(child));
+  const auto fuel_units = [&](CraftId id) {
+    const auto &fragment = universe.craft(id);
+    return fragment.resources().read(fragment, 0, "NTO");
+  };
+  CHECK(fuel_units(child) == booster_fuel_units);
+  CHECK(fuel_units(id) == 50.0);
+  REQUIRE_FALSE(universe.step(StepRequest::due).blocked);
+  CHECK(fuel_units(id) < 50.0);
+  CHECK(fuel_units(child) < booster_fuel_units);
+}
