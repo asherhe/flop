@@ -397,6 +397,7 @@ private:
   [[nodiscard]] Active *primary() const noexcept;
   [[nodiscard]] Active *find(CraftId id) const noexcept;
   std::vector<std::unique_ptr<Active>> active_;
+  std::map<CraftId, physics::ContactTiming> landed_support_;
   std::vector<PhysicsSetup> suspended_;
   struct EncounterEnvelope {
     Vec2d center;

@@ -172,7 +172,13 @@ struct LandedState {
   std::vector<CoordPose> part_poses{};
 };
 
-enum class LandedWakeReason { actuation, encounter, control_acquisition, authority_change };
+enum class LandedWakeReason {
+  actuation,
+  encounter,
+  control_acquisition,
+  authority_change,
+  staging
+};
 
 struct LandedSettlement {
   CraftId craft_id;

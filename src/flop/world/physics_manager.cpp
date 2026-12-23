@@ -390,7 +390,11 @@ void PhysicsManager::Active::finish(
 }
 
 void PhysicsManager::Active::commit(
-    CraftId id, Universe::CraftEntry &entry, const Outcome &outcome, double next_ut_sec, bool publish_motion
+    CraftId id,
+    Universe::CraftEntry &entry,
+    const Outcome &outcome,
+    double next_ut_sec,
+    bool publish_motion
 ) {
   auto &registered = *entry.craft;
   auto &member = members.at(id);
@@ -1591,7 +1595,8 @@ void PhysicsManager::commit_transfers(
 }
 
 void PhysicsManager::collect_inputs(Universe &universe, Step &step) {
-  for (auto &[local, prepared] : step.neighborhoods) local->collect_inputs(universe, prepared);
+  for (auto &[local, prepared] : step.neighborhoods)
+    local->collect_inputs(universe, prepared);
 }
 
 std::vector<PhysicsManager::Pair> PhysicsManager::prepared_clear_pass_links(
@@ -1669,6 +1674,15 @@ void PhysicsManager::settle_supported_craft(Universe &universe) {
       landed.part_poses.reserve(parts.size());
       for (const auto &part : parts)
         landed.part_poses.push_back(transform.transform_pose(part.pose));
+      auto &history = landed_support_[id];
+      for (const auto &contact : timing.terrain_contacts)
+        if (contact.craft == id) history.terrain_contacts.insert(contact);
+      history.terrain_episodes.emplace(
+          support->first,
+          physics::TerrainContactEpisode{
+              support->second.last_contact_ut_sec, 0, support->second.impact_observed
+          }
+      );
       resting.emplace_back(id, std::move(landed));
     }
   }
@@ -1738,6 +1752,8 @@ void PhysicsManager::complete_landed_wake(
   universe.landed_facts_.emplace_back(LandedWake{id, *entry.landed, universe.ut_sec(), reason});
   entry.landed.reset();
   entry.landed_control.reset();
+  if (auto history = landed_support_.extract(id); history && reason == LandedWakeReason::staging)
+    local.world.inherit_contact_timing(std::move(history.mapped()));
   assign_solver_authority(entry, local);
   std::erase_if(universe.encounters_, [&](const auto &pair) {
     return pair.first.first == id || pair.first.second == id;
@@ -2803,7 +2819,8 @@ std::optional<BlockedTick> PhysicsManager::solve(
   };
   step.reached_ut = limit;
   if (limit == end_ut && std::ranges::none_of(step.neighborhoods, can_shorten)) {
-    for (auto &[local, prepared] : step.neighborhoods) (void)local->solve(universe, prepared);
+    for (auto &[local, prepared] : step.neighborhoods)
+      (void)local->solve(universe, prepared);
     return {};
   }
 
@@ -2937,7 +2954,9 @@ void PhysicsManager::synchronize_committed_masses(
       // A blocked solve already finished the frame at its common checkpoint.
       auto &attitude = registered.newtonian();
       attitude.set_solved_attitude(
-          attitude.angle_rad(), attitude.angular_velocity_rad_per_s(), motion.angular_momentum_kg_m2_per_s
+          attitude.angle_rad(),
+          attitude.angular_velocity_rad_per_s(),
+          motion.angular_momentum_kg_m2_per_s
       );
       registered.install_orbit_seed(motion.center_of_mass);
     }
@@ -2958,9 +2977,11 @@ void PhysicsManager::finish(
     const auto stats = local->world.contact_refinement_stats();
     if (stats.inconclusive_casts || stats.invalid_motion_queries || stats.budget_enlargements ||
         stats.unresolved_advances || stats.unidentified_terrain_contacts)
-      facts.emplace_back(ContactRefinementDiagnostic{
-          local->anchor_id, next_ut_sec, stats, local->world.terrain_body()
-      });
+      facts.emplace_back(
+          ContactRefinementDiagnostic{
+              local->anchor_id, next_ut_sec, stats, local->world.terrain_body()
+          }
+      );
   }
   // Known limitation (audit c2aa72c, finding 8). A long remainder can
   // expire the instant episode before a later ordinary handoff. Episode
@@ -3047,8 +3068,7 @@ bool PhysicsManager::instant_suppressed(const Pair &pair) const {
   // outlive eligibility for instant resolution. Changing suppression and its
   // handoff to ordinary contact is deferred.
   const auto plan = instant_plans_.find(pair);
-  return plan != instant_plans_.end() &&
-         plan->second.kind != InstantPlan::Kind::ordinary_handoff;
+  return plan != instant_plans_.end() && plan->second.kind != InstantPlan::Kind::ordinary_handoff;
 }
 
 bool PhysicsManager::instant_participant(CraftId id, double now_ut_sec) const {
@@ -3074,8 +3094,7 @@ orbit::StateVectors PhysicsManager::instant_trajectory_state(
   if (!sample) throw std::domain_error("Rapid-pass forecast does not reach the sample epoch");
   auto state = sample->state;
   if (sample->native_origin_id != origin_id) {
-    const auto shift =
-        universe.origins_.offset(sample->native_origin_id, origin_id, at);
+    const auto shift = universe.origins_.offset(sample->native_origin_id, origin_id, at);
     state.position += shift.position;
     state.velocity += shift.velocity;
   }
@@ -3110,8 +3129,7 @@ physics::InstantCraftState PhysicsManager::instant_state(
   const auto parts = craft.parts();
   result.parts.reserve(parts.size());
   for (std::size_t i = 0; i < parts.size(); ++i) {
-    const auto &colliders =
-        entry.colliders.empty() ? parts[i].colliders : entry.colliders[i];
+    const auto &colliders = entry.colliders.empty() ? parts[i].colliders : entry.colliders[i];
     const auto pose =
         entry.landed && !entry.landed->part_poses.empty()
             ? entry.landed->part_poses[i]
@@ -3197,7 +3215,8 @@ void PhysicsManager::scan_instant_encounters(
       for (const auto &plugin : part.installed_plugins()) {
         combine_hash(actuation, plugin->id());
         combine_hash(actuation, plugin->enabled());
-        if (const auto *command = dynamic_cast<const craft::plugin::CommandPlugin *>(plugin.get())) {
+        if (const auto *command =
+                dynamic_cast<const craft::plugin::CommandPlugin *>(plugin.get())) {
           combine_hash(actuation, command->auto_steer_enabled());
           combine_hash(actuation, command->auto_steer_mode());
           combine_hash(actuation, command->auto_steer_target_rad());
@@ -3227,9 +3246,8 @@ void PhysicsManager::scan_instant_encounters(
     max_radius = std::max(max_radius, *radius);
   }
   if (candidates.size() < 2) return;
-  const double envelope_end =
-      std::max(horizon_ut_sec, now + ADMISSION_LEAD_SEC) +
-      2 * max_radius / physics::INSTANT_FULL_SPEED_M_PER_S;
+  const double envelope_end = std::max(horizon_ut_sec, now + ADMISSION_LEAD_SEC) +
+                              2 * max_radius / physics::INSTANT_FULL_SPEED_M_PER_S;
   const auto &envelope = prepare_envelope_row(universe, envelope_end);
 
   for (std::size_t a = 0; a < candidates.size(); ++a) {
@@ -3244,8 +3262,8 @@ void PhysicsManager::scan_instant_encounters(
       bool diagnostic_published = false;
       if (plan != instant_plans_.end()) {
         auto &existing = plan->second;
-        const bool passed = now > existing.approach_ut_sec &&
-                            distance > combined + BASELINE_MARGIN_METERS;
+        const bool passed =
+            now > existing.approach_ut_sec && distance > combined + BASELINE_MARGIN_METERS;
         // A plan is only valid for the trajectories and dynamics it was
         // cast from. A third-craft impulse, a burn, or a spin change
         // invalidates clear and unsafe plans as well as impact plans;
@@ -3278,9 +3296,7 @@ void PhysicsManager::scan_instant_encounters(
                          combined / std::max(existing.relative_speed_m_per_s, 1.0);
           instant_plans_.erase(plan);
           plan = instant_plans_.end();
-        } else if (
-            existing.kind != InstantPlan::Kind::impact || existing.diagnostic_published
-        ) {
+        } else if (existing.kind != InstantPlan::Kind::impact || existing.diagnostic_published) {
           // Known limitation (audit c2aa72c, finding 11). A retained plan
           // bypasses the envelope, speed, forecast and touching checks below.
           // Revalidating suppression here is deferred.
@@ -3329,7 +3345,8 @@ void PhysicsManager::scan_instant_encounters(
             std::max(horizon_ut_sec, now + ADMISSION_LEAD_SEC + combined / threshold);
         std::optional<CraftInteraction> forecast;
         try {
-          auto prediction = universe.predict_craft_interaction(first.id, second.id, combined, forecast_end);
+          auto prediction =
+              universe.predict_craft_interaction(first.id, second.id, combined, forecast_end);
           // The incoming ballistic speed can cross the threshold before the
           // interaction radius is entered, even with unchanged orbit seeds.
           const auto entry = first_entry(universe, first.id, second.id, combined, prediction);
@@ -3337,7 +3354,8 @@ void PhysicsManager::scan_instant_encounters(
             const auto origin = universe.craft_.at(first.id).published_seed.origin_id;
             relative_speed =
                 (instant_trajectory_state(universe, second.id, *entry, origin).velocity -
-                 instant_trajectory_state(universe, first.id, *entry, origin).velocity).length();
+                 instant_trajectory_state(universe, first.id, *entry, origin).velocity)
+                    .length();
           }
           forecast = std::move(prediction);
         } catch (const std::domain_error &) {
@@ -3356,7 +3374,8 @@ void PhysicsManager::scan_instant_encounters(
         }
         approach = forecast->encounter->ut_sec;
         if (approach > forecast_end) continue;
-        if (plan != instant_plans_.end() && std::abs(approach - plan->second.approach_ut_sec) < 0.001)
+        if (plan != instant_plans_.end() &&
+            std::abs(approach - plan->second.approach_ut_sec) < 0.001)
           continue;
         if (relative_speed < threshold) {
           if (plan != instant_plans_.end()) instant_plans_.erase(plan);
@@ -3405,9 +3424,7 @@ void PhysicsManager::scan_instant_encounters(
       case physics::InstantCastState::ordinary_contact:
         next.kind = InstantPlan::Kind::ordinary_handoff;
         break;
-      case physics::InstantCastState::clear:
-        next.kind = InstantPlan::Kind::clear_pass;
-        break;
+      case physics::InstantCastState::clear: next.kind = InstantPlan::Kind::clear_pass; break;
       }
       instant_plans_.insert_or_assign(pair, std::move(next));
     }
@@ -3434,8 +3451,7 @@ bool PhysicsManager::split_instant_pair(Universe &universe, const Pair &pair) {
   if (!local || local != find(pair.second)) return true;
   if (local->world.has_touching_contacts(pair.first, pair.second)) return true;
   CraftId mover = pair.second;
-  if (controlled(universe, pair.second) && !controlled(universe, pair.first))
-    mover = pair.first;
+  if (controlled(universe, pair.second) && !controlled(universe, pair.first)) mover = pair.first;
   const auto &member = local->members.at(mover);
   if (!controlled(universe, mover) && member.managed &&
       member.policy == LocalPhysicsPolicy::event_driven) {
@@ -3445,9 +3461,8 @@ bool PhysicsManager::split_instant_pair(Universe &universe, const Pair &pair) {
   }
   if (physics::PhysicsNeighborhood::at_world_capacity()) return false;
   active_.reserve(active_.size() + 1);
-  auto separated = std::make_unique<Active>(
-      *local, universe.origins_, local->world.representation()
-  );
+  auto separated =
+      std::make_unique<Active>(*local, universe.origins_, local->world.representation());
   separated->anchor_id = mover;
   copy_assembly(universe, mover, local->world, separated->world);
   auto node = local->members.extract(mover);
@@ -3507,8 +3522,7 @@ bool PhysicsManager::resolve_instant_event(
   // committed epoch and does not recheck the rapid-pass threshold. A hit
   // later in the recast window can be applied at the current epoch.
   // Resolve-epoch eligibility and timing changes are deferred.
-  if (universe.craft_is_frozen(event.pair.first) ||
-      universe.craft_is_frozen(event.pair.second)) {
+  if (universe.craft_is_frozen(event.pair.first) || universe.craft_is_frozen(event.pair.second)) {
     publish_diagnostic(InstantDiagnosticReason::inconclusive_localization);
     return false;
   }
@@ -3551,10 +3565,10 @@ bool PhysicsManager::resolve_instant_event(
     const auto mass = craft.mass_properties();
     physics::InstantCraftState state;
     state.velocity_m_per_s = universe.sample_live_craft(id, origin)->state.velocity;
-    state.spin_rad_per_s = mass.moment_of_inertia_kg_m2 > 0
-                               ? craft.newtonian().angular_momentum_kg_m2_per_s() /
-                                     mass.moment_of_inertia_kg_m2
-                               : 0;
+    state.spin_rad_per_s =
+        mass.moment_of_inertia_kg_m2 > 0
+            ? craft.newtonian().angular_momentum_kg_m2_per_s() / mass.moment_of_inertia_kg_m2
+            : 0;
     state.mass_kg = mass.total_mass_kg;
     state.inertia_kg_m2 = mass.moment_of_inertia_kg_m2;
     return state;
@@ -3647,8 +3661,7 @@ bool PhysicsManager::resolve_instant_event(
       const auto command_part = std::ranges::find_if(parts, [](const craft::Part &part) {
         return part.get_plugin<craft::plugin::CommandPlugin>() != nullptr;
       });
-      const auto heading_index =
-          command_part == parts.end() ? 0 : command_part - parts.begin();
+      const auto heading_index = command_part == parts.end() ? 0 : command_part - parts.begin();
       const auto heading = local->world.part_state(application.id, heading_index);
       if (!is_finite(seed.state.position) || !is_finite(seed.state.velocity) ||
           !std::isfinite(heading.pose.angle_rad)) {

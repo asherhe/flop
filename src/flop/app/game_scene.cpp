@@ -37,10 +37,9 @@ GameScene load_game_scene(
   );
 
   auto saved = config::load_save(resolver, save);
-  scene.craft.reserve(saved.crafts.size());
-  for (auto &craft : saved.crafts) {
-    scene.craft.push_back(scene.universe->add_craft(std::move(craft), saved.part_types));
-  }
+  for (auto &craft : saved.crafts)
+    scene.universe->add_craft(std::move(craft), saved.part_types);
+  scene.craft = scene.universe->craft_ids();
   return scene;
 }
 

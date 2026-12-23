@@ -436,9 +436,29 @@ bool Universe::activate_stage(CraftId id) {
     if (link != part.attachments.end()) releases.push_back({decoupler->part_index(), *link});
   }
 
-  if (!releases.empty() &&
-      !physics_manager_->wake_landed(*this, id, LandedWakeReason::authority_change))
-    return false;
+  if (!releases.empty()) {
+    if (!physics_manager_->wake_landed(*this, id, LandedWakeReason::staging)) return false;
+    if (!physics_manager_->find(id) && (!craft_.at(id).colliders.empty() ||
+                                        std::ranges::all_of(vehicle.parts_, [](const auto &part) {
+                                          return !part.colliders.polygons.empty();
+                                        }))) {
+      if (physics::PhysicsNeighborhood::at_world_capacity()) return false;
+      const auto &registered_geometry = craft_.at(id).colliders;
+      const auto geometry =
+          registered_geometry.empty() ? vehicle.part_colliders() : registered_geometry;
+      const auto &settings = physics_manager_->settings_;
+      physics_manager_->start(
+          *this,
+          id,
+          id,
+          geometry,
+          settings.weld,
+          settings.recenter,
+          settings.substeps,
+          LocalPhysicsPolicy::event_driven
+      );
+    }
+  }
   for (auto *decoupler : consumed) {
     decoupler->consume();
     const auto &part = decoupler->part();
@@ -505,24 +525,6 @@ void Universe::separate_craft(CraftId id, std::span<const SeparationImpulse> imp
   if (groups.size() == 1 && impulses.empty()) return;
 
   auto *local = physics_manager_->find(id);
-  if (!impulses.empty() && !local && !physics::PhysicsNeighborhood::at_world_capacity() &&
-      (!entry.colliders.empty() || std::ranges::all_of(vehicle.parts_, [](const auto &part) {
-        return !part.colliders.polygons.empty();
-      }))) {
-    const auto geometry = entry.colliders.empty() ? vehicle.part_colliders() : entry.colliders;
-    const auto &settings = physics_manager_->settings_;
-    physics_manager_->start(
-        *this,
-        id,
-        id,
-        geometry,
-        settings.weld,
-        {},
-        settings.substeps,
-        LocalPhysicsPolicy::event_driven
-    );
-    local = physics_manager_->find(id);
-  }
   const auto assembly = local ? std::optional(local->world.export_assembly(id)) : std::nullopt;
   auto timing = local ? local->world.contact_timing() : physics::ContactTiming{};
   std::vector<std::pair<Vec2d, Vec2d>> local_impulses;

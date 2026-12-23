@@ -72,9 +72,7 @@ struct CraftSwitch {
   using enum CraftSwitch::Status;
   auto &universe = *scene.universe;
   const auto previous = pilot.craft();
-  if (!universe.find_craft(destination) ||
-      std::ranges::find(scene.craft, destination) == scene.craft.end())
-    return {unavailable};
+  if (!universe.find_craft(destination)) return {unavailable};
   if (previous == destination) return {unchanged};
 
   if (!pilot.assign(universe, destination)) return {unavailable};
