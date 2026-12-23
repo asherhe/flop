@@ -3,6 +3,7 @@
 #include <array>
 #include <map>
 #include <memory>
+#include <numbers>
 #include <optional>
 #include <span>
 #include <string>
@@ -92,6 +93,10 @@ struct PlanetDraw {
   double radius_meters{};
   float radius_pixels{};
   config::BodyVisualConfig visual;
+  Vec2d sun_direction{};
+  double surface_angle_rad{};
+  float sun_intensity{};
+  bool root{};
 };
 enum class HudAnchor { top_left, bottom_center, bottom_right };
 enum class HudControl { velocity_reference, altitude_reference, auto_steer };
@@ -176,6 +181,8 @@ struct PostProcessSettings {
 
   [[nodiscard]] float effective_exposure_stops() const;
 };
+inline constexpr double flight_virtual_fov_rad = std::numbers::pi / 3;
+
 struct FlightDrawData {
   double ut_sec{};
   Viewport viewport{};
@@ -187,6 +194,7 @@ struct FlightDrawData {
   std::vector<std::pair<world::CraftId, Vec2d>> craft_pixels;
   std::vector<PlanetDraw> planets;
   std::vector<TerrainDraw> terrain;
+  std::vector<TerrainDraw> trajectories;
   std::vector<SpriteDraw> sprites;
   std::vector<LightDraw> lights;
   std::vector<ParticleDraw> particles;

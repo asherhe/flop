@@ -47,6 +47,7 @@ class TextureCache;
 class PipelineCache;
 class PostProcessor;
 class MapPass;
+class PlanetPass;
 class UiPass;
 class BackgroundPass;
 namespace material {
@@ -141,6 +142,7 @@ private:
   SDL_Window *window_{};
   SDL_GPUDevice *device_{};
   std::unique_ptr<FlightTargets> flight_targets_;
+  std::unique_ptr<PlanetPass> flight_planets_;
   SDL_GPUSampler *sprite_sampler_{};
   shader::ShaderRegistry shader_registry_;
   shader::ShaderFormat shader_format_{};

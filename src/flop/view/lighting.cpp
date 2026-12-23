@@ -60,26 +60,29 @@ float SolarExposure::update(Vec2d to_sun, double ut_sec) {
   return static_cast<float>(stops_);
 }
 
-float sun_visibility(Vec2d craft_to_sun, Vec2d body_to_craft, float sun_radius, float body_radius) {
-  const float sx = static_cast<float>(craft_to_sun.x), sy = static_cast<float>(craft_to_sun.y);
-  const float x = static_cast<float>(body_to_craft.x), y = static_cast<float>(body_to_craft.y);
-  const float distance = std::hypot(sx, sy);
+float sun_visibility(
+    Vec2d craft_to_sun, Vec2d body_to_craft, double sun_radius, double body_radius
+) {
+  const auto [sx, sy] = craft_to_sun;
+  const auto [x, y] = body_to_craft;
+  const double distance = std::hypot(sx, sy);
   if (!(distance > 0) || !std::isfinite(distance) || !std::isfinite(x) || !std::isfinite(y) ||
       !(sun_radius > 0) || !(body_radius > 0) || !std::isfinite(sun_radius) ||
       !std::isfinite(body_radius))
     return 1.0f;
-  const float ux = sx / distance, uy = sy / distance;
+  const double ux = sx / distance, uy = sy / distance;
   // find the closest point on the ray from the craft toward the sun
-  const float t = std::max(-(ux * x + uy * y), 0.0f);
-  const float altitude = std::hypot(x + t * ux, y + t * uy) - body_radius;
-  const float apparent_radius = (sun_radius / distance) * t;
+  const double t = std::max(-(ux * x + uy * y), 0.0);
+  const double altitude = std::hypot(x + t * ux, y + t * uy) - body_radius;
+  const double apparent_radius = (sun_radius / distance) * t;
   // at zero projected sun size use a hard horizon and define its boundary as half visible
   if (!(apparent_radius > 0)) return altitude > 0 ? 1.0f : (altitude < 0 ? 0.0f : 0.5f);
-  const float h = std::clamp(altitude / apparent_radius, -1.0f, 1.0f);
+  const double h = std::clamp(altitude / apparent_radius, -1.0, 1.0);
   // the area of visible sun disk (in apparent radii) is the integral of 2 sqrt(1 - x^2) from -1 to
   // h
-  return 0.5f +
-         (h * std::sqrt(std::max(0.0f, 1.0f - h * h)) + std::asin(h)) / std::numbers::pi_v<float>;
+  return static_cast<float>(
+      0.5 + (h * std::sqrt(std::max(0.0, 1.0 - h * h)) + std::asin(h)) / std::numbers::pi
+  );
 }
 
 SpriteSunlight to_sprite_local(const Sunlight &sunlight, double sprite_angle) {

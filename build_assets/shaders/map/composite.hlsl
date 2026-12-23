@@ -9,6 +9,10 @@ cbuffer MapComposite : register(b0, space3) {
 [[vk::combinedImageSampler]] SamplerState orbit_sampler : register(s1, space2);
 [[vk::combinedImageSampler]] Texture2D coverage : register(t2, space2);
 [[vk::combinedImageSampler]] SamplerState coverage_sampler : register(s2, space2);
+[[vk::combinedImageSampler]] Texture2D trajectories : register(t3, space2);
+[[vk::combinedImageSampler]] SamplerState trajectory_sampler : register(s3, space2);
+[[vk::combinedImageSampler]] Texture2D planet_coverage : register(t4, space2);
+[[vk::combinedImageSampler]] SamplerState planet_sampler : register(s4, space2);
 
 struct VertexOutput {
   float4 position : SV_Position;
@@ -33,6 +37,9 @@ float4 fragment(VertexOutput input) : SV_Target0 {
     float4 orbit = orbits.SampleLevel(orbit_sampler, center / extents.zw, 0);
     float visible = 1.0 - coverage.SampleLevel(coverage_sampler, uv, 0).a;
     background = orbit.rgb * visible + background * (1.0 - orbit.a * visible);
+    const float4 route = trajectories.SampleLevel(trajectory_sampler, center / extents.zw, 0);
+    const float route_visible = 1.0 - planet_coverage.SampleLevel(planet_sampler, uv, 0).a;
+    background = route.rgb * route_visible + background * (1.0 - route.a * route_visible);
   }
   return float4(background, 1);
 }

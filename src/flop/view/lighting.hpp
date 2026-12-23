@@ -53,7 +53,9 @@ private:
   double stops_{};
 };
 // visibility of the sun from a craft relative to its parent body
-float sun_visibility(Vec2d craft_to_sun, Vec2d body_to_craft, float sun_radius, float body_radius);
+float sun_visibility(
+    Vec2d craft_to_sun, Vec2d body_to_craft, double sun_radius, double body_radius
+);
 SpriteSunlight to_sprite_local(const Sunlight &sunlight, double sprite_angle);
 
 // normal-less point light response; radii and distance share the same units

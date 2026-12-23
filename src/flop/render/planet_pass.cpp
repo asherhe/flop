@@ -62,6 +62,8 @@ struct Atmosphere {
   shader::Float4 mie_absorption;
   float show_sample_count;
   float output_transmittance;
+  shader::Float4 eye;
+  shader::Float4 ray;
 };
 
 struct Scattering {
@@ -102,7 +104,7 @@ Scattering scattering(const config::AtmosphereVisualConfig &config) {
       std::clamp(number("_MiePhaseG", 0.0f), -0.99f, 0.99f),
       coefficient("_RayleighScatteringCoeff"),
       coefficient("_MieScatteringCoeff"),
-    coefficient("_MieAbsorptionCoeff")
+      coefficient("_MieAbsorptionCoeff")
   };
 }
 
@@ -134,9 +136,8 @@ void store_transmittance(
     std::span<std::uint16_t, 4> pixel, const Scattering &atmosphere, AtmosphereColumn column
 ) {
   for (int channel = 0; channel < 3; ++channel) {
-    const double tau =
-        atmosphere.rayleigh[channel] * column.rayleigh +
-        (atmosphere.mie[channel] + atmosphere.mie_absorption[channel]) * column.mie;
+    const double tau = atmosphere.rayleigh[channel] * column.rayleigh +
+                       (atmosphere.mie[channel] + atmosphere.mie_absorption[channel]) * column.mie;
     pixel[channel] = static_cast<std::uint16_t>(std::lround(65535.0 * std::exp(-tau)));
   }
   pixel[3] = 65535;
@@ -165,7 +166,9 @@ SDL_GPUTexture *prepare_transmittance(
         column.mie *= 2;
       }
       const auto texel = (row * transmittance_samples + i) * channels;
-      store_transmittance(std::span<std::uint16_t, 4>{pixels.data() + texel, 4}, atmosphere, column);
+      store_transmittance(
+          std::span<std::uint16_t, 4>{pixels.data() + texel, 4}, atmosphere, column
+      );
     }
   }
   return textures.get_rgba16("planet transmittance " + name, transmittance_samples, 2, pixels);
@@ -190,7 +193,8 @@ SDL_GPUTexture *prepare_sun_transmittance(
       const double distance = std::lerp(shortest, longest, static_cast<double>(x) / (width - 1));
       AtmosphereColumn column;
       if (distance > 0.0) {
-        const double projection = (shell * shell - r_squared - distance * distance) / (2 * distance);
+        const double projection =
+            (shell * shell - r_squared - distance * distance) / (2 * distance);
         const double impact_squared = std::max(0.0, r_squared - projection * projection);
         column = integrate_column(
             atmosphere, radius, impact_squared, std::max(0.0, projection), projection + distance
@@ -202,17 +206,24 @@ SDL_GPUTexture *prepare_sun_transmittance(
         }
       }
       const auto texel = (y * width + x) * 4;
-      store_transmittance(std::span<std::uint16_t, 4>{pixels.data() + texel, 4}, atmosphere, column);
+      store_transmittance(
+          std::span<std::uint16_t, 4>{pixels.data() + texel, 4}, atmosphere, column
+      );
     }
   }
   return textures.get_rgba16("planet sun transmittance " + name, width, height, pixels);
 }
 
 std::optional<view::PlanetGrid> visible_planet_grid(
-    const view::MapDiscDraw &body, view::Viewport viewport, const Scattering *atmosphere
+    const view::MapDiscDraw &body,
+    view::Viewport viewport,
+    const Scattering *atmosphere,
+    double focal_length_pixels = 0
 ) {
+  const double extension =
+      focal_length_pixels > 0 ? std::hypot(viewport.width, viewport.height) : 0;
   const double padding =
-      atmosphere ? atmosphere->height * body.radius_pixels / body.radius_meters : 0.0;
+      atmosphere ? atmosphere->height * body.radius_pixels / body.radius_meters + extension : 0.0;
   return view::PlanetGrid::visible(body.center_pixels, body.radius_pixels, viewport, padding);
 }
 
@@ -348,7 +359,9 @@ PlanetPass::PlanetPass(
        {"mie_absorption", shader::uniform_source<Atmosphere, &Atmosphere::mie_absorption>()},
        {"show_sample_count", shader::uniform_source<Atmosphere, &Atmosphere::show_sample_count>()},
        {"output_transmittance",
-        shader::uniform_source<Atmosphere, &Atmosphere::output_transmittance>()}}
+        shader::uniform_source<Atmosphere, &Atmosphere::output_transmittance>()},
+       {"eye", shader::uniform_source<Atmosphere, &Atmosphere::eye>()},
+       {"ray", shader::uniform_source<Atmosphere, &Atmosphere::ray>()}}
   );
   drawing_->transmittance = shader::find_texture_slot(haze, format, "transmittance_lut");
   drawing_->sun_transmittance = shader::find_texture_slot(haze, format, "sun_transmittance_lut");
@@ -403,7 +416,10 @@ void PlanetPass::prepare(
     auto &material = drawing_->materials.at(body.name);
     if (!material.atmosphere || material.atmosphere->height <= 0.0) continue;
     if (material.transmittance && material.sun_transmittance) continue;
-    if (!visible_planet_grid(body, map.viewport, &*material.atmosphere)) continue;
+    if (!visible_planet_grid(
+            body, map.viewport, &*material.atmosphere, map.virtual_focal_length_pixels
+        ))
+      continue;
     if (!material.transmittance)
       material.transmittance =
           prepare_transmittance(textures, body.name, *material.atmosphere, body.radius_meters);
@@ -427,8 +443,10 @@ void PlanetPass::record(
     const auto &material = drawing.materials.at(body.name);
     const auto atmosphere =
         material.transmittance && material.sun_transmittance && body.radius_meters > 0.0
-            ? &*material.atmosphere : nullptr;
-    const auto grid = visible_planet_grid(body, map.viewport, atmosphere);
+            ? &*material.atmosphere
+            : nullptr;
+    const auto grid =
+        visible_planet_grid(body, map.viewport, atmosphere, map.virtual_focal_length_pixels);
     if (!grid) continue;
     drawing.resize(map.viewport);
     const float width = static_cast<float>(grid->extent.width);
@@ -480,9 +498,8 @@ void PlanetPass::record(
       SDL_DrawGPUPrimitives(composite_pass, 4, 1, 0, 0);
     };
 
-    const auto shell_radius = atmosphere
-        ? static_cast<float>(1.0 + atmosphere->height / body.radius_meters)
-        : 1.0f;
+    const auto shell_radius =
+        atmosphere ? static_cast<float>(1.0 + atmosphere->height / body.radius_meters) : 1.0f;
     const Surface surface{
         {static_cast<float>(grid->normalized_origin.x),
          static_cast<float>(grid->normalized_origin.y),
@@ -529,10 +546,7 @@ void PlanetPass::record(
         mie_absorption[channel] *= radius;
       }
       Atmosphere haze{
-          {surface.disc[0],
-           surface.disc[1],
-           surface.disc[2],
-           shell_radius},
+          {surface.disc[0], surface.disc[1], surface.disc[2], shell_radius},
           surface.sun_direction,
           {radius / atmosphere->rayleigh_height,
            radius / atmosphere->mie_height,
@@ -542,15 +556,39 @@ void PlanetPass::record(
           mie,
           mie_absorption,
           show_sample_count ? 1.0f : 0.0f,
-          0.0f
+          0.0f,
+          {},
+          {},
       };
+      const auto focal = map.virtual_focal_length_pixels;
+      if (focal > 0) {
+        const Vec2d screen_center{map.viewport.width * 0.5, map.viewport.height * 0.5};
+        const auto eye = (screen_center - body.center_pixels) / body.radius_pixels;
+        const auto depth = focal / body.radius_pixels;
+        const auto ray = (grid->origin_pixels - screen_center) / focal;
+        haze.eye = {
+            static_cast<float>(eye.x),
+            static_cast<float>(-eye.y),
+            static_cast<float>(depth),
+            static_cast<float>(eye.dot(eye) + depth * depth - 1.0)
+        };
+        haze.ray = {
+            static_cast<float>(ray.x),
+            static_cast<float>(ray.y),
+            static_cast<float>(view::PlanetGrid::pixels_per_texel / focal),
+            0
+        };
+      }
       const auto bind_atmosphere = [&](SDL_GPURenderPass *pass) {
         shader::push_uniforms(commands, drawing.atmosphere, haze, drawing.scratch);
         shader::bind_texture(
             pass, drawing.transmittance, material.transmittance, drawing.transmittance_sampler
         );
         shader::bind_texture(
-            pass, drawing.sun_transmittance, material.sun_transmittance, drawing.transmittance_sampler
+            pass,
+            drawing.sun_transmittance,
+            material.sun_transmittance,
+            drawing.transmittance_sampler
         );
       };
       if (!show_sample_count) {

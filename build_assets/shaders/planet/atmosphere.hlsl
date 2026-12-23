@@ -9,6 +9,8 @@ cbuffer Atmosphere : register(b0, space3) {
   float4 mie_absorption;
   float show_sample_count;
   float output_transmittance;
+  float4 eye;
+  float4 ray;
 };
 
 [[vk::combinedImageSampler]] Texture2D transmittance_lut : register(t0, space2);
@@ -141,7 +143,74 @@ float3 scene_transmittance(float2 center, float impact) {
   return transmission / rays;
 }
 
+float4 perspective_atmosphere(float2 position) {
+  const float2 image = ray.xy + position * ray.z;
+  const float3 direction = normalize(float3(image.x, -image.y, -1.0));
+  const float projected_eye = dot(eye.xyz, direction);
+  const float shell_squared = disc.w * disc.w;
+  const float shell_offset = eye.w - (shell_squared - 1.0);
+  const float shell_discriminant = projected_eye * projected_eye - shell_offset;
+  if (shell_discriminant <= 0.0) return float4(output_transmittance.xxx, 0.0);
+  const float shell_distance = sqrt(shell_discriminant);
+  const float back = -projected_eye + shell_distance;
+  if (back <= 0.0) return float4(output_transmittance.xxx, 0.0);
+  const float front = max(0.0, shell_offset / back);
+
+  // A camera below the reference sphere sees a virtual ground at its local datum.
+  const float ground_offset = max(0.0, eye.w);
+  const float ground_discriminant = projected_eye * projected_eye - ground_offset;
+  const bool hits_ground = ground_discriminant > 0.0 && projected_eye < 0.0;
+  const float ground_distance = hits_ground
+      ? ground_offset / (-projected_eye + sqrt(ground_discriminant)) : back;
+  const float end = max(front, min(back, ground_distance));
+  const float closest = clamp(-projected_eye, front, end);
+  const float3 light_direction = normalize(sun.xyz);
+  const float cos_theta = -dot(light_direction, direction);
+  const float g = density.z;
+  const float pi = 3.14159265;
+  const float2 phase = float2(
+      3.0 * (1.0 + cos_theta * cos_theta) / (16.0 * pi),
+      (1.0 - g * g) / (4.0 * pi * pow(1.0 + g * g - 2.0 * g * cos_theta, 1.5)));
+  uint sun_width, sun_height;
+  sun_transmittance_lut.GetDimensions(sun_width, sun_height);
+  const float2 lut_size = float2(sun_width, sun_height);
+  const float horizon = sqrt(shell_squared - 1.0);
+  float3 transmission = 1.0;
+  float3 color = 0.0;
+
+  // provisional quadrature budget, concentrated toward the closest point on each side
+  const int samples = 12;
+  [loop] for (int i = 0; i < 2 * samples; ++i) {
+    const bool near_side = i < samples;
+    const float span = near_side ? closest - front : end - closest;
+    if (span <= 0.0) continue;
+    const float u = ((near_side ? samples - i : i - samples + 1) - 0.5) / samples;
+    const float distance = closest + (near_side ? -1.0 : 1.0) * span * u * u;
+    const float step_size = 2.0 * span * u / samples;
+    const float radius_offset = eye.w + distance * (2.0 * projected_eye + distance);
+    const float radius_squared = max(1.0, 1.0 + radius_offset);
+    const float altitude = max(0.0, radius_offset / (sqrt(radius_squared) + 1.0));
+    const float2 optical_depth = exp(-altitude * density.xy) * step_size;
+    const float3 rayleigh_depth = rayleigh.rgb * optical_depth.x;
+    const float3 mie_depth = mie.rgb * optical_depth.y;
+    const float3 extinction = rayleigh_depth + mie_depth + mie_absorption.rgb * optical_depth.y;
+    const float3 step_transmission = exp(-extinction);
+    const float3 weight = lerp(
+        1.0, (1.0 - step_transmission) / max(extinction, 1e-4), step(1e-4, extinction));
+    if (output_transmittance == 0.0) {
+      const float3 point = eye.xyz + distance * direction;
+      color += transmission * weight * (phase.x * rayleigh_depth + phase.y * mie_depth) *
+          sunlight_transmittance(radius_squared, dot(point, light_direction), disc.w, horizon, lut_size);
+    }
+    transmission *= step_transmission;
+  }
+  if (output_transmittance == 0.0) return float4(color * (pi * sun.w), 0.0);
+  const float opacity = 1.0 - saturate(dot(transmission, float3(0.2126, 0.7152, 0.0722)));
+  return float4(transmission, opacity);
+}
+
 float4 fragment(float4 position : SV_Position) : SV_Target0 {
+  [branch] if (ray.z > 0.0) return perspective_atmosphere(position.xy);
   const float2 center = disc.xy + position.xy * disc.z;
   if (disc.w <= 1.0) return float4(output_transmittance.xxx, 0.0);
   const float impact = length(center);

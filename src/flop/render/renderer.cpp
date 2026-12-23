@@ -18,6 +18,7 @@
 #include "flop/render/map_pass.hpp"
 #include "flop/render/material/registry.hpp"
 #include "flop/render/pipeline_cache.hpp"
+#include "flop/render/planet_pass.hpp"
 #include "flop/render/post_processor.hpp"
 #include "flop/render/shader/binding.hpp"
 #include "flop/render/texture_cache.hpp"
@@ -527,6 +528,7 @@ Renderer::~Renderer() {
     particle_materials_.clear();
     terrain_pass_.reset();
     map_pass_.reset();
+    flight_planets_.reset();
     ui_pass_.reset();
     post_processor_.reset();
     background_pass_.reset();
@@ -624,13 +626,49 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
     };
     targets.resize(width, height);
     bool draw_terrain = false;
-    if (draw_geometry && !frame.terrain.empty()) {
+    std::vector<view::TerrainDraw> flight_strips;
+    if (draw_geometry && (!frame.terrain.empty() || !frame.trajectories.empty())) {
+      flight_strips.reserve(frame.terrain.size() + frame.trajectories.size());
+      flight_strips.insert(
+          flight_strips.end(), frame.trajectories.begin(), frame.trajectories.end()
+      );
+      flight_strips.insert(flight_strips.end(), frame.terrain.begin(), frame.terrain.end());
       if (!terrain_pass_) {
         terrain_pass_ = std::make_unique<TerrainPass>(
             device_, shader_registry_.find("shader:map/trajectory"), shader_format_, *pipelines_
         );
       }
-      draw_terrain = terrain_pass_->upload(commands, frame.terrain);
+      draw_terrain = terrain_pass_->upload(commands, flight_strips);
+    }
+
+    view::MapDrawData planets;
+    if (draw_geometry && !frame.planets.empty()) {
+      planets.viewport = frame.viewport;
+      planets.virtual_focal_length_pixels =
+          std::min(width, height) / (2 * std::tan(view::flight_virtual_fov_rad / 2));
+      std::vector<config::BodyVisualConfig> visuals;
+      visuals.reserve(frame.planets.size());
+      for (const auto &body : frame.planets) {
+        planets.bodies.push_back({
+            {body.center_pixels.x, body.center_pixels.y},
+            body.radius_pixels,
+            body.root,
+            0,
+            {},
+            body.name,
+            body.sun_direction,
+            body.surface_angle_rad,
+            body.sun_intensity,
+            body.radius_meters,
+        });
+        visuals.push_back(body.visual);
+      }
+      if (!flight_planets_) {
+        flight_planets_ = std::make_unique<PlanetPass>(
+            device_, shader_registry_, shader_format_, *pipelines_, scene_format, sprite_sampler_
+        );
+      }
+      flight_planets_->prepare(*textures_, planets, visuals);
     }
 
     SDL_GPUColorTargetInfo normal_target{};
@@ -725,9 +763,17 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
       );
       background_pass_->record(commands, pass, framing);
     }
+    if (!planets.bodies.empty()) {
+      scene_pass.reset();
+      flight_planets_->record(commands, targets.scene, planets);
+      target.load_op = SDL_GPU_LOADOP_LOAD;
+      scene_pass.reset(SDL_BeginGPURenderPass(commands, &target, 1, nullptr));
+      pass = scene_pass.get();
+      if (!pass) throw failure("resume flight scene after planets");
+    }
     if (draw_geometry) {
       if (draw_terrain)
-        terrain_pass_->draw(commands, pass, camera, frame.terrain, uniform_scratch_);
+        terrain_pass_->draw(commands, pass, camera, flight_strips, uniform_scratch_);
       SDL_GPUGraphicsPipeline *pipeline = nullptr;
       const auto bind_pipeline = [&](const PreparedMaterial &prepared) {
         if (pipeline == prepared.pipeline) return;

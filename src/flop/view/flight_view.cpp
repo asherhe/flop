@@ -9,8 +9,10 @@
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/craft/plugins/resource.hpp"
 #include "flop/view/font7x9.hpp"
+#include "flop/view/map_draw_data.hpp"
 #include "flop/view/particle_scene.hpp"
 #include "flop/view/text_format.hpp"
+#include "flop/world/atmospheric_motion.hpp"
 #include "flop/world/coord_frame.hpp"
 
 namespace flop::view {
@@ -398,6 +400,13 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
       throw std::invalid_argument("missing visual for body " + body.name());
     const auto sample = universe.sample_live_body(body.id(), focus.origin_id).value();
     const Vec2d pos = sample.state.position - focus.position - camera_offset;
+    const auto sun_position =
+        sun != universe.bodies().end()
+            ? universe.sample_live_body(sun->id(), focus.origin_id).value().state.position
+            : Vec2d{};
+    const auto to_sun = sun_position - sample.state.position;
+    const auto sun_distance = to_sun.length();
+    const auto insolation = compute_sunlight(to_sun);
     result.planets.push_back({
         body.name(),
         pos,
@@ -405,6 +414,10 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
         body.config().radius_meters,
         static_cast<float>(body.config().radius_meters * pixels_per_meter),
         *visual,
+        sun_distance > 0 ? (to_sun / sun_distance).rotate(-projection.orientation_rad) : Vec2d{},
+        body.rotation().angle_rad(result.ut_sec) - projection.orientation_rad,
+        insolation.color[0],
+        !universe.orbital_origins().origin(universe.origin_id(body.name())).parent,
     });
     if (context.terrain_views && projection.viewport.width > 0 && projection.viewport.height > 0) {
       const auto color = parse_hex_color(visual->color);
@@ -445,6 +458,31 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
     }
   }
 
+  if (const auto sample = universe.sample_live_craft(context.subject);
+      sample && world::in_atmosphere(universe.body(sample->output_origin_id), sample->state) &&
+      !universe.landed_state(context.subject)) {
+    const double end_ut = sample->ut_sec + world::atmospheric_forecast_duration_sec;
+    const orbit::OrbitState seed{sample->ut_sec, sample->state, sample->output_origin_id};
+    const orbit::OrbitPatchSegments nominal{{{seed, sample->ut_sec, end_ut}}, end_ut};
+    if (const auto route = universe.predict_atmosphere(context.subject, nominal, end_ut)) {
+      TrajectoryPath path;
+      path.origin_id = sample->output_origin_id;
+      for (const auto &point : route->passage)
+        path.samples.push_back({point.epoch, point.state.position});
+      const auto origin =
+          view_frame.to_local(universe.orbital_origins(), {sample->ut_sec, {}, path.origin_id})
+              .position;
+      std::vector<std::vector<Vec2d>> strips;
+      (void)draw_trajectory_path(
+          path, universe.orbital_origins(), path.origin_id, origin, projection, 3.0, strips
+      );
+      for (const auto &strip : strips) {
+        auto &draw = result.trajectories.emplace_back(craft_trajectory_color.srgb_to_linear());
+        for (const auto point : strip)
+          draw.vertices.push_back({static_cast<float>(point.x), static_cast<float>(point.y)});
+      }
+    }
+  }
   for (const auto &craft : universe.crafts()) {
     const auto id = static_cast<world::CraftId>(craft.runtime_id());
     const auto sample = universe.sample_live_craft(id).value();
@@ -482,12 +520,18 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
     std::array<float, 3> shine_rgb{};
     const auto &parent = universe.orbital_origins().origin(primary);
     if (sun != universe.bodies().end() && parent.parent) {
-      const float visibility = sun_visibility(
-          to_sun,
-          craft_position,
-          static_cast<float>(sun->config().radius_meters),
-          static_cast<float>(universe.body(parent.name).config().radius_meters)
-      );
+      const auto &body = universe.body(parent.name);
+      const auto radius = body.config().radius_meters;
+      const world::TerrainProfile terrain(body.name(), radius);
+      double shadow_radius = radius;
+      const auto distance = craft_position.length();
+      if (distance < radius + terrain.maximum_relief_m()) {
+        const auto longitude = std::atan2(craft_position.y, craft_position.x) -
+                               body.rotation().angle_rad(result.ut_sec);
+        shadow_radius = std::min(distance, radius + terrain.elevation(longitude));
+      }
+      const float visibility =
+          sun_visibility(to_sun, craft_position, sun->config().radius_meters, shadow_radius);
       for (std::size_t i = 0; i < 3; ++i)
         sunlight.color[i] *= visibility;
     }
