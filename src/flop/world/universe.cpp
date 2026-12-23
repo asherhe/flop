@@ -37,20 +37,6 @@ struct PreparedCrossing {
   orbit::OrbitState destination;
 };
 
-AtmosphericState advance_atmospheric_interval(
-    const CelestialBody &body, const craft::Craft &craft, AtmosphericState start, double end_ut
-) {
-  auto end = advance_atmosphere(body, craft, start, end_ut);
-  if (end.orbit.epoch < end_ut) {
-    const auto elapsed_sec = end_ut - end.orbit.epoch;
-    end.orbit.state =
-        orbit::UniversalPropagator(body.gravitational_parameter(), end.orbit).state_at(end_ut);
-    end.orbit.epoch = end_ut;
-    end.angle_rad += elapsed_sec * end.angular_velocity_rad_per_s;
-  }
-  return end;
-}
-
 double event_limit(std::span<const TimedEventCandidate> candidates, double end_ut) {
   const auto first = std::ranges::min_element(candidates, {}, &TimedEventCandidate::ut_sec);
   return first == candidates.end() ? end_ut : std::min(end_ut, first->ut_sec);

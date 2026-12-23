@@ -25,6 +25,7 @@ struct AtmosphericState {
 inline constexpr double atmospheric_max_step_sec = 2.0;
 inline constexpr double atmospheric_surface_step_sec = 0.1;
 inline constexpr double atmospheric_boundary_tolerance_meters = 1e-6;
+inline constexpr double atmospheric_boundary_tolerance_sec = 1e-8;
 inline constexpr double atmospheric_forecast_duration_sec = 1800.0;
 inline constexpr double atmospheric_turn_rad = 0.06;
 inline constexpr double atmospheric_fractional_speed_change = 0.03;
@@ -152,7 +153,7 @@ inline constexpr double atmospheric_speed_floor_m_per_s = 10.0;
     if (!continues(next)) {
       double inside_sec = 0;
       double outside_sec = dt_sec;
-      while (outside_sec - inside_sec > 1e-8) {
+      while (outside_sec - inside_sec > atmospheric_boundary_tolerance_sec) {
         const double middle_sec = (inside_sec + outside_sec) / 2;
         auto middle = integrate(state, d, middle_sec);
         if (continues(middle)) {
@@ -167,6 +168,20 @@ inline constexpr double atmospheric_speed_floor_m_per_s = 10.0;
     if (samples) samples->push_back(state.orbit);
   }
   return state;
+}
+
+[[nodiscard]] inline AtmosphericState advance_atmospheric_interval(
+    const CelestialBody &body, const craft::Craft &craft, AtmosphericState start, double end_ut
+) {
+  auto end = advance_atmosphere(body, craft, start, end_ut);
+  if (end.orbit.epoch < end_ut) {
+    const auto elapsed_sec = end_ut - end.orbit.epoch;
+    end.orbit.state =
+        orbit::UniversalPropagator(body.gravitational_parameter(), end.orbit).state_at(end_ut);
+    end.orbit.epoch = end_ut;
+    end.angle_rad += elapsed_sec * end.angular_velocity_rad_per_s;
+  }
+  return end;
 }
 
 } // namespace flop::world

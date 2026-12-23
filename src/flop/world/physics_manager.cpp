@@ -1569,7 +1569,14 @@ void PhysicsManager::certify_coast(
 ) {
   if (local.world.has_terrain() || !local.world.contact_timing().pairs.empty() ||
       std::ranges::any_of(step.inputs, [&](const auto &item) {
-        return universe.landed_state(item.first);
+        if (universe.landed_state(item.first)) return true;
+        const auto sample = universe.sample_live_craft(item.first);
+        if (!sample) return false;
+        const auto &body = universe.body(sample->output_origin_id);
+        if (!body.atmosphere()) return false;
+        const auto shell = body.config().radius_meters + body.atmosphere()->extent_meters;
+        const auto travel = sample->state.velocity.length() * (end_ut - universe.ut_sec());
+        return sample->state.position.length() <= shell + travel;
       }))
     return;
   for (auto a = step.inputs.begin(); a != step.inputs.end(); ++a) {
@@ -2147,6 +2154,52 @@ std::vector<std::pair<CraftId, TerrainForecast>> PhysicsManager::forecast_ground
       assumptions.parts.push_back({part.part_id(), position, angle, polygons});
     }
 
+    std::optional<AtmosphericState> atmospheric_start;
+    double aerodynamic_acceleration_m_per_s2 = 0;
+    if (!sample_world && mass.total_mass_kg > 0) {
+      const auto &primary = universe.body(seed.origin_id);
+      if (primary.atmosphere()) {
+        const auto current = craft.state_at(now);
+        if (in_atmosphere(primary, current)) {
+          atmospheric_start = AtmosphericState{
+              {now, current, seed.origin_id},
+              assumptions.attitude_rad,
+              assumptions.spin_rad_per_s,
+          };
+          const auto &air = *primary.atmosphere();
+          const double density = air.density_kg_per_m3(-TerrainProfile::maximum_elevation_m);
+          const auto air_velocity =
+              current.velocity - primary.air_velocity_m_per_s(current.position);
+          const double spin = assumptions.spin_rad_per_s - primary.rotation().rate_rad_per_s();
+          const auto inertia_per_mass = mass.moment_of_inertia_kg_m2 / mass.total_mass_kg;
+          double projected_area_m2 = 0;
+          double angular_damping_m5_per_s = 0;
+          for (const auto &part : craft.parts()) {
+            projected_area_m2 += std::max(
+                {part.aero.transverse_m2, part.aero.axial_front_m2, part.aero.axial_rear_m2}
+            );
+            angular_damping_m5_per_s += part.aero.angular_damping_m5_per_s;
+          }
+          const double speed_bound =
+              std::hypot(air_velocity.length(), std::sqrt(inertia_per_mass) * spin) +
+              4 * primary.config().surface_gravity_m_per_s2 * (end_ut - now);
+          const double lever = assumptions.extent_m;
+          const double point_speed =
+              inertia_per_mass > 0
+                  ? speed_bound * std::hypot(1.0, lever / std::sqrt(inertia_per_mass))
+                  : speed_bound;
+          const double force = 0.5 * density * projected_area_m2 * point_speed * point_speed;
+          aerodynamic_acceleration_m_per_s2 = force / mass.total_mass_kg;
+          if (inertia_per_mass > 0) {
+            const double spin_bound = speed_bound / std::sqrt(inertia_per_mass);
+            assumptions.max_angular_acceleration =
+                (lever * force + density * angular_damping_m5_per_s * spin_bound) /
+                mass.moment_of_inertia_kg_m2;
+          }
+        }
+      }
+    }
+
     // Bound the anchor before switching primaries. While all body-relative
     // distances stay above half their initial values, each possible gravity
     // source has a known acceleration bound.
@@ -2195,7 +2248,10 @@ std::vector<std::pair<CraftId, TerrainForecast>> PhysicsManager::forecast_ground
         const bool clear = std::ranges::all_of(universe.bodies_, [&](const auto &body) {
           const auto [radius, speed, body_acceleration] = separation[index++];
           const double travel =
-              duration * (speed + 0.5 * (acceleration + body_acceleration) * duration);
+              duration *
+              (speed + 0.5 *
+                           (acceleration + body_acceleration + aerodynamic_acceleration_m_per_s2) *
+                           duration);
           return travel < radius / 2 &&
                  radius - travel - solver_extent - assumptions.extent_m >
                      body.config().radius_meters + TerrainProfile::maximum_elevation_m;
@@ -2260,7 +2316,7 @@ std::vector<std::pair<CraftId, TerrainForecast>> PhysicsManager::forecast_ground
         continue;
       }
       const auto previous = terrain_plans_.find(key);
-      if (!integrates && loads.empty() && previous != terrain_plans_.end()) {
+      if (!integrates && !atmospheric_start && loads.empty() && previous != terrain_plans_.end()) {
         const auto &forecast = previous->second;
         const auto &prior = forecast.motion;
         if (forecast.certified_through_ut_sec >= end_ut && prior.trajectory == motion.trajectory &&
@@ -2341,6 +2397,17 @@ std::vector<std::pair<CraftId, TerrainForecast>> PhysicsManager::forecast_ground
                               local_center.rotate(frame_at_start.orientation_rad);
           const auto sample = [&](double ut) -> std::optional<CoordState> {
             try {
+              if (atmospheric_start) {
+                const auto &primary = universe.body(atmospheric_start->orbit.origin_id);
+                const auto state =
+                    advance_atmospheric_interval(primary, craft, *atmospheric_start, ut);
+                const auto offset = origins.offset(state.orbit.origin_id, target, ut);
+                return CoordState{
+                    {state.orbit.state.position + offset.position, state.angle_rad},
+                    state.orbit.state.velocity + offset.velocity,
+                    state.angular_velocity_rad_per_s,
+                };
+              }
               auto state = propagator ? propagator->state_at(ut) : arc.state;
               const auto offset_to_body = origins.offset(arc.origin_id, target, ut);
               state.position += offset_to_body.position;
@@ -2369,8 +2436,8 @@ std::vector<std::pair<CraftId, TerrainForecast>> PhysicsManager::forecast_ground
               if (!gravity) return {};
               const auto dt = hi - now;
               const auto speed = local_velocity.length() + dt * local_acceleration.length();
-              *gravity += local_acceleration.length() + 2 * std::abs(spin) * speed +
-                          spin * spin * (offset.length() + dt * speed);
+              *gravity += aerodynamic_acceleration_m_per_s2 + local_acceleration.length() +
+                          2 * std::abs(spin) * speed + spin * spin * (offset.length() + dt * speed);
               for (const auto origin : relative_arcs) {
                 const auto &body_arc = origins.origin(origin);
                 const auto extra = arc_acceleration(
