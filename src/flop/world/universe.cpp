@@ -1123,7 +1123,7 @@ TickResult Universe::advance_motion(
       record_advance_failure(error);
     }
   }
-  if (ut_sec_ > interval.start) physics_manager_->settle_supported_craft(*this);
+  if (!result.blocked && ut_sec_ > interval.start) physics_manager_->settle_supported_craft(*this);
   drain_landed_facts(result.facts);
   std::ranges::stable_sort(result.candidates, {}, [](const TimedEventCandidate &candidate) {
     return std::tuple{

@@ -328,6 +328,100 @@ TEST_CASE("Landing sweep settles and holds position at high warp", "[terrain]") 
   CHECK((live->state.position.rotate(-angle_rad) - site.position_meters).length() < 1e-9);
 }
 
+TEST_CASE("Warp requested during surface support advances before landing", "[terrain]") {
+  constexpr double radius_meters = 1000;
+  constexpr double day_length_sec = 100;
+  const double longitude_rad = GENERATE(0.0, 0.2);
+  const double gravity_m_per_s2 = GENERATE(5.0, 8.0, 15.0);
+  const double descent_m_per_s = 2.0;
+  const double half_width_meters = GENERATE(0.5, 1.0);
+  const double half_height_meters = half_width_meters == 0.5 ? 0.5 : 0.25;
+  INFO(
+      "longitude=" << longitude_rad << " gravity=" << gravity_m_per_s2
+                   << " descent=" << descent_m_per_s << " half_width=" << half_width_meters
+  );
+  TerrainProfile terrain{"Planet", radius_meters};
+  Universe world({
+      .bodies = {{"Planet", radius_meters, gravity_m_per_s2, day_length_sec, {}}},
+      .physics = {.enabled = true},
+  });
+  const auto distance_meters =
+      radius_meters + terrain.elevation(longitude_rad) + half_height_meters + 1.5;
+  const auto velocity_m_per_s =
+      Vec2d{-descent_m_per_s, distance_meters * 2 * std::numbers::pi / day_length_sec}.rotate(
+          longitude_rad
+      );
+  const physics::PartColliders shape{
+      .polygons = {
+          {{-half_height_meters, -half_width_meters},
+           {half_height_meters, -half_width_meters},
+           {half_height_meters, half_width_meters},
+           {-half_height_meters, half_width_meters}}
+      }
+  };
+  const auto id = world.add_craft(
+      {"Lander",
+       craft::CraftOrbitState{
+           "Planet", {Vec2d{distance_meters, 0}.rotate(longitude_rad), velocity_m_per_s}, 0
+       },
+       {longitude_rad, 0},
+       {{"Pod",
+         "pod",
+         "Pod",
+         {},
+         0,
+         {},
+         {{"CommandPlugin", true, craft::plugin::CommandConfig{}}}}},
+       true},
+      {{"Pod", "Pod", 10, true, {}, {}, shape}}
+  );
+  SECTION("passive") {}
+  SECTION("controlled") {
+    REQUIRE(world.open_control(id));
+  }
+  const auto settlement = [&](const TickFact &fact) {
+    const auto *landed = std::get_if<LandedSettlement>(&fact);
+    return landed && landed->craft_id == id;
+  };
+  bool requested_warp = false;
+  int settlements = 0;
+  for (int i = 0; i < 1200 && !world.landed_state(id); ++i) {
+    const double before_ut_sec = world.ut_sec();
+    if (requested_warp) {
+      const auto step = world.step();
+      INFO((step.blocked ? step.blocked->detail : ""));
+      CHECK(step.advanced);
+      CHECK(world.ut_sec() > before_ut_sec);
+      for (const auto &fact : step.facts) {
+        if (!settlement(fact)) continue;
+        CHECK_FALSE(step.blocked);
+        CHECK(std::get<LandedSettlement>(fact).ut_sec > before_ut_sec);
+        CHECK(std::get<LandedSettlement>(fact).ut_sec <= world.ut_sec());
+        ++settlements;
+      }
+      REQUIRE_FALSE(step.blocked);
+      continue;
+    }
+    const auto tick = UniverseTickAccess::tick(world, 1.0 / 60);
+    REQUIRE_FALSE(tick.blocked);
+    REQUIRE(std::ranges::none_of(tick.facts, settlement));
+    const auto *local = test::UniversePhysicsAccess::neighborhood(world, id);
+    if (local && local->has_sustained_support(id)) {
+      world.submit(StepWarp{20});
+      const auto service = world.step(StepRequest::service);
+      REQUIRE_FALSE(service.blocked);
+      REQUIRE(std::ranges::none_of(service.facts, settlement));
+      requested_warp = true;
+    }
+  }
+  REQUIRE(requested_warp);
+  REQUIRE(world.landed_state(id));
+  CHECK(settlements == 1);
+  world.submit(StepWarp{20});
+  REQUIRE_FALSE(world.step(StepRequest::service).blocked);
+  CHECK(world.warp().rails_only);
+}
+
 TEST_CASE("Thrust wakes landed motion and settles fuel once after a failed wake", "[terrain]") {
   using namespace craft::plugin;
   constexpr double radius_meters = 1000;

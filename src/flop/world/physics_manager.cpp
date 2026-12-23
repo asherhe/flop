@@ -3772,7 +3772,13 @@ std::vector<WarpLimit> PhysicsManager::warp_limits(Universe &universe, bool prev
   for (const auto id : universe.craft_ids()) {
     const auto reasons = mandatory_reasons(universe, id, preview_held);
     const auto *local = find(id);
-    // Autosteer and settling can be handed off to rails; other reasons still cap warp.
+    if (local && std::holds_alternative<SurfaceFrame>(local->frame) &&
+        (local->world.has_sustained_support(id) || local->world.has_touching_contacts(id) ||
+         local->world.had_contact_impulse(id)))
+      limits.push_back(
+          {id, {}, CONTROLLABLE_WARP_LIMIT, CONTROLLABLE_WARP_INDEX, WarpLimitReason::contact}
+      );
+    // Autosteer and orbital settling can be handed off to rails.
     constexpr std::array warp_reasons{
         std::pair{MandatoryReason::actuation, WarpLimitReason::actuation},
         std::pair{MandatoryReason::pending_part_load, WarpLimitReason::pending_part_load},
