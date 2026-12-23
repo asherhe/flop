@@ -105,8 +105,27 @@ build/windows-debug/tools/gpu_probe/flop_orbit_lighting_capture.exe build/window
 
 At the initial negative-x orbit position and a 135-degree camera rotation, the
 old screen-plane square culls the entire atmosphere grid despite wide-angle rays
-intersecting the shell. An independent integral gives red transmission about
-0.807 at pixel (960, 360); the GPU measured 0.802 and added 0.025 linear red
-of scattering. A ray at (2880, 360) transmitted 1.000. Scene alpha was 1
-throughout and no other atmosphere grid overlapped the sampled scene.
+intersecting the shell. The background ray at pixel (960, 360) now continues
+to the shell exit and has red transmission below 0.01, with 0.088 linear red
+of scattering; the away-facing ray at (2880, 360) transmits 1.000. Scene alpha
+is 1 throughout and no other atmosphere grid overlaps the sampled scene.
 The prior `--blackout` mode captures the same orbit at 1280 x 720 for comparison.
+
+
+# Flight atmosphere depth measurement
+
+Run the same capture with `--depth` and the gray background asset root. It
+compares HDR red transmission on either side of sea level, then compares a
+terrain strip, opaque and half-transparent unlit sprites, a single-pixel sprite,
+an additive particle, and the background at a zoomed-out tangent. The finite
+surfaces are on the flight image plane; depth 1 is the background sentinel.
+Depth values below 1 encode axial distance as `distance / (distance + focal)`.
+The atmospheric integration samples the scene depth at full pixel resolution.
+
+At 128 x 72, the ground transmissions one metre below and above sea level were
+both 0.93457. The ground and opaque craft transmitted 0.85547, the transparent
+sprite 0.85568, the single-pixel sprite 0.85547, the particle 0.85572, and
+the background 0.74451. With sunlight enabled the craft gained 0.02783 red
+from scattering. A separate 200000-step midpoint integration using Hamswell's red extinction coefficients gives 0.85603 to the
+image plane and 0.74531 to the atmosphere exit. Direct3D 12 and Vulkan produced
+the same values on the NVIDIA GeForce RTX 4050 Laptop GPU.

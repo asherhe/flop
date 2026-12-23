@@ -41,6 +41,7 @@ enum class Capture {
   flight,
   blackout,
   coverage,
+  depth,
   atmosphere,
   scattering,
   zoom,
@@ -525,6 +526,101 @@ void capture_orbits(
       window.get(), resolver, render::shader::ShaderRegistry(render::shader::embedded_manifest())
   );
 
+  if (mode == Capture::depth) {
+    const auto visual = std::ranges::find(visuals, "Hamswell", &config::BodyVisualConfig::name);
+    if (visual == visuals.end() || !visual->atmosphere)
+      throw std::runtime_error("missing Hamswell atmosphere");
+    view::FlightDrawData frame;
+    frame.viewport = {128, 72};
+    frame.post_process.tonemapping = false;
+    frame.post_process.antialiasing = false;
+    frame.post_process.vignette_intensity = 0;
+    view::PlanetDraw body;
+    body.name = visual->name;
+    body.visual = *visual;
+    body.radius_meters = 3000000;
+    body.sun_intensity = 0;
+    body.sun_direction = {0, 1};
+    auto sprite_config = std::make_shared<craft::plugin::SpriteConfig>();
+    sprite_config->material.material_id = "material:craft/sprite";
+    sprite_config->material.settings.resources.textures.emplace(
+        "albedo", config::MaterialTextureConfig{Color{1, 1, 1, 1}, ColorSpace::linear}
+    );
+    auto transparent_config = std::make_shared<craft::plugin::SpriteConfig>(*sprite_config);
+    transparent_config->material.settings.resources.textures.at("albedo").source =
+        Color{1, 1, 1, 0.5f};
+    view::SpriteDraw sprite;
+    sprite.visual = sprite_config;
+    sprite.corners_pixels = {{{0, 72}, {128, 72}, {128, 0}, {0, 0}}};
+    const auto sample = [](const std::vector<std::uint16_t> &pixels) {
+      const auto value = pixels[(35 * 128 + 64) * 4];
+      const int exponent = (value >> 10) & 31;
+      const int fraction = value & 1023;
+      if (exponent == 0) return std::ldexp(static_cast<double>(fraction), -24);
+      return std::ldexp(1.0 + fraction / 1024.0, exponent - 15);
+    };
+    const auto measure = [&](
+                             double radius_pixels, double altitude, int geometry, float sunlight = 0
+                         ) {
+      body.sun_intensity = sunlight;
+      const double focal = frame.viewport.height / (2 * std::tan(view::flight_virtual_fov_rad / 2));
+      const double z = focal / radius_pixels;
+      const double radial = 1.0 + altitude / body.radius_meters;
+      body.radius_pixels = radius_pixels;
+      const double eye_y =
+          radius_pixels < 1000 ? radial : std::sqrt(std::max(0.0, radial * radial - z * z));
+      body.center_pixels = {64, 36 + radius_pixels * eye_y};
+      frame.terrain.clear();
+      frame.sprites.clear();
+      frame.particles.clear();
+      if (geometry == 1)
+        frame.terrain.push_back({{1, 1, 1, 1}, {{0, 0}, {0, 72}, {128, 0}, {128, 72}}});
+      if (geometry >= 2 && geometry <= 4) {
+        sprite.visual = geometry == 3 ? transparent_config : sprite_config;
+        sprite.corners_pixels =
+            geometry == 4 ? std::array<view::PointF, 4>{{{64, 36}, {65, 36}, {65, 35}, {64, 35}}}
+                          : std::array<view::PointF, 4>{{{0, 72}, {128, 72}, {128, 0}, {0, 0}}};
+        frame.sprites.push_back(sprite);
+      }
+      if (geometry == 5) {
+        frame.particles.push_back(
+            {{64.5f, 35.5f},
+             1,
+             {1, 1, 1, 0.5f},
+             0,
+             std::make_shared<craft::plugin::ParticleConfig>()}
+        );
+      }
+      frame.planets.clear();
+      const double base = sample(renderer.readback_scene_frame(frame));
+      frame.planets = {body};
+      const double hazy = sample(renderer.readback_scene_frame(frame));
+      return hazy / base;
+    };
+    const double below = measure(300000, -1, 1);
+    const double above = measure(300000, 1, 1);
+    std::cout << "ground seam transmission below " << below << " above " << above << " delta "
+              << std::abs(below - above) << '\n';
+    if (std::abs(below - above) > 0.005) throw std::runtime_error("ground altitude seam");
+    const double ground = measure(300, 10000, 1);
+    const double craft = measure(300, 10000, 2);
+    const double transparent = measure(300, 10000, 3);
+    const double single_pixel = measure(300, 10000, 4);
+    const double particle = measure(300, 10000, 5);
+    const double background = measure(300, 10000, 0);
+    const double lit_craft = measure(300, 10000, 2, 1);
+    std::cout << "zoom transmission ground " << ground << " craft " << craft << " transparent "
+              << transparent << " single pixel " << single_pixel << " particle " << particle
+              << " background " << background << " craft scattering " << lit_craft - craft << '\n';
+    // independent 200000-step integration of this ray gives 0.85603 and 0.74531
+    if (!(std::abs(ground - 0.85603) < 0.01 && std::abs(background - 0.74531) < 0.01 &&
+          std::abs(ground - craft) < 0.01 && std::abs(ground - transparent) < 0.02 &&
+          std::abs(ground - single_pixel) < 0.01 && std::abs(ground - particle) < 0.02 &&
+          lit_craft > craft + 0.0001))
+      throw std::runtime_error("flight depth attenuation regression");
+    return;
+  }
+
   if (mode == Capture::coverage) {
     const auto save = config::load_save(resolver, app::scene_save_path());
     if (save.crafts.empty() || !save.crafts.front().orbit)
@@ -626,7 +722,7 @@ void capture_orbits(
         const double dark_hit = sample(all, 960, 360, 0);
         std::cout << "regression hit " << hit << " away " << away << " scattering "
                   << lit_hit - dark_hit << '\n';
-        if (hit < 0.75 || hit > 0.87 || std::abs(away - 1.0) > 0.01 || lit_hit <= dark_hit + 1e-5)
+        if (hit > 0.01 || std::abs(away - 1.0) > 0.01 || lit_hit <= dark_hit + 1e-5)
           throw std::runtime_error("perspective atmosphere coverage regression");
       }
       for (const auto &body : bodies_in_frame) {
@@ -794,6 +890,7 @@ int main(int argc, char **argv) {
   Capture mode = Capture::flight;
   const std::string_view option = argc >= 4 ? argv[3] : "";
   if (option == "--coverage") mode = Capture::coverage;
+  else if (option == "--depth") mode = Capture::depth;
   else if (option == "--blackout") mode = Capture::blackout;
   else if (option == "--atmosphere") mode = Capture::atmosphere;
   else if (option == "--scattering-only") mode = Capture::scattering;
@@ -803,10 +900,11 @@ int main(int argc, char **argv) {
   else if (option == "--atmosphere-background") mode = Capture::background;
   else if (option == "--map-mask") mode = Capture::mask;
   if (argc < 3 || argc > 5 || (argc > 3 && mode == Capture::flight)) {
-    std::cerr << "usage: flop_orbit_lighting_capture <assets-directory> <output-directory> "
-                 "[--coverage|--blackout|--atmosphere|--scattering-only|--atmosphere-zoom|--"
-                 "atmosphere-benchmark|--"
-                 "atmosphere-sample-count|--atmosphere-background|--map-mask [body]]\n";
+    std::cerr
+        << "usage: flop_orbit_lighting_capture <assets-directory> <output-directory> "
+           "[--coverage|--depth|--blackout|--atmosphere|--scattering-only|--atmosphere-zoom|--"
+           "atmosphere-benchmark|--"
+           "atmosphere-sample-count|--atmosphere-background|--map-mask [body]]\n";
     return 2;
   }
   try {

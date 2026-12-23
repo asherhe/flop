@@ -40,6 +40,12 @@ constexpr std::array<unsigned char, 70> opaque{
     13,  73, 68,  65,  84, 120, 156, 99, 56, 145, 162, 241, 31,  0,   5,   160, 2, 84,
     204, 94, 113, 233, 0,  0,   0,   0,  73, 69,  78,  68,  174, 66,  96,  130
 };
+constexpr std::array<unsigned char, 70> black{137, 80, 78, 71, 13, 10,  26,  10,  0,   0,  0,  13,
+                                              73,  72, 68, 82, 0,  0,   0,   1,   0,   0,  0,  1,
+                                              8,   6,  0,  0,  0,  31,  21,  196, 137, 0,  0,  0,
+                                              13,  73, 68, 65, 84, 120, 156, 99,  96,  96, 96, 248,
+                                              15,  0,  1,  4,  1,  0,   95,  229, 195, 75, 0,  0,
+                                              0,   0,  73, 69, 78, 68,  174, 66,  96,  130};
 constexpr std::array<unsigned char, 70> half{137, 80, 78, 71, 13, 10,  26,  10,  0,   0,   0,   13,
                                              73,  72, 68, 82, 0,  0,   0,   1,   0,   0,   0,   1,
                                              8,   6,  0,  0,  0,  31,  21,  196, 137, 0,   0,   0,
@@ -124,6 +130,8 @@ int main() {
              "    normal_map: {solid: [0.5, 0.5, 1, 1], color_space: linear}\n"
              "    emission_map: {solid: [0, 0, 0, 0], color_space: linear}\n";
     }
+    std::filesystem::create_directories(assets / "shared" / "images");
+    write_png(assets / "shared" / "images" / "space.png", black);
     write_png(assets / "opaque.png", opaque);
     write_png(assets / "half.png", half);
     write_png(assets / "transparent.png", transparent);
