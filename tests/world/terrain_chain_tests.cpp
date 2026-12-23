@@ -124,6 +124,83 @@ TEST_CASE("Terrain recentering and sample eviction preserve canonical geometry")
   }
 }
 
+TEST_CASE("A detailed surface weld holds its anchors through a grazing impact") {
+  constexpr double radius_meters = 1000;
+  constexpr double surface_gravity_m_per_s2 = 9.8;
+  constexpr double dt_sec = 1.0 / 60;
+  constexpr double half_extent_meters = 0.25;
+  constexpr double closing_speed_m_per_s = 4;
+  constexpr int trial_phase = 3;
+  Universe universe{{.bodies = {{"Planet", radius_meters, surface_gravity_m_per_s2, 86400, {}}}}};
+  const auto origin = universe.origin_id("Planet");
+  TerrainProfile profile{"Planet", radius_meters};
+  const double spacing_rad = 2 * std::numbers::pi / profile.sample_count();
+  constexpr int segment = 3003;
+  const double longitude_rad = (segment + 0.5) * spacing_rad;
+  const auto point = [&](int index) {
+    return Vec2d{radius_meters + profile.sample(index), 0}.rotate(index * spacing_rad);
+  };
+  const auto center_meters = (point(segment) + point(segment + 1)) / 2;
+  const auto tangent =
+      (point(segment + 1) - point(segment)) / (point(segment + 1) - point(segment)).length();
+  const auto outward = -tangent.perpendicular();
+  const SurfaceFrame frame{
+      {std::numeric_limits<double>::infinity()}, {0, {center_meters, {}}, origin}
+  };
+  physics::PhysicsNeighborhood world{
+      universe.orbital_origins(), frame.snapshot(), CollisionRepresentation::detailed, true
+  };
+  const std::array coverage{TerrainInterval{longitude_rad - 0.04, longitude_rad + 0.04}};
+  world.prepare_terrain(universe.body("Planet").id(), profile, coverage, coverage);
+
+  constexpr auto h = half_extent_meters;
+  const physics::PartColliders geometry{.polygons = {{{-h, -h}, {h, -h}, {h, h}, {-h, h}}}};
+  const auto clearance_meters = closing_speed_m_per_s * dt_sec * (trial_phase + 0.5) / 9;
+  const auto position_meters = center_meters + (clearance_meters + 2 * h) * outward - 0.4 * tangent;
+  const auto velocity_m_per_s = -closing_speed_m_per_s * outward + 84 * tangent;
+  const auto angle_rad = std::atan2(outward.y, outward.x);
+  const auto id = universe.add_craft(
+      {"Pod",
+       craft::CraftOrbitState{"Planet", {position_meters, velocity_m_per_s}, 0},
+       {angle_rad, 0},
+       {{"Pod", "lower", "Lower", {-h, 0}, 0, {{"top", "upper", "bottom"}}, {}},
+        {"Pod", "upper", "Upper", {h, 0}, 0, {{"bottom", "lower", "top"}}, {}}}},
+      {{"Pod", "Pod", 10, true, {{"bottom", {-h, 0}}, {"top", {h, 0}}}, {}, geometry}}
+  );
+  const std::array colliders{geometry, geometry};
+  world.add_craft(
+      universe.craft(id),
+      {0, {position_meters, velocity_m_per_s}, origin},
+      colliders,
+      {5, 4, 0.6f, 0.6f}
+  );
+  const auto acceleration_m_per_s2 =
+      -surface_gravity_m_per_s2 * center_meters / center_meters.length();
+  const physics::AssemblySteps inputs{
+      {id, {{}, {10, 10}, {acceleration_m_per_s2, acceleration_m_per_s2}}}
+  };
+
+  bool contacted = false;
+  double peak_anchor_gap_meters = 0;
+  for (int step = 0; step < 8; ++step) {
+    world.step(inputs, dt_sec, 4);
+    for (const auto &sample : world.take_contact_samples()) {
+      for (const auto &contact : sample.terrain)
+        contacted |= contact.normal_impulse_newton_sec > 0;
+    }
+    const auto parts = world.part_states(id);
+    REQUIRE(parts.size() == 2);
+    const auto &lower = parts[0].pose;
+    const auto &upper = parts[1].pose;
+    const auto lower_anchor_meters = lower.position_meters + Vec2d{h, 0}.rotate(lower.angle_rad);
+    const auto upper_anchor_meters = upper.position_meters + Vec2d{-h, 0}.rotate(upper.angle_rad);
+    peak_anchor_gap_meters =
+        std::max(peak_anchor_gap_meters, (upper_anchor_meters - lower_anchor_meters).length());
+  }
+  CHECK(contacted);
+  CHECK(peak_anchor_gap_meters < 0.05);
+}
+
 TEST_CASE("A pod descends, slides, rests and departs under ordinary terrain physics") {
   CollisionRepresentation representation = CollisionRepresentation::detailed;
   SECTION("detailed") {}

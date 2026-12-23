@@ -319,17 +319,71 @@ CostResult cost_result(
   return result;
 }
 
+void measure_surface_contact_rebuild(
+    TerrainProfile &profile, const Site &site, CollisionRepresentation representation
+) {
+  Fixture warm{
+      profile, site, representation, true, 0.2, 0.001, -0.4, {}, -GRAVITY_M_PER_S2 * site.outward, 0
+  };
+  for (int i = 0; i < 120; ++i)
+    warm.advance();
+  const bool warm_contact = warm.world.has_touching_contacts(warm.id);
+  const auto &origins = warm.universe.orbital_origins();
+  physics::PhysicsNeighborhood cold(origins, warm.world.snapshot(), representation, true);
+  const std::array coverage{TerrainInterval{site.longitude_rad - 0.04, site.longitude_rad + 0.04}};
+  cold.prepare_terrain(warm.universe.body("Planet").id(), profile, coverage, coverage);
+  const auto identity =
+      CoordTransform::between(origins, warm.world.snapshot(), warm.world.snapshot());
+  const std::array shapes{warm.geometry, warm.geometry};
+  cold.import_assembly(
+      warm.universe.craft(warm.id), warm.world.export_assembly(warm.id), identity, shapes
+  );
+  const bool cold_contact = cold.has_touching_contacts(warm.id);
+  double max_position_meters = 0, max_velocity_m_per_s = 0, warm_us = 0, cold_us = 0;
+  int mismatch = 0;
+  for (int i = 0; i < 60; ++i) {
+    auto before = std::chrono::steady_clock::now();
+    warm.advance();
+    warm_us += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - before)
+                   .count();
+    before = std::chrono::steady_clock::now();
+    cold.step(warm.inputs, STEP_SEC, SUBSTEPS);
+    cold_us += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - before)
+                   .count();
+    const auto a = warm.world.assembly_motion(warm.id).center_of_mass;
+    const auto b = cold.assembly_motion(warm.id).center_of_mass;
+    max_position_meters = std::max(max_position_meters, (a.position - b.position).length());
+    max_velocity_m_per_s = std::max(max_velocity_m_per_s, (a.velocity - b.velocity).length());
+    mismatch += warm.world.has_touching_contacts(warm.id) != cold.has_touching_contacts(warm.id);
+  }
+  std::cout << (representation == CollisionRepresentation::detailed ? "detailed" : "compound")
+            << ',' << site.segment << ',' << warm_contact << ',' << cold_contact << ',' << mismatch
+            << ',' << max_position_meters << ',' << max_velocity_m_per_s << ',' << warm_us / 60
+            << ',' << cold_us / 60 << '\n';
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
   const std::string_view mode = argc == 2 ? argv[1] : "all";
-  if (argc > 2 || (mode != "all" && mode != "approach" && mode != "cost")) {
-    std::cerr << "usage: flop_terrain_ccd_benchmark [all|approach|cost]\n";
+  if (argc > 2 ||
+      (mode != "all" && mode != "approach" && mode != "cost" && mode != "contact-rebuild")) {
+    std::cerr << "usage: flop_terrain_ccd_benchmark [all|approach|cost|contact-rebuild]\n";
     return EXIT_FAILURE;
   }
   TerrainProfile profile("Planet", RADIUS_METERS);
   const auto terrain_sites = sites(profile);
   std::cout << std::setprecision(9);
+  if (mode == "contact-rebuild") {
+    std::cout
+        << "representation,segment,warm_contact_before,cold_contact_before,contact_mismatches,"
+           "max_position_m,max_velocity_m_s,warm_mean_us,cold_mean_us\n";
+    for (const auto &site : terrain_sites)
+      for (const auto representation :
+           {CollisionRepresentation::detailed, CollisionRepresentation::compound})
+        measure_surface_contact_rebuild(profile, site, representation);
+    return EXIT_SUCCESS;
+  }
   if (mode != "cost") {
     std::cout << "representation,site,segment,half_extent_m,approach,bullet,trials,misses,"
                  "sampled_max_depth_m,max_weld_m,max_weld_rad,mean_impact_ut_sec,world_steps\n";

@@ -255,3 +255,62 @@ includes terrain changes along its path. Use the signed on-minus-off differences
 within each pair to assess an effect. An approximate 95% interval uses the
 paired mean and Student's t half-width. An interval containing zero is evidence
 that this run did not resolve the cost difference.
+
+## Surface population and terrain-chain benchmark
+
+Build the excluded target with the optimized tests preset and run it from the repository root:
+
+```powershell
+cmake --preset tests
+cmake --build --preset tests --target flop_surface_population_benchmark
+.\build\tests\tests\flop_surface_population_benchmark.exe
+```
+
+The frozen fixture uses a 10 km radius rotating body and one-part craft placed in landed
+residence directly, so setup and the preceding landing are excluded. For populations of 1,
+16, and 64 at 20 m and 600 m spacing, it times 100 exact 1/60-second Universe ticks after
+20 warm-up ticks and verifies that all craft remain landed. It then uses 16 fresh
+populations per row to time waking the first craft and its first advancing Universe tick
+separately. Fixture construction is excluded. The two singleton spacing rows have the
+same physical layout and illustrate run-to-run timing noise. Wake and first-step samples
+are consecutive measurements, not a paired comparison between the two spacing arms.
+
+The chain rows move an isolated neighborhood's installation interval by 0, 2, or 64 m
+per call, with 8 m installation and 64 m retention on each side. They time 120 calls
+after 20 warm-up calls, excluding segment enumeration, and report the maximum installed
+segment count and changes in canonical segment IDs over the timed interval. Mean and p95
+are real-time microseconds; p95 of 16 wake samples is the largest sample. These measurements do not measure grouped landing, broadphase pair counts,
+recenter cost, live contact retention, or extreme-speed sweep cost. They do not establish
+performance limits or recommend constant changes.
+
+## S9 follow-up surface sweep
+
+```powershell
+cmake --preset tests
+cmake --build --preset tests --target flop_surface_sweep_benchmark flop_terrain_ccd_benchmark flop_surface_population_benchmark
+.\build\tests\tests\flop_surface_sweep_benchmark.exe > build\tests\surface-sweep-results.csv
+.\build\tests\tests\flop_terrain_ccd_benchmark.exe contact-rebuild > build\tests\surface-contact-rebuild.csv
+.\build\tests\tests\flop_surface_population_benchmark.exe > build\tests\surface-population-followup.csv
+```
+
+Run the programs sequentially. The follow-up benchmark emits separate CSV sections;
+headers identify the fields for the rows below them. It uses the actual Universe and
+terrain forecast for admission, grouped descents, warp transitions and rapid approaches;
+coverage-window, terrain rebase, and overlap-index experiments use isolated fixtures.
+The 0.25/0.5/1 s coverage rows use `8 + 55 * window` metres as the fixture half-width,
+plus 64 m retention. They do not alter the production window. Terrain aliasing compares
+seven points per segment with the same continuous seeded noise before polygon sampling;
+the sampled polygon remains authoritative. The overlap-index rows are stationary box
+proxies, not Box2D's internal broadphase counter. Step timings exclude fixture setup but
+include Universe work, and the output records blocked cells rather than treating them as
+benchmark execution errors.
+
+`contact-rebuild` settles a two-part craft in an isolated surface neighborhood, creates
+another neighborhood at the same solver snapshot and imports the assembly without contact
+history, then compares 60 subsequent steps. It reports whether each solver has contact
+before the first comparison, endpoint contact mismatches, motion divergence, and mean step
+times. It does not change production residency policy.
+
+The run method, per-parameter verdicts, correctness findings, and limits of these
+measurements are in [surface_sweep_report.md](surface_sweep_report.md); the captured raw
+rows are in [surface_sweep_results.txt](surface_sweep_results.txt).
