@@ -107,6 +107,19 @@ Craft::Craft(
     parts_[index].install_plugins(context.resources(), index);
   }
 
+  for (const auto &stage : config.stages) {
+    std::vector<PluginId> actions;
+    for (const auto &id : stage) {
+      const PluginId plugin_id(id);
+      const auto owner = std::ranges::find_if(parts_, [&](const Part &part) {
+        return part.find_plugin(plugin_id) != nullptr;
+      });
+      if (owner == parts_.end()) throw std::invalid_argument("Unknown stage plugin: " + id);
+      actions.push_back(plugin_id);
+    }
+    if (!actions.empty()) stages_.push_back(std::move(actions));
+  }
+
   // resource state reads the installed container plugins and the shared
   // resource registry
   resources_ = CraftResources(parts_, context);

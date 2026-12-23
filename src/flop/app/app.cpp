@@ -439,6 +439,10 @@ bool App::loop_once(AppState &state) {
     if (!notice.empty()) notice += ". ";
     notice += message;
   };
+  if (std::ranges::any_of(result.commands, [](const auto &command) {
+        return command.status == world::CommandRouter::Status::pilot_locked;
+      }))
+    append_notice("Nothing can be done in rails warp.");
   const auto reversed_commands = result.commands | std::views::reverse;
   const auto selected = std::ranges::find_if(reversed_commands, [](const auto &command) {
     return command.warp.has_value();
@@ -462,9 +466,7 @@ bool App::loop_once(AppState &state) {
         return change && change->ut_sec == stop.ut_sec && change->effective == 1.0;
       });
       if (stop.reason == world::PhysicsStopReason::incomplete_forecast)
-        append_notice(
-            std::format("Incomplete encounter forecast for {}. Warp cancelled.", name)
-        );
+        append_notice(std::format("Incomplete encounter forecast for {}. Warp cancelled.", name));
       else if (cancelled)
         append_notice(std::format("Close to {}. Warp cancelled for physics.", name));
     }
@@ -472,9 +474,7 @@ bool App::loop_once(AppState &state) {
       !input.switch_to && selected != reversed_commands.end() &&
       selected->warp->effective < selected->warp->requested
   ) {
-    append_notice(
-        std::format("Warp limited to x{:g}. Physics required.", universe.warp().warp)
-    );
+    append_notice(std::format("Warp limited to x{:g}. Physics required.", universe.warp().warp));
   } else if (!input.switch_to && result.budget_limited && result.due_steps > 0) {
     const double completed_warp =
         result.simulated_sec / (result.due_steps * world::NOMINAL_STEP_SEC);

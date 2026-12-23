@@ -39,6 +39,7 @@ public:
     missing_target,
     // the command cannot apply in the current state (e.g. a locked throttle command)
     unsupported,
+    pilot_locked,
   };
   struct Result {
     ControlSessionId session;

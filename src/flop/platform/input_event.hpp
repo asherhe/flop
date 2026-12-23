@@ -35,6 +35,7 @@ enum class InputKey : std::uint8_t {
   enter,
   tab,
   backspace,
+  space,
   delete_key,
   left,
   right,

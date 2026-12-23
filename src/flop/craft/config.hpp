@@ -36,6 +36,7 @@ struct CraftConfig {
   bool plugins_resolved{};
   bool instantiate_ids{};
   bool persistent_instance{};
+  std::vector<std::vector<std::string>> stages;
 };
 
 } // namespace flop::craft

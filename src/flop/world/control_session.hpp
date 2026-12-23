@@ -39,6 +39,7 @@ struct SetPluginEnabled {
   PluginRef target;
   bool enabled;
 };
+struct ActivateStage {};
 struct ToggleAutoSteer {};
 struct ToggleVelocityReference {};
 struct ToggleAltitudeReference {};
@@ -69,6 +70,7 @@ struct EndManeuverGuidance {};
 using CraftCommand = std::variant<
     SetThrottle,
     SetPluginEnabled,
+    ActivateStage,
     ToggleAutoSteer,
     ToggleVelocityReference,
     ToggleAltitudeReference,

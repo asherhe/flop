@@ -36,8 +36,10 @@ std::vector<CommandRouter::Result> CommandRouter::drain(
   for (auto &entry : commands) {
     if (reference_only) {
       const auto *craft_command = std::get_if<CraftCommand>(&entry.command);
-      if (!craft_command || (!std::holds_alternative<ToggleVelocityReference>(*craft_command) &&
-                             !std::holds_alternative<ToggleAltitudeReference>(*craft_command))) {
+      if (!craft_command ||
+          (!std::holds_alternative<ToggleVelocityReference>(*craft_command) &&
+           !std::holds_alternative<ToggleAltitudeReference>(*craft_command) &&
+           !(pilot_locked_ && std::holds_alternative<ActivateStage>(*craft_command)))) {
         pending_.push_back(std::move(entry));
         continue;
       }
@@ -59,7 +61,11 @@ std::vector<CommandRouter::Result> CommandRouter::drain(
             : std::visit(
                   [&](auto &value) -> CommandRouter::Status {
                     using T = std::decay_t<decltype(value)>;
-                    if constexpr (std::is_same_v<T, ToggleVelocityReference>) {
+                    if constexpr (std::is_same_v<T, ActivateStage>) {
+                      if (pilot_locked_) return Status::pilot_locked;
+                      return access_->activate_stage(craft_id) ? Status::applied
+                                                               : Status::unsupported;
+                    } else if constexpr (std::is_same_v<T, ToggleVelocityReference>) {
                       const auto reference = recipient->velocity_reference();
                       recipient->set_velocity_reference(
                           reference == craft::VelocityReference::orbital

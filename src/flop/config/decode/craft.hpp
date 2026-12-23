@@ -40,6 +40,14 @@ template <> struct ConfigDecoder<craft::CraftConfig> {
     }
     for (const auto &part : document.required("parts").sequence())
       result.parts.push_back(ConfigDecoder<craft::PartConfig>::decode(part));
+    if (const auto stages = document.optional("stages")) {
+      for (const auto &stage : stages->sequence()) {
+        std::vector<std::string> actions;
+        for (const auto &action : stage.sequence())
+          actions.push_back(action.nonempty_string());
+        if (!actions.empty()) result.stages.push_back(std::move(actions));
+      }
+    }
     return result;
   }
 };

@@ -14,6 +14,7 @@ namespace flop::world {
 class CraftAccess {
 public:
   virtual ~CraftAccess() = default;
+  virtual bool activate_stage(CraftId) { return false; }
   [[nodiscard]] virtual std::span<const CraftId> craft_order() const noexcept = 0;
   [[nodiscard]] virtual const craft::Craft *find_craft(CraftId id) const noexcept = 0;
   [[nodiscard]] virtual craft::Craft *mutable_craft(CraftId id) noexcept = 0;

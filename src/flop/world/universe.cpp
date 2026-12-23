@@ -833,8 +833,11 @@ struct Universe::MotionBoundaries {
           !physics.boundary_stops(universe, boundary))
         (void)physics.report_boundaries(universe, std::span(&boundary, 1), warnings);
     }
-    facts.insert(facts.end(), std::make_move_iterator(warnings.facts.begin()),
-                 std::make_move_iterator(warnings.facts.end()));
+    facts.insert(
+        facts.end(),
+        std::make_move_iterator(warnings.facts.begin()),
+        std::make_move_iterator(warnings.facts.end())
+    );
 
     std::erase_if(due, affected);
     auto updated = physics.boundaries(universe, end_ut, &facts);
@@ -852,6 +855,7 @@ StepResult Universe::step(StepRequest request) {
 StepResult Universe::step(StepRequest request, AdvanceInterval advance_interval) {
   StepResult result;
   drain_landed_facts(result.facts);
+  controls_.set_pilot_locked(warp().rails_only);
   if (request == StepRequest::paused) {
     result.commands = controls_.drain(false, true);
     reconcile_actuation(result.facts);
@@ -859,7 +863,6 @@ StepResult Universe::step(StepRequest request, AdvanceInterval advance_interval)
     warp_manager_->publish_limits(physics_manager_->warp_limits(*this, !warp().rails_only));
     return result;
   }
-  controls_.set_pilot_locked(warp().rails_only);
   result.commands.swap(close_results_);
   auto pending = controls_.drain(true);
   result.commands.insert(
@@ -913,9 +916,10 @@ StepResult Universe::step(StepRequest request, AdvanceInterval advance_interval)
     const double duration = limit == boundaries.end_ut ? dt_sec : limit - now;
     const auto first_fact = result.facts.size();
     if (duration > 0) {
-      auto tick = advance_interval
-                      ? advance_interval(*this, duration, warp().rails_only, apply_held)
-                      : advance_motion(duration, warp().rails_only, false, apply_held, true, &boundaries);
+      auto tick =
+          advance_interval
+              ? advance_interval(*this, duration, warp().rails_only, apply_held)
+              : advance_motion(duration, warp().rails_only, false, apply_held, true, &boundaries);
       apply_held = false;
       for (auto &fact : tick.facts) {
         const auto *scan = std::get_if<InstantScanDiagnostic>(&fact);
@@ -1185,8 +1189,9 @@ TickResult Universe::advance_motion(
   }
   if (interval.subdivided && interval.actuation_prepared && ut_sec_ > interval.start) {
     try {
-      const double committed =
-          ut_sec_ == interval.start + interval.duration ? interval.duration : ut_sec_ - interval.start;
+      const double committed = ut_sec_ == interval.start + interval.duration
+                                   ? interval.duration
+                                   : ut_sec_ - interval.start;
       std::set<CraftId> settled;
       for (const auto &[id, evaluation] : prepared_plugins_->neighborhoods) {
         auto &craft = *craft_.at(id).craft;
@@ -1489,7 +1494,9 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
     const auto links = physics_manager_->prepared_clear_pass_links(*this);
     if (links.empty()) break;
     PhysicsManager::Step regrouped;
-    blocked = physics_manager_->prepare(*this, regrouped, next_ut_sec, recover, excluded, waking, {}, false, links);
+    blocked = physics_manager_->prepare(
+        *this, regrouped, next_ut_sec, recover, excluded, waking, {}, false, links
+    );
     if (blocked) break;
     facts.insert(facts.end(), regrouped.surface_grouping.begin(), regrouped.surface_grouping.end());
     physics_step = std::move(regrouped);
