@@ -4,6 +4,7 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "flop/world/terrain_profile.hpp"
 
@@ -20,12 +21,19 @@ using test::UniverseTickAccess;
 struct SurfaceFlight {
   static constexpr double radius_meters = 10000;
   double day_length_sec = 100;
+  double surface_gravity_m_per_s2 = 0.01;
+  double half_extent_meters = 1;
   const std::vector<physics::PartColliders> geometry{
-      {.polygons = {{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}}}
+      {.polygons = {
+           {{-half_extent_meters, -half_extent_meters},
+            {half_extent_meters, -half_extent_meters},
+            {half_extent_meters, half_extent_meters},
+            {-half_extent_meters, half_extent_meters}}
+       }}
   };
   TerrainProfile terrain{"Planet", radius_meters};
   Universe universe{{
-      .bodies = {{"Planet", radius_meters, 0.01, day_length_sec, {}}},
+      .bodies = {{"Planet", radius_meters, surface_gravity_m_per_s2, day_length_sec, {}}},
       .physics = {.enabled = true},
   }};
 
@@ -94,6 +102,27 @@ TEST_CASE("Surface eligibility leaves a passive hover without an assembly") {
   const auto id = flight.add(30, {}, false);
   REQUIRE_FALSE(UniverseTickAccess::tick(flight.universe, 0.01).blocked);
   CHECK_FALSE(UniversePhysicsAccess::neighborhood(flight.universe, id));
+}
+
+TEST_CASE("A direct terrain impact does not repeatedly shorten the approach") {
+  SurfaceFlight flight{
+      .day_length_sec = 86400,
+      .surface_gravity_m_per_s2 = 8,
+      .half_extent_meters = 0.5,
+  };
+  const auto segment = GENERATE(28089, 5039);
+  const auto longitude_rad = 2 * std::numbers::pi * (segment + 0.5) / flight.terrain.sample_count();
+  const auto id = flight.add(25, {-100, 0}, false, longitude_rad);
+  const auto result = UniverseTickAccess::tick(flight.universe, 0.3);
+  REQUIRE_FALSE(result.blocked);
+  CHECK(flight.universe.ut_sec() == 0.3);
+  CHECK(flight.in_surface_frame(id));
+  CHECK(std::ranges::count_if(result.candidates, &TimedEventCandidate::instant_ground) == 1);
+  CHECK(
+      std::ranges::count(
+          result.candidates, TimedEventReason::coverage_limit, &TimedEventCandidate::reason
+      ) <= 2
+  );
 }
 
 TEST_CASE("Fast surface passes stay external until a steep approach strikes terrain") {

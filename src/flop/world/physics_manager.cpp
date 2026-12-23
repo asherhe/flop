@@ -1989,15 +1989,25 @@ std::vector<std::pair<CraftId, TerrainForecast>> PhysicsManager::forecast_ground
   const auto arc_acceleration =
       [](const orbit::OrbitState &seed, double mu, double lo, double hi) -> std::optional<double> {
     const auto shape = orbit::geometry(mu, seed);
-    if (shape.periapsis > 0) {
-      const double gravity = (mu / shape.periapsis) / shape.periapsis;
-      if (std::isfinite(gravity)) return 1.000001 * gravity;
-    }
-    const auto state = orbit::UniversalPropagator(mu, seed).state_at(lo);
-    const double half = state.position.length() / 2;
-    const double bound = (mu / half) / half;
-    const double dt = hi - lo;
-    if (dt * (state.velocity.length() + 0.5 * bound * dt) < half) return bound;
+    const double orbit_bound_m_per_s2 = shape.periapsis > 0
+                                            ? 1.000001 * (mu / shape.periapsis) / shape.periapsis
+                                            : std::numeric_limits<double>::infinity();
+    try {
+      const auto start =
+          lo == seed.epoch ? seed.state : orbit::UniversalPropagator(mu, seed).state_at(lo);
+      const double half_radius_meters = start.position.length() / 2;
+      const double local_bound_m_per_s2 = (mu / half_radius_meters) / half_radius_meters;
+      const double dt_sec = hi - lo;
+      // a displacement smaller than half the initial radius excludes reaching that radius
+      // anywhere in this span, so gravity need not be bounded at a distant periapsis
+      const double travel_meters =
+          dt_sec * (start.velocity.length() + 0.5 * local_bound_m_per_s2 * dt_sec);
+      if (travel_meters < half_radius_meters)
+        return std::min(local_bound_m_per_s2, orbit_bound_m_per_s2);
+    } catch (const std::domain_error &) {
+    } catch (const std::runtime_error &) {
+    } catch (const std::invalid_argument &) {}
+    if (std::isfinite(orbit_bound_m_per_s2)) return orbit_bound_m_per_s2;
     return {};
   };
   for (const auto id : universe.craft_order()) {
