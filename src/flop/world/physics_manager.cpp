@@ -1631,7 +1631,7 @@ void PhysicsManager::settle_supported_craft(Universe &universe) {
         continue;
       const auto support = timing.terrain_episodes.find({id, *body});
       if (support == timing.terrain_episodes.end() ||
-          support->second.quiet_sec < physics::SUPPORT_QUIET_SEC)
+          support->second.quiet_sec < physics::LANDED_QUIET_SEC)
         continue;
       const auto required = mandatory_reasons(universe, id, true);
       if (required &
@@ -1640,12 +1640,24 @@ void PhysicsManager::settle_supported_craft(Universe &universe) {
         continue;
       const auto motion = local->world.assembly_motion(id).center_of_mass;
       const auto &craft = *entry.craft;
-      const auto relative_spin_rad_per_s =
-          craft.newtonian().angular_velocity_rad_per_s() - frame.angular_velocity_rad_per_s;
-      const auto extent_meters = interaction_radius(universe, id).value_or(0);
-      if (motion.velocity.length() + std::abs(relative_spin_rad_per_s) * extent_meters >
-          physics::SUPPORT_NORMAL_SPEED_METERS_PER_SEC)
-        continue;
+      const auto parts = local->world.part_states(id);
+      bool moving = false;
+      for (std::size_t i = 0; i < parts.size(); ++i) {
+        const auto &collider =
+            entry.colliders.empty() ? craft.parts()[i].colliders : entry.colliders[i];
+        double radius_meters = 0;
+        for (const auto &polygon : collider.polygons)
+          for (const auto vertex : polygon)
+            radius_meters = std::max(radius_meters, vertex.length());
+        const auto &part = parts[i];
+        if (part.velocity_m_per_s.length() +
+                radius_meters * std::abs(part.angular_velocity_rad_per_s) >
+            physics::LANDED_PART_SPEED_METERS_PER_SEC) {
+          moving = true;
+          break;
+        }
+      }
+      if (moving) continue;
       LandedState landed{
           *body,
           motion.position + frame.origin_offset_meters.rotate(-frame.orientation_rad),
@@ -1654,8 +1666,8 @@ void PhysicsManager::settle_supported_craft(Universe &universe) {
       const auto transform = CoordTransform::between(
           universe.origins_, frame, universe.landed_frame(landed, universe.ut_sec())
       );
-      landed.part_poses.reserve(craft.parts().size());
-      for (const auto &part : local->world.part_states(id))
+      landed.part_poses.reserve(parts.size());
+      for (const auto &part : parts)
         landed.part_poses.push_back(transform.transform_pose(part.pose));
       resting.emplace_back(id, std::move(landed));
     }

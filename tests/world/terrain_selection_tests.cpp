@@ -121,11 +121,30 @@ TEST_CASE("Landed parts keep their settled poses through warp and wake", "[terra
   const auto identity =
       CoordTransform::between(universe.orbital_origins(), snapshot.frame, snapshot.frame);
   local.world.import_assembly(universe.craft(id), snapshot, identity, colliders);
-  physics::ContactTiming timing;
-  timing.terrain_episodes.emplace(
-      std::pair{id, body.id()}, physics::TerrainContactEpisode{0, physics::SUPPORT_QUIET_SEC, true}
-  );
-  local.world.inherit_contact_timing(std::move(timing));
+  const auto set_support = [&](double quiet_sec) {
+    physics::ContactTiming timing;
+    timing.terrain_episodes.insert_or_assign(
+        std::pair{id, body.id()}, physics::TerrainContactEpisode{0, quiet_sec, true}
+    );
+    local.world.inherit_contact_timing(std::move(timing));
+  };
+  SECTION("ordinary support is too early to land") {
+    set_support(physics::SUPPORT_QUIET_SEC);
+    UniversePhysicsAccess::settle_supported(universe, id);
+    CHECK_FALSE(universe.landed_state(id));
+    return;
+  }
+  SECTION("opposing part motion prevents landing") {
+    auto wobbling = snapshot;
+    wobbling.parts[0].velocity_m_per_s = {0, -0.1};
+    wobbling.parts[1].velocity_m_per_s = {0, 0.1};
+    local.world.import_assembly(universe.craft(id), wobbling, identity, colliders);
+    set_support(physics::LANDED_QUIET_SEC);
+    UniversePhysicsAccess::settle_supported(universe, id);
+    CHECK_FALSE(universe.landed_state(id));
+    return;
+  }
+  set_support(physics::LANDED_QUIET_SEC);
 
   const auto sample_poses = [&] {
     return universe.sample_craft_parts(

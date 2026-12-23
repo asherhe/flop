@@ -11,6 +11,10 @@ inline constexpr float PART_RESTITUTION = 0.1f;
 inline constexpr double SUPPORT_QUIET_SEC = 0.25;
 inline constexpr double SUPPORT_NORMAL_SPEED_METERS_PER_SEC = 0.5;
 
+// provisional gates for retiring the solver after terrain support
+inline constexpr double LANDED_QUIET_SEC = 0.75;
+inline constexpr double LANDED_PART_SPEED_METERS_PER_SEC = 0.05;
+
 inline constexpr double CONTACT_EPISODE_RELEASE_SEC = 0.02;
 
 // provisional announcement cutoffs
