@@ -4,19 +4,25 @@
 
 #include <concepts>
 #include <limits>
+#include <numbers>
 #include <ranges>
 #include <stdexcept>
 #include <utility>
 #include <vector>
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "flop/craft/config.hpp"
 #include "flop/craft/craft.hpp"
 #include "flop/craft/ids.hpp"
+#include "flop/craft/plugins/plugins.hpp"
 #include "flop/craft/resource_type_config.hpp"
 #include "flop/world/craft_id.hpp"
 #include "flop/world/universe.hpp"
+
+#include "support/universe_physics_access.hpp"
 
 namespace {
 
@@ -130,4 +136,265 @@ TEST_CASE("Universe rejects stale and never-assigned craft ids") {
   CHECK_FALSE(universe.sample_live_craft(valid, flop::orbit::OriginId{}));
   CHECK_THROWS_AS(universe.craft(future), std::out_of_range);
   CHECK_THROWS_AS(universe.craft(CraftId::invalid), std::out_of_range);
+}
+
+namespace {
+
+using namespace flop;
+using namespace flop::craft;
+using namespace flop::craft::plugin;
+using namespace flop::world;
+
+struct StagingStack {
+  CraftConfig config;
+  std::vector<PartTypeConfig> types;
+};
+
+StagingStack staging_stack(bool command_on_booster, bool redundant_link, bool radial = false) {
+  auto config = craft_config("Staging stack");
+  config.initial_attitude = {radial ? 0.0 : -std::numbers::pi / 2, 0.0};
+  auto &upper = config.parts.front();
+  const Vec2d axis = radial ? Vec2d{1, 0} : Vec2d{0, -1};
+  upper.attachments = {{"release", "booster", "attach"}};
+  upper.plugins = {
+      {.name = "DecouplerPlugin",
+       .values = DecouplerConfig{"release", 240.0, -axis},
+       .id = "release"}
+  };
+  PartTypeConfig upper_type{
+      "Pod", "Pod", 800, true, {{"release", axis}}, {}, {{{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}}}
+  };
+  PartTypeConfig booster_type = upper_type;
+  booster_type.type_id = "Booster";
+  booster_type.attachment_nodes = {{"attach", -axis}};
+  const EngineConfig engine{
+      .isp_sec = 250,
+      .thrust_newtons = 500,
+      .thrust_direction = -axis,
+      .propellant_ratio = {{"NTO", 1.0}}
+  };
+  PartConfig booster{
+      "Booster",
+      "booster",
+      "Booster",
+      2.0 * axis,
+      0,
+      {{"attach", "pod_1", "release"}},
+      {{.name = "EnginePlugin", .enabled = false, .values = engine, .id = "booster_engine"},
+       {.name = "ResourceContainerPlugin",
+        .values = ResourceConfig{.max_amount_units = {{"NTO", 100}}, .amount_units = {{"NTO", 50}}},
+        .id = "booster_fuel"}}
+  };
+  if (redundant_link) {
+    upper_type.attachment_nodes.push_back({"second", axis});
+    booster_type.attachment_nodes.push_back({"second", -axis});
+    upper.attachments.push_back({"second", "booster", "second"});
+    booster.attachments.push_back({"second", "pod_1", "second"});
+    upper.plugins.push_back(
+        {.name = "DecouplerPlugin",
+         .values = DecouplerConfig{"second", 120.0, -axis},
+         .id = "second"}
+    );
+  }
+  (command_on_booster ? booster : upper)
+      .plugins.push_back(
+          {.name = "CommandPlugin",
+           .values = CommandConfig{.auto_steerable = true},
+           .id = "command"}
+      );
+  config.parts.push_back(std::move(booster));
+  config.stages = {{"release", "booster_engine"}};
+  return {std::move(config), {std::move(upper_type), std::move(booster_type)}};
+}
+
+} // namespace
+
+TEST_CASE(
+    "A stage splits at the committed epoch and the session follows the command pod", "[staging]"
+) {
+  using namespace flop::craft::plugin;
+  using namespace flop::world;
+  const bool command_on_booster = GENERATE(false, true);
+  const bool radial = GENERATE(false, true);
+  auto [config, types] = staging_stack(command_on_booster, false, radial);
+  Universe universe(
+      {.bodies = {root_body()}, .resources = resource_types(), .physics = {.enabled = true}}
+  );
+  const auto id = universe.add_craft(std::move(config), types);
+  const auto session_id = universe.open_control(id);
+  REQUIRE(session_id);
+  auto &session = *universe.control(*session_id);
+  session.submit(SetThrottle{0.5});
+  session.submit(ToggleAutoSteer{});
+  const auto before = universe.sample_live_craft(id).value();
+  const auto mass_before_kg = universe.craft(id).mass_properties().total_mass_kg;
+  session.submit(ActivateStage{});
+  const auto result = universe.step(StepRequest::service);
+  REQUIRE(result.commands.size() == 3);
+  CHECK(result.commands.back().status == CommandRouter::Status::applied);
+  REQUIRE(universe.craft_count() == 2);
+  CHECK(session.craft() == id);
+  CHECK(universe.ut_sec() == 0);
+  REQUIRE(universe.craft(id).find_auto_steer_command());
+  CHECK(universe.craft(id).find_auto_steer_command()->auto_steer_enabled());
+  CHECK(universe.craft(id).parts().front().id == (command_on_booster ? "booster" : "pod_1"));
+  const auto child = universe.craft_ids().back();
+  CHECK_FALSE(universe.open_control(child));
+  const auto booster_id = command_on_booster ? id : child;
+  const auto upper_id = command_on_booster ? child : id;
+  const auto &booster = universe.craft(booster_id);
+  CHECK(booster.control().throttle() == 0.5);
+  REQUIRE(booster.parts().front().get_plugin<EnginePlugin>());
+  CHECK(booster.parts().front().get_plugin<EnginePlugin>()->enabled());
+  CHECK(universe.craft(upper_id).parts().front().get_plugin<DecouplerPlugin>()->consumed());
+  REQUIRE(booster.parts().front().attachments.empty());
+  const auto upper_sample = universe.sample_live_craft(upper_id).value();
+  const auto booster_sample = universe.sample_live_craft(booster_id).value();
+  const auto upper_mass_kg = universe.craft(upper_id).mass_properties().total_mass_kg;
+  const auto booster_mass_kg = booster.mass_properties().total_mass_kg;
+  const auto momentum_error_kg_m_per_s =
+      ((upper_sample.state.velocity - before.state.velocity) * upper_mass_kg +
+       (booster_sample.state.velocity - before.state.velocity) * booster_mass_kg)
+          .length();
+  const auto center_error_meters =
+      ((upper_sample.state.position - before.state.position) * upper_mass_kg +
+       (booster_sample.state.position - before.state.position) * booster_mass_kg)
+          .length() /
+      mass_before_kg;
+  CAPTURE(radial, command_on_booster, momentum_error_kg_m_per_s, center_error_meters);
+  CHECK(momentum_error_kg_m_per_s < 0.01);
+  CHECK(center_error_meters < 1e-5);
+  CHECK(
+      (upper_sample.state.position - booster_sample.state.position).length() ==
+      Catch::Approx(2.0).margin(1e-5)
+  );
+  const auto fuel_before_units = booster.resources().read(booster, 0, "NTO");
+  (void)universe.step(StepRequest::due);
+  CHECK(
+      universe.craft(booster_id).resources().read(universe.craft(booster_id), 0, "NTO") <
+      fuel_before_units
+  );
+}
+
+TEST_CASE("Two attachment releases use the same graph for one or successive stages", "[staging]") {
+  using namespace flop::world;
+  const bool same_stage = GENERATE(false, true);
+  auto [config, types] = staging_stack(false, true);
+  config.stages = same_stage ? std::vector<std::vector<std::string>>{{"release", "second"}}
+                             : std::vector<std::vector<std::string>>{{"release"}, {"second"}};
+  Universe universe(
+      {.bodies = {root_body()}, .resources = resource_types(), .physics = {.enabled = true}}
+  );
+  const auto id = universe.add_craft(std::move(config), types);
+  const auto session_id = universe.open_control(id);
+  REQUIRE(session_id);
+  auto &session = *universe.control(*session_id);
+  session.submit(ActivateStage{});
+  (void)universe.step(StepRequest::service);
+  if (!same_stage) {
+    REQUIRE(universe.craft_count() == 1);
+    CHECK(universe.craft(id).parts().front().attachments.size() == 1);
+    session.submit(ActivateStage{});
+    (void)universe.step(StepRequest::service);
+  }
+  CHECK(universe.craft_count() == 2);
+  session.submit(ActivateStage{});
+  const auto exhausted = universe.step(StepRequest::service);
+  REQUIRE(exhausted.commands.size() == 1);
+  CHECK(exhausted.commands.front().status == CommandRouter::Status::unsupported);
+}
+
+TEST_CASE(
+    "Disjoint template parts spawn separately and an empty detach node consumes once", "[staging]"
+) {
+  using namespace flop::craft::plugin;
+  using namespace flop::world;
+  auto [config, types] = staging_stack(false, false);
+  for (auto &part : config.parts)
+    part.attachments.clear();
+  config.instantiate_ids = true;
+  config.stages = {{"release"}};
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
+  const auto id = universe.add_craft(std::move(config), types);
+  REQUIRE(universe.craft_count() == 2);
+  const auto session_id = universe.open_control(id);
+  REQUIRE(session_id);
+  auto &session = *universe.control(*session_id);
+  const auto before = universe.sample_live_craft(id)->state;
+  session.submit(ActivateStage{});
+  const auto result = universe.step(StepRequest::service);
+  REQUIRE(result.commands.size() == 1);
+  CHECK(result.commands.front().status == CommandRouter::Status::applied);
+  CHECK(universe.craft(id).parts().front().get_plugin<DecouplerPlugin>()->consumed());
+  CHECK(universe.sample_live_craft(id)->state.velocity == before.velocity);
+  CHECK(universe.craft_count() == 2);
+}
+
+TEST_CASE("A grounded stage returns support to the lower fragment", "[staging]") {
+  using namespace flop;
+  using namespace flop::world;
+  auto [config, types] = staging_stack(false, false);
+  config.stages = {{"release"}};
+  const auto body_config = root_body();
+  const TerrainProfile terrain("Hamswell", 1.5e6);
+  const Vec2d position_meters{terrain.radius_m() + terrain.elevation(0) + 2.1, 0};
+  Universe universe(
+      {.bodies = {body_config}, .resources = resource_types(), .physics = {.enabled = true}}
+  );
+  const auto &body = universe.body("Hamswell");
+  config.orbit->state = {
+      position_meters, position_meters.perpendicular() * body.rotation().rate_rad_per_s()
+  };
+  const auto id = universe.add_craft(std::move(config), types);
+  const auto session_id = universe.open_control(id);
+  REQUIRE(session_id);
+  for (int step = 0; step < 600 && !universe.landed_state(id); ++step) {
+    const auto tick = universe.step(StepRequest::due);
+    REQUIRE_FALSE(tick.blocked);
+  }
+  REQUIRE(universe.landed_state(id));
+  universe.control(*session_id)->submit(ActivateStage{});
+  const auto release = universe.step(StepRequest::service);
+  REQUIRE(release.commands.size() == 1);
+  REQUIRE(release.commands.front().status == CommandRouter::Status::applied);
+  REQUIRE(universe.craft_count() == 2);
+  const auto booster = universe.craft_ids().back();
+  CHECK_FALSE(universe.landed_state(id));
+  CHECK_FALSE(universe.landed_state(booster));
+  const auto *solver = test::UniversePhysicsAccess::neighborhood(universe, id);
+  REQUIRE(solver);
+  CHECK(solver == test::UniversePhysicsAccess::neighborhood(universe, booster));
+  for (int step = 0; step < 360 && !universe.craft_has_sustained_support(booster); ++step) {
+    const auto tick = universe.step(StepRequest::due);
+    REQUIRE_FALSE(tick.blocked);
+  }
+  CHECK(universe.craft_has_sustained_support(booster));
+}
+
+TEST_CASE("A weak separation can recontact under ordinary collision response", "[staging]") {
+  using namespace flop::world;
+  auto [config, types] = staging_stack(false, false);
+  auto &decoupler =
+      std::get<flop::craft::plugin::DecouplerConfig>(config.parts[0].plugins[0].values);
+  decoupler.impulse_kg_m_per_s = 1;
+  Universe universe(
+      {.bodies = {root_body()}, .resources = resource_types(), .physics = {.enabled = true}}
+  );
+  const auto id = universe.add_craft(std::move(config), types);
+  const auto session_id = universe.open_control(id);
+  REQUIRE(session_id);
+  auto &session = *universe.control(*session_id);
+  session.submit(SetThrottle{1.0});
+  session.submit(ActivateStage{});
+  (void)universe.step(StepRequest::service);
+  REQUIRE(universe.craft_count() == 2);
+  const auto booster = universe.craft_ids().back();
+  bool recontact = false;
+  for (int step = 0; step < 60 && !recontact; ++step) {
+    const auto tick = universe.step(StepRequest::due);
+    REQUIRE_FALSE(tick.blocked);
+    const auto *solver = test::UniversePhysicsAccess::neighborhood(universe, id);
+    recontact = solver && solver->has_touching_contacts(id, booster);
+  }
+  CHECK(recontact);
 }

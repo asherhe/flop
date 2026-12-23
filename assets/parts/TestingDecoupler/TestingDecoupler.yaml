@@ -1,0 +1,30 @@
+name: Testing Decoupler
+mass: 0.15 # t
+crossfeed: false
+
+colliders:
+  - [[-1, -0.25], [1, -0.25], [1, 0.25], [-1, 0.25]]
+
+attachment_nodes:
+  - name: top
+    pos: { x: 0, y: 0.25 }
+  - name: bottom
+    pos: { x: 0, y: -0.25 }
+
+plugins:
+  - id: sprite
+    type: SpritePlugin
+    size_meters: { x: 2, y: 0.5 }
+    pivot: { x: 0.5, y: 0.5 }
+    material:
+      id: material:craft/lit_sprite
+      resources:
+        textures:
+          normal_map:
+            path: assets/parts/TestingDecoupler/normal.png
+            color_space: linear
+  - id: decoupler
+    type: DecouplerPlugin
+    detach_node: bottom
+    impulse: 1500
+    direction: { x: 0, y: 1 }
