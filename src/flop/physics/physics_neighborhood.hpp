@@ -193,6 +193,10 @@ public:
       world::CraftId id, std::size_t part_index, Vec2d impulse_newton_sec
   );
 
+  void apply_impulse_at_point(
+      world::CraftId id, std::size_t part_index, Vec2d point_meters, Vec2d impulse_newton_sec
+  );
+
   // Whether a rigid velocity increment keeps every body of this assembly
   // within the neighborhood speed cap in solver axes.
   [[nodiscard]] bool rigid_increment_within_cap(

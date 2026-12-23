@@ -454,9 +454,12 @@ bool Universe::activate_stage(CraftId id) {
     const auto point_meters = part.position_meters + node->position_meters.rotate(part.angle_rad);
     const auto impulse_kg_m_per_s = (config.impulse_kg_m_per_s / config.direction.length()) *
                                     config.direction.rotate(part.angle_rad);
-    impulses.push_back({decoupler->part_index(), point_meters, impulse_kg_m_per_s});
+    impulses.push_back(
+        {decoupler->part_index(), decoupler->part_index(), point_meters, impulse_kg_m_per_s}
+    );
     impulses.push_back(
         {static_cast<std::size_t>(other - vehicle.parts_.begin()),
+         decoupler->part_index(),
          point_meters,
          -impulse_kg_m_per_s}
     );
@@ -500,6 +503,40 @@ void Universe::separate_craft(CraftId id, std::span<const SeparationImpulse> imp
     std::ranges::sort(group);
   }
   if (groups.size() == 1 && impulses.empty()) return;
+
+  auto *local = physics_manager_->find(id);
+  if (!impulses.empty() && !local && !physics::PhysicsNeighborhood::at_world_capacity() &&
+      (!entry.colliders.empty() || std::ranges::all_of(vehicle.parts_, [](const auto &part) {
+        return !part.colliders.polygons.empty();
+      }))) {
+    const auto geometry = entry.colliders.empty() ? vehicle.part_colliders() : entry.colliders;
+    const auto &settings = physics_manager_->settings_;
+    physics_manager_->start(
+        *this,
+        id,
+        id,
+        geometry,
+        settings.weld,
+        {},
+        settings.substeps,
+        LocalPhysicsPolicy::event_driven
+    );
+    local = physics_manager_->find(id);
+  }
+  const auto assembly = local ? std::optional(local->world.export_assembly(id)) : std::nullopt;
+  auto timing = local ? local->world.contact_timing() : physics::ContactTiming{};
+  std::vector<std::pair<Vec2d, Vec2d>> local_impulses;
+  if (assembly) {
+    for (const auto &impulse : impulses) {
+      const auto &source = vehicle.parts_[impulse.interface_part_index];
+      const auto &pose = assembly->parts[impulse.interface_part_index].pose;
+      const double angle_rad = pose.angle_rad - source.angle_rad;
+      local_impulses.emplace_back(
+          pose.position_meters + (impulse.point_meters - source.position_meters).rotate(angle_rad),
+          impulse.impulse_kg_m_per_s.rotate(angle_rad)
+      );
+    }
+  }
 
   auto identity_group = std::size_t{0};
   for (std::size_t index = 0; index < count; ++index) {
@@ -588,6 +625,92 @@ void Universe::separate_craft(CraftId id, std::span<const SeparationImpulse> imp
         }
     );
   }
+  if (local && assembly) {
+    const auto member = local->members.at(id);
+    auto replacement = member;
+    replacement.quiet_since_ut.reset();
+    replacement.shadow_quiet_real_sec = 0;
+    replacement.shadow_quiet_interrupted = true;
+    local->world.remove_craft(id);
+    const auto transform = CoordTransform::between(origins_, assembly->frame, assembly->frame);
+    const auto old_contacts = timing.terrain_contacts;
+    const auto old_episodes = timing.terrain_episodes;
+    std::erase_if(timing.terrain_contacts, [id](const auto &contact) {
+      return contact.craft == id;
+    });
+    std::erase_if(timing.terrain_episodes, [id](const auto &episode) {
+      return episode.first.first == id;
+    });
+    std::erase_if(timing.pairs, [id](const auto &pair) {
+      return pair.first == id || pair.second == id;
+    });
+    std::erase_if(timing.craft_contact_quiet_sec, [id](const auto &pair) {
+      return pair.first.first == id || pair.first.second == id;
+    });
+    for (std::size_t index = 0; index < fragments.size(); ++index) {
+      auto &[fragment_id, fragment] = fragments[index];
+      physics::AssemblySnapshot snapshot{fragment_id, assembly->frame, {}, assembly->weld};
+      const auto &group = groups[index];
+      for (const auto part_index : group)
+        snapshot.parts.push_back(assembly->parts[part_index]);
+      local->world.import_assembly(*fragment.craft, snapshot, transform, fragment.colliders);
+      auto fragment_member = replacement;
+      if (fragment_id != id) {
+        fragment_member.policy = LocalPhysicsPolicy::event_driven;
+        fragment_member.managed = true;
+      }
+      local->members.insert_or_assign(fragment_id, fragment_member);
+      for (std::size_t i = 0; i < impulses.size(); ++i) {
+        const auto owner = std::ranges::find(group, impulses[i].part_index);
+        if (owner == group.end()) continue;
+        local->world.apply_impulse_at_point(
+            fragment_id,
+            static_cast<std::size_t>(owner - group.begin()),
+            local_impulses[i].first,
+            local_impulses[i].second
+        );
+      }
+      const auto solved = local->world.assembly_motion(fragment_id);
+      const auto seed = assembly->frame.from_local(origins_, solved.center_of_mass, origin);
+      const auto inertia_kg_m2 = fragment.craft->mass_properties().moment_of_inertia_kg_m2;
+      const double spin_rad_per_s =
+          inertia_kg_m2 > 0 ? solved.angular_momentum_kg_m2_per_s / inertia_kg_m2 : 0;
+      const double fragment_angle_rad = snapshot.parts.front().pose.angle_rad +
+                                        snapshot.frame.orientation_rad -
+                                        fragment.craft->parts_.front().angle_rad;
+      fragment.craft->newtonian_.set_solved_attitude(
+          fragment_angle_rad, spin_rad_per_s, solved.angular_momentum_kg_m2_per_s
+      );
+      fragment.craft->install_orbit_seed(seed);
+      fragment.published_seed = seed;
+      fragment.published_seed_revision = fragment.craft->seed_revision();
+      fragment.last_valid = seed;
+      PhysicsManager::assign_solver_authority(fragment, *local);
+      bool inherited_support = false;
+      for (auto contact : old_contacts) {
+        if (contact.craft != id ||
+            !std::ranges::any_of(fragment.craft->parts_, [&](const auto &part) {
+              return part.part_id().numeric() == contact.part_id;
+            }))
+          continue;
+        contact.craft = fragment_id;
+        timing.terrain_contacts.insert(contact);
+        inherited_support = true;
+      }
+      if (inherited_support) {
+        for (const auto &[key, episode] : old_episodes)
+          if (key.first == id)
+            timing.terrain_episodes.emplace(
+                physics::TerrainContactPair{fragment_id, key.second},
+                physics::TerrainContactEpisode{
+                    episode.last_contact_ut_sec, 0, episode.impact_observed
+                }
+            );
+        fragment.last_airtime_reset_ut_sec = entry.last_airtime_reset_ut_sec;
+      }
+    }
+    local->world.inherit_contact_timing(std::move(timing));
+  }
   for (auto &[fragment_id, fragment] : fragments) {
     if (fragment_id == id) entry = std::move(fragment);
     else {
@@ -597,6 +720,10 @@ void Universe::separate_craft(CraftId id, std::span<const SeparationImpulse> imp
   }
   std::erase_if(encounters_, [id](const auto &pair) {
     return pair.first.first == id || pair.first.second == id;
+  });
+  physics_manager_->radius_cache_.erase(id);
+  std::erase_if(physics_manager_->instant_plans_, [id](const auto &plan) {
+    return plan.first.first == id || plan.first.second == id;
   });
   physics_manager_->invalidate_encounter_envelopes();
 }

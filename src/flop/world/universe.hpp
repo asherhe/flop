@@ -529,6 +529,7 @@ private:
   ) const;
   struct SeparationImpulse {
     std::size_t part_index;
+    std::size_t interface_part_index;
     Vec2d point_meters;
     Vec2d impulse_kg_m_per_s;
   };

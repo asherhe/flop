@@ -183,9 +183,8 @@ std::vector<std::vector<b2Polygon>> prepare_colliders(std::span<const PartCollid
   part_polygons.reserve(colliders.size());
   for (const auto &collider : colliders) {
     if ((collider.friction && (!std::isfinite(*collider.friction) || *collider.friction < 0)) ||
-        (collider.restitution &&
-         (!std::isfinite(*collider.restitution) || *collider.restitution < 0 ||
-          *collider.restitution > 1)))
+        (collider.restitution && (!std::isfinite(*collider.restitution) ||
+                                  *collider.restitution < 0 || *collider.restitution > 1)))
       throw std::invalid_argument("Invalid part contact material");
     auto &polygons = part_polygons.emplace_back();
     polygons.reserve(collider.polygons.size());
@@ -362,7 +361,13 @@ std::unique_ptr<CraftAssembly> make_rails_assembly(
   }
   validate_assembly_setup(craft, colliders, weld);
   return make_assembly(
-      world, craft, craft.sample_parts(center, frame), colliders, weld, representation, surface_frame
+      world,
+      craft,
+      craft.sample_parts(center, frame),
+      colliders,
+      weld,
+      representation,
+      surface_frame
   );
 }
 
@@ -714,8 +719,7 @@ struct PhysicsNeighborhood::Solver {
     if (assembly_type == world::CollisionRepresentation::rails)
       throw std::invalid_argument("A physics neighborhood cannot use the rails representation");
     auto definition = b2DefaultWorldDef();
-    definition.maximumLinearSpeed =
-        static_cast<float>(NEIGHBORHOOD_MAXIMUM_LINEAR_SPEED_M_PER_S);
+    definition.maximumLinearSpeed = static_cast<float>(NEIGHBORHOOD_MAXIMUM_LINEAR_SPEED_M_PER_S);
     definition.gravity = {};
     definition.enableSleep = false;
     definition.workerCount = 0;
@@ -1045,7 +1049,13 @@ void PhysicsNeighborhood::add_craft(
   solver_->assemblies.emplace(
       id,
       make_rails_assembly(
-          solver_->world, craft, center_of_mass, frame_, colliders, weld, representation(),
+          solver_->world,
+          craft,
+          center_of_mass,
+          frame_,
+          colliders,
+          weld,
+          representation(),
           solver_->surface_frame
       )
   );
@@ -1316,9 +1326,12 @@ bool PhysicsNeighborhood::has_touching_contacts(world::CraftId a, world::CraftId
 
 bool PhysicsNeighborhood::has_sustained_support(world::CraftId id) const {
   const auto &timing = solver_->refinement.timing();
-  return std::ranges::any_of(timing.terrain_episodes, [&](const auto &entry) {
-           return entry.first.first == id && entry.second.quiet_sec >= SUPPORT_QUIET_SEC;
-         }) ||
+  return std::ranges::any_of(
+             timing.terrain_episodes,
+             [&](const auto &entry) {
+               return entry.first.first == id && entry.second.quiet_sec >= SUPPORT_QUIET_SEC;
+             }
+         ) ||
          std::ranges::any_of(timing.craft_contact_quiet_sec, [&](const auto &entry) {
            const auto &[pair, quiet_sec] = entry;
            return (pair.first == id || pair.second == id) && quiet_sec >= SUPPORT_QUIET_SEC;
@@ -1365,7 +1378,8 @@ bool PhysicsNeighborhood::synchronize_part_masses(
     if (mass != b2Body_GetMass(body))
       changed.emplace_back(body, part_mass_data(mass, assembly.part_inertia_per_mass_m2[i]));
   }
-  for (const auto &[body, mass] : changed) b2Body_SetMassData(body, mass);
+  for (const auto &[body, mass] : changed)
+    b2Body_SetMassData(body, mass);
   return !changed.empty();
 }
 
@@ -1418,17 +1432,25 @@ void PhysicsNeighborhood::apply_impulse_at_part_center(
   );
 }
 
+void PhysicsNeighborhood::apply_impulse_at_point(
+    world::CraftId id, std::size_t part_index, Vec2d point_meters, Vec2d impulse_newton_sec
+) {
+  const auto &assembly = solver_->assembly(id);
+  const auto body = assembly.compound() ? assembly.bodies.front() : assembly.bodies.at(part_index);
+  b2Body_ApplyLinearImpulse(
+      body, solver_vector(impulse_newton_sec), solver_vector(point_meters), true
+  );
+}
+
 bool PhysicsNeighborhood::rigid_increment_within_cap(
     world::CraftId id, Vec2d delta_velocity_m_per_s, double delta_spin_rad_per_s
 ) const {
-  if (!is_finite(delta_velocity_m_per_s) || !std::isfinite(delta_spin_rad_per_s))
-    return false;
+  if (!is_finite(delta_velocity_m_per_s) || !std::isfinite(delta_spin_rad_per_s)) return false;
   const auto &assembly = solver_->assembly(id);
   const auto center = assembly.motion().center_of_mass.position;
   for (const auto body : assembly.bodies) {
     const auto body_center = from_solver(b2ToVec2(b2Body_GetWorldCenter(body)));
-    const auto predicted = from_solver(b2Body_GetLinearVelocity(body)) +
-                           delta_velocity_m_per_s +
+    const auto predicted = from_solver(b2Body_GetLinearVelocity(body)) + delta_velocity_m_per_s +
                            delta_spin_rad_per_s * (body_center - center).perpendicular();
     const double spin = b2Body_GetAngularVelocity(body) + delta_spin_rad_per_s;
     if (!is_finite(predicted) || !std::isfinite(spin) ||
@@ -1437,8 +1459,7 @@ bool PhysicsNeighborhood::rigid_increment_within_cap(
       return false;
     const auto rounded = solver_vector(predicted);
     const double cap = NEIGHBORHOOD_MAXIMUM_LINEAR_SPEED_M_PER_S;
-    if (from_solver(rounded).length() > cap || b2LengthSquared(rounded) > cap * cap)
-      return false;
+    if (from_solver(rounded).length() > cap || b2LengthSquared(rounded) > cap * cap) return false;
   }
   return true;
 }
@@ -1639,10 +1660,13 @@ void PhysicsNeighborhood::restore(const Rollback &saved) {
   auto &state = *saved.state_;
   if (state.owner != solver_.get() || state.terrain_revision != solver_->terrain_revision)
     throw std::logic_error("Cannot restore a snapshot across a committed terrain change");
-  if (!b2World_RestoreFromSnapshot(solver_->world, state.image.data(), static_cast<int>(state.image.size())))
+  if (!b2World_RestoreFromSnapshot(
+          solver_->world, state.image.data(), static_cast<int>(state.image.size())
+      ))
     throw std::runtime_error("Could not restore a physics world snapshot");
   // Box2D snapshots retain contact caches and shape IDs but clear host pointers.
-  for (const auto &[shape, data] : state.shape_data) b2Shape_SetUserData(shape, data);
+  for (const auto &[shape, data] : state.shape_data)
+    b2Shape_SetUserData(shape, data);
   // the snapshot preserves chain and shape ids, so the canonical segment
   // associations stay valid without restoring a host pointer on each edge
   solver_->refinement = state.refinement;
@@ -1855,7 +1879,13 @@ void PhysicsNeighborhood::reseed(
   if (awaiting_frame_finish_) throw std::logic_error("Finish the preceding physics frame step");
   auto &slot = solver_->assemblies.at(static_cast<world::CraftId>(craft.runtime_id()));
   slot = make_rails_assembly(
-      solver_->world, craft, center_of_mass, frame_, colliders, weld, representation(),
+      solver_->world,
+      craft,
+      center_of_mass,
+      frame_,
+      colliders,
+      weld,
+      representation(),
       solver_->surface_frame
   );
 }

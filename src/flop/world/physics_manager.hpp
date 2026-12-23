@@ -25,6 +25,8 @@ inline constexpr double RAILS_QUIET_SEC = 0.25;
 
 // coordinates the shared solver and each craft's handoff between physics and rails
 class PhysicsManager {
+  friend class Universe;
+
 public:
   explicit PhysicsManager(PhysicsSettings settings);
 
