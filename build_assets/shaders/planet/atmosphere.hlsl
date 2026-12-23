@@ -198,9 +198,9 @@ float4 perspective_atmosphere(float2 position) {
     const float3 weight = lerp(
         1.0, (1.0 - step_transmission) / max(extinction, 1e-4), step(1e-4, extinction));
     if (output_transmittance == 0.0) {
-      const float3 point = eye.xyz + distance * direction;
+      const float3 sample_position = eye.xyz + distance * direction;
       color += transmission * weight * (phase.x * rayleigh_depth + phase.y * mie_depth) *
-          sunlight_transmittance(radius_squared, dot(point, light_direction), disc.w, horizon, lut_size);
+          sunlight_transmittance(radius_squared, dot(sample_position, light_direction), disc.w, horizon, lut_size);
     }
     transmission *= step_transmission;
   }

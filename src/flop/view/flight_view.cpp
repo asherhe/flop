@@ -410,9 +410,9 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
     result.planets.push_back({
         body.name(),
         pos,
-        project(pos),
+        projection.project(pos),
         body.config().radius_meters,
-        static_cast<float>(body.config().radius_meters * pixels_per_meter),
+        body.config().radius_meters * pixels_per_meter,
         *visual,
         sun_distance > 0 ? (to_sun / sun_distance).rotate(-projection.orientation_rad) : Vec2d{},
         body.rotation().angle_rad(result.ut_sec) - projection.orientation_rad,
@@ -474,7 +474,13 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
               .position;
       std::vector<std::vector<Vec2d>> strips;
       (void)draw_trajectory_path(
-          path, universe.orbital_origins(), path.origin_id, origin, projection, 3.0, strips
+          path,
+          universe.orbital_origins(),
+          path.origin_id,
+          origin,
+          projection,
+          flight_trajectory_width_pixels,
+          strips
       );
       for (const auto &strip : strips) {
         auto &draw = result.trajectories.emplace_back(craft_trajectory_color.srgb_to_linear());

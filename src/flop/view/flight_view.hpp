@@ -89,9 +89,9 @@ struct LightDraw {
 struct PlanetDraw {
   std::string name;
   Vec2d camera_relative_meters;
-  PointF center_pixels;
+  Vec2d center_pixels;
   double radius_meters{};
-  float radius_pixels{};
+  double radius_pixels{};
   config::BodyVisualConfig visual;
   Vec2d sun_direction{};
   double surface_angle_rad{};
@@ -182,6 +182,7 @@ struct PostProcessSettings {
   [[nodiscard]] float effective_exposure_stops() const;
 };
 inline constexpr double flight_virtual_fov_rad = std::numbers::pi / 3;
+inline constexpr double flight_trajectory_width_pixels = 3.0;
 
 struct FlightDrawData {
   double ut_sec{};
