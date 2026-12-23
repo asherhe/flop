@@ -96,7 +96,13 @@ TerrainForecast forecast_terrain(
     return result;
   if (!std::isfinite(path.position_uncertainty_m) || path.position_uncertainty_m < 0) return result;
   result.motion.extent_m = extent;
-  const double uncertainty = path.position_uncertainty_m;
+  if (!std::isfinite(path.position_uncertainty_growth_m_per_s) ||
+      path.position_uncertainty_growth_m_per_s < 0)
+    return result;
+  const auto uncertainty_at = [&](double ut_sec) {
+    return path.position_uncertainty_m +
+           path.position_uncertainty_growth_m_per_s * std::max(0.0, ut_sec - path.attitude_ut_sec);
+  };
 
   const double body_spin = path.rotation.rate_rad_per_s();
   const auto count = terrain.sample_count();
@@ -199,12 +205,12 @@ TerrainForecast forecast_terrain(
     std::ranges::iter_swap(contacts.begin(), strongest);
     const auto primary = contacts.front();
     contacts.erase(contacts.begin());
+    const bool uncertain = at > begin_ut && uncertainty_at(at) > 0;
     result.contact = TerrainForecast::Contact{
         primary,
-        uncertainty > 0 && at > begin_ut,
+        uncertain,
         std::move(contacts),
-        uncertainty > 0 && at > begin_ut ? std::optional{TerrainForecast::Fallback::solver_motion}
-                                         : std::nullopt
+        uncertain ? std::optional{TerrainForecast::Fallback::solver_motion} : std::nullopt
     };
     result.ut_sec = at;
     result.state = at == begin_ut ? State::current_attention : State::attention;
@@ -233,6 +239,7 @@ TerrainForecast forecast_terrain(
     if (!left || budget-- <= 0) return false;
     const auto mid = std::midpoint(lo, hi);
     const double duration = hi - lo;
+    const double uncertainty = uncertainty_at(hi);
     const bool last_span = duration <= contact_time_tolerance_sec || mid <= lo || mid >= hi;
     const auto bound = max_acceleration(lo, hi);
     if (right && bound && std::isfinite(*bound) && *bound >= 0) {

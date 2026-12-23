@@ -22,6 +22,7 @@
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/math/utils.hpp"
 #include "flop/physics/physics_neighborhood.hpp"
+#include "flop/view/flight_view.hpp"
 #include "flop/world/control_session.hpp"
 #include "flop/world/warp_manager.hpp"
 
@@ -1590,4 +1591,56 @@ TEST_CASE("An unrelated burn keeps its cadence through a passive encounter") {
   CHECK(UniversePhysicsAccess::neighborhood(universe, second) == encounter);
   CHECK(UniversePhysicsAccess::authoritative(universe, burning));
   CHECK(universe.craft(burning).control().throttle() == 0.5);
+}
+
+TEST_CASE("Rapid descents advance through impact and build the flight view") {
+  using namespace flop;
+  using namespace flop::world;
+  app::Game game;
+  game.scene = flop::test::orbital_scene(true);
+  auto &universe = *game.scene.universe;
+  const auto id = game.scene.craft.front();
+  auto &craft = *static_cast<CraftAccess &>(universe).mutable_craft(id);
+  craft.newtonian().set_solved_attitude(0, 0, 0);
+  double descent_m_per_s = 160;
+  bool burn = false;
+  SECTION("freefall") {}
+  SECTION("burn from startup") {
+    burn = true;
+  }
+  SECTION("faster powered approach") {
+    burn = true;
+    descent_m_per_s = 1000;
+  }
+  UniverseTickAccess::install_seed(
+      universe,
+      id,
+      {0, {{0, 3000500}, {-318.167, -descent_m_per_s}}, universe.origin_id("Hamswell")}
+  );
+  UniverseTickAccess::publish_at_current_ut(universe);
+  REQUIRE(universe.open_control(id));
+  if (burn) submit_craft(universe, id, SetThrottle{1});
+  view::camera::State camera{id};
+  int impacts = 0;
+  int frames_after_impact = 0;
+  for (int frame = 0; frame < 270 && frames_after_impact < 6; ++frame) {
+    const auto result = game.advance(NOMINAL_STEP_SEC, false);
+    INFO((result.blocked ? result.blocked->detail : ""));
+    REQUIRE_FALSE(result.blocked);
+    camera.advance_shake(universe, {1280, 720}, NOMINAL_STEP_SEC);
+    for (const auto &fact : result.facts) {
+      if (const auto *contact = std::get_if<TerrainContact>(&fact);
+          contact && contact->part.craft == id && contact->first_impact)
+        ++impacts;
+    }
+    if (impacts) {
+      ++frames_after_impact;
+      const auto view = flop::view::build_flight(
+          camera, {universe, id, game.scene.body_visuals, &universe.particles()}
+      );
+      CHECK_FALSE(view.sprites.empty());
+    }
+  }
+  CHECK(impacts == 1);
+  CHECK(frames_after_impact == 6);
 }

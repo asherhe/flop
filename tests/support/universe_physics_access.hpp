@@ -12,6 +12,16 @@
 namespace flop::world::test {
 
 struct UniversePhysicsAccess {
+  static void settle_supported(Universe &universe, CraftId id) {
+    auto &local = *universe.physics_manager_->find(id);
+    universe.physics_manager_->assign_solver_authority(universe.craft_.at(id), local);
+    universe.physics_manager_->settle_supported_craft(universe);
+  }
+
+  static bool wake_landed(Universe &universe, CraftId id) {
+    return universe.physics_manager_->wake_landed(universe, id, LandedWakeReason::authority_change);
+  }
+
   static void set_landed(Universe &universe, CraftId id, LandedState state) {
     auto &entry = universe.craft_.at(id);
     entry.landed = state;

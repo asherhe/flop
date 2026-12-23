@@ -448,6 +448,14 @@ std::vector<CoordState> Universe::sample_craft_parts(
     throw std::invalid_argument("Part sampling requires a frame at committed UT");
   }
   const auto &registered = craft(id);
+  if (const auto *landed = landed_state(id); landed && !landed->part_poses.empty()) {
+    const auto transform = CoordTransform::between(origins_, landed_frame(*landed, ut_sec_), frame);
+    std::vector<CoordState> states;
+    states.reserve(landed->part_poses.size());
+    for (const auto &pose : landed->part_poses)
+      states.push_back(transform.transform_state({pose, {}}));
+    return states;
+  }
   if (craft_.at(id).solver_owns_motion()) {
     const auto &world = *physics_manager_->neighborhood(id);
     const auto transform = CoordTransform::between(origins_, world.snapshot(), frame);
@@ -780,6 +788,20 @@ std::optional<double> PhysicsManager::interaction_radius(
   const auto &entry = universe.craft_.at(id);
   const auto &craft = *entry.craft;
   if (entry.colliders.empty() && (!settings_.enabled || !has_geometry(craft))) return {};
+  if (entry.landed && !entry.landed->part_poses.empty()) {
+    double radius_meters = 0;
+    for (std::size_t i = 0; i < craft.parts().size(); ++i) {
+      const auto &pose = entry.landed->part_poses[i];
+      const auto &collider =
+          entry.colliders.empty() ? craft.parts()[i].colliders : entry.colliders[i];
+      for (const auto &polygon : collider.polygons)
+        for (const auto vertex : polygon)
+          radius_meters = std::max(
+              radius_meters, (pose.position_meters + vertex.rotate(pose.angle_rad)).length()
+          );
+    }
+    return radius_meters;
+  }
   const auto center = craft.mass_properties().center_of_mass_meters;
   const auto geometry = geometry_hash(craft, entry.colliders);
   const auto found = radius_cache_.find(id);
@@ -1624,14 +1646,18 @@ void PhysicsManager::settle_supported_craft(Universe &universe) {
       if (motion.velocity.length() + std::abs(relative_spin_rad_per_s) * extent_meters >
           physics::SUPPORT_NORMAL_SPEED_METERS_PER_SEC)
         continue;
-      resting.emplace_back(
-          id,
-          LandedState{
-              *body,
-              motion.position + frame.origin_offset_meters.rotate(-frame.orientation_rad),
-              shortest_angle_delta(frame.orientation_rad, craft.newtonian().angle_rad())
-          }
+      LandedState landed{
+          *body,
+          motion.position + frame.origin_offset_meters.rotate(-frame.orientation_rad),
+          shortest_angle_delta(frame.orientation_rad, craft.newtonian().angle_rad())
+      };
+      const auto transform = CoordTransform::between(
+          universe.origins_, frame, universe.landed_frame(landed, universe.ut_sec())
       );
+      landed.part_poses.reserve(craft.parts().size());
+      for (const auto &part : local->world.part_states(id))
+        landed.part_poses.push_back(transform.transform_pose(part.pose));
+      resting.emplace_back(id, std::move(landed));
     }
   }
   universe.landed_facts_.reserve(universe.landed_facts_.size() + resting.size());
@@ -1663,6 +1689,17 @@ std::unique_ptr<PhysicsManager::Active> PhysicsManager::make_landed_neighbor(
                                   : CollisionRepresentation::compound;
   auto local =
       make_managed_shadow(universe, id, frame.origin, frame.origin.origin_id, representation);
+  if (!landed.part_poses.empty()) {
+    physics::AssemblySnapshot assembly{id, frame, {}, settings_.weld};
+    assembly.parts.reserve(landed.part_poses.size());
+    for (const auto &pose : landed.part_poses)
+      assembly.parts.push_back({pose, {}});
+    const auto transform =
+        CoordTransform::between(universe.origins_, frame, local->world.snapshot());
+    local->world.import_assembly(
+        universe.craft(id), assembly, transform, universe.craft_.at(id).colliders
+    );
+  }
   local->surface_admitted = true;
   const auto &body = universe.bodies_.at(static_cast<std::uint32_t>(landed.body) - 1);
   auto &terrain = terrain_profiles_.try_emplace(body.id(), body.name(), body.config().radius_meters)
@@ -1963,7 +2000,11 @@ std::vector<std::pair<CraftId, TerrainForecast>> PhysicsManager::forecast_ground
       });
       if (found != step.neighborhoods.end()) prepared = &found->second;
     }
-    const bool integrates = prepared && prepared->certified_coast.empty();
+    const auto loads = craft.newtonian().pending_part_loads();
+    // an unloaded, isolated comoving shadow cannot change the published rails motion
+    const bool integrates = prepared && prepared->certified_coast.empty() &&
+                            (entry.solver_owns_motion() || local->members.size() > 1 ||
+                             local->world.has_terrain() || has_actuation(loads));
     const bool sample_world = local && (integrates || end_ut == now);
     TerrainForecast::Motion assumptions;
     assumptions.trajectory = craft.orbit_state();
@@ -1974,7 +2015,6 @@ std::vector<std::pair<CraftId, TerrainForecast>> PhysicsManager::forecast_ground
         mass.moment_of_inertia_kg_m2 > 0
             ? craft.newtonian().angular_momentum_kg_m2_per_s() / mass.moment_of_inertia_kg_m2
             : 0;
-    const auto loads = craft.newtonian().pending_part_loads();
     assumptions.prepared_loads.assign(loads.begin(), loads.end());
     auto seed = craft.orbit_state();
     const bool surface = sample_world && std::holds_alternative<SurfaceFrame>(local->frame);
@@ -2271,42 +2311,41 @@ std::vector<std::pair<CraftId, TerrainForecast>> PhysicsManager::forecast_ground
             }
           };
 
-          auto limit = end;
-          for (int attempt = 0; attempt < 24; ++attempt) {
-            // Box2D caps center displacement on each integration step.
-            // Within a step each fixture can rotate around its solver center.
-            const auto dt = limit - now;
-            motion.position_uncertainty_m =
-                integrates ? (1.00001 * physics::NEIGHBORHOOD_MAXIMUM_LINEAR_SPEED_M_PER_S +
-                              local_velocity.length() + 0.5 * dt * local_acceleration.length()) *
-                                     dt +
-                                 2 * shape_turn_extent
-                           : 0;
-            const auto start = sample(begin);
-            const auto accel = bound(begin, limit);
-            if (start && accel) {
-              const double span = limit - begin;
-              const double travel = span * (start->velocity_m_per_s.length() + 0.5 * *accel * span);
-              if (start->pose.position_meters.length() - travel - motion.position_uncertainty_m >
-                  radius_m + TerrainProfile::maximum_elevation_m + motion.extent_m) {
-                certified = limit;
-                break;
-              }
+          // cover the displacement cap of the local solver and rotation about each part center.
+          // let the allowance shrink inside the cast as it searches for the first uncertain span.
+          if (integrates) {
+            motion.position_uncertainty_m = 2 * shape_turn_extent;
+            motion.position_uncertainty_growth_m_per_s =
+                1.00001 * physics::NEIGHBORHOOD_MAXIMUM_LINEAR_SPEED_M_PER_S +
+                local_velocity.length() + 0.5 * (end - now) * local_acceleration.length();
+          }
+          const auto start = sample(begin);
+          const auto accel = bound(begin, end);
+          if (start && accel) {
+            const double span = end - begin;
+            const double travel = span * (start->velocity_m_per_s.length() + 0.5 * *accel * span);
+            const double allowance = motion.position_uncertainty_m +
+                                     (end - now) * motion.position_uncertainty_growth_m_per_s;
+            if (start->pose.position_meters.length() - travel - allowance >
+                radius_m + TerrainProfile::maximum_elevation_m + motion.extent_m) {
+              certified = end;
+              continue;
             }
-            auto &profile =
-                terrain_profiles_.try_emplace(body.id(), body.name(), radius_m).first->second;
-            auto forecast = forecast_terrain(profile, motion, begin, limit, sample, bound);
-            if (forecast.state == TerrainForecast::State::clear) {
-              certified = limit;
-              clearance = std::max(clearance, *forecast.clearance);
-              break;
-            }
-            if (!integrates || forecast.contact || limit - begin <= 1e-6) {
-              pending.emplace_back(id, std::move(forecast));
-              certified = now;
-              break;
-            }
-            limit = std::midpoint(begin, limit);
+          }
+          auto &profile =
+              terrain_profiles_.try_emplace(body.id(), body.name(), radius_m).first->second;
+          auto forecast = forecast_terrain(profile, motion, begin, end, sample, bound);
+          if (forecast.state == TerrainForecast::State::clear) {
+            certified = end;
+            clearance = std::max(clearance, *forecast.clearance);
+          } else {
+            // commit a longer clear prefix before taking an approximate solver contact.
+            // near the limit, keep the witness so uncertainty cannot force tiny repeated prefixes.
+            const double travel_allowance = motion.position_uncertainty_growth_m_per_s *
+                                            (forecast.certified_through_ut_sec - now);
+            if (integrates && travel_allowance > shape_turn_extent && !forecast.contact)
+              forecast.possible_contact.reset();
+            pending.emplace_back(id, std::move(forecast));
           }
           if (certified < end) break;
         }
@@ -3051,10 +3090,14 @@ physics::InstantCraftState PhysicsManager::instant_state(
   for (std::size_t i = 0; i < parts.size(); ++i) {
     const auto &colliders =
         entry.colliders.empty() ? parts[i].colliders : entry.colliders[i];
+    const auto pose =
+        entry.landed && !entry.landed->part_poses.empty()
+            ? entry.landed->part_poses[i]
+            : CoordPose{parts[i].position_meters - mass.center_of_mass_meters, parts[i].angle_rad};
     result.parts.push_back(
         {parts[i].part_id(),
-         (parts[i].position_meters - mass.center_of_mass_meters).rotate(angle),
-         angle + parts[i].angle_rad,
+         pose.position_meters.rotate(angle),
+         angle + pose.angle_rad,
          colliders.polygons}
     );
   }

@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <numbers>
 #include <ranges>
@@ -12,6 +13,8 @@
 #include "flop/app/game.hpp"
 #include "flop/craft/plugins/config.hpp"
 #include "flop/craft/plugins/resource.hpp"
+#include "flop/math/utils.hpp"
+#include "flop/physics/contact_settings.hpp"
 #include "flop/view/camera.hpp"
 #include "flop/view/view_state.hpp"
 #include "flop/world/universe.hpp"
@@ -73,6 +76,95 @@ TEST_CASE("Landed motion follows the body analytically across long intervals", "
   CHECK(parts.front().pose.angle_rad == Catch::Approx(std::numbers::pi / 2 - 0.6));
   CHECK_FALSE(world.predict_craft(id, world.ut_sec() + 1, 100));
   CHECK_FALSE(test::UniversePhysicsAccess::neighborhood(world, id));
+}
+
+TEST_CASE("Landed parts keep their settled poses through warp and wake", "[terrain]") {
+  constexpr double radius_meters = 1000;
+  constexpr double day_sec = 100;
+  Universe universe({
+      .bodies = {{"Ground", radius_meters, 8, day_sec, {}}},
+      .physics = {.enabled = true},
+  });
+  TerrainProfile terrain{"Ground", radius_meters};
+  const auto &body = universe.body("Ground");
+  const auto origin = universe.origin_id("Ground");
+  const Vec2d position_meters{radius_meters + terrain.elevation(0) + 1.5, 0};
+  const physics::PartColliders shape{.polygons = {{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}}};
+  const std::array colliders{shape, shape};
+  const auto id = universe.add_craft(
+      {"Lander",
+       craft::CraftOrbitState{
+           "Ground",
+           {position_meters, body.rotation().rate_rad_per_s() * position_meters.perpendicular()},
+           0
+       },
+       {},
+       {{"Pod", "pod", "Pod", {}, 0, {}, {{"CommandPlugin", true, craft::plugin::CommandConfig{}}}},
+        {"Pod", "base", "Base", {2, 0}, 0, {}, {}}},
+       true},
+      {{"Pod", "Pod", 10, true, {}, {}, shape}}
+  );
+  using test::UniversePhysicsAccess;
+  UniversePhysicsAccess::enable(universe, id, id, colliders, {5, 4, 0.6f, 0.6f}, {100, 10}, 4);
+  REQUIRE(UniversePhysicsAccess::transfer_frame(universe, id, "Ground"));
+  auto &local = UniversePhysicsAccess::resident(universe, id);
+  local.surface_admitted = true;
+  const std::array footprint{TerrainInterval{-0.01, 0.01}};
+  local.world.prepare_terrain(body.id(), terrain, footprint, footprint);
+  auto snapshot = local.world.export_assembly(id);
+  snapshot.parts[1].pose.position_meters += Vec2d{0.4, 0.1};
+  snapshot.parts[1].pose.angle_rad += 0.2;
+  for (auto &part : snapshot.parts) {
+    part.velocity_m_per_s = {};
+    part.angular_velocity_rad_per_s = 0;
+  }
+  const auto identity =
+      CoordTransform::between(universe.orbital_origins(), snapshot.frame, snapshot.frame);
+  local.world.import_assembly(universe.craft(id), snapshot, identity, colliders);
+  physics::ContactTiming timing;
+  timing.terrain_episodes.emplace(
+      std::pair{id, body.id()}, physics::TerrainContactEpisode{0, physics::SUPPORT_QUIET_SEC, true}
+  );
+  local.world.inherit_contact_timing(std::move(timing));
+
+  const auto sample_poses = [&] {
+    return universe.sample_craft_parts(
+        id,
+        {{universe.ut_sec(), {}, origin},
+         body.rotation().angle_rad(universe.ut_sec()),
+         body.rotation().rate_rad_per_s()}
+    );
+  };
+  const auto before = sample_poses();
+  REQUIRE(before.size() == 2);
+  UniversePhysicsAccess::settle_supported(universe, id);
+  REQUIRE(universe.landed_state(id));
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 800025).blocked);
+  const auto parked = sample_poses();
+  REQUIRE(parked.size() == before.size());
+  for (std::size_t i = 0; i < before.size(); ++i) {
+    CHECK((parked[i].pose.position_meters - before[i].pose.position_meters).length() < 1e-9);
+    CHECK(
+        std::abs(shortest_angle_delta(parked[i].pose.angle_rad, before[i].pose.angle_rad)) < 1e-9
+    );
+  }
+
+  auto representation = CollisionRepresentation::compound;
+  SECTION("passive wake") {
+    REQUIRE(UniversePhysicsAccess::wake_landed(universe, id));
+  }
+  SECTION("pilot acquisition") {
+    REQUIRE(universe.open_control(id));
+    representation = CollisionRepresentation::detailed;
+  }
+  REQUIRE_FALSE(universe.landed_state(id));
+  REQUIRE(UniversePhysicsAccess::neighborhood(universe, id));
+  CHECK(UniversePhysicsAccess::neighborhood(universe, id)->representation() == representation);
+  const auto awake = sample_poses();
+  for (std::size_t i = 0; i < before.size(); ++i) {
+    CHECK((awake[i].pose.position_meters - before[i].pose.position_meters).length() < 1e-5);
+    CHECK(std::abs(shortest_angle_delta(awake[i].pose.angle_rad, before[i].pose.angle_rad)) < 1e-6);
+  }
 }
 
 TEST_CASE("Supported craft retire their solver and hold their position at high warp", "[terrain]") {

@@ -2537,6 +2537,12 @@ TEST_CASE("A blocked instant remainder preserves the impact and settles the comm
   CHECK(blocked.blocked->requested_ut_sec > impact.ut_sec);
   CHECK(tank_fuel(registered) == Approx(initial_fuel - fuel_per_second * committed).epsilon(1e-11));
   CHECK(registered.newtonian().pending_part_loads().empty());
+  const auto *engine = registered.parts()[1].get_plugin<flop::craft::plugin::EnginePlugin>();
+  REQUIRE(engine);
+  const auto nozzle = engine->nozzle_frame().lock();
+  REQUIRE(nozzle);
+  CHECK(nozzle->snapshot().origin.epoch == committed);
+
 
   for (const auto id : {target, downstream, burner_id}) {
     const auto *world = UniversePhysicsAccess::neighborhood(universe, id);

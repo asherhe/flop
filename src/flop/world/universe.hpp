@@ -168,6 +168,8 @@ struct LandedState {
   BodyId body;
   Vec2d position_meters;
   double attitude_rad;
+  // part poses relative to the landed center and attitude, in installed part order
+  std::vector<CoordPose> part_poses{};
 };
 
 enum class LandedWakeReason { actuation, encounter, control_acquisition, authority_change };

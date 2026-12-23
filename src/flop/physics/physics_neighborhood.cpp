@@ -221,7 +221,8 @@ std::unique_ptr<CraftAssembly> make_assembly(
     std::span<const PartColliders> colliders,
     const WeldSettings &weld,
     world::CollisionRepresentation representation,
-    bool surface_frame
+    bool surface_frame,
+    bool preserve_part_poses = false
 ) {
   auto assembly = std::make_unique<CraftAssembly>();
   assembly->weld = weld;
@@ -238,8 +239,16 @@ std::unique_ptr<CraftAssembly> make_assembly(
   }
 
   if (representation == world::CollisionRepresentation::compound) {
-    for (const auto &part : parts)
-      assembly->rigid_parts.push_back({part.position_meters, part.angle_rad});
+    const double angle = states.front().pose.angle_rad - parts.front().angle_rad;
+    const auto origin =
+        states.front().pose.position_meters - parts.front().position_meters.rotate(angle);
+    for (std::size_t i = 0; i < parts.size(); ++i)
+      assembly->rigid_parts.push_back(
+          preserve_part_poses
+              ? world::CoordPose{(states[i].pose.position_meters - origin).rotate(-angle),
+                                 states[i].pose.angle_rad - angle}
+              : world::CoordPose{parts[i].position_meters, parts[i].angle_rad}
+      );
     const auto mass = assembly->compound_mass(assembly->part_masses_kg);
     Vec2d center;
     Vec2d velocity;
@@ -256,7 +265,6 @@ std::unique_ptr<CraftAssembly> make_assembly(
           ((states[i].pose.position_meters - center).cross(states[i].velocity_m_per_s - velocity) +
            inertias[i] * states[i].angular_velocity_rad_per_s);
     }
-    const double angle = states.front().pose.angle_rad - parts.front().angle_rad;
     const auto body = create_body(
         world_id,
         {{center - from_solver(mass.center).rotate(angle), angle},
@@ -268,7 +276,8 @@ std::unique_ptr<CraftAssembly> make_assembly(
     auto &shapes = assembly->contact_shapes.emplace_back();
     for (std::size_t i = 0; i < parts.size(); ++i) {
       const b2Transform offset{
-          solver_vector(parts[i].position_meters), solver_rotation(parts[i].angle_rad)
+          solver_vector(assembly->rigid_parts[i].position_meters),
+          solver_rotation(assembly->rigid_parts[i].angle_rad)
       };
       for (auto &polygon : part_polygons[i])
         polygon = b2TransformPolygon(offset, &polygon);
@@ -1066,7 +1075,14 @@ void PhysicsNeighborhood::import_assembly(
   solver_->assemblies.insert_or_assign(
       assembly.craft,
       make_assembly(
-          solver_->world, craft, states, geometry, assembly.weld, representation(), solver_->surface_frame
+          solver_->world,
+          craft,
+          states,
+          geometry,
+          assembly.weld,
+          representation(),
+          solver_->surface_frame,
+          true
       )
   );
 }

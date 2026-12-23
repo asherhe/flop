@@ -1117,7 +1117,8 @@ TickResult Universe::advance_motion(
       physics_manager_->synchronize_committed_masses(*this, committed_step, settled);
       prepared_plugins_.reset();
       publish_tick(ut_sec_);
-      if (!result.blocked) finish_motion_effects(committed, result.facts);
+      // the committed prefix is visible even if its remainder could not advance
+      finish_motion_effects(committed, result.facts);
     } catch (const std::exception &error) {
       record_advance_failure(error);
     }

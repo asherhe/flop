@@ -320,9 +320,10 @@ void State::advance_shake(const world::Universe &universe, Viewport drawable, do
         if (!engine || !engine->enabled() || !(engine->output_fraction() > 0)) continue;
         const auto nozzle = engine->nozzle_frame().lock();
         if (!nozzle) continue;
-        const auto transform = world::CoordTransform::between(
-            universe.orbital_origins(), nozzle->snapshot(), camera_frame
-        );
+        const auto frame = nozzle->snapshot();
+        if (frame.origin.epoch != camera_frame.origin.epoch) continue;
+        const auto transform =
+            world::CoordTransform::between(universe.orbital_origins(), frame, camera_frame);
         auto seed = noise_seed(14695981039346656037ULL ^ craft.runtime_id(), part.id);
         seed = noise_seed(seed, plugin->id().value());
         sources.push_back(

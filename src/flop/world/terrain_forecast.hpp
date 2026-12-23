@@ -33,6 +33,7 @@ struct TerrainForecast {
     double extent_m{};
     // Bounds departure of the actual geometry from the sampled rigid pose.
     double position_uncertainty_m{};
+    double position_uncertainty_growth_m_per_s{};
     std::vector<physics::InstantPartGeometry> parts;
     std::vector<craft::PartLoad> prepared_loads;
   };
