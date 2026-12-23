@@ -756,15 +756,10 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
     if (!pass) throw failure("SDL_BeginGPURenderPass");
     // draw the star field first so geometry draws over it; the exposure stage in
     // post fades it near the sun and reveals it in deep space.
-    if (frame.span_meters > 0.0) {
-      const auto framing = view::BackgroundFraming::make(
-          frame.span_meters,
-          frame.orientation_rad,
-          {static_cast<int>(targets.width), static_cast<int>(targets.height)},
-          {}
-      );
-      background_pass_->record(commands, pass, framing);
-    }
+    const auto framing = view::BackgroundFraming::make(
+        frame.orientation_rad, {static_cast<int>(targets.width), static_cast<int>(targets.height)}
+    );
+    background_pass_->record(commands, pass, framing);
     if (!planets.bodies.empty()) {
       scene_pass.reset();
       flight_planets_->record(commands, targets.scene, planets);
@@ -1095,12 +1090,8 @@ std::optional<view::PresentedMap> Renderer::present_map(
   // viewport. The map post-process exposure then fades or reveals it.
   background_pass_->prepare(*textures_);
   const auto &map_projection = frame_data.projection;
-  const int map_smaller = std::min(map.viewport.width, map.viewport.height);
-  const double map_span_meters =
-      map_projection.pixels_per_meter > 0.0 ? map_smaller / map_projection.pixels_per_meter : 0.0;
-  const auto map_background = view::BackgroundFraming::make(
-      map_span_meters, map_projection.orientation_rad, map.viewport, {}
-  );
+  const auto map_background =
+      view::BackgroundFraming::make(map_projection.orientation_rad, map.viewport);
   auto labels = map_pass_->record(
       frame.commands,
       frame.output,

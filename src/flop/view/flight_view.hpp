@@ -181,15 +181,13 @@ struct PostProcessSettings {
 
   [[nodiscard]] float effective_exposure_stops() const;
 };
-inline constexpr double flight_virtual_fov_rad = std::numbers::pi / 3;
+inline constexpr double flight_virtual_fov_rad = std::numbers::pi / 6;
 inline constexpr double flight_trajectory_width_pixels = 3.0;
 
 struct FlightDrawData {
   double ut_sec{};
   Viewport viewport{};
-  // camera span across the smaller drawable dimension and the camera orientation,
-  // used to frame the star background. Zero span disables the background.
-  double span_meters{};
+  // camera orientation used to frame the star background
   double orientation_rad{};
   PostProcessSettings post_process;
   std::vector<std::pair<world::CraftId, Vec2d>> craft_pixels;
