@@ -457,6 +457,7 @@ bool Universe::activate_stage(CraftId id) {
           settings.substeps,
           LocalPhysicsPolicy::event_driven
       );
+      physics_manager_->find(id)->members.at(id).managed = true;
     }
   }
   for (auto *decoupler : consumed) {
