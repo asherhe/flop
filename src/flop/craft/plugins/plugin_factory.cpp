@@ -20,6 +20,8 @@ std::unique_ptr<PartPlugin> make_plugin(
           return std::make_unique<CommandPlugin>(values, enabled);
         } else if constexpr (std::is_same_v<Config, ReactionWheelConfig>) {
           return std::make_unique<ReactionWheelPlugin>(values, enabled);
+        } else if constexpr (std::is_same_v<Config, DecouplerConfig>) {
+          return std::make_unique<DecouplerPlugin>(values, enabled);
         } else if constexpr (std::is_same_v<Config, EngineConfig>) {
           return std::make_unique<EnginePlugin>(values, registry, enabled);
         } else if constexpr (std::is_same_v<Config, ResourceConfig>) {

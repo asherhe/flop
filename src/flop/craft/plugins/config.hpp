@@ -24,6 +24,13 @@ struct ReactionWheelConfig {
   double torque_newton_meters{};
 };
 
+struct DecouplerConfig {
+  std::string detach_node;
+  double impulse_kg_m_per_s{};
+  Vec2d direction{};
+  bool consumed{};
+};
+
 struct EngineConfig {
   double isp_sec{};
   double thrust_newtons{};
@@ -106,7 +113,8 @@ using PluginValues = std::variant<
     ResourceConfig,
     SpriteConfig,
     LightConfig,
-    ParticleConfig>;
+    ParticleConfig,
+    DecouplerConfig>;
 
 struct PartPluginConfig {
   std::string name;

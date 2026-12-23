@@ -67,6 +67,25 @@ private:
 };
 
 // applies the rated torque to its host part, scaled by the shared steering level
+class DecouplerPlugin : public PartPlugin {
+public:
+  explicit DecouplerPlugin(DecouplerConfig config, bool enabled = true) :
+      PartPlugin(enabled), config_(std::move(config)), consumed_(config_.consumed) {}
+
+  void tick(CraftContext &, const StepState &) override {}
+  [[nodiscard]] const DecouplerConfig &config() const noexcept { return config_; }
+  [[nodiscard]] bool consumed() const noexcept { return consumed_; }
+  bool consume() noexcept {
+    if (!enabled() || consumed_) return false;
+    consumed_ = true;
+    return true;
+  }
+
+private:
+  DecouplerConfig config_;
+  bool consumed_;
+};
+
 class ReactionWheelPlugin : public PartPlugin {
 public:
   ReactionWheelPlugin(ReactionWheelConfig config, bool enabled) :
