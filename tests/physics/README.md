@@ -282,3 +282,35 @@ segment count and changes in canonical segment IDs over the timed interval. Mean
 are real-time microseconds; p95 of 16 wake samples is the largest sample. These measurements do not measure grouped landing, broadphase pair counts,
 recenter cost, live contact retention, or extreme-speed sweep cost. They do not establish
 performance limits or recommend constant changes.
+
+## S9 follow-up surface sweep
+
+```powershell
+cmake --preset tests
+cmake --build --preset tests --target flop_surface_sweep_benchmark flop_terrain_ccd_benchmark flop_surface_population_benchmark
+.\build\tests\tests\flop_surface_sweep_benchmark.exe > build\tests\surface-sweep-results.csv
+.\build\tests\tests\flop_terrain_ccd_benchmark.exe contact-rebuild > build\tests\surface-contact-rebuild.csv
+.\build\tests\tests\flop_surface_population_benchmark.exe > build\tests\surface-population-followup.csv
+```
+
+Run the programs sequentially. The follow-up benchmark emits separate CSV sections;
+headers identify the fields for the rows below them. It uses the actual Universe and
+terrain forecast for admission, grouped descents, warp transitions and rapid approaches;
+coverage-window, terrain rebase, and overlap-index experiments use isolated fixtures.
+The 0.25/0.5/1 s coverage rows use `8 + 55 * window` metres as the fixture half-width,
+plus 64 m retention. They do not alter the production window. Terrain aliasing compares
+seven points per segment with the same continuous seeded noise before polygon sampling;
+the sampled polygon remains authoritative. The overlap-index rows are stationary box
+proxies, not Box2D's internal broadphase counter. Step timings exclude fixture setup but
+include Universe work, and the output records blocked cells rather than treating them as
+benchmark execution errors.
+
+`contact-rebuild` settles a two-part craft in an isolated surface neighborhood, creates
+another neighborhood at the same solver snapshot and imports the assembly without contact
+history, then compares 60 subsequent steps. It reports whether each solver has contact
+before the first comparison, endpoint contact mismatches, motion divergence, and mean step
+times. It does not change production residency policy.
+
+The run method, per-parameter verdicts, correctness findings, and limits of these
+measurements are in [surface_sweep_report.md](surface_sweep_report.md); the captured raw
+rows are in [surface_sweep_results.txt](surface_sweep_results.txt).

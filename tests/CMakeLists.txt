@@ -92,7 +92,13 @@ target_include_directories(flop_surface_population_benchmark PRIVATE "${CMAKE_CU
 target_compile_definitions(flop_surface_population_benchmark PRIVATE
     FLOP_ENABLE_EXACT_TICK_ACCESS FLOP_ENABLE_PHYSICS_ACCESS)
 
-set(test_executables flop_core_tests flop_app_tests flop_physics_benchmark flop_terrain_ccd_benchmark flop_surface_population_benchmark)
+add_executable(flop_surface_sweep_benchmark EXCLUDE_FROM_ALL physics/surface_sweep_benchmark.cpp)
+target_link_libraries(flop_surface_sweep_benchmark PRIVATE flop_core box2d::box2d)
+target_include_directories(flop_surface_sweep_benchmark PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_definitions(flop_surface_sweep_benchmark PRIVATE
+    FLOP_ENABLE_EXACT_TICK_ACCESS FLOP_ENABLE_PHYSICS_ACCESS)
+
+set(test_executables flop_core_tests flop_app_tests flop_physics_benchmark flop_terrain_ccd_benchmark flop_surface_population_benchmark flop_surface_sweep_benchmark)
 if(WIN32)
     add_executable(flop_orbit_performance EXCLUDE_FROM_ALL ../tools/orbit_performance.cpp)
     target_link_libraries(flop_orbit_performance PRIVATE flop_core)
