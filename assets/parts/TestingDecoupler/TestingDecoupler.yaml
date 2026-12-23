@@ -25,6 +25,6 @@ plugins:
             color_space: linear
   - id: decoupler
     type: DecouplerPlugin
-    detach_node: bottom
+    detach_node: top
     impulse: 1500
     direction: { x: 0, y: 1 }
