@@ -3,11 +3,11 @@ craft:
   orbit:
     parent: Hamswell
     pos:
-      x: 3000018.0
+      x: 3000004.8772727274
       y: 0.0
     vel:
       x: 0.0
-      y: 218.1674654962302
+      y: 218.16651118457293
     t0: 0
   rotation:
     angle: -1.5707963267948966
@@ -63,8 +63,8 @@ craft:
       definition: resources
       enabled: true
       amount:
-        NTO: 1800
-        Hydrazine: 1200
+        NTO: 1620
+        Hydrazine: 1080
       priority:
         NTO: 0
         Hydrazine: 0
@@ -145,8 +145,8 @@ craft:
       definition: resources
       enabled: true
       amount:
-        NTO: 1800
-        Hydrazine: 1200
+        NTO: 600
+        Hydrazine: 400
       priority:
         NTO: 0
         Hydrazine: 0

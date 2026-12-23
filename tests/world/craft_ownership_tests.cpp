@@ -376,7 +376,7 @@ TEST_CASE("A weak separation can recontact under ordinary collision response", "
   auto [config, types] = staging_stack(false, false);
   auto &decoupler =
       std::get<flop::craft::plugin::DecouplerConfig>(config.parts[0].plugins[0].values);
-  decoupler.impulse_kg_m_per_s = 1;
+  decoupler.impulse_kg_m_per_s = 15;
   Universe universe(
       {.bodies = {root_body()}, .resources = resource_types(), .physics = {.enabled = true}}
   );
