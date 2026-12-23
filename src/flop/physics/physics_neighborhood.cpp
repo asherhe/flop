@@ -330,8 +330,10 @@ std::unique_ptr<CraftAssembly> make_assembly(
           solver_rotation(part.angle_rad - other->angle_rad),
       };
       definition.base.collideConnected = false;
-      definition.linearHertz = weld.linear_frequency_hz;
-      definition.angularHertz = weld.angular_frequency_hz;
+      // terrain can arrest one part while its neighbor still carries grazing speed.
+      // use box2d's rigid weld mode in surface frames to constrain that separation.
+      definition.linearHertz = surface_frame ? 0.0f : weld.linear_frequency_hz;
+      definition.angularHertz = surface_frame ? 0.0f : weld.angular_frequency_hz;
       definition.linearDampingRatio = weld.linear_damping_ratio;
       definition.angularDampingRatio = weld.angular_damping_ratio;
 
