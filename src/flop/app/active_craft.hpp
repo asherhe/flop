@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cstdint>
 #include <format>
 
 #include "flop/app/game_scene.hpp"
@@ -22,7 +23,16 @@ inline void apply_control_input(
     pilot.clear_input();
     if (session) session->clear_held_input();
   }
-  if (paused) return;
+  if (paused) {
+    if (session)
+      for (const auto &command : input.commands)
+        if (const auto *craft_command = std::get_if<world::CraftCommand>(&command);
+            craft_command &&
+            (std::holds_alternative<world::ToggleVelocityReference>(*craft_command) ||
+             std::holds_alternative<world::ToggleAltitudeReference>(*craft_command)))
+          session->submit(*craft_command);
+    return;
+  }
 
   for (const auto &action : input.pilot)
     pilot.apply(action);
@@ -32,6 +42,19 @@ inline void apply_control_input(
     else if (session) session->submit(std::get<world::CraftCommand>(command));
   }
   if (session) session->hold(pilot.sample());
+}
+
+inline void apply_automatic_reference_camera(
+    view::ViewState &views,
+    const world::Universe &universe,
+    world::CraftId pilot,
+    std::uint64_t previous_revision
+) {
+  auto &flight = views.flight;
+  if (pilot != world::CraftId::invalid && universe.find_craft(pilot) && flight.subject == pilot &&
+      flight.camera.reference() == view::camera::Reference::free &&
+      universe.automatic_surface_reference_revision(pilot) != previous_revision)
+    flight.camera.convert_reference(view::camera::Reference::surface, universe);
 }
 
 struct CraftSwitch {
@@ -70,6 +93,7 @@ struct CraftSwitch {
   });
   map.marker_tracker = {};
   views.presented_auto_steer.reset();
+  views.presented_hud_controls.reset();
   views.auto_steer = {};
   views.auto_steer_aim.reset();
   views.auto_steer_aim_visible = false;
@@ -94,6 +118,7 @@ inline void handle_craft_switch(
   case changed:
     input.context_menu.reset();
     input.auto_steer_hovered.reset();
+    input.hud_control_hovered.reset();
     input.auto_steer_dragging = false;
     announcement.show(std::format("Piloting {}", scene.universe->craft(destination).name()));
     return;

@@ -312,6 +312,9 @@ public:
 
   [[nodiscard]] double ut_sec() const noexcept override { return ut_sec_; }
   [[nodiscard]] double gravitational_constant() const noexcept { return gravitational_constant_; }
+  [[nodiscard]] double body_rotation_rate_rad_per_s(
+      orbit::OriginId origin_id
+  ) const noexcept override;
   [[nodiscard]] Vec2d acceleration_m_per_s2(const GravityPoint &point) const override;
   [[nodiscard]] Vec2d differential_acceleration_m_per_s2(
       const GravityPoint &point, Vec2d displacement_meters
@@ -389,6 +392,7 @@ public:
   [[nodiscard]] bool craft_has_sustained_support(CraftId id) const;
   // the craft with the given id, or nullptr if there is none
   [[nodiscard]] const craft::Craft *find_craft(CraftId id) const noexcept override;
+  [[nodiscard]] std::uint64_t automatic_surface_reference_revision(CraftId id) const noexcept;
 
   // available once colliders have been installed, including after release to rails
   [[nodiscard]] std::optional<double> craft_interaction_radius_meters(CraftId id) const;
@@ -492,6 +496,12 @@ private:
   };
   enum class MotionAuthority : std::uint8_t { rails, neighborhood, compound, landed };
 
+  struct ReferenceAltitudeSample {
+    orbit::OrbitState orbit;
+    std::uint64_t seed_revision;
+    bool below;
+  };
+
   struct CraftEntry {
     std::unique_ptr<craft::Craft> craft;
     orbit::OrbitState published_seed;
@@ -504,6 +514,8 @@ private:
     std::optional<std::pair<ControlSessionId, std::uint64_t>> landed_control{};
     std::optional<double> last_airtime_reset_ut_sec{};
     std::optional<TerrainContact> pending_touchdown{};
+    std::optional<ReferenceAltitudeSample> reference_altitude{};
+    std::uint64_t automatic_surface_reference_revision{};
 
     [[nodiscard]] bool solver_owns_motion() const noexcept {
       return motion_authority == MotionAuthority::neighborhood ||
@@ -516,6 +528,10 @@ private:
       const CraftEntry &entry, orbit::OriginId output_origin_id
   ) const;
   void publish_tick(double ut_sec) noexcept;
+  void update_velocity_references() noexcept;
+  void update_velocity_reference(
+      CraftEntry &entry, const orbit::OrbitState &sample, std::uint64_t seed_revision, bool coast
+  ) noexcept;
   [[nodiscard]] CoordFrameHandle effect_frame(CraftId craft, bool create);
   void update_nozzle_frames();
 

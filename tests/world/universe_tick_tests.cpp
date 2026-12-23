@@ -2565,3 +2565,157 @@ TEST_CASE("A blocked instant remainder preserves the impact and settles the comm
   CHECK(tank_fuel(registered) == Approx(initial_fuel - fuel_per_second * requested).epsilon(1e-11));
   CHECK(registered.newtonian().pending_part_loads().empty());
 }
+
+TEST_CASE("Velocity reference crossing and manual selection are independent for each craft") {
+  using flop::craft::AltitudeReference;
+  using flop::craft::VelocityReference;
+  Universe world({.bodies = {crossing_root(), crossing_moon()}, .resources = resource_types()});
+  auto first_config = burn_craft();
+  first_config.orbit->state = {{11200, 0}, {0, 100}};
+  auto second_config = first_config;
+  second_config.name = "Second";
+  second_config.orbit->state = {{0, 11200}, {-100, 0}};
+  const auto first = world.add_craft(std::move(first_config), craft_types());
+  const auto second = world.add_craft(std::move(second_config), craft_types());
+  auto &first_craft = *world.crafts().begin();
+  auto &second_craft = *(world.crafts().begin() + 1);
+  CHECK(first_craft.velocity_reference() == VelocityReference::orbital);
+  CHECK(second_craft.velocity_reference() == VelocityReference::orbital);
+  CHECK(first_craft.altitude_reference() == AltitudeReference::datum);
+  CHECK(second_craft.altitude_reference() == AltitudeReference::datum);
+
+  const auto session = world.open_control(first);
+  REQUIRE(session);
+  const auto original = world.sample_live_craft(first)->state;
+  world.control(*session)->submit(flop::world::ToggleAltitudeReference{});
+  REQUIRE(world.step(flop::world::StepRequest::paused).commands.size() == 1);
+  CHECK(first_craft.altitude_reference() == AltitudeReference::terrain);
+  CHECK(first_craft.velocity_reference() == VelocityReference::orbital);
+  CHECK(second_craft.altitude_reference() == AltitudeReference::datum);
+  CHECK(world.sample_live_craft(first)->state == original);
+  world.control(*session)->submit(flop::world::ToggleAltitudeReference{});
+  REQUIRE(world.step(flop::world::StepRequest::service).commands.size() == 1);
+  CHECK(first_craft.altitude_reference() == AltitudeReference::datum);
+  world.control(*session)->submit(flop::world::ToggleVelocityReference{});
+  const auto result = world.step(flop::world::StepRequest::service);
+  REQUIRE_FALSE(result.blocked);
+  CHECK(first_craft.velocity_reference() == VelocityReference::surface);
+  CHECK(first_craft.altitude_reference() == AltitudeReference::datum);
+  CHECK(second_craft.velocity_reference() == VelocityReference::orbital);
+  CHECK(world.sample_live_craft(first)->state == original);
+  world.control(*session)->submit(flop::world::ToggleVelocityReference{});
+  const auto paused = world.step(flop::world::StepRequest::paused);
+  CHECK(paused.commands.size() == 1);
+  CHECK(first_craft.velocity_reference() == VelocityReference::orbital);
+  CHECK(world.sample_live_craft(first)->state == original);
+
+  const auto origin = world.origin_id("Hamswell");
+  UniverseTickAccess::install_seed(world, first, {world.ut_sec(), {{10900, 0}, {0, 100}}, origin});
+  UniverseTickAccess::publish_at_current_ut(world);
+  CHECK(first_craft.velocity_reference() == VelocityReference::surface);
+  CHECK(first_craft.altitude_reference() == AltitudeReference::terrain);
+  CHECK(second_craft.velocity_reference() == VelocityReference::orbital);
+  CHECK(second_craft.altitude_reference() == AltitudeReference::datum);
+  first_craft.set_velocity_reference(VelocityReference::orbital);
+  first_craft.set_altitude_reference(AltitudeReference::datum);
+  UniverseTickAccess::install_seed(world, first, {world.ut_sec(), {{10800, 0}, {0, 100}}, origin});
+  UniverseTickAccess::publish_at_current_ut(world);
+  CHECK(first_craft.velocity_reference() == VelocityReference::orbital);
+  CHECK(first_craft.altitude_reference() == AltitudeReference::datum);
+  first_craft.set_velocity_reference(VelocityReference::surface);
+  first_craft.set_altitude_reference(AltitudeReference::terrain);
+  UniverseTickAccess::install_seed(world, first, {world.ut_sec(), {{11100, 0}, {0, 100}}, origin});
+  UniverseTickAccess::publish_at_current_ut(world);
+  CHECK(first_craft.velocity_reference() == VelocityReference::orbital);
+  CHECK(first_craft.altitude_reference() == AltitudeReference::datum);
+  CHECK(second_craft.velocity_reference() == VelocityReference::orbital);
+  CHECK(world.craft(second).runtime_id() == static_cast<std::uint64_t>(second));
+  const auto moon = world.origin_id("Moon");
+  UniverseTickAccess::install_seed(world, first, {world.ut_sec(), {{5000, 0}, {0, 100}}, moon});
+  UniverseTickAccess::publish_at_current_ut(world);
+  CHECK(first_craft.velocity_reference() == VelocityReference::surface);
+  first_craft.set_velocity_reference(VelocityReference::orbital);
+  UniverseTickAccess::install_seed(world, first, {world.ut_sec(), {{10900, 0}, {0, 100}}, origin});
+  UniverseTickAccess::publish_at_current_ut(world);
+  CHECK(first_craft.velocity_reference() == VelocityReference::orbital);
+  UniverseTickAccess::install_seed(world, first, {world.ut_sec(), {{11200, 0}, {0, 100}}, origin});
+  UniverseTickAccess::publish_at_current_ut(world);
+  CHECK(first_craft.velocity_reference() == VelocityReference::orbital);
+}
+
+TEST_CASE("Autosteer hold targets use the selected velocity reference") {
+  using flop::craft::AutoSteerMode;
+  using flop::craft::VelocityReference;
+  constexpr double pi = std::numbers::pi;
+  Universe world({.bodies = {{"Hamswell", 1000, 100, 10, {}}}, .resources = resource_types()});
+  auto config = steering_burn_craft();
+  config.orbit->state = {{9000, 0}, {20, 105}};
+  config.parts.front().plugins.front().values = CommandConfig{true};
+  const auto id = world.add_craft(std::move(config), craft_types());
+  auto &vehicle = *world.crafts().begin();
+  auto *command = vehicle.find_auto_steer_command();
+  REQUIRE(command);
+  command->set_auto_steer_enabled(true, 0);
+  const auto check_mode = [&](VelocityReference reference, AutoSteerMode mode) {
+    vehicle.set_velocity_reference(reference);
+    command->set_auto_steer_mode(mode);
+    REQUIRE_FALSE(UniverseTickAccess::tick(world, 0.01).blocked);
+    const auto sample = world.sample_live_craft(id);
+    REQUIRE(sample);
+    REQUIRE(sample->craft);
+    const auto state = vehicle.reference_state(sample->output_origin_id, sample->state);
+    const int orientation = reference == VelocityReference::surface
+                                ? flop::orbit::orbital_orientation(state)
+                                : sample->craft->orbital_orientation;
+    const auto directions = flop::craft::auto_steer_directions(state.velocity, orientation);
+    const Vec2d direction = mode == AutoSteerMode::prograde     ? directions.prograde
+                            : mode == AutoSteerMode::retrograde ? -directions.prograde
+                            : mode == AutoSteerMode::radial_out ? directions.radial_out
+                                                                : -directions.radial_out;
+    const auto expected = flop::wrap_angle(std::atan2(direction.y, direction.x) - pi / 2);
+    CHECK(command->auto_steer_target_rad() == Approx(expected).margin(1e-8));
+  };
+  for (const auto reference : {VelocityReference::orbital, VelocityReference::surface})
+    for (const auto mode :
+         {AutoSteerMode::prograde,
+          AutoSteerMode::retrograde,
+          AutoSteerMode::radial_out,
+          AutoSteerMode::radial_in})
+      check_mode(reference, mode);
+}
+
+TEST_CASE("A rails interval detects both crossings of the velocity reference boundary") {
+  using flop::craft::VelocityReference;
+  Universe world({.bodies = {crossing_root()}, .resources = resource_types()});
+  auto config = burn_craft();
+  constexpr double apoapsis_meters = 14000;
+  constexpr double periapsis_meters = 8000;
+  constexpr double mu = 100 * 1000 * 1000;
+  const double speed =
+      std::sqrt(mu * (2 / apoapsis_meters - 2 / (apoapsis_meters + periapsis_meters)));
+  config.orbit->state = {{apoapsis_meters, 0}, {0, speed}};
+  const auto id = world.add_craft(std::move(config), craft_types());
+  auto &vehicle = *world.crafts().begin();
+  vehicle.set_velocity_reference(VelocityReference::surface);
+  const double period =
+      2 * std::numbers::pi * std::sqrt(std::pow((apoapsis_meters + periapsis_meters) / 2, 3) / mu);
+  REQUIRE_FALSE(UniverseTickAccess::tick(world, period).blocked);
+  const auto sample = world.sample_live_craft(id);
+  REQUIRE(sample);
+  REQUIRE(sample->state.position.length() > 11000);
+  CHECK(vehicle.velocity_reference() == VelocityReference::orbital);
+}
+
+TEST_CASE("A descending craft switches to surface reference at ten kilometers") {
+  using flop::craft::VelocityReference;
+  Universe world({.bodies = {crossing_root()}, .resources = resource_types()});
+  auto config = burn_craft();
+  config.orbit->state = {{11200, 0}, {-50, 40}};
+  const auto id = world.add_craft(std::move(config), craft_types());
+  REQUIRE(world.craft(id).velocity_reference() == VelocityReference::orbital);
+  REQUIRE_FALSE(UniverseTickAccess::tick(world, 5).blocked);
+  const auto sample = world.sample_live_craft(id);
+  REQUIRE(sample);
+  CHECK(sample->state.position.length() < 11000);
+  CHECK(world.craft(id).velocity_reference() == VelocityReference::surface);
+}

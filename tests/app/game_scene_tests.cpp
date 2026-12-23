@@ -12,6 +12,7 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "flop/app/active_craft.hpp"
 #include "flop/app/game.hpp"
@@ -1643,4 +1644,148 @@ TEST_CASE("Rapid descents advance through impact and build the flight view") {
   }
   CHECK(impacts == 1);
   CHECK(frames_after_impact == 6);
+}
+
+TEST_CASE("A paused reference click updates the display without enabling autosteer") {
+  using namespace flop;
+  WarpFixture fixture;
+  auto &game = fixture.game;
+  auto &universe = *game.scene.universe;
+  const auto id = game.scene.craft.front();
+  input::PilotController pilot;
+  view::ViewState views;
+  REQUIRE(
+      app::switch_active_craft(game.scene, pilot, views, id).status ==
+      app::CraftSwitch::Status::changed
+  );
+  const auto &vehicle = universe.craft(id);
+  REQUIRE(vehicle.find_auto_steer_command());
+  const bool was_enabled = vehicle.find_auto_steer_command()->auto_steer_enabled();
+  view::RoutedInput input;
+  input.commands.emplace_back(world::CraftCommand{world::ToggleVelocityReference{}});
+  input.commands.emplace_back(world::CraftCommand{world::ToggleAltitudeReference{}});
+  input.commands.emplace_back(world::CraftCommand{world::ToggleAutoSteer{}});
+  game.paused = true;
+  app::apply_control_input(universe, pilot, input, true);
+  const auto update = game.advance(0, false);
+  CHECK(update.commands.size() == 2);
+  CHECK(vehicle.velocity_reference() == craft::VelocityReference::surface);
+  CHECK(vehicle.altitude_reference() == craft::AltitudeReference::terrain);
+  CHECK(vehicle.find_auto_steer_command()->auto_steer_enabled() == was_enabled);
+}
+
+TEST_CASE("Only automatic orbital to surface switching changes a free flight camera") {
+  using namespace flop;
+  using view::camera::Reference;
+  world::Universe world({
+      .bodies = {{"Hamswell", 1000, 100, 100, {}}},
+      .resources = test::orbital_system().resources,
+  });
+  auto config = test::powered_stack("camera-");
+  config.orbit->state = {{11200, 0}, {0, 100}};
+  const auto id = world.add_craft(config, test::stack_types());
+  auto &vehicle = world.crafts().front();
+  const auto origin = world.origin_id("Hamswell");
+  const auto publish_at = [&](double radius_meters) {
+    UniverseTickAccess::install_seed(
+        world, id, {world.ut_sec(), {{radius_meters, 0}, {0, 100}}, origin}
+    );
+    UniverseTickAccess::publish_at_current_ut(world);
+  };
+  view::ViewState views;
+  views.flight.subject = views.map.subject = id;
+  views.flight.camera.focus_on(id);
+  views.map.camera.focus_on(id);
+  views.map.camera.convert_reference(Reference::surface, world);
+  const auto original_map = views.map.camera.reference();
+  const auto apply = [&](std::uint64_t previous) {
+    app::apply_automatic_reference_camera(views, world, id, previous);
+    CHECK(views.map.camera.reference() == original_map);
+  };
+
+  SECTION("a committed descent switches the free flight view") {
+    UniverseTickAccess::install_seed(world, id, {world.ut_sec(), {{11200, 0}, {-100, 40}}, origin});
+    UniverseTickAccess::publish_at_current_ut(world);
+    const auto previous = world.automatic_surface_reference_revision(id);
+    REQUIRE_FALSE(UniverseTickAccess::tick(world, 3).blocked);
+    REQUIRE(world.sample_live_craft(id)->state.position.length() < 11000);
+    REQUIRE(vehicle.velocity_reference() == craft::VelocityReference::surface);
+    REQUIRE(world.automatic_surface_reference_revision(id) == previous + 1);
+    apply(previous);
+    CHECK(views.flight.camera.reference() == Reference::surface);
+  }
+  SECTION("automatic descent changes flight view even when map is active") {
+    views.active = view::ViewMode::map;
+    const auto previous = world.automatic_surface_reference_revision(id);
+    publish_at(10900);
+    REQUIRE(vehicle.velocity_reference() == craft::VelocityReference::surface);
+    REQUIRE(world.automatic_surface_reference_revision(id) == previous + 1);
+    apply(previous);
+    CHECK(views.flight.camera.reference() == Reference::surface);
+  }
+  SECTION("a descent remains observable if an ascent follows in the same batch") {
+    const auto previous = world.automatic_surface_reference_revision(id);
+    publish_at(10900);
+    publish_at(11100);
+    REQUIRE(vehicle.velocity_reference() == craft::VelocityReference::orbital);
+    REQUIRE(world.automatic_surface_reference_revision(id) == previous + 1);
+    apply(previous);
+    CHECK(views.flight.camera.reference() == Reference::surface);
+  }
+  SECTION("descending while already surface does not change the camera") {
+    vehicle.set_velocity_reference(craft::VelocityReference::surface);
+    const auto previous = world.automatic_surface_reference_revision(id);
+    publish_at(10900);
+    CHECK(world.automatic_surface_reference_revision(id) == previous);
+    CHECK(vehicle.altitude_reference() == craft::AltitudeReference::terrain);
+    apply(previous);
+    CHECK(views.flight.camera.reference() == Reference::free);
+  }
+  SECTION("existing surface or craft flight view remains unchanged") {
+    const auto reference = GENERATE(Reference::surface, Reference::craft);
+    views.flight.camera.convert_reference(reference, world);
+    const auto previous = world.automatic_surface_reference_revision(id);
+    publish_at(10900);
+    REQUIRE(world.automatic_surface_reference_revision(id) == previous + 1);
+    apply(previous);
+    CHECK(views.flight.camera.reference() == reference);
+  }
+  SECTION("manual switches do not change the camera") {
+    const auto session = world.open_control(id);
+    REQUIRE(session);
+    const auto previous = world.automatic_surface_reference_revision(id);
+    world.control(*session)->submit(world::ToggleVelocityReference{});
+    world.control(*session)->submit(world::ToggleAltitudeReference{});
+    REQUIRE_FALSE(world.step(world::StepRequest::service).blocked);
+    REQUIRE(vehicle.velocity_reference() == craft::VelocityReference::surface);
+    REQUIRE(vehicle.altitude_reference() == craft::AltitudeReference::terrain);
+    CHECK(world.automatic_surface_reference_revision(id) == previous);
+    apply(previous);
+    CHECK(views.flight.camera.reference() == Reference::free);
+  }
+  SECTION("automatic ascent leaves free and surface flight views unchanged") {
+    const auto reference = GENERATE(Reference::free, Reference::surface);
+    publish_at(10900);
+    views.flight.camera.convert_reference(reference, world);
+    const auto previous = world.automatic_surface_reference_revision(id);
+    publish_at(11100);
+    REQUIRE(vehicle.velocity_reference() == craft::VelocityReference::orbital);
+    CHECK(world.automatic_surface_reference_revision(id) == previous);
+    apply(previous);
+    CHECK(views.flight.camera.reference() == reference);
+  }
+  SECTION("another craft's automatic switch does not change this flight view") {
+    auto other_config = test::powered_stack("other-");
+    other_config.orbit->state = {{0, 11200}, {-100, 0}};
+    const auto other = world.add_craft(other_config, test::stack_types());
+    auto &other_craft = *(world.crafts().begin() + 1);
+    const auto previous = world.automatic_surface_reference_revision(id);
+    UniverseTickAccess::install_seed(
+        world, other, {world.ut_sec(), {{0, 10900}, {-100, 0}}, origin}
+    );
+    UniverseTickAccess::publish_at_current_ut(world);
+    REQUIRE(other_craft.velocity_reference() == craft::VelocityReference::surface);
+    apply(previous);
+    CHECK(views.flight.camera.reference() == Reference::free);
+  }
 }

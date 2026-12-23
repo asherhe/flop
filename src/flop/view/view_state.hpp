@@ -118,6 +118,7 @@ struct ViewState {
   AutoSteerPresentation auto_steer;
   AutoSteerMarker auto_steer_marker;
   std::optional<PresentedAutoSteer> presented_auto_steer;
+  std::optional<PresentedHudControls> presented_hud_controls;
   std::optional<Vec2d> pilot_pixels;
   world::CraftId pilot_pixels_craft{world::CraftId::invalid};
   ViewMode pilot_pixels_view{ViewMode::flight};

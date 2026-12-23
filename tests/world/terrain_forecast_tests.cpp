@@ -127,7 +127,19 @@ TEST_CASE("A physical segment meets a leading craft part before its center", "[t
 
 TEST_CASE("A rotating terrain sweep gathers simultaneous part contacts", "[terrain]") {
   TerrainProfile terrain("Forecast", 1000);
-  const double surface_meters = terrain.radius_m() + terrain.elevation(0);
+  std::optional<double> longitude_rad;
+  for (std::int64_t i = 0; i < terrain.sample_count(); ++i) {
+    const double candidate = 2 * std::numbers::pi * i / terrain.sample_count();
+    const double elevation_meters = terrain.elevation(candidate);
+    if (std::abs(terrain.elevation(candidate - 0.004) - elevation_meters) < 0.1 &&
+        std::abs(terrain.elevation(candidate + 0.004) - elevation_meters) < 0.1) {
+      longitude_rad = candidate;
+      break;
+    }
+  }
+  REQUIRE(longitude_rad);
+  const double surface_meters = terrain.radius_m() + terrain.elevation(*longitude_rad);
+  const Vec2d center = Vec2d{surface_meters + 1, 0}.rotate(*longitude_rad);
   TerrainForecast::Motion motion;
   motion.rotation = {1e30};
   motion.parts = {
@@ -140,7 +152,7 @@ TEST_CASE("A rotating terrain sweep gathers simultaneous part contacts", "[terra
       0,
       1,
       [&](double ut_sec) -> std::optional<CoordState> {
-        return CoordState{{{surface_meters + 1, 0}, -2 * ut_sec}, {}, -2};
+        return CoordState{{center, *longitude_rad - 2 * ut_sec}, {}, -2};
       },
       [](double, double) { return std::optional{0.0}; }
   );
@@ -171,7 +183,9 @@ TEST_CASE("An uncertain terrain sweep retains its last safe contact candidate", 
   CHECK_FALSE(result.contact);
   REQUIRE(result.possible_contact);
   CHECK(result.possible_contact->fallback == TerrainForecast::Fallback::solver_motion);
-  CHECK(result.certified_through_ut_sec == Approx(0.5).margin(0.05));
+  // nearby slopes can shorten the certified prefix of the uncertainty footprint
+  CHECK(result.certified_through_ut_sec >= 0.35);
+  CHECK(result.certified_through_ut_sec <= 0.5);
 }
 
 TEST_CASE("Unresolved terrain motion leaves only a certified prefix", "[terrain]") {

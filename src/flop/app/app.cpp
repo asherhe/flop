@@ -314,6 +314,14 @@ bool present_frame(
       state.renderer->present(*screen.flight, announcement, &widget);
       map.presented.reset();
     }
+    state.views.presented_hud_controls.reset();
+    if (input.active == view::ViewMode::map && screen.map && screen.viewport &&
+        screen.viewport->covers_drawable())
+      state.views.presented_hud_controls =
+          view::layout_hud_controls(screen.map_hud, map.subject, logical, drawable);
+    else if (screen.flight)
+      state.views.presented_hud_controls =
+          view::layout_hud_controls(screen.flight->hud, views.flight.subject, logical, drawable);
     state.views.presented_auto_steer.reset();
     if (widget)
       state.views.presented_auto_steer = view::PresentedAutoSteer{logical, std::move(*widget)};
@@ -343,6 +351,7 @@ bool App::loop_once(AppState &state) {
   state.platform->drawable_size(drawable.width, drawable.height);
   auto &presented = state.views.map.presented;
   const auto &presented_widget = state.views.presented_auto_steer;
+  const auto &presented_hud = state.views.presented_hud_controls;
   state.views.map.maneuvers.set_subject(state.views.map.subject);
   state.views.map.maneuvers.advance_drag(real_elapsed);
   auto input = state.input_router.route(
@@ -354,6 +363,7 @@ bool App::loop_once(AppState &state) {
        .selection = state.views.map.selection,
        .tonemap_preview = state.tonemap_preview,
        .presented_auto_steer = presented_widget ? &*presented_widget : nullptr,
+       .presented_hud_controls = presented_hud ? &*presented_hud : nullptr,
        .maneuver_map = &state.views.map.maneuvers,
        .maneuvers = state.game.maneuvers.input(),
        .universe = state.game.scene.universe.get(),
@@ -392,8 +402,11 @@ bool App::loop_once(AppState &state) {
   auto &universe = *state.game.scene.universe;
   const bool will_pause = state.game.paused != input.toggle_pause;
   apply_control_input(universe, state.pilot, input, will_pause);
+  const auto previous_pilot = state.pilot.craft();
+  const auto reference_revision = universe.automatic_surface_reference_revision(previous_pilot);
   const auto result =
       state.game.advance(real_elapsed, input.toggle_pause, std::chrono::milliseconds(8));
+  apply_automatic_reference_camera(state.views, universe, previous_pilot, reference_revision);
   if (result.blocked) {
     const auto &failure = *result.blocked;
     std::fprintf(
@@ -406,7 +419,6 @@ bool App::loop_once(AppState &state) {
     );
   }
   // Finish the previous pilot's addressed input before testing the handoff.
-  const auto previous_pilot = state.pilot.craft();
   if (!state.game.paused) {
     handle_craft_switch(state.game.scene, state.pilot, state.views, input, state.announcement);
     state.game.own_control(state.pilot.session());

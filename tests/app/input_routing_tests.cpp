@@ -917,3 +917,90 @@ TEST_CASE("A map-only key does nothing when flight is the target") {
   CHECK_FALSE(blocked.switch_to);
   CHECK(blocked.pilot.size() == 2); // the per-frame throttle-rate and steering levels only
 }
+
+TEST_CASE("HUD reference and autosteer controls capture clicks and hover") {
+  const Viewport size{1280, 720};
+  const auto id = world::CraftId{1};
+  HudDrawData hud;
+  hud.velocity_reference_text = hud.text.size();
+  hud.text.push_back({"SURF", HudAnchor::bottom_right, {-100, -8}});
+  hud.altitude_reference_text = hud.text.size();
+  hud.text.push_back({"ASL", HudAnchor::bottom_right, {-100, -22}});
+  hud.auto_steer_status_text = hud.text.size();
+  hud.text.push_back({"AUTO\nOFF", HudAnchor::bottom_center, {116, -8}});
+  const auto shown = layout_hud_controls(hud, id, size, size);
+  REQUIRE(shown);
+  REQUIRE(shown->velocity_reference);
+  REQUIRE(shown->altitude_reference);
+  REQUIRE(shown->auto_steer);
+  const std::array buttons{
+      *shown->velocity_reference, *shown->altitude_reference, *shown->auto_steer
+  };
+  const auto point = [&](std::size_t index) {
+    return shown->grid.to_drawable(buttons[index].position + Vec2d{2, 2});
+  };
+  const auto mode = GENERATE(ViewMode::flight, ViewMode::map);
+  PresentedMap map_frame{MapViewport::full(size, size), size, {size, 2.0}, {}};
+  InputRouteContext context{mode, size, size, mode == ViewMode::map ? &map_frame : nullptr};
+  context.pilot = id;
+  context.presented_hud_controls = &*shown;
+  InputRouter router;
+  for (std::size_t i = 0; i < buttons.size(); ++i) {
+    const auto pos = point(i);
+    const auto hover = route(router, context, {PointerMotion{pos, {0, 0}}});
+    CHECK(hover.hud_control_hovered == buttons[i].control);
+    const auto click = route(
+        router,
+        context,
+        {
+            PointerEdge{PointerButton::left, pos, true},
+            PointerEdge{PointerButton::left, pos, false},
+        }
+    );
+    REQUIRE(click.commands.size() == 1);
+    const auto &command = std::get<world::CraftCommand>(click.commands.front());
+    if (i == 0) CHECK(std::holds_alternative<world::ToggleVelocityReference>(command));
+    else if (i == 1) CHECK(std::holds_alternative<world::ToggleAltitudeReference>(command));
+    else CHECK(std::holds_alternative<world::ToggleAutoSteer>(command));
+    CHECK(click.picks.empty());
+    CHECK(click.camera.empty());
+  }
+  const auto pos = point(0);
+  const auto dragged = route(
+      router,
+      context,
+      {
+          PointerEdge{PointerButton::left, pos, true},
+          PointerMotion{pos + Vec2d{20, 0}, {20, 0}},
+          PointerEdge{PointerButton::left, pos + Vec2d{20, 0}, false},
+      }
+  );
+  CHECK(dragged.commands.empty());
+  CHECK(dragged.picks.empty());
+  CHECK(dragged.camera.empty());
+  const auto edge =
+      shown->grid.to_drawable(buttons[0].position + Vec2d{buttons[0].extent.x - 0.25, 2});
+  const auto released_outside = route(
+      router,
+      context,
+      {PointerEdge{PointerButton::left, edge, true},
+       PointerEdge{PointerButton::left, edge + Vec2d{1, 0}, false}}
+  );
+  CHECK(released_outside.commands.empty());
+  (void)route(router, context, {PointerEdge{PointerButton::left, pos, true}});
+  auto resized = context;
+  resized.drawable.width += 2;
+  const auto stale = route(router, resized, {PointerEdge{PointerButton::left, pos, false}});
+  CHECK(stale.commands.empty());
+  context.pilot = world::CraftId{2};
+  const auto spectator = route(
+      router,
+      context,
+      {
+          PointerEdge{PointerButton::left, pos, true},
+          PointerEdge{PointerButton::left, pos, false},
+      }
+  );
+  CHECK(spectator.commands.empty());
+  CHECK(spectator.picks.empty());
+}

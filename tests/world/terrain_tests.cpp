@@ -6,6 +6,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "flop/utils/noise.hpp"
 #include "flop/world/terrain_profile.hpp"
 
 using namespace flop;
@@ -94,4 +95,29 @@ TEST_CASE(
   const auto all = TerrainProfile::swept_coverage({-10, 0}, {10, 0}, 1);
   CHECK(all.begin_rad == 0);
   CHECK(all.end_rad == 2 * std::numbers::pi);
+}
+
+TEST_CASE(
+    "Terrain uses the requested fractal scale and uncached elevation matches the physical profile",
+    "[terrain]"
+) {
+  constexpr double radius_meters = 100000;
+  TerrainProfile cached("Planet", radius_meters);
+  const TerrainProfile uncached("Planet", radius_meters);
+  CHECK(terrain_profile_definition::version == 2);
+  CHECK(terrain_profile_definition::base_amplitude_m == 16);
+  CHECK(terrain_profile_definition::fundamental_period_m == 48);
+  CHECK(TerrainProfile::maximum_elevation_m == 28);
+  for (const std::int64_t index : {0, 1, 100, 12345}) {
+    const double angle_rad = 2 * std::numbers::pi * index / cached.sample_count();
+    const double x = radius_meters / 48 * std::cos(angle_rad);
+    const double y = radius_meters / 48 * std::sin(angle_rad);
+    const auto seed = noise_seed(14695981039346656037ULL, "Planet");
+    const double expected = 16 * (2 * perlin_noise(x, y, seed) - 1) +
+                            8 * (2 * perlin_noise(2 * x, 2 * y, seed) - 1) +
+                            4 * (2 * perlin_noise(4 * x, 4 * y, seed) - 1);
+    CHECK(cached.sample(index) == Catch::Approx(expected).margin(1e-10));
+  }
+  for (const double longitude_rad : {0.0, 0.123, -1.7, 2 * std::numbers::pi - 1e-6})
+    CHECK(uncached.elevation(longitude_rad) == cached.elevation(longitude_rad));
 }

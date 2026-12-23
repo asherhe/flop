@@ -25,7 +25,12 @@ double available_steering_torque(const CraftContext &ctx) {
 std::optional<Vec2d> hold_direction(AutoSteerMode mode, const StepState &step) {
   if (mode == AutoSteerMode::manual || mode == AutoSteerMode::maneuver) return std::nullopt;
 
-  const auto directions = auto_steer_directions(step.state.velocity, step.orbital_orientation);
+  const auto velocity =
+      step.steering_reference ? step.steering_reference->velocity : step.state.velocity;
+  const auto orientation = step.steering_reference
+                               ? orbit::orbital_orientation(*step.steering_reference)
+                               : step.orbital_orientation;
+  const auto directions = auto_steer_directions(velocity, orientation);
   switch (mode) {
   case AutoSteerMode::manual:
   case AutoSteerMode::maneuver: return std::nullopt;

@@ -177,6 +177,14 @@ orbit::OriginId root_origin_id(const orbit::OriginHierarchy &origins) {
 
 Universe::~Universe() = default;
 
+double Universe::body_rotation_rate_rad_per_s(orbit::OriginId origin_id) const noexcept {
+  const auto found = std::ranges::find(body_origin_ids_, origin_id);
+  if (found == body_origin_ids_.end()) return 0.0;
+  return bodies_[static_cast<std::size_t>(found - body_origin_ids_.begin())]
+      .rotation()
+      .rate_rad_per_s();
+}
+
 Universe::Universe(UniverseConfig config) :
     ut_sec_(valid_ut(config.initial_ut_sec)),
     gravitational_constant_(valid_gravitational_constant(config.gravitational_constant)),
@@ -383,6 +391,7 @@ CraftId Universe::add_craft(
     throw;
   }
   ++next_craft_id_;
+  update_velocity_references();
   physics_manager_->invalidate_encounter_envelopes();
   return id;
 }
@@ -417,6 +426,11 @@ const craft::Craft &Universe::craft(CraftId id) const {
     throw std::out_of_range("Unknown craft id: " + std::to_string(static_cast<std::uint64_t>(id)));
   }
   return *found->second.craft;
+}
+
+std::uint64_t Universe::automatic_surface_reference_revision(CraftId id) const noexcept {
+  const auto found = craft_.find(id);
+  return found == craft_.end() ? 0 : found->second.automatic_surface_reference_revision;
 }
 
 const craft::Craft *Universe::find_craft(CraftId id) const noexcept {
@@ -641,6 +655,72 @@ void Universe::publish_tick(double ut_sec) noexcept {
     entry.published_seed_revision = entry.craft->seed_revision();
   }
   ut_sec_ = ut_sec;
+  update_velocity_references();
+}
+
+void Universe::update_velocity_reference(
+    CraftEntry &entry, const orbit::OrbitState &sample, std::uint64_t seed_revision, bool coast
+) noexcept {
+  constexpr double switch_altitude_meters = 10000.0;
+  try {
+    const auto body = std::ranges::find(body_origin_ids_, sample.origin_id);
+    if (body == body_origin_ids_.end()) return;
+    const auto index = static_cast<std::size_t>(body - body_origin_ids_.begin());
+    const double boundary_meters = bodies_[index].config().radius_meters + switch_altitude_meters;
+    const bool below = sample.state.position.length() <= boundary_meters;
+    const auto &previous = entry.reference_altitude;
+    bool crossed = previous && previous->below != below;
+    // a rails interval can enter and leave the boundary between committed samples
+    if (!crossed && previous && previous->orbit.origin_id == sample.origin_id &&
+        previous->seed_revision == seed_revision && sample.epoch > previous->orbit.epoch && coast) {
+      try {
+        const double mu = origins_.origin(sample.origin_id).gravitational_parameter;
+        const auto conic = orbit::geometry(mu, previous->orbit);
+        const bool reaches_other_side =
+            below ? conic.apoapsis > boundary_meters : conic.periapsis < boundary_meters;
+        if (reaches_other_side) {
+          const auto apsis = orbit::next_apsis_times(mu, previous->orbit);
+          const auto turn = below ? apsis.apoapsis_ut : apsis.periapsis_ut;
+          crossed = turn && *turn <= sample.epoch;
+        }
+      } catch (const std::exception &) {
+        // retain the valid sample even when an apsis cannot be evaluated
+      }
+    }
+    if (crossed) {
+      const auto reference =
+          below ? craft::VelocityReference::surface : craft::VelocityReference::orbital;
+      if (reference == craft::VelocityReference::surface &&
+          entry.craft->velocity_reference() == craft::VelocityReference::orbital)
+        ++entry.automatic_surface_reference_revision;
+      entry.craft->set_velocity_reference(reference);
+      entry.craft->set_altitude_reference(
+          below ? craft::AltitudeReference::terrain : craft::AltitudeReference::datum
+      );
+    }
+    entry.reference_altitude = ReferenceAltitudeSample{sample, seed_revision, below};
+  } catch (const std::exception &) {
+    // invalid trajectories are handled by the normal motion preflight
+    entry.reference_altitude.reset();
+  }
+}
+
+void Universe::update_velocity_references() noexcept {
+  for (auto &[id, entry] : craft_) {
+    if (entry.frozen) continue;
+    try {
+      const auto sample = sample_live_craft(id);
+      if (!sample || !sample->craft) continue;
+      update_velocity_reference(
+          entry,
+          {sample->ut_sec, sample->state, sample->output_origin_id},
+          sample->craft->seed_revision,
+          !entry.solver_owns_motion() && !entry.landed
+      );
+    } catch (const std::exception &) {
+      entry.reference_altitude.reset();
+    }
+  }
 }
 
 CoordFrameHandle Universe::effect_frame(CraftId id) {
@@ -773,6 +853,7 @@ StepResult Universe::step(StepRequest request, AdvanceInterval advance_interval)
   StepResult result;
   drain_landed_facts(result.facts);
   if (request == StepRequest::paused) {
+    result.commands = controls_.drain(false, true);
     reconcile_actuation(result.facts);
     expire_detached_controls();
     warp_manager_->publish_limits(physics_manager_->warp_limits(*this, !warp().rails_only));
@@ -1631,9 +1712,24 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
   for (const auto &crossing : crossings) {
     const auto *outcome = physics_step.outcome(crossing.id);
     if (outcome && outcome->motion) continue;
-    auto &craft = *craft_.at(crossing.id).craft;
+    auto &entry = craft_.at(crossing.id);
+    auto &craft = *entry.craft;
     const auto &seed = crossing.destination;
+    if (entry.reference_altitude && entry.reference_altitude->orbit.origin_id == crossing.from) {
+      try {
+        auto source = seed.state;
+        const auto offset = origins_.offset(seed.origin_id, crossing.from, seed.epoch);
+        source.position += offset.position;
+        source.velocity += offset.velocity;
+        update_velocity_reference(
+            entry, {seed.epoch, source, crossing.from}, craft.seed_revision(), true
+        );
+      } catch (const std::exception &) {
+        entry.reference_altitude.reset();
+      }
+    }
     craft.install_orbit_seed(seed);
+    update_velocity_reference(entry, seed, craft.seed_revision(), true);
     facts.emplace_back(AppliedSOICrossing{crossing.id, seed.epoch, crossing.from, seed.origin_id});
   }
   for (auto &step : steps) {

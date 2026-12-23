@@ -37,6 +37,22 @@ ScreenDrawData build_screen(
         action
     );
   }
+  const auto hover_hud = [&](HudDrawData &hud) {
+    const auto index =
+        input.hud_control_hovered == HudControl::velocity_reference   ? hud.velocity_reference_text
+        : input.hud_control_hovered == HudControl::altitude_reference ? hud.altitude_reference_text
+        : input.hud_control_hovered == HudControl::auto_steer         ? hud.auto_steer_status_text
+                                                                      : std::nullopt;
+    if (index && *index < hud.text.size()) {
+      auto &tint = hud.text[*index].tint;
+      if (input.hud_control_hovered == HudControl::velocity_reference ||
+          input.hud_control_hovered == HudControl::altitude_reference) {
+        for (std::size_t i = 0; i < 3; ++i)
+          tint[i] += (1.0f - tint[i]) * 0.25f;
+      } else if (tint[1] > tint[0]) tint = {0.5f, 1.0f, 0.5f, 1.0f};
+      else tint = {0.75f, 0.75f, 0.75f, 1.0f};
+    }
+  };
   auto &map = views.map;
   map.maneuvers.set_subject(map.subject);
   const auto viewport = map.presentation.viewport(drawable);
@@ -84,6 +100,7 @@ ScreenDrawData build_screen(
     );
     draw_data.post_process = flight.post_process;
     draw_data.hud.auto_steer_appearance = appearance;
+    hover_hud(draw_data.hud);
     return draw_data;
   };
   if (!full_map) screen.flight = build_flight();
@@ -184,6 +201,7 @@ ScreenDrawData build_screen(
       map_hud.text.push_back({"Approach forecast limited", view::HudAnchor::top_left, {8, 8}});
   }
   map_hud.auto_steer_appearance = appearance;
+  hover_hud(map_hud);
   screen.map_hud = std::move(map_hud);
   screen.map = std::move(snapshot);
   return screen;

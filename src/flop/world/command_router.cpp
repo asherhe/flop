@@ -20,7 +20,9 @@ bool CommandRouter::has_pending(ControlSessionId session) const {
   });
 }
 
-std::vector<CommandRouter::Result> CommandRouter::drain(bool include_world_commands) {
+std::vector<CommandRouter::Result> CommandRouter::drain(
+    bool include_world_commands, bool reference_only
+) {
   std::erase_if(auto_steer_aims_, [&](const auto &entry) {
     return access_->session_craft(entry.first) == CraftId::invalid;
   });
@@ -32,6 +34,14 @@ std::vector<CommandRouter::Result> CommandRouter::drain(bool include_world_comma
   commands.swap(pending_);
 
   for (auto &entry : commands) {
+    if (reference_only) {
+      const auto *craft_command = std::get_if<CraftCommand>(&entry.command);
+      if (!craft_command || (!std::holds_alternative<ToggleVelocityReference>(*craft_command) &&
+                             !std::holds_alternative<ToggleAltitudeReference>(*craft_command))) {
+        pending_.push_back(std::move(entry));
+        continue;
+      }
+    }
     if (std::holds_alternative<WorldCommand>(entry.command)) {
       if (include_world_commands)
         results.push_back({entry.session, std::move(entry.command), Status::applied, {}});
@@ -49,7 +59,23 @@ std::vector<CommandRouter::Result> CommandRouter::drain(bool include_world_comma
             : std::visit(
                   [&](auto &value) -> CommandRouter::Status {
                     using T = std::decay_t<decltype(value)>;
-                    if constexpr (std::is_same_v<T, ToggleAutoSteer>) {
+                    if constexpr (std::is_same_v<T, ToggleVelocityReference>) {
+                      const auto reference = recipient->velocity_reference();
+                      recipient->set_velocity_reference(
+                          reference == craft::VelocityReference::orbital
+                              ? craft::VelocityReference::surface
+                              : craft::VelocityReference::orbital
+                      );
+                      return Status::applied;
+                    } else if constexpr (std::is_same_v<T, ToggleAltitudeReference>) {
+                      const auto reference = recipient->altitude_reference();
+                      recipient->set_altitude_reference(
+                          reference == craft::AltitudeReference::datum
+                              ? craft::AltitudeReference::terrain
+                              : craft::AltitudeReference::datum
+                      );
+                      return Status::applied;
+                    } else if constexpr (std::is_same_v<T, ToggleAutoSteer>) {
                       auto *pod = recipient->find_auto_steer_command();
                       if (!pod) return Status::unsupported;
                       pod->set_auto_steer_enabled(

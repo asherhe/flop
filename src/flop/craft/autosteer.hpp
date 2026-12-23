@@ -5,6 +5,8 @@
 
 namespace flop::craft {
 
+enum class VelocityReference { orbital, surface };
+
 enum class AutoSteerMode { manual, prograde, retrograde, radial_out, radial_in, maneuver };
 
 struct AutoSteerDirections {

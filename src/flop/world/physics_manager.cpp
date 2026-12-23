@@ -4018,13 +4018,15 @@ PhysicsManager::MandatoryReasons PhysicsManager::mandatory_reasons(
           pod->preview_steering(
               craft,
               control,
-              {sample->ut_sec,
-               NOMINAL_STEP_SEC,
-               sample->output_origin_id,
-               sample->state,
-               false,
-               orbit::orbital_orientation(sample->state),
-               universe.autosteer_actuation_permitted(id)}
+              craft.steering_step(
+                  {sample->ut_sec,
+                   NOMINAL_STEP_SEC,
+                   sample->output_origin_id,
+                   sample->state,
+                   false,
+                   orbit::orbital_orientation(sample->state),
+                   universe.autosteer_actuation_permitted(id)}
+              )
           );
         }
       }

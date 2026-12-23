@@ -24,6 +24,23 @@ double longitude(double angle) {
   if (result < 0) result += tau;
   return result == tau ? 0 : result;
 }
+
+double segment_elevation_meters(
+    double radius_meters,
+    std::int64_t sample_count,
+    double position,
+    double first_elevation_meters,
+    double second_elevation_meters
+) {
+  const auto index = std::min(static_cast<std::int64_t>(position), sample_count - 1);
+  const double r0 = radius_meters + first_elevation_meters;
+  const double r1 = radius_meters + second_elevation_meters;
+  const double delta = tau / sample_count;
+  const double t = (position - index) * delta;
+  const double segment_radius_meters =
+      r0 * r1 * std::sin(delta) / (r1 * std::sin(delta - t) + r0 * std::sin(t));
+  return segment_radius_meters - radius_meters;
+}
 } // namespace
 
 TerrainProfile::TerrainProfile(std::string_view body_name, double radius_m) :
@@ -86,12 +103,17 @@ double TerrainProfile::elevation(double longitude_rad) {
   const auto index = std::min(static_cast<std::int64_t>(position), sample_count_ - 1);
   const auto data = chunk(index / segments_per_chunk);
   const auto offset = static_cast<std::size_t>(index - data->first_segment + 1);
-  const double r0 = radius_m_ + data->elevations[offset];
-  const double r1 = radius_m_ + data->elevations[offset + 1];
-  const double delta = tau / sample_count_;
-  const double t = (position - index) * delta;
-  const double radius = r0 * r1 * std::sin(delta) / (r1 * std::sin(delta - t) + r0 * std::sin(t));
-  return radius - radius_m_;
+  return segment_elevation_meters(
+      radius_m_, sample_count_, position, data->elevations[offset], data->elevations[offset + 1]
+  );
+}
+
+double TerrainProfile::elevation(double longitude_rad) const {
+  const double position = longitude(longitude_rad) / tau * sample_count_;
+  const auto index = std::min(static_cast<std::int64_t>(position), sample_count_ - 1);
+  return segment_elevation_meters(
+      radius_m_, sample_count_, position, sample(index), sample(index + 1)
+  );
 }
 
 TerrainBounds TerrainProfile::bounds(TerrainInterval interval) {

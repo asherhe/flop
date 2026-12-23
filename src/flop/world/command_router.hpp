@@ -71,7 +71,7 @@ private:
   Status apply_held_input(ControlSessionId session, const HeldInput &input);
   void release_steering(CraftId craft);
 
-  std::vector<Result> drain(bool include_world_commands);
+  std::vector<Result> drain(bool include_world_commands, bool reference_only = false);
   [[nodiscard]] bool has_pending(ControlSessionId session) const;
   struct PendingCommand {
     ControlSessionId session;

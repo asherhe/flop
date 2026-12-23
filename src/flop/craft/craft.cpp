@@ -260,6 +260,34 @@ Vec2d Craft::step(double endpoint_ut, double dt_sec) {
   });
 }
 
+void Craft::set_velocity_reference(VelocityReference reference) noexcept {
+  if (velocity_reference_ == reference) return;
+  velocity_reference_ = reference;
+  for (auto &part : parts_)
+    for (const auto &installed : part.installed_plugins())
+      if (auto *command = dynamic_cast<plugin::CommandPlugin *>(installed.get());
+          command && command->auto_steer_mode() != AutoSteerMode::manual &&
+          command->auto_steer_mode() != AutoSteerMode::maneuver)
+        command->suspend_steering();
+}
+
+orbit::StateVectors Craft::reference_state(
+    orbit::OriginId origin_id, orbit::StateVectors state
+) const noexcept {
+  if (velocity_reference_ == VelocityReference::surface)
+    state.velocity -=
+        context_->body_rotation_rate_rad_per_s(origin_id) * state.position.perpendicular();
+  return state;
+}
+
+plugin::StepState Craft::steering_step(const plugin::StepState &step) const noexcept {
+  auto result = step;
+  if (velocity_reference_ == VelocityReference::surface)
+    result.steering_reference = reference_state(step.origin_id, step.state);
+  else result.steering_reference.reset();
+  return result;
+}
+
 void Craft::tick_part_plugins(const plugin::StepState &step) {
   newtonian_.discard_prepared_part_loads();
   newtonian_.prepared_load_begin_ = newtonian_.accumulated_loads_.size();
@@ -273,8 +301,9 @@ void Craft::tick_part_plugins(const plugin::StepState &step) {
 
   // control-phase plugins (the command pod) write steering before actuation-phase
   // plugins read it, regardless of the order parts were installed in
+  const auto steering = steering_step(step);
   for (auto &part : parts_) {
-    part.step_phase(*this, step, plugin::TickPhase::control);
+    part.step_phase(*this, steering, plugin::TickPhase::control);
   }
   for (auto &part : parts_) {
     part.step_phase(*this, step, plugin::TickPhase::actuation);

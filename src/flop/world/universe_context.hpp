@@ -7,6 +7,8 @@
 // this interface; callers that use the returned references include the concrete
 // manager headers themselves.
 
+#include "flop/orbit/origin_id.hpp"
+
 namespace flop::orbit {
 class OriginHierarchy;
 }
@@ -27,6 +29,9 @@ public:
   virtual ~UniverseContext() = default;
 
   [[nodiscard]] virtual double ut_sec() const = 0;
+  [[nodiscard]] virtual double body_rotation_rate_rad_per_s(orbit::OriginId) const noexcept {
+    return 0.0;
+  }
 
   [[nodiscard]] virtual const craft::ResourceRegistry &resources() const = 0;
   [[nodiscard]] virtual const orbit::OriginHierarchy &orbital_origins() const = 0;

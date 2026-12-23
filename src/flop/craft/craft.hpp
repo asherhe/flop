@@ -9,6 +9,7 @@
 #include <string_view>
 #include <vector>
 
+#include "flop/craft/autosteer.hpp"
 #include "flop/craft/config.hpp"
 #include "flop/craft/control.hpp"
 #include "flop/craft/craft_context.hpp"
@@ -34,7 +35,10 @@ namespace flop::craft {
 
 namespace plugin {
 class CommandPlugin;
+struct StepState;
 }
+
+enum class AltitudeReference { datum, terrain };
 
 // owns one craft's parts, orbit and prediction
 class Craft : public CraftContext {
@@ -47,6 +51,20 @@ public:
   );
 
   [[nodiscard]] std::string_view name() const noexcept { return name_; }
+  [[nodiscard]] VelocityReference velocity_reference() const noexcept {
+    return velocity_reference_;
+  }
+  void set_velocity_reference(VelocityReference reference) noexcept;
+  [[nodiscard]] AltitudeReference altitude_reference() const noexcept {
+    return altitude_reference_;
+  }
+  void set_altitude_reference(AltitudeReference reference) noexcept {
+    altitude_reference_ = reference;
+  }
+  [[nodiscard]] orbit::StateVectors reference_state(
+      orbit::OriginId origin_id, orbit::StateVectors state
+  ) const noexcept;
+  [[nodiscard]] plugin::StepState steering_step(const plugin::StepState &step) const noexcept;
   [[nodiscard]] std::uint64_t runtime_id() const noexcept override { return runtime_id_; }
   [[nodiscard]] const orbit::OrbitState &orbit_state() const noexcept { return orbit_state_; }
   [[nodiscard]] std::uint64_t seed_revision() const noexcept { return seed_revision_; }
@@ -155,6 +173,8 @@ private:
   std::vector<Part> parts_;
   // Collider inertia per unit mass in installation order, retained for rails.
   std::vector<double> part_inertia_per_mass_m2_;
+  VelocityReference velocity_reference_{VelocityReference::orbital};
+  AltitudeReference altitude_reference_{AltitudeReference::datum};
   CraftControl control_;
   CraftResources resources_;
   CraftNewtonian newtonian_;

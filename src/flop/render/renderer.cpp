@@ -957,19 +957,7 @@ std::optional<view::AutoSteerLayout> Renderer::record_hud(
                    : textures_->get("assets/shared/ui/font7x9.png", ColorSpace::srgb);
   for (const auto &draw : hud.text) {
     const auto run = view::font7x9::layout(draw.text);
-    Vec2d position = draw.offset_texels;
-    switch (draw.anchor) {
-    case view::HudAnchor::top_left: break;
-    case view::HudAnchor::bottom_center:
-      position.x += (grid->extent.width - run.extent.x) * 0.5;
-      position.y += grid->extent.height - run.extent.y;
-      break;
-    case view::HudAnchor::bottom_right:
-      position.x += grid->extent.width - run.extent.x;
-      position.y += grid->extent.height - run.extent.y;
-      break;
-    }
-    const Vec2d anchor{std::round(position.x), std::round(position.y)};
+    const Vec2d anchor = view::hud_text_position(draw, *grid);
     append_text_sprites(sprites, font, run, anchor + Vec2d{1, 1}, grid->extent, {0, 0, 0, 0.85f});
     append_text_sprites(sprites, font, run, anchor, grid->extent, draw.tint);
   }

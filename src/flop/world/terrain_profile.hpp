@@ -13,14 +13,14 @@
 
 namespace flop::world {
 
-// Version 1 is a fixed profile definition. Changing it changes terrain everywhere.
+// changing the fixed profile definition changes terrain everywhere
 namespace terrain_profile_definition {
-inline constexpr int version = 1;
+inline constexpr int version = 2;
 // noise_seed applies its stable FNV-style byte mixing to the authored body name.
 inline constexpr std::uint64_t seed_basis = 14695981039346656037ULL;
 inline constexpr int octaves = 3;
-inline constexpr double base_amplitude_m = 4.0;
-inline constexpr double fundamental_period_m = 10.0;
+inline constexpr double base_amplitude_m = 16.0;
+inline constexpr double fundamental_period_m = 48.0;
 inline constexpr double gain = 0.5;
 inline constexpr double lacunarity = 2.0;
 inline constexpr double embedding_scale_per_m = 1.0 / fundamental_period_m;
@@ -102,6 +102,7 @@ public:
 
   // The ground is the straight physical segment between curved, radial samples.
   [[nodiscard]] double elevation(double longitude_rad);
+  [[nodiscard]] double elevation(double longitude_rad) const;
   [[nodiscard]] TerrainBounds bounds(TerrainInterval interval);
 
   // Capsule swept by a linearly moving body-relative center. The radius must include

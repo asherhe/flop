@@ -173,6 +173,7 @@ RoutedInput InputRouter::route(
     context_menu_.reset();
     capture_.reset();
     auto_steer_capture_.reset();
+    hud_control_capture_.reset();
     held_ = {};
   }
   result.active = context.active;
@@ -201,6 +202,7 @@ RoutedInput InputRouter::route(
   if (field_focused_ != context.field_focused) {
     clear_pilot_input();
     capture_.reset();
+    hud_control_capture_.reset();
     field_focused_ = context.field_focused;
   }
   if (!usable_window || result.invalidate_map ||
@@ -222,11 +224,23 @@ RoutedInput InputRouter::route(
   if (!can_steer || (auto_steer_capture_ && auto_steer_capture_->craft != pilot_))
     auto_steer_capture_.reset();
 
+  auto *hud = context.presented_hud_controls;
+  if (hud &&
+      (!usable_window || context.field_focused || !same_size(hud->logical, context.logical) ||
+       !same_size(hud->drawable, context.drawable) ||
+       (context.active == ViewMode::map && (!map || !map->viewport.covers_drawable()))))
+    hud = nullptr;
+  const bool can_use_hud = hud && pilot_ != world::CraftId::invalid && hud->craft == pilot_;
+  if (!can_use_hud || (hud_control_capture_ && hud_control_capture_->craft != pilot_))
+    hud_control_capture_.reset();
+
   const auto invalidate_map = [&] {
     map = nullptr;
     widget = nullptr;
+    hud = nullptr;
     capture_.reset();
     auto_steer_capture_.reset();
+    hud_control_capture_.reset();
     context_menu_.reset();
     menu_captured_left_ = false;
     result.invalidate_map = true;
@@ -254,6 +268,11 @@ RoutedInput InputRouter::route(
     const auto index = widget->layout.button_at(texels);
     return index ? &widget->layout.buttons[*index] : nullptr;
   };
+  const auto hud_button = [&](Vec2d pixels) -> std::optional<HudControl> {
+    if (!hud || result.active != context.active || view_at(pixels) != context.active) return {};
+    if (map && result.active == ViewMode::map && map->over_maneuver_editor(pixels)) return {};
+    return hud->button_at(pixels);
+  };
   const auto aim = [&](Vec2d pixels) {
     auto direction = widget->to_ui(pixels) - widget->layout.center;
     if (!is_finite(direction)) return;
@@ -263,7 +282,8 @@ RoutedInput InputRouter::route(
     );
   };
   const auto pointer_over_map = [&] {
-    return window_focused_ && pointer_ && !auto_steer_capture_ && !widget_button(*pointer_) &&
+    return window_focused_ && pointer_ && !auto_steer_capture_ && !hud_control_capture_ &&
+           !widget_button(*pointer_) && !hud_button(*pointer_) &&
            view_at(*pointer_) == ViewMode::map &&
            !(result.active == ViewMode::map && map->over_maneuver_editor(*pointer_));
   };
@@ -571,7 +591,8 @@ RoutedInput InputRouter::route(
         context_menu_.reset();
     }
 
-    if (context.can_edit_maneuvers() && !field_focused_ && !capture_ && !auto_steer_capture_) {
+    if (context.can_edit_maneuvers() && !field_focused_ && !capture_ && !auto_steer_capture_ &&
+        !hud_control_capture_) {
       if (const auto *motion = std::get_if<PointerMotion>(&event);
           motion && is_finite(motion->pixels))
         pointer_ = motion->pixels;
@@ -682,7 +703,9 @@ RoutedInput InputRouter::route(
         if (result.active != context.active) {
           cancel_gesture();
           widget = nullptr;
+          hud = nullptr;
           auto_steer_capture_.reset();
+          hud_control_capture_.reset();
           if (context.maneuver_map) {
             context.maneuver_map->cancel_drag();
             context.maneuver_map->cancel_editor_input();
@@ -694,18 +717,32 @@ RoutedInput InputRouter::route(
     } else if (const auto *wheel = std::get_if<PointerWheel>(&event)) {
       pointer_ = wheel->pixels;
       const auto view = view_at(wheel->pixels);
-      if (view && (*view != ViewMode::map || !widget_button(wheel->pixels)) &&
-          std::isfinite(wheel->steps))
+      if (view && !hud_button(wheel->pixels) &&
+          (*view != ViewMode::map || !widget_button(wheel->pixels)) && std::isfinite(wheel->steps))
         camera(*view, {.zoom = wheel->steps, .zoom_pivot = wheel->pixels});
     } else if (const auto *edge = std::get_if<PointerEdge>(&event)) {
       pointer_ = edge->pixels;
       if (edge->button != PointerButton::left) continue;
       if (edge->pressed) {
-        if (const auto *button = widget_button(edge->pixels)) {
+        if (const auto button = hud_button(edge->pixels)) {
+          capture_.reset();
+          if (can_use_hud) hud_control_capture_ = HudControlCapture{pilot_, *button, edge->pixels};
+        } else if (const auto *button = widget_button(edge->pixels)) {
           capture_.reset();
           if (can_steer) auto_steer_capture_ = AutoSteerCapture{pilot_, button->mode, edge->pixels};
         } else if (const auto view = view_at(edge->pixels)) {
           capture_ = Capture{*view, edge->pixels, edge->pixels};
+        }
+      } else if (hud_control_capture_) {
+        const auto capture = *hud_control_capture_;
+        hud_control_capture_.reset();
+        if (!capture.dragging && (edge->pixels - capture.start).length() < drag_threshold_pixels &&
+            hud_button(edge->pixels) == capture.control) {
+          if (capture.control == HudControl::auto_steer)
+            result.commands.emplace_back(world::CraftCommand{world::ToggleAutoSteer{}});
+          else if (capture.control == HudControl::altitude_reference)
+            result.commands.emplace_back(world::CraftCommand{world::ToggleAltitudeReference{}});
+          else result.commands.emplace_back(world::CraftCommand{world::ToggleVelocityReference{}});
         }
       } else if (auto_steer_capture_) {
         const auto capture = *auto_steer_capture_;
@@ -749,6 +786,11 @@ RoutedInput InputRouter::route(
     } else if (const auto *motion = std::get_if<PointerMotion>(&event)) {
       if (!is_finite(motion->pixels)) continue;
       pointer_ = motion->pixels;
+      if (hud_control_capture_) {
+        hud_control_capture_->dragging |=
+            (motion->pixels - hud_control_capture_->start).length() >= drag_threshold_pixels;
+        continue;
+      }
       if (auto_steer_capture_) {
         auto &capture = *auto_steer_capture_;
         capture.dragging |= (motion->pixels - capture.start).length() >= drag_threshold_pixels;
@@ -781,6 +823,8 @@ RoutedInput InputRouter::route(
   } else if (can_steer && window_focused_ && pointer_ && !capture_) {
     if (const auto *button = widget_button(*pointer_)) result.auto_steer_hovered = button->mode;
   }
+  if (can_use_hud && window_focused_ && pointer_ && !capture_ && !auto_steer_capture_)
+    result.hud_control_hovered = hud_button(*pointer_);
   result.selection.hovered = hovered();
   if (result.active == ViewMode::map || !map) {
     inset_hovered_ = false;

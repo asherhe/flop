@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <ranges>
 #include <set>
@@ -557,16 +558,32 @@ TEST_CASE(
     "A passive approach steps against installed terrain before analytic coast can skip contact"
 ) {
   TerrainWorld scene;
-  const double radius_meters = scene.profile.radius_m() + scene.profile.elevation(0) + 2.0;
+  double longitude_rad = 0;
+  double smallest_variation_meters = std::numeric_limits<double>::infinity();
+  for (int i = -100; i <= 100; ++i) {
+    const double candidate = -0.4 + 2 * std::numbers::pi * i / scene.profile.sample_count();
+    const double elevation_meters = scene.profile.elevation(candidate);
+    const double variation_meters = std::max(
+        std::abs(scene.profile.elevation(candidate - 0.003) - elevation_meters),
+        std::abs(scene.profile.elevation(candidate + 0.003) - elevation_meters)
+    );
+    if (variation_meters < smallest_variation_meters) {
+      smallest_variation_meters = variation_meters;
+      longitude_rad = candidate;
+    }
+  }
+  const double radius_meters =
+      scene.profile.radius_m() + scene.profile.elevation(longitude_rad) + 2.0;
+  const Vec2d position = Vec2d{radius_meters, 0}.rotate(longitude_rad);
+  const Vec2d velocity =
+      Vec2d{-10, 2 * std::numbers::pi * radius_meters / 100}.rotate(longitude_rad);
   const physics::PartColliders geometry{
       .polygons = {{{-0.5, -0.5}, {0.5, -0.5}, {0.5, 0.5}, {-0.5, 0.5}}}
   };
   Universe universe{{.bodies = {{"Planet", 1000, 8, 100, {}}}, .physics = {.enabled = true}}};
   const auto id = universe.add_craft(
       {"Pod",
-       craft::CraftOrbitState{
-           "Planet", {{radius_meters, 0}, {-10, 2 * std::numbers::pi * radius_meters / 100}}, 0
-       },
+       craft::CraftOrbitState{"Planet", {position, velocity}, 0},
        {},
        {{"Pod", "pod", "Pod", {}, 0, {}, {}}}},
       {{"Pod", "Pod", 10, true, {}, {}, geometry}}

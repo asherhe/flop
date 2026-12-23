@@ -51,9 +51,25 @@ struct Site {
 };
 
 std::array<Site, 2> sites(TerrainProfile &profile) {
-  static_assert(terrain_profile_definition::version == 1);
-  // the mildest and steepest v1 segments for this body name and radius
-  constexpr std::array<std::int64_t, 2> segments{3003, 2409};
+  static_assert(terrain_profile_definition::version == 2);
+  // find the mildest and steepest segments before timing the benchmark
+  std::array<std::int64_t, 2> segments{};
+  double mildest = std::numeric_limits<double>::infinity();
+  double steepest = -1;
+  double previous = profile.sample(0);
+  for (std::int64_t i = 0; i < profile.sample_count(); ++i) {
+    const double next = profile.sample(i + 1);
+    const double difference = std::abs(next - previous);
+    if (difference < mildest) {
+      mildest = difference;
+      segments[0] = i;
+    }
+    if (difference > steepest) {
+      steepest = difference;
+      segments[1] = i;
+    }
+    previous = next;
+  }
   const double spacing_rad = 2 * std::numbers::pi / profile.sample_count();
   const auto sample = [&](std::int64_t index) {
     return Vec2d{RADIUS_METERS + profile.sample(index), 0}.rotate(index * spacing_rad);

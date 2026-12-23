@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <utility>
 
 #include "flop/craft/ids.hpp"
@@ -43,6 +44,8 @@ struct StepState {
   int orbital_orientation{};
   // Derived by the world for this craft and tick; does not alter stored settings.
   bool autosteer_actuation_permitted{true};
+  // optional velocity reference for hold modes; the motion state remains unchanged
+  std::optional<orbit::StateVectors> steering_reference{};
 };
 
 class PartPlugin {

@@ -8,6 +8,7 @@
 
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/craft/plugins/resource.hpp"
+#include "flop/view/font7x9.hpp"
 #include "flop/view/particle_scene.hpp"
 #include "flop/view/text_format.hpp"
 #include "flop/world/coord_frame.hpp"
@@ -69,8 +70,11 @@ std::optional<AutoSteerDraw> auto_steer_draw(
   const auto *command = craft.find_auto_steer_command();
   if (!command || !sample.craft) return std::nullopt;
 
-  const auto directions =
-      craft::auto_steer_directions(sample.state.velocity, sample.craft->orbital_orientation);
+  const auto state = craft.reference_state(sample.output_origin_id, sample.state);
+  const int orientation = craft.velocity_reference() == craft::VelocityReference::surface
+                              ? orbit::orbital_orientation(state)
+                              : sample.craft->orbital_orientation;
+  const auto directions = craft::auto_steer_directions(state.velocity, orientation);
   const OrthographicProjection projection{{}, 1, camera_orientation_rad};
   const auto to_screen = [&projection](Vec2d direction) {
     return projection.project_direction(direction);
@@ -94,6 +98,7 @@ std::optional<AutoSteerDraw> auto_steer_draw(
 void append_auto_steer_status(HudDrawData &hud, HudAnchor anchor, Vec2d offset) {
   const bool enabled = hud.auto_steer && hud.auto_steer->enabled;
   const bool suspended = enabled && !hud.auto_steer->actuation_permitted;
+  hud.auto_steer_status_text = hud.text.size();
   hud.text.push_back({
       suspended ? "AUTO\nSUSP"
       : enabled ? "AUTO\nON"
@@ -119,7 +124,8 @@ void append_flight_hud(FlightDrawData &frame, const world::Universe &world, worl
   if (!craft || !sample) return;
 
   const auto &primary = world.orbital_origins().origin(sample->output_origin_id);
-  const double radius = world.body(primary.name).config().radius_meters;
+  const auto &body = world.body(primary.name);
+  const double radius = body.config().radius_meters;
   const auto conic =
       orbit::geometry(primary.gravitational_parameter, {sample->ut_sec, sample->state, primary.id});
   double apsis_y = inset;
@@ -148,15 +154,98 @@ void append_flight_hud(FlightDrawData &frame, const world::Universe &world, worl
       HudAnchor::bottom_center,
       {0, -inset});
 
-  add("ALT " + format_distance(sample->state.position.length() - radius),
+  double altitude = sample->state.position.length() - radius;
+  if (craft->altitude_reference() == craft::AltitudeReference::terrain) {
+    const auto &position = sample->state.position;
+    const double longitude =
+        std::atan2(position.y, position.x) - body.rotation().angle_rad(sample->ut_sec);
+    const world::TerrainProfile terrain{body.name(), radius};
+    altitude -= terrain.elevation(longitude);
+  }
+  const auto altitude_text = format_distance(altitude);
+  add(altitude_text, HudAnchor::bottom_right, {-inset, -inset - 11});
+  static const auto altitude_color =
+      Color{113 / 255.0f, 224 / 255.0f, 39 / 255.0f}.srgb_to_linear();
+  hud.altitude_reference_text = hud.text.size();
+  hud.text.push_back({
+      craft->altitude_reference() == craft::AltitudeReference::terrain ? "AGL" : "ASL",
       HudAnchor::bottom_right,
-      {-inset, -inset - 11});
-  add(std::format("ORB {:.1f} m/s", sample->state.velocity.length()),
+      {-inset - font7x9::layout(altitude_text).extent.x - font7x9::advance, -inset - 11},
+      {altitude_color.r, altitude_color.g, altitude_color.b, altitude_color.a},
+  });
+  const auto velocity = craft->reference_state(sample->output_origin_id, sample->state).velocity;
+  const auto speed = std::format("{:.1f} m/s", velocity.length());
+  add(speed, HudAnchor::bottom_right, {-inset, -inset});
+  static const auto reference_color =
+      Color{28 / 255.0f, 171 / 255.0f, 243 / 255.0f}.srgb_to_linear();
+  hud.velocity_reference_text = hud.text.size();
+  hud.text.push_back({
+      craft->velocity_reference() == craft::VelocityReference::orbital ? "ORB" : "SURF",
       HudAnchor::bottom_right,
-      {-inset, -inset});
+      {-inset - font7x9::layout(speed).extent.x - font7x9::advance, -inset},
+      {reference_color.r, reference_color.g, reference_color.b, reference_color.a},
+  });
   append_auto_steer_status(hud, HudAnchor::bottom_center, {116, -inset});
 }
 } // namespace
+
+Vec2d hud_text_position(const TextDraw &draw, const UiGrid &grid) {
+  const auto extent = font7x9::layout(draw.text).extent;
+  auto position = draw.offset_texels;
+  switch (draw.anchor) {
+  case HudAnchor::top_left: break;
+  case HudAnchor::bottom_center:
+    position.x += (grid.extent.width - extent.x) * 0.5;
+    position.y += grid.extent.height - extent.y;
+    break;
+  case HudAnchor::bottom_right:
+    position.x += grid.extent.width - extent.x;
+    position.y += grid.extent.height - extent.y;
+    break;
+  }
+  return {std::round(position.x), std::round(position.y)};
+}
+
+std::optional<HudControl> PresentedHudControls::button_at(Vec2d logical_pixels) const {
+  if (logical.width <= 0 || logical.height <= 0) return {};
+  const auto texels = grid.to_ui({
+      logical_pixels.x * drawable.width / logical.width,
+      logical_pixels.y * drawable.height / logical.height,
+  });
+  const auto contains = [&](const std::optional<HudControlButton> &button) {
+    if (!button) return false;
+    const auto offset = texels - button->position;
+    return offset.x >= 0 && offset.y >= 0 && offset.x < button->extent.x &&
+           offset.y < button->extent.y;
+  };
+  if (contains(velocity_reference)) return HudControl::velocity_reference;
+  if (contains(altitude_reference)) return HudControl::altitude_reference;
+  if (contains(auto_steer)) return HudControl::auto_steer;
+  return {};
+}
+
+std::optional<PresentedHudControls> layout_hud_controls(
+    const HudDrawData &hud, world::CraftId craft, Viewport logical, Viewport drawable
+) {
+  const auto grid = UiGrid::make(drawable);
+  if (!grid || logical.width <= 0 || logical.height <= 0) return {};
+  PresentedHudControls result{craft, logical, drawable, *grid, {}, {}, {}};
+  const auto button = [&](std::optional<std::size_t> index,
+                          HudControl control) -> std::optional<HudControlButton> {
+    if (!index || *index >= hud.text.size()) return {};
+    const auto &draw = hud.text[*index];
+    return HudControlButton{
+        control, hud_text_position(draw, *grid), font7x9::layout(draw.text).extent
+    };
+  };
+  result.velocity_reference = button(hud.velocity_reference_text, HudControl::velocity_reference);
+  result.altitude_reference = button(hud.altitude_reference_text, HudControl::altitude_reference);
+  // the instrument rows are 11 texels apart, so their hit regions must not overlap
+  if (result.velocity_reference) result.velocity_reference->extent.y = 11;
+  if (result.altitude_reference) result.altitude_reference->extent.y = 11;
+  result.auto_steer = button(hud.auto_steer_status_text, HudControl::auto_steer);
+  return result;
+}
 
 float PostProcessSettings::effective_exposure_stops() const {
   float stops = std::isfinite(exposure_stops) ? exposure_stops : 0.0f;

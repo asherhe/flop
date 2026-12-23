@@ -29,6 +29,7 @@
 #include "flop/world/control_session.hpp"
 
 #include "support/orbital_scene.hpp"
+#include "support/universe_physics_access.hpp"
 #include "support/universe_tick_access.hpp"
 
 using flop::world::test::UniverseTickAccess;
@@ -450,10 +451,10 @@ TEST_CASE("Flight readouts follow the viewed craft and its committed resources")
   }));
   const auto displayed_speed = [](const view::FlightDrawData &frame) {
     const auto row = std::ranges::find_if(frame.hud.text, [](const auto &draw) {
-      return draw.text.starts_with("ORB ");
+      return draw.text.ends_with(" m/s");
     });
     REQUIRE(row != frame.hud.text.end());
-    return std::stod(row->text.substr(4));
+    return std::stod(row->text);
   };
   const auto pilot_sample = world.sample_live_craft(pilot);
   const auto viewed_sample = world.sample_live_craft(viewed);
@@ -1556,4 +1557,206 @@ TEST_CASE("Polar reference conversion preserves center and span for a craft anch
     CHECK(camera.world_offset(world).approx(center));
     CHECK(camera.lens_span_meters == 100);
   }
+}
+
+TEST_CASE("Velocity reference controls speed and autosteer directions for the displayed craft") {
+  using namespace flop;
+  world::Universe world({.bodies = {{"Root", 1000, 100, 10, {}}}});
+  const auto id = world.add_craft(
+      {"Orbiter",
+       craft::CraftOrbitState{"Root", {{9000, 0}, {20, 105}}, 0},
+       {},
+       {{"Pod",
+         "pod",
+         "Pod",
+         {},
+         0,
+         {},
+         {{"CommandPlugin", true, craft::plugin::CommandConfig{true}}}}},
+       true},
+      {{"Pod", "Pod", 1, true, {}}}
+  );
+  const std::vector<config::BodyVisualConfig> visuals{{"Root", "white", {}, {}, {}}};
+  view::camera::State camera{id};
+  auto &vehicle = *world.crafts().begin();
+  const auto before = world.sample_live_craft(id);
+  REQUIRE(before);
+  const auto label = [](const view::FlightDrawData &frame) -> const view::TextDraw & {
+    REQUIRE(frame.hud.velocity_reference_text);
+    return frame.hud.text.at(*frame.hud.velocity_reference_text);
+  };
+  const auto speed = [](const view::FlightDrawData &frame) {
+    const auto found = std::ranges::find_if(frame.hud.text, [](const auto &draw) {
+      return draw.text.ends_with(" m/s");
+    });
+    REQUIRE(found != frame.hud.text.end());
+    return std::stod(found->text);
+  };
+  const auto orbital = view::build_flight(camera, {world, id, visuals});
+  REQUIRE(orbital.hud.auto_steer);
+  CHECK(label(orbital).text == "ORB");
+  CHECK(speed(orbital) == Catch::Approx(before->state.velocity.length()).margin(0.051));
+  vehicle.set_velocity_reference(craft::VelocityReference::surface);
+  const auto surface = view::build_flight(camera, {world, id, visuals});
+  REQUIRE(surface.hud.auto_steer);
+  CHECK(label(surface).text == "SURF");
+  const auto expected_velocity =
+      before->state.velocity -
+      (2 * std::numbers::pi / 10.0) * before->state.position.perpendicular();
+  CHECK(vehicle.reference_state(before->output_origin_id, before->state)
+            .velocity.approx(expected_velocity));
+  const craft::plugin::StepState step{before->ut_sec, 0.1, before->output_origin_id, before->state};
+  const auto steering = vehicle.steering_step(step);
+  CHECK(steering.state == before->state);
+  REQUIRE(steering.steering_reference);
+  CHECK(steering.steering_reference->velocity.approx(expected_velocity));
+  CHECK(speed(surface) == Catch::Approx(expected_velocity.length()).margin(0.051));
+  CHECK_FALSE(surface.hud.auto_steer->prograde.approx(orbital.hud.auto_steer->prograde));
+  const auto map = view::build_map_hud(world, id, camera.orientation_rad);
+  REQUIRE(map.auto_steer);
+  CHECK(map.auto_steer->prograde.approx(surface.hud.auto_steer->prograde));
+  CHECK(world.sample_live_craft(id)->state == before->state);
+}
+
+TEST_CASE("HUD control hover changes only the hovered label") {
+  using namespace flop;
+  const auto scene = test::orbital_scene();
+  auto &world = *scene.universe;
+  REQUIRE_FALSE(scene.craft.empty());
+  const auto id = scene.craft.front();
+  const auto mode = GENERATE(view::ViewMode::flight, view::ViewMode::map);
+  view::ViewState views;
+  views.active = mode;
+  views.flight.subject = views.map.subject = id;
+  views.flight.camera.focus_on(id);
+  views.map.camera.focus_on(id);
+  views.map.presentation.advance(1, mode == view::ViewMode::map);
+  view::RoutedInput input;
+  input.active = mode;
+  app::ManeuverPlanner planner;
+  const view::Viewport size{1280, 720};
+  const auto first =
+      view::build_screen(views, input, size, size, 0, world, scene.body_visuals, planner);
+  const auto &plain = mode == view::ViewMode::flight ? first.flight->hud : first.map_hud;
+  REQUIRE(plain.auto_steer_status_text);
+  const auto original = plain.text[*plain.auto_steer_status_text].tint;
+  input.hud_control_hovered = view::HudControl::auto_steer;
+  const auto second =
+      view::build_screen(views, input, size, size, 0, world, scene.body_visuals, planner);
+  const auto &hovered = mode == view::ViewMode::flight ? second.flight->hud : second.map_hud;
+  REQUIRE(hovered.auto_steer_status_text);
+  CHECK(hovered.text[*hovered.auto_steer_status_text].tint != original);
+  if (mode == view::ViewMode::flight) {
+    REQUIRE(plain.velocity_reference_text);
+    REQUIRE(hovered.velocity_reference_text);
+    CHECK(
+        plain.text[*plain.velocity_reference_text].tint ==
+        hovered.text[*hovered.velocity_reference_text].tint
+    );
+    input.hud_control_hovered = view::HudControl::velocity_reference;
+    const auto third =
+        view::build_screen(views, input, size, size, 0, world, scene.body_visuals, planner);
+    REQUIRE(third.flight);
+    REQUIRE(third.flight->hud.velocity_reference_text);
+    const auto &reference_tint =
+        third.flight->hud.text[*third.flight->hud.velocity_reference_text].tint;
+    CHECK(reference_tint != plain.text[*plain.velocity_reference_text].tint);
+    CHECK(reference_tint[2] > reference_tint[1]);
+    CHECK(reference_tint[1] > reference_tint[0]);
+    input.hud_control_hovered = view::HudControl::altitude_reference;
+    const auto fourth =
+        view::build_screen(views, input, size, size, 0, world, scene.body_visuals, planner);
+    REQUIRE(fourth.flight);
+    REQUIRE(fourth.flight->hud.altitude_reference_text);
+    REQUIRE(plain.altitude_reference_text);
+    const auto &altitude_tint =
+        fourth.flight->hud.text[*fourth.flight->hud.altitude_reference_text].tint;
+    CHECK(altitude_tint != plain.text[*plain.altitude_reference_text].tint);
+    CHECK(altitude_tint[1] > altitude_tint[0]);
+    CHECK(altitude_tint[0] > altitude_tint[2]);
+    CHECK(
+        fourth.flight->hud.text[*fourth.flight->hud.velocity_reference_text].tint ==
+        plain.text[*plain.velocity_reference_text].tint
+    );
+  }
+}
+
+TEST_CASE("Altimeter selects datum and terrain independently of velocity reference") {
+  using namespace flop;
+  constexpr double radius_meters = 100000;
+  constexpr double altitude_meters = 100;
+  constexpr double epoch_sec = 250;
+  world::Universe world(
+      {.bodies = {{"Planet", radius_meters, 6, 1000, {}}}, .initial_ut_sec = epoch_sec}
+  );
+  const auto id = world.add_craft(
+      {"Observer",
+       craft::CraftOrbitState{
+           "Planet", {{radius_meters + altitude_meters, 0}, {0, 200}}, epoch_sec
+       },
+       {},
+       {{"Pod",
+         "pod",
+         "Pod",
+         {},
+         0,
+         {},
+         {{"CommandPlugin", true, craft::plugin::CommandConfig{true}}}}},
+       true},
+      {{"Pod", "Pod", 1, true, {}}}
+  );
+  const std::vector<config::BodyVisualConfig> visuals{{"Planet", "white", {}, {}, {}}};
+  view::camera::State camera{id};
+  const auto altitude_label = [](const view::FlightDrawData &frame) -> const view::TextDraw & {
+    REQUIRE(frame.hud.altitude_reference_text);
+    return frame.hud.text.at(*frame.hud.altitude_reference_text);
+  };
+  const auto altitude_value = [](const view::FlightDrawData &frame) -> const view::TextDraw & {
+    REQUIRE(frame.hud.altitude_reference_text);
+    return frame.hud.text.at(*frame.hud.altitude_reference_text - 1);
+  };
+  auto &vehicle = world.crafts().front();
+  const auto orbital = view::build_flight(camera, {world, id, visuals});
+  CHECK(altitude_label(orbital).text == "ASL");
+  CHECK(std::stod(altitude_value(orbital).text) == Catch::Approx(altitude_meters));
+  const auto green = parse_hex_color("#71e027")->srgb_to_linear();
+  const auto &tint = altitude_label(orbital).tint;
+  CHECK(tint[0] == Catch::Approx(green.r));
+  CHECK(tint[1] == Catch::Approx(green.g));
+  CHECK(tint[2] == Catch::Approx(green.b));
+  const auto blue = parse_hex_color("#1cabf3")->srgb_to_linear();
+  REQUIRE(orbital.hud.velocity_reference_text);
+  const auto &velocity_tint = orbital.hud.text[*orbital.hud.velocity_reference_text].tint;
+  CHECK(velocity_tint[0] == Catch::Approx(blue.r));
+  CHECK(velocity_tint[1] == Catch::Approx(blue.g));
+  CHECK(velocity_tint[2] == Catch::Approx(blue.b));
+
+  vehicle.set_velocity_reference(craft::VelocityReference::surface);
+  const auto surface_speed = view::build_flight(camera, {world, id, visuals});
+  CHECK(altitude_label(surface_speed).text == "ASL");
+  CHECK(altitude_value(surface_speed).text == altitude_value(orbital).text);
+  vehicle.set_velocity_reference(craft::VelocityReference::orbital);
+  vehicle.set_altitude_reference(craft::AltitudeReference::terrain);
+  const auto surface = view::build_flight(camera, {world, id, visuals});
+  CHECK(surface.hud.text[*surface.hud.velocity_reference_text].text == "ORB");
+  CHECK(altitude_label(surface).text == "AGL");
+  CHECK(altitude_label(surface).tint == tint);
+  CHECK(altitude_value(surface).anchor == altitude_value(orbital).anchor);
+  CHECK(altitude_value(surface).offset_texels == altitude_value(orbital).offset_texels);
+  world::TerrainProfile terrain("Planet", radius_meters);
+  const double longitude_rad = -std::numbers::pi / 2;
+  const double expected = altitude_meters - terrain.elevation(longitude_rad);
+  CHECK(std::abs(terrain.elevation(0) - terrain.elevation(longitude_rad)) > 0.01);
+  CHECK(std::stod(altitude_value(surface).text) == Catch::Approx(expected).margin(0.006));
+
+  const auto sample = world.sample_live_craft(id);
+  REQUIRE(sample);
+  world::test::UniversePhysicsAccess::set_landed(
+      world,
+      id,
+      {world.body("Planet").id(), sample->state.position.rotate(-std::numbers::pi / 2), 0}
+  );
+  const auto landed = view::build_flight(camera, {world, id, visuals});
+  CHECK(altitude_label(landed).text == "AGL");
+  CHECK(altitude_value(landed).text == altitude_value(surface).text);
 }

@@ -94,6 +94,7 @@ struct PlanetDraw {
   config::BodyVisualConfig visual;
 };
 enum class HudAnchor { top_left, bottom_center, bottom_right };
+enum class HudControl { velocity_reference, altitude_reference, auto_steer };
 
 struct TextDraw {
   std::string text;
@@ -115,7 +116,33 @@ struct HudDrawData {
   std::vector<TextDraw> text;
   std::optional<AutoSteerDraw> auto_steer;
   AutoSteerAppearance auto_steer_appearance;
+  std::optional<std::size_t> velocity_reference_text;
+  std::optional<std::size_t> altitude_reference_text;
+  std::optional<std::size_t> auto_steer_status_text;
 };
+
+struct HudControlButton {
+  HudControl control;
+  Vec2d position;
+  Vec2d extent;
+};
+
+struct PresentedHudControls {
+  world::CraftId craft;
+  Viewport logical;
+  Viewport drawable;
+  UiGrid grid;
+  std::optional<HudControlButton> velocity_reference;
+  std::optional<HudControlButton> altitude_reference;
+  std::optional<HudControlButton> auto_steer;
+
+  [[nodiscard]] std::optional<HudControl> button_at(Vec2d logical_pixels) const;
+};
+
+[[nodiscard]] Vec2d hud_text_position(const TextDraw &draw, const UiGrid &grid);
+[[nodiscard]] std::optional<PresentedHudControls> layout_hud_controls(
+    const HudDrawData &hud, world::CraftId craft, Viewport logical, Viewport drawable
+);
 
 [[nodiscard]] HudDrawData build_map_hud(
     const world::Universe &world,

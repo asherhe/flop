@@ -26,6 +26,7 @@ struct InputRouteContext {
   MapSelection selection{};
   bool tonemap_preview{};
   const PresentedAutoSteer *presented_auto_steer{};
+  const PresentedHudControls *presented_hud_controls{};
   ManeuverMap *maneuver_map{};
   std::optional<app::ManeuverInput> maneuvers{};
   const world::Universe *universe{};
@@ -102,6 +103,7 @@ struct RoutedInput {
   MapSelection selection{};
   bool inset_hovered{};
   std::optional<craft::AutoSteerMode> auto_steer_hovered;
+  std::optional<HudControl> hud_control_hovered;
   bool auto_steer_dragging{};
   std::optional<ContextMenu> context_menu{};
   // Resolve at the end of the frame. Commands in this batch still address the current pilot.
@@ -132,6 +134,13 @@ private:
     bool dragging{};
   };
 
+  struct HudControlCapture {
+    world::CraftId craft;
+    HudControl control;
+    Vec2d start;
+    bool dragging{};
+  };
+
   struct OpenContextMenu {
     ContextMenu menu;
     std::function<bool(platform::InputKey, const InputRouteContext &, RoutedInput &)> invoke;
@@ -152,6 +161,7 @@ private:
   world::CraftId pilot_{world::CraftId::invalid};
   std::optional<Capture> capture_;
   std::optional<AutoSteerCapture> auto_steer_capture_;
+  std::optional<HudControlCapture> hud_control_capture_;
   std::optional<OpenContextMenu> context_menu_;
   bool menu_captured_left_{};
   bool inset_hovered_{};
