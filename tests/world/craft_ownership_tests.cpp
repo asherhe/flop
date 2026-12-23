@@ -2,9 +2,11 @@
 // clean failure for stale ids. These exercise the boundary added for the SDL
 // application build, not the simulation stepping (covered elsewhere).
 
+#include <algorithm>
 #include <cmath>
 #include <concepts>
 #include <limits>
+#include <memory>
 #include <numbers>
 #include <ranges>
 #include <stdexcept>
@@ -24,6 +26,7 @@
 #include "flop/world/universe.hpp"
 
 #include "support/universe_physics_access.hpp"
+#include "support/universe_tick_access.hpp"
 
 namespace {
 
@@ -382,12 +385,14 @@ TEST_CASE("A grounded stage returns support to the lower fragment", "[staging]")
   CHECK(universe.craft_has_sustained_support(booster));
 }
 
-TEST_CASE("A weak separation can recontact under ordinary collision response", "[staging]") {
+TEST_CASE(
+    "An inward separation produces ordinary collision response on the first tick", "[staging]"
+) {
   using namespace flop::world;
   auto [config, types] = staging_stack(false, false);
   auto &decoupler =
       std::get<flop::craft::plugin::DecouplerConfig>(config.parts[0].plugins[0].values);
-  decoupler.impulse_kg_m_per_s = 15;
+  decoupler.direction = -decoupler.direction;
   Universe universe(
       {.bodies = {root_body()}, .resources = resource_types(), .physics = {.enabled = true}}
   );
@@ -400,14 +405,16 @@ TEST_CASE("A weak separation can recontact under ordinary collision response", "
   (void)universe.step(StepRequest::service);
   REQUIRE(universe.craft_count() == 2);
   const auto booster = universe.craft_ids().back();
-  bool recontact = false;
-  for (int step = 0; step < 60 && !recontact; ++step) {
-    const auto tick = universe.step(StepRequest::due);
-    REQUIRE_FALSE(tick.blocked);
-    const auto *solver = flop::world::test::UniversePhysicsAccess::neighborhood(universe, id);
-    recontact = solver && solver->has_touching_contacts(id, booster);
-  }
-  CHECK(recontact);
+  const auto tick = universe.step(StepRequest::due);
+  REQUIRE_FALSE(tick.blocked);
+  CHECK(std::ranges::any_of(tick.facts, [=](const TickFact &fact) {
+    const auto *collision = std::get_if<PartCollision>(&fact);
+    return collision &&
+           std::minmax(collision->first.craft, collision->second.craft) ==
+               std::minmax(id, booster) &&
+           collision->response == CollisionResponse::ordinary &&
+           collision->normal_impulse_newton_sec > 0;
+  }));
 }
 
 TEST_CASE("Staging in rails warp consumes the press without advancing the sequence", "[staging]") {
@@ -422,6 +429,9 @@ TEST_CASE("Staging in rails warp consumes the press without advancing the sequen
   universe.submit(WorldCommand{StepWarp{100}});
   (void)universe.step(StepRequest::service);
   REQUIRE(universe.warp().rails_only);
+  CHECK(static_cast<CraftAccess &>(universe).activate_stage(id) == StageResult::pilot_locked);
+  CHECK(universe.craft_count() == 1);
+  CHECK_FALSE(universe.craft(id).parts().front().get_plugin<DecouplerPlugin>()->consumed());
   session.submit(ActivateStage{});
   const auto locked = universe.step(StepRequest::paused);
   REQUIRE(locked.commands.size() == 1);
@@ -566,4 +576,268 @@ TEST_CASE(
   REQUIRE_FALSE(universe.step(StepRequest::due).blocked);
   CHECK(fuel_units(id) < upper_fuel_units);
   CHECK(fuel_units(child) < booster_fuel_units);
+}
+
+TEST_CASE("Runtime fragments each retain their own actions in a mixed stage", "[staging]") {
+  const bool booster_action_first = GENERATE(false, true);
+  const bool booster_configured_first = GENERATE(false, true);
+  auto [config, types] = staging_stack(false, false);
+  auto upper_engine = config.parts[1].plugins.front();
+  upper_engine.id = "upper_engine";
+  config.parts[0].plugins.push_back(std::move(upper_engine));
+  config.parts[1].plugins.push_back(
+      {.name = "CommandPlugin", .values = CommandConfig{}, .id = "booster_command"}
+  );
+  if (booster_configured_first) std::swap(config.parts[0], config.parts[1]);
+  config.stages = {
+      {"release"},
+      booster_action_first ? std::vector<std::string>{"booster_engine", "upper_engine"}
+                           : std::vector<std::string>{"upper_engine", "booster_engine"}
+  };
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
+  const auto id = universe.add_craft(std::move(config), types);
+  const auto session = universe.open_control(id);
+  REQUIRE(session);
+  universe.control(*session)->submit(ActivateStage{});
+  const auto release = universe.step(StepRequest::service);
+  REQUIRE(release.commands.size() == 1);
+  REQUIRE(release.commands.front().status == CommandRouter::Status::applied);
+  REQUIRE(universe.craft_count() == 2);
+  const auto child = universe.craft_ids().back();
+  CHECK(universe.control(*session)->craft() == id);
+  CHECK(universe.craft(id).parts().front().id == (booster_configured_first ? "booster" : "pod_1"));
+
+  const auto child_session = universe.open_control(child);
+  REQUIRE(child_session);
+  for (const auto controller : {*session, *child_session})
+    universe.control(controller)->submit(ActivateStage{});
+  const auto ignition = universe.step(StepRequest::service);
+  REQUIRE(ignition.commands.size() == 2);
+  for (const auto &command : ignition.commands)
+    CHECK(command.status == CommandRouter::Status::applied);
+  for (const auto fragment : {id, child}) {
+    const auto *engine = universe.craft(fragment).parts().front().get_plugin<EnginePlugin>();
+    REQUIRE(engine);
+    CHECK(engine->enabled());
+  }
+}
+
+TEST_CASE("Off-axis separation conserves momentum even at the solver limit", "[staging]") {
+  const auto requested_kg_m_per_s = GENERATE(240.0, 1e7, 1e40, 1e308);
+  const bool has_colliders = GENERATE(false, true);
+  auto [config, types] = staging_stack(false, false, true);
+  auto &decoupler = std::get<DecouplerConfig>(config.parts[0].plugins[0].values);
+  decoupler.direction = {-1, 1};
+  decoupler.impulse_kg_m_per_s = requested_kg_m_per_s;
+  if (!has_colliders)
+    for (auto &type : types)
+      type.colliders = {};
+  Universe universe(
+      {.bodies = {root_body()}, .resources = resource_types(), .physics = {.enabled = true}}
+  );
+  const auto id = universe.add_craft(std::move(config), types);
+  const auto before = universe.sample_live_craft(id).value();
+  const CoordFrameSnapshot frame{{universe.ut_sec(), before.state, before.output_origin_id}};
+  const auto session = universe.open_control(id);
+  REQUIRE(session);
+  universe.control(*session)->submit(ActivateStage{});
+  const auto stage = universe.step(StepRequest::service);
+  REQUIRE(stage.commands.size() == 1);
+  REQUIRE(stage.commands.front().status == CommandRouter::Status::applied);
+  REQUIRE(universe.craft_count() == 2);
+  CHECK(universe.ut_sec() == before.ut_sec);
+  CHECK(universe.craft(universe.craft_ids().back())
+            .parts()
+            .front()
+            .get_plugin<EnginePlugin>()
+            ->enabled());
+
+  Vec2d net_momentum_kg_m_per_s;
+  double net_angular_momentum_kg_m2_per_s = 0;
+  for (const auto fragment_id : universe.craft_ids()) {
+    const auto &fragment = universe.craft(fragment_id);
+    const auto mass = fragment.mass_properties();
+    const auto part = universe.sample_craft_parts(fragment_id, frame).front();
+    const auto momentum_kg_m_per_s = part.velocity_m_per_s * mass.total_mass_kg;
+    const double spin_momentum_kg_m2_per_s = fragment.newtonian().angular_momentum_kg_m2_per_s();
+    const double expected_kg_m_per_s =
+        std::min(requested_kg_m_per_s, 800 * physics::NEIGHBORHOOD_MAXIMUM_LINEAR_SPEED_M_PER_S);
+    CHECK(momentum_kg_m_per_s.length() == Catch::Approx(expected_kg_m_per_s).epsilon(2e-7));
+    CHECK(
+        std::abs(spin_momentum_kg_m2_per_s) ==
+        Catch::Approx(expected_kg_m_per_s / std::sqrt(2)).epsilon(2e-7)
+    );
+    net_momentum_kg_m_per_s += momentum_kg_m_per_s;
+    net_angular_momentum_kg_m2_per_s +=
+        spin_momentum_kg_m2_per_s + part.pose.position_meters.cross(momentum_kg_m_per_s);
+  }
+  const double tolerance = requested_kg_m_per_s == 240 ? 0.001 : 0.5;
+  CHECK(net_momentum_kg_m_per_s.length() < tolerance);
+  CHECK(std::abs(net_angular_momentum_kg_m2_per_s) < tolerance);
+}
+
+TEST_CASE("Solver capacity rejects staging without consuming its actions", "[staging]") {
+  auto [config, types] = staging_stack(false, false);
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
+  const auto id = universe.add_craft(std::move(config), types);
+  const auto session = universe.open_control(id);
+  REQUIRE(session);
+  const auto seed = universe.sample_live_craft(id).value();
+  const CoordFrameSnapshot frame{{universe.ut_sec(), seed.state, seed.output_origin_id}};
+  std::vector<std::unique_ptr<physics::PhysicsNeighborhood>> occupied;
+  while (!physics::PhysicsNeighborhood::at_world_capacity())
+    occupied.push_back(
+        std::make_unique<physics::PhysicsNeighborhood>(universe.orbital_origins(), frame)
+    );
+
+  universe.control(*session)->submit(ActivateStage{});
+  const auto blocked = universe.step(StepRequest::service);
+  REQUIRE(blocked.commands.size() == 1);
+  CHECK(blocked.commands.front().status == CommandRouter::Status::stage_admission_failed);
+  REQUIRE(universe.craft_count() == 1);
+  CHECK_FALSE(universe.craft(id).parts()[0].get_plugin<DecouplerPlugin>()->consumed());
+  CHECK_FALSE(universe.craft(id).parts()[1].get_plugin<EnginePlugin>()->enabled());
+  CHECK(universe.craft(id).parts()[0].attachments.size() == 1);
+  CHECK(universe.sample_live_craft(id)->state.velocity == seed.state.velocity);
+  CHECK(universe.ut_sec() == seed.ut_sec);
+
+  occupied.clear();
+  universe.control(*session)->submit(ActivateStage{});
+  const auto retry = universe.step(StepRequest::service);
+  REQUIRE(retry.commands.size() == 1);
+  CHECK(retry.commands.front().status == CommandRouter::Status::applied);
+  REQUIRE(universe.craft_count() == 2);
+  CHECK(universe.craft(id).parts().front().get_plugin<DecouplerPlugin>()->consumed());
+  CHECK(universe.craft(universe.craft_ids().back())
+            .parts()
+            .front()
+            .get_plugin<EnginePlugin>()
+            ->enabled());
+}
+
+TEST_CASE("A numeric failure in a replacement assembly rolls back the whole stage", "[staging]") {
+  auto [config, types] = staging_stack(false, false);
+  auto tail = config.parts[1];
+  tail.id = "tail";
+  tail.position_meters = {0, -4};
+  tail.attachments = {{"attach", "booster", "tail"}};
+  tail.plugins.clear();
+  config.parts[1].attachments.push_back({"tail", "tail", "attach"});
+  types[1].attachment_nodes.push_back({"tail", {0, -1}});
+  config.parts.push_back(std::move(tail));
+  Universe universe(
+      {.bodies = {root_body()}, .resources = resource_types(), .physics = {.enabled = true}}
+  );
+  const auto id = universe.add_craft(std::move(config), types);
+  const auto session = universe.open_control(id);
+  REQUIRE(session);
+  const auto seed = universe.sample_live_craft(id).value();
+  const CoordFrameSnapshot frame{{universe.ut_sec(), seed.state, seed.output_origin_id}};
+  auto &access = static_cast<CraftAccess &>(universe);
+  auto *original = access.mutable_craft(id);
+  flop::world::test::UniversePhysicsAccess::enable(
+      universe, id, id, original->part_colliders(), {5, 4, 0.6f, 0.6f}, {100, 10}, 4
+  );
+  const auto before = universe.sample_craft_parts(id, frame);
+  auto &node = original->part("booster").attachment_nodes.back();
+  const auto valid_meters = node.position_meters;
+  // make the retained weld unrepresentable when the second fragment enters the solver
+  node.position_meters = {1e40, 0};
+  universe.control(*session)->submit(ActivateStage{});
+  const auto blocked = universe.step(StepRequest::service);
+  REQUIRE(blocked.commands.size() == 1);
+  CHECK(blocked.commands.front().status == CommandRouter::Status::stage_admission_failed);
+  REQUIRE(universe.craft_count() == 1);
+  REQUIRE(access.mutable_craft(id) == original);
+  REQUIRE(original->parts().size() == 3);
+  CHECK(original->parts()[0].attachments.size() == 1);
+  CHECK(original->parts()[1].attachments.size() == 2);
+  CHECK(original->parts()[2].attachments.size() == 1);
+  CHECK_FALSE(original->parts()[0].get_plugin<DecouplerPlugin>()->consumed());
+  CHECK_FALSE(original->parts()[1].get_plugin<EnginePlugin>()->enabled());
+  CHECK(original->parts()[1].get_plugin<EnginePlugin>()->part_index() == 1);
+  CHECK(universe.control(*session)->craft() == id);
+  CHECK(universe.ut_sec() == seed.ut_sec);
+  const auto after = universe.sample_craft_parts(id, frame);
+  REQUIRE(after.size() == before.size());
+  for (std::size_t index = 0; index < before.size(); ++index) {
+    CHECK(after[index].pose.position_meters == before[index].pose.position_meters);
+    CHECK(after[index].velocity_m_per_s == before[index].velocity_m_per_s);
+    CHECK(after[index].angular_velocity_rad_per_s == before[index].angular_velocity_rad_per_s);
+  }
+
+  original->part("booster").attachment_nodes.back().position_meters = valid_meters;
+  universe.control(*session)->submit(ActivateStage{});
+  const auto retry = universe.step(StepRequest::service);
+  REQUIRE(retry.commands.size() == 1);
+  CHECK(retry.commands.front().status == CommandRouter::Status::applied);
+  REQUIRE(universe.craft_count() == 2);
+  CHECK(universe.craft_ids().back() == static_cast<CraftId>(static_cast<std::uint64_t>(id) + 1));
+  CHECK(universe.craft(universe.craft_ids().back()).parts().size() == 2);
+}
+
+TEST_CASE("Staging between blocked tick attempts reevaluates the identity fragment", "[staging]") {
+  auto [config, types] = staging_stack(false, false);
+  auto engine = config.parts[1].plugins[0];
+  auto tank = config.parts[1].plugins[1];
+  config.parts[1].plugins[0].enabled = true;
+  engine.id = "upper_engine";
+  tank.id = "upper_fuel";
+  const auto engine_config = std::get<EngineConfig>(engine.values);
+  config.parts[0].plugins.push_back(std::move(engine));
+  config.parts[0].plugins.push_back(std::move(tank));
+  config.stages = {{"release", "upper_engine"}};
+  Universe universe(
+      {.bodies = {root_body()}, .resources = resource_types(), .physics = {.enabled = true}}
+  );
+  const auto id = universe.add_craft(std::move(config), types);
+  const auto session = universe.open_control(id);
+  REQUIRE(session);
+  auto &craft = *static_cast<CraftAccess &>(universe).mutable_craft(id);
+  flop::world::test::UniversePhysicsAccess::enable(
+      universe, id, id, craft.part_colliders(), {5, 4, 0.6f, 0.6f}, {100, 10}, 4
+  );
+  universe.control(*session)->submit(SetThrottle{1.0});
+  (void)universe.step(StepRequest::service);
+  const auto body = root_body();
+  const TerrainProfile terrain(body.name, body.radius_meters);
+  auto falling = craft_config("Ground impactor");
+  falling.orbit->state = {{body.radius_meters + terrain.elevation(0) + 0.5, 0}, {-1200, 0}};
+  const auto impactor = universe.add_craft(std::move(falling), {types.front()});
+  const auto seed = universe.sample_live_craft(id).value();
+  const CoordFrameSnapshot frame{{universe.ut_sec(), seed.state, seed.output_origin_id}};
+  std::vector<std::unique_ptr<physics::PhysicsNeighborhood>> occupied;
+  while (!physics::PhysicsNeighborhood::at_world_capacity())
+    occupied.push_back(
+        std::make_unique<physics::PhysicsNeighborhood>(universe.orbital_origins(), frame)
+    );
+
+  constexpr double dt_sec = 0.02;
+  const auto blocked = flop::world::test::UniverseTickAccess::tick(universe, dt_sec);
+  INFO((blocked.blocked ? blocked.blocked->detail : ""));
+  REQUIRE(blocked.blocked);
+  CHECK(blocked.blocked->craft_id == impactor);
+  CHECK(blocked.blocked->reason == TickBlockReason::terrain_unresolved);
+  REQUIRE(universe.ut_sec() == 0);
+  REQUIRE_FALSE(craft.newtonian().pending_part_loads().empty());
+  for (const auto &part : craft.parts())
+    CHECK(craft.resources().part_mass_kg(part) - part.dry_mass_kg == 50);
+
+  universe.control(*session)->submit(ActivateStage{});
+  const auto stage = universe.step(StepRequest::service);
+  REQUIRE(stage.commands.size() == 1);
+  REQUIRE(stage.commands.front().status == CommandRouter::Status::applied);
+  REQUIRE(universe.craft_count() == 3);
+  const auto &upper = universe.craft(id);
+  REQUIRE(upper.resources().read(upper, 0, "NTO") == 50);
+  occupied.clear();
+  const auto retry = flop::world::test::UniverseTickAccess::tick(universe, dt_sec);
+  INFO((retry.blocked ? retry.blocked->detail : ""));
+  REQUIRE_FALSE(retry.blocked);
+  CHECK(universe.ut_sec() == dt_sec);
+  CHECK(
+      upper.resources().read(upper, 0, "NTO") ==
+      Catch::Approx(50 - dt_sec * engine_config.thrust_newtons / (engine_config.isp_sec * 9.8))
+          .margin(1e-10)
+  );
 }
