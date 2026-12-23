@@ -11,6 +11,7 @@
 #include <tuple>
 #include <utility>
 
+#include "flop/craft/aerodynamics.hpp"
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/math/utils.hpp"
 #include "flop/physics/contact_settings.hpp"
@@ -280,6 +281,54 @@ std::set<CraftId> PhysicsManager::Active::solve(
     Universe &universe, NeighborhoodStep &step, bool checkpoint
 ) {
   const auto requested = step.frame_step->motion().end();
+  const auto begin = step.frame_step->motion().begin();
+  const auto origin_id = begin.origin.origin_id;
+  const auto &body = universe.body(origin_id);
+  std::set<CraftId> exposed;
+  if (body.atmosphere()) {
+    for (const auto &[id, input] : step.inputs) {
+      const auto motion = world.assembly_motion(id).center_of_mass;
+      const auto state = begin.from_local(universe.origins_, motion, origin_id).state;
+      const auto altitude_meters = state.position.length() - body.config().radius_meters;
+      const auto travel_meters =
+          state.velocity.length() * (requested.origin.epoch - begin.origin.epoch);
+      if (altitude_meters <= body.atmosphere()->extent_meters + travel_meters) exposed.insert(id);
+    }
+  }
+  physics::AerodynamicSample aerodynamics;
+  if (!exposed.empty()) {
+    step.certified_coast.clear();
+    aerodynamics = [&](CraftId id, std::size_t index, const CoordState &part, double ut_sec) {
+      craft::PartLoad result{index, {}, {}, 0};
+      if (!exposed.contains(id)) return result;
+      const auto frame = step.frame_step->snapshot_at(ut_sec);
+      if (!frame) throw std::domain_error("Atmospheric solve exceeded frame coverage");
+      const auto &aero = universe.craft(id).parts()[index].aero;
+      result.point_in_part_meters = aero.application_point_meters;
+      const auto offset = aero.application_point_meters.rotate(part.pose.angle_rad);
+      const auto sample = frame
+                              ->from_local(
+                                  universe.origins_,
+                                  {part.pose.position_meters + offset,
+                                   part.velocity_m_per_s +
+                                       part.angular_velocity_rad_per_s * offset.perpendicular()},
+                                  origin_id
+                              )
+                              .state;
+      const auto density = body.atmosphere()->density_kg_per_m3(
+          sample.position.length() - body.config().radius_meters
+      );
+      const auto velocity = sample.velocity - body.air_velocity_m_per_s(sample.position);
+      const auto spin = part.angular_velocity_rad_per_s + frame->angular_velocity_rad_per_s -
+                        body.rotation().rate_rad_per_s();
+      const auto load = craft::aerodynamic_load(
+          aero, density, velocity.rotate(-part.pose.angle_rad - frame->orientation_rad), spin
+      );
+      result.force_in_part_newtons = load.force_newtons;
+      result.torque_newton_meters = load.torque_newton_meters;
+      return result;
+    };
+  }
   std::set<CraftId> changed;
   if (!compound()) {
     changed = world.step_in_frame(
@@ -287,7 +336,8 @@ std::set<CraftId> PhysicsManager::Active::solve(
         requested,
         [&](double ut) { return step.frame_step->snapshot_at(ut); },
         substeps,
-        checkpoint
+        checkpoint,
+        aerodynamics
     );
   } else if (step.certified_coast.empty()) {
     changed = world.step_compound(
@@ -298,7 +348,8 @@ std::set<CraftId> PhysicsManager::Active::solve(
         [&](double ut) { return step.frame_step->snapshot_at(ut); },
         substeps,
         checkpoint,
-        !step.ground_certified
+        !step.ground_certified,
+        aerodynamics
     );
   } else {
     std::map<CraftId, CoordState> states;
@@ -346,8 +397,8 @@ std::set<CraftId> PhysicsManager::Active::solve(
     }
   }
   for (auto &[id, outcome] : step.outcomes) {
-    outcome.physics_event = outcome.physics_event || world.had_contact_impulse(id, false) ||
-                            ground_impacts.contains(id);
+    outcome.physics_event = exposed.contains(id) || outcome.physics_event ||
+                            world.had_contact_impulse(id, false) || ground_impacts.contains(id);
     if (universe.craft_.at(id).solver_owns_motion() || outcome.physics_event ||
         world.had_contact_impulse(id)) {
       const auto assembly = world.assembly_motion(id);
@@ -390,7 +441,11 @@ void PhysicsManager::Active::finish(
 }
 
 void PhysicsManager::Active::commit(
-    CraftId id, Universe::CraftEntry &entry, const Outcome &outcome, double next_ut_sec, bool publish_motion
+    CraftId id,
+    Universe::CraftEntry &entry,
+    const Outcome &outcome,
+    double next_ut_sec,
+    bool publish_motion
 ) {
   auto &registered = *entry.craft;
   auto &member = members.at(id);
@@ -1591,7 +1646,8 @@ void PhysicsManager::commit_transfers(
 }
 
 void PhysicsManager::collect_inputs(Universe &universe, Step &step) {
-  for (auto &[local, prepared] : step.neighborhoods) local->collect_inputs(universe, prepared);
+  for (auto &[local, prepared] : step.neighborhoods)
+    local->collect_inputs(universe, prepared);
 }
 
 std::vector<PhysicsManager::Pair> PhysicsManager::prepared_clear_pass_links(
@@ -2803,7 +2859,8 @@ std::optional<BlockedTick> PhysicsManager::solve(
   };
   step.reached_ut = limit;
   if (limit == end_ut && std::ranges::none_of(step.neighborhoods, can_shorten)) {
-    for (auto &[local, prepared] : step.neighborhoods) (void)local->solve(universe, prepared);
+    for (auto &[local, prepared] : step.neighborhoods)
+      (void)local->solve(universe, prepared);
     return {};
   }
 
@@ -2937,7 +2994,9 @@ void PhysicsManager::synchronize_committed_masses(
       // A blocked solve already finished the frame at its common checkpoint.
       auto &attitude = registered.newtonian();
       attitude.set_solved_attitude(
-          attitude.angle_rad(), attitude.angular_velocity_rad_per_s(), motion.angular_momentum_kg_m2_per_s
+          attitude.angle_rad(),
+          attitude.angular_velocity_rad_per_s(),
+          motion.angular_momentum_kg_m2_per_s
       );
       registered.install_orbit_seed(motion.center_of_mass);
     }
@@ -2958,9 +3017,11 @@ void PhysicsManager::finish(
     const auto stats = local->world.contact_refinement_stats();
     if (stats.inconclusive_casts || stats.invalid_motion_queries || stats.budget_enlargements ||
         stats.unresolved_advances || stats.unidentified_terrain_contacts)
-      facts.emplace_back(ContactRefinementDiagnostic{
-          local->anchor_id, next_ut_sec, stats, local->world.terrain_body()
-      });
+      facts.emplace_back(
+          ContactRefinementDiagnostic{
+              local->anchor_id, next_ut_sec, stats, local->world.terrain_body()
+          }
+      );
   }
   // Known limitation (audit c2aa72c, finding 8). A long remainder can
   // expire the instant episode before a later ordinary handoff. Episode
@@ -3047,8 +3108,7 @@ bool PhysicsManager::instant_suppressed(const Pair &pair) const {
   // outlive eligibility for instant resolution. Changing suppression and its
   // handoff to ordinary contact is deferred.
   const auto plan = instant_plans_.find(pair);
-  return plan != instant_plans_.end() &&
-         plan->second.kind != InstantPlan::Kind::ordinary_handoff;
+  return plan != instant_plans_.end() && plan->second.kind != InstantPlan::Kind::ordinary_handoff;
 }
 
 bool PhysicsManager::instant_participant(CraftId id, double now_ut_sec) const {
@@ -3074,8 +3134,7 @@ orbit::StateVectors PhysicsManager::instant_trajectory_state(
   if (!sample) throw std::domain_error("Rapid-pass forecast does not reach the sample epoch");
   auto state = sample->state;
   if (sample->native_origin_id != origin_id) {
-    const auto shift =
-        universe.origins_.offset(sample->native_origin_id, origin_id, at);
+    const auto shift = universe.origins_.offset(sample->native_origin_id, origin_id, at);
     state.position += shift.position;
     state.velocity += shift.velocity;
   }
@@ -3110,8 +3169,7 @@ physics::InstantCraftState PhysicsManager::instant_state(
   const auto parts = craft.parts();
   result.parts.reserve(parts.size());
   for (std::size_t i = 0; i < parts.size(); ++i) {
-    const auto &colliders =
-        entry.colliders.empty() ? parts[i].colliders : entry.colliders[i];
+    const auto &colliders = entry.colliders.empty() ? parts[i].colliders : entry.colliders[i];
     const auto pose =
         entry.landed && !entry.landed->part_poses.empty()
             ? entry.landed->part_poses[i]
@@ -3197,7 +3255,8 @@ void PhysicsManager::scan_instant_encounters(
       for (const auto &plugin : part.installed_plugins()) {
         combine_hash(actuation, plugin->id());
         combine_hash(actuation, plugin->enabled());
-        if (const auto *command = dynamic_cast<const craft::plugin::CommandPlugin *>(plugin.get())) {
+        if (const auto *command =
+                dynamic_cast<const craft::plugin::CommandPlugin *>(plugin.get())) {
           combine_hash(actuation, command->auto_steer_enabled());
           combine_hash(actuation, command->auto_steer_mode());
           combine_hash(actuation, command->auto_steer_target_rad());
@@ -3227,9 +3286,8 @@ void PhysicsManager::scan_instant_encounters(
     max_radius = std::max(max_radius, *radius);
   }
   if (candidates.size() < 2) return;
-  const double envelope_end =
-      std::max(horizon_ut_sec, now + ADMISSION_LEAD_SEC) +
-      2 * max_radius / physics::INSTANT_FULL_SPEED_M_PER_S;
+  const double envelope_end = std::max(horizon_ut_sec, now + ADMISSION_LEAD_SEC) +
+                              2 * max_radius / physics::INSTANT_FULL_SPEED_M_PER_S;
   const auto &envelope = prepare_envelope_row(universe, envelope_end);
 
   for (std::size_t a = 0; a < candidates.size(); ++a) {
@@ -3244,8 +3302,8 @@ void PhysicsManager::scan_instant_encounters(
       bool diagnostic_published = false;
       if (plan != instant_plans_.end()) {
         auto &existing = plan->second;
-        const bool passed = now > existing.approach_ut_sec &&
-                            distance > combined + BASELINE_MARGIN_METERS;
+        const bool passed =
+            now > existing.approach_ut_sec && distance > combined + BASELINE_MARGIN_METERS;
         // A plan is only valid for the trajectories and dynamics it was
         // cast from. A third-craft impulse, a burn, or a spin change
         // invalidates clear and unsafe plans as well as impact plans;
@@ -3278,9 +3336,7 @@ void PhysicsManager::scan_instant_encounters(
                          combined / std::max(existing.relative_speed_m_per_s, 1.0);
           instant_plans_.erase(plan);
           plan = instant_plans_.end();
-        } else if (
-            existing.kind != InstantPlan::Kind::impact || existing.diagnostic_published
-        ) {
+        } else if (existing.kind != InstantPlan::Kind::impact || existing.diagnostic_published) {
           // Known limitation (audit c2aa72c, finding 11). A retained plan
           // bypasses the envelope, speed, forecast and touching checks below.
           // Revalidating suppression here is deferred.
@@ -3329,7 +3385,8 @@ void PhysicsManager::scan_instant_encounters(
             std::max(horizon_ut_sec, now + ADMISSION_LEAD_SEC + combined / threshold);
         std::optional<CraftInteraction> forecast;
         try {
-          auto prediction = universe.predict_craft_interaction(first.id, second.id, combined, forecast_end);
+          auto prediction =
+              universe.predict_craft_interaction(first.id, second.id, combined, forecast_end);
           // The incoming ballistic speed can cross the threshold before the
           // interaction radius is entered, even with unchanged orbit seeds.
           const auto entry = first_entry(universe, first.id, second.id, combined, prediction);
@@ -3337,7 +3394,8 @@ void PhysicsManager::scan_instant_encounters(
             const auto origin = universe.craft_.at(first.id).published_seed.origin_id;
             relative_speed =
                 (instant_trajectory_state(universe, second.id, *entry, origin).velocity -
-                 instant_trajectory_state(universe, first.id, *entry, origin).velocity).length();
+                 instant_trajectory_state(universe, first.id, *entry, origin).velocity)
+                    .length();
           }
           forecast = std::move(prediction);
         } catch (const std::domain_error &) {
@@ -3356,7 +3414,8 @@ void PhysicsManager::scan_instant_encounters(
         }
         approach = forecast->encounter->ut_sec;
         if (approach > forecast_end) continue;
-        if (plan != instant_plans_.end() && std::abs(approach - plan->second.approach_ut_sec) < 0.001)
+        if (plan != instant_plans_.end() &&
+            std::abs(approach - plan->second.approach_ut_sec) < 0.001)
           continue;
         if (relative_speed < threshold) {
           if (plan != instant_plans_.end()) instant_plans_.erase(plan);
@@ -3405,9 +3464,7 @@ void PhysicsManager::scan_instant_encounters(
       case physics::InstantCastState::ordinary_contact:
         next.kind = InstantPlan::Kind::ordinary_handoff;
         break;
-      case physics::InstantCastState::clear:
-        next.kind = InstantPlan::Kind::clear_pass;
-        break;
+      case physics::InstantCastState::clear: next.kind = InstantPlan::Kind::clear_pass; break;
       }
       instant_plans_.insert_or_assign(pair, std::move(next));
     }
@@ -3434,8 +3491,7 @@ bool PhysicsManager::split_instant_pair(Universe &universe, const Pair &pair) {
   if (!local || local != find(pair.second)) return true;
   if (local->world.has_touching_contacts(pair.first, pair.second)) return true;
   CraftId mover = pair.second;
-  if (controlled(universe, pair.second) && !controlled(universe, pair.first))
-    mover = pair.first;
+  if (controlled(universe, pair.second) && !controlled(universe, pair.first)) mover = pair.first;
   const auto &member = local->members.at(mover);
   if (!controlled(universe, mover) && member.managed &&
       member.policy == LocalPhysicsPolicy::event_driven) {
@@ -3445,9 +3501,8 @@ bool PhysicsManager::split_instant_pair(Universe &universe, const Pair &pair) {
   }
   if (physics::PhysicsNeighborhood::at_world_capacity()) return false;
   active_.reserve(active_.size() + 1);
-  auto separated = std::make_unique<Active>(
-      *local, universe.origins_, local->world.representation()
-  );
+  auto separated =
+      std::make_unique<Active>(*local, universe.origins_, local->world.representation());
   separated->anchor_id = mover;
   copy_assembly(universe, mover, local->world, separated->world);
   auto node = local->members.extract(mover);
@@ -3507,8 +3562,7 @@ bool PhysicsManager::resolve_instant_event(
   // committed epoch and does not recheck the rapid-pass threshold. A hit
   // later in the recast window can be applied at the current epoch.
   // Resolve-epoch eligibility and timing changes are deferred.
-  if (universe.craft_is_frozen(event.pair.first) ||
-      universe.craft_is_frozen(event.pair.second)) {
+  if (universe.craft_is_frozen(event.pair.first) || universe.craft_is_frozen(event.pair.second)) {
     publish_diagnostic(InstantDiagnosticReason::inconclusive_localization);
     return false;
   }
@@ -3551,10 +3605,10 @@ bool PhysicsManager::resolve_instant_event(
     const auto mass = craft.mass_properties();
     physics::InstantCraftState state;
     state.velocity_m_per_s = universe.sample_live_craft(id, origin)->state.velocity;
-    state.spin_rad_per_s = mass.moment_of_inertia_kg_m2 > 0
-                               ? craft.newtonian().angular_momentum_kg_m2_per_s() /
-                                     mass.moment_of_inertia_kg_m2
-                               : 0;
+    state.spin_rad_per_s =
+        mass.moment_of_inertia_kg_m2 > 0
+            ? craft.newtonian().angular_momentum_kg_m2_per_s() / mass.moment_of_inertia_kg_m2
+            : 0;
     state.mass_kg = mass.total_mass_kg;
     state.inertia_kg_m2 = mass.moment_of_inertia_kg_m2;
     return state;
@@ -3647,8 +3701,7 @@ bool PhysicsManager::resolve_instant_event(
       const auto command_part = std::ranges::find_if(parts, [](const craft::Part &part) {
         return part.get_plugin<craft::plugin::CommandPlugin>() != nullptr;
       });
-      const auto heading_index =
-          command_part == parts.end() ? 0 : command_part - parts.begin();
+      const auto heading_index = command_part == parts.end() ? 0 : command_part - parts.begin();
       const auto heading = local->world.part_state(application.id, heading_index);
       if (!is_finite(seed.state.position) || !is_finite(seed.state.velocity) ||
           !std::isfinite(heading.pose.angle_rad)) {
@@ -3793,6 +3846,7 @@ std::vector<WarpLimit> PhysicsManager::warp_limits(Universe &universe, bool prev
         std::pair{MandatoryReason::actuation, WarpLimitReason::actuation},
         std::pair{MandatoryReason::pending_part_load, WarpLimitReason::pending_part_load},
         std::pair{MandatoryReason::contact, WarpLimitReason::contact},
+        std::pair{MandatoryReason::atmosphere, WarpLimitReason::atmosphere},
     };
     for (const auto [reason, limit] : warp_reasons) {
       if ((reasons & reason_bit(reason)) == 0 ||
@@ -3994,6 +4048,18 @@ PhysicsManager::MandatoryReasons PhysicsManager::mandatory_reasons(
   if (universe.craft_is_frozen(id)) return {};
   MandatoryReasons reasons{};
   const auto &craft = universe.craft(id);
+  const auto &body = universe.body(craft.orbit_state().origin_id);
+  if (body.atmosphere() && controlled(universe, id) && !universe.landed_state(id)) {
+    try {
+      if (const auto sample = universe.sample_live_craft(id)) {
+        const auto radius = body.config().radius_meters + body.atmosphere()->extent_meters;
+        const auto &motion = sample->state;
+        if (motion.position.length() <= radius) reasons |= reason_bit(MandatoryReason::atmosphere);
+      }
+    } catch (const std::exception &) {
+      // trajectory preflight reports invalid motion
+    }
+  }
   const auto capability = craft.actuation_capability();
   auto control = craft.control();
   control.reset_steering();

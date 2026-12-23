@@ -54,6 +54,7 @@ enum class WarpLimitReason : std::uint8_t {
   settling,
   interaction,
   incomplete_forecast,
+  atmosphere,
 };
 
 struct WarpLimit {
@@ -327,6 +328,7 @@ public:
   [[nodiscard]] std::optional<BodyId> find_body_id(std::string_view name) const noexcept;
   // get CelestialBody by name
   [[nodiscard]] const CelestialBody &body(std::string_view name) const;
+  [[nodiscard]] const CelestialBody &body(orbit::OriginId id) const;
 
   [[nodiscard]] const orbit::OriginHierarchy &orbital_origins() const noexcept override {
     return origins_;

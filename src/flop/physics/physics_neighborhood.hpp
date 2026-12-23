@@ -64,6 +64,8 @@ struct AssemblyStep {
 };
 
 using AssemblySteps = std::map<world::CraftId, AssemblyStep>;
+using AerodynamicSample =
+    std::function<craft::PartLoad(world::CraftId, std::size_t, const world::CoordState &, double)>;
 
 using ContactPair = std::pair<world::CraftId, world::CraftId>;
 
@@ -235,7 +237,8 @@ public:
       const world::CoordFrameSnapshot &end_before_rebase,
       const FrameSample &sample,
       int substeps,
-      bool stop_at_impulse
+      bool stop_at_impulse,
+      const AerodynamicSample &aerodynamics = {}
   );
   void finish_frame_step(const world::CoordFrameStep &step);
   [[nodiscard]] Rollback save_for_rollback() const;
@@ -249,7 +252,8 @@ public:
       const FrameSample &sample,
       int substeps,
       bool stop_at_impulse = false,
-      bool allow_analytic_coast = true
+      bool allow_analytic_coast = true,
+      const AerodynamicSample &aerodynamics = {}
   );
 
   // States describe the center of mass and attitude at the certified endpoint.
@@ -279,7 +283,8 @@ private:
       double dt_sec,
       int substeps,
       std::set<world::CraftId> *changed = nullptr,
-      double *stopped_ut = nullptr
+      double *stopped_ut = nullptr,
+      const AerodynamicSample &aerodynamics = {}
   );
   void advance_coasting_frame(double dt_sec);
   struct Solver;
