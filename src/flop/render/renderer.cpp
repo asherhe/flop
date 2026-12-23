@@ -16,10 +16,10 @@
 
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/render/background_pass.hpp"
+#include "flop/render/flight_atmosphere_pass.hpp"
 #include "flop/render/map_pass.hpp"
 #include "flop/render/material/registry.hpp"
 #include "flop/render/pipeline_cache.hpp"
-#include "flop/render/planet_pass.hpp"
 #include "flop/render/post_processor.hpp"
 #include "flop/render/shader/binding.hpp"
 #include "flop/render/texture_cache.hpp"
@@ -541,7 +541,7 @@ Renderer::~Renderer() {
     particle_materials_.clear();
     terrain_pass_.reset();
     map_pass_.reset();
-    flight_planets_.reset();
+    flight_atmosphere_.reset();
     ui_pass_.reset();
     post_processor_.reset();
     background_pass_.reset();
@@ -655,34 +655,13 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
       draw_terrain = terrain_pass_->upload(commands, flight_strips);
     }
 
-    view::MapDrawData planets;
     if (draw_geometry && !frame.planets.empty()) {
-      planets.viewport = frame.viewport;
-      planets.virtual_focal_length_pixels =
-          std::min(width, height) / (2 * std::tan(view::flight_virtual_fov_rad / 2));
-      std::vector<config::BodyVisualConfig> visuals;
-      visuals.reserve(frame.planets.size());
-      for (const auto &body : frame.planets) {
-        planets.bodies.push_back({
-            {body.center_pixels.x, body.center_pixels.y},
-            body.radius_pixels,
-            body.root,
-            0,
-            {},
-            body.name,
-            body.sun_direction,
-            body.surface_angle_rad,
-            body.sun_intensity,
-            body.radius_meters,
-        });
-        visuals.push_back(body.visual);
-      }
-      if (!flight_planets_) {
-        flight_planets_ = std::make_unique<PlanetPass>(
+      if (!flight_atmosphere_) {
+        flight_atmosphere_ = std::make_unique<FlightAtmospherePass>(
             device_, shader_registry_, shader_format_, *pipelines_, scene_format, sprite_sampler_
         );
       }
-      flight_planets_->prepare(*textures_, planets, visuals);
+      flight_atmosphere_->prepare(*textures_, frame.planets, frame.viewport);
     }
 
     SDL_GPUColorTargetInfo normal_target{};
@@ -783,10 +762,6 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
     if (!clear_depth) throw failure("clear flight scene depth");
     SDL_EndGPURenderPass(clear_depth);
     depth_target.load_op = SDL_GPU_LOADOP_LOAD;
-    if (!planets.bodies.empty())
-      flight_planets_->record(
-          commands, targets.scene, planets, PlanetPass::Layer::surface, targets.depth
-      );
     scene_pass.reset(SDL_BeginGPURenderPass(commands, &target, 1, &depth_target));
     pass = scene_pass.get();
     if (!pass) throw failure("begin flight geometry pass");
@@ -838,9 +813,9 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
       }
     }
     scene_pass.reset();
-    if (!planets.bodies.empty())
-      flight_planets_->record(
-          commands, targets.scene, planets, PlanetPass::Layer::atmosphere, targets.depth
+    if (draw_geometry && !frame.planets.empty())
+      flight_atmosphere_->record(
+          commands, targets.scene, targets.depth, frame.planets, frame.viewport
       );
   }
   // an empty viewport can occur just before restore; reuse the last scene until a valid frame
