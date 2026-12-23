@@ -201,10 +201,14 @@ TEST_CASE("light z offset is required, nonnegative and overrideable") {
       light, ConfigView(YAML::Load("z_offset: 3.25"), "save.yaml", "plugins.LightPlugin")
   );
   CHECK(std::get<flop::craft::plugin::LightConfig>(light.values).z_offset_meters == 3.25);
-  flop::config::apply_part_plugin_fields(light, ConfigView(YAML::Load("strength: 0"), "save.yaml", "plugins.LightPlugin"));
+  flop::config::apply_part_plugin_fields(
+      light, ConfigView(YAML::Load("strength: 0"), "save.yaml", "plugins.LightPlugin")
+  );
   CHECK(std::get<flop::craft::plugin::LightConfig>(light.values).strength == 0);
   CHECK_THROWS_WITH(
-      flop::config::apply_part_plugin_fields(light, ConfigView(YAML::Load("strength: -1"), "save.yaml", "plugins.LightPlugin")),
+      flop::config::apply_part_plugin_fields(
+          light, ConfigView(YAML::Load("strength: -1"), "save.yaml", "plugins.LightPlugin")
+      ),
       ContainsSubstring("[plugins.LightPlugin.strength]")
   );
 }
@@ -424,10 +428,16 @@ TEST_CASE("Sprite patches merge authored fields and reset them when switching ma
   CHECK(cbuffers.empty());
   flop::config::apply_part_plugin_fields(
       sprite,
-      ConfigView(YAML::Load("material: {resources: {textures: {albedo: {path: assets/replacement.png, color_space: srgb}}}}"),
-                 "assets/spacecraft/test.yaml")
+      ConfigView(
+          YAML::Load(
+              "material: {resources: {textures: {albedo: {path: assets/replacement.png, "
+              "color_space: srgb}}}}"
+          ),
+          "assets/spacecraft/test.yaml"
+      )
   );
-  const auto &albedo = std::get<AssetReference>(material.settings.resources.textures.at("albedo").source);
+  const auto &albedo =
+      std::get<AssetReference>(material.settings.resources.textures.at("albedo").source);
   CHECK(albedo.path.address() == "assets/replacement.png");
   CHECK(albedo.source_address == "assets/spacecraft/test.yaml");
   CHECK(albedo.key_path == "material.resources.textures.albedo.path");
@@ -509,13 +519,13 @@ TEST_CASE("Engine definitions require every field and overrides retain omitted v
   CHECK(engine.thrust_direction.y == 1);
   CHECK(engine.propellant_ratio.at("Fuel") == 1);
   {
-  const ConfigView source(
-      YAML::Load("enabled: true"), "assets/parts/Pod/Pod.yaml", "plugins.ReactionWheelPlugin"
-  );
-  CHECK_THROWS_WITH(
-      flop::config::decode_part_plugin("ReactionWheelPlugin", source),
-      ContainsSubstring("[plugins.ReactionWheelPlugin.torque]")
-  );
+    const ConfigView source(
+        YAML::Load("enabled: true"), "assets/parts/Pod/Pod.yaml", "plugins.ReactionWheelPlugin"
+    );
+    CHECK_THROWS_WITH(
+        flop::config::decode_part_plugin("ReactionWheelPlugin", source),
+        ContainsSubstring("[plugins.ReactionWheelPlugin.torque]")
+    );
   }
 }
 
@@ -647,4 +657,35 @@ parts:
         ContainsSubstring("referenced more than once")
     );
   }
+}
+
+TEST_CASE(
+    "A saved decoupler records consumption independently of installed attachments", "[staging]"
+) {
+  using namespace flop;
+  auto config = config::decode_part_plugin(
+      "DecouplerPlugin",
+      ConfigView(
+          YAML::Load("detach_node: bottom\nimpulse: 240\ndirection: {x: 0, y: 2}"), "part.yaml"
+      )
+  );
+  const auto &values = std::get<craft::plugin::DecouplerConfig>(config.values);
+  REQUIRE_FALSE(values.consumed);
+  CHECK(values.direction == Vec2d{0, 1});
+  CHECK(values.impulse_kg_m_per_s == 240);
+  config::apply_part_plugin_fields(config, ConfigView(YAML::Load("consumed: true"), "save.yaml"));
+
+  world::Universe universe({.bodies = {{"Root", 3e6, 9.8, 86400, {}}}});
+  const auto id = universe.add_craft(
+      {"Decoupler",
+       craft::CraftOrbitState{"Root", {{4e6, 0}, {0, 1000}}, 0},
+       {},
+       {{"Decoupler", "coupler", "Decoupler", {}, 0, {}, {config}}},
+       true},
+      {{"Decoupler", "Decoupler", 100, false, {{"bottom", {0, -0.25}}}, {}}}
+  );
+  const auto *decoupler =
+      universe.craft(id).parts().front().get_plugin<craft::plugin::DecouplerPlugin>();
+  REQUIRE(decoupler);
+  CHECK(decoupler->consumed());
 }

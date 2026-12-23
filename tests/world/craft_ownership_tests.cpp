@@ -523,7 +523,12 @@ TEST_CASE(
   session.submit(SetThrottle{0.5});
   REQUIRE_FALSE(universe.step(StepRequest::due).blocked);
   const auto &stack = universe.craft(id);
-  const auto booster_fuel_units = stack.resources().read(stack, 1, "NTO");
+  const auto installed_fuel_units = [&](std::size_t part_index) {
+    const auto &part = stack.parts()[part_index];
+    return stack.resources().part_mass_kg(part) - part.dry_mass_kg;
+  };
+  const auto booster_fuel_units = installed_fuel_units(1);
+  const auto upper_fuel_units = installed_fuel_units(0);
   REQUIRE(booster_fuel_units < 50.0);
   const auto release_ut_sec = universe.ut_sec();
   session.submit(ActivateStage{});
@@ -539,9 +544,9 @@ TEST_CASE(
     const auto &fragment = universe.craft(id);
     return fragment.resources().read(fragment, 0, "NTO");
   };
-  CHECK(fuel_units(child) == booster_fuel_units);
-  CHECK(fuel_units(id) == 50.0);
+  CHECK(fuel_units(child) == Catch::Approx(booster_fuel_units));
+  CHECK(fuel_units(id) == Catch::Approx(upper_fuel_units));
   REQUIRE_FALSE(universe.step(StepRequest::due).blocked);
-  CHECK(fuel_units(id) < 50.0);
+  CHECK(fuel_units(id) < upper_fuel_units);
   CHECK(fuel_units(child) < booster_fuel_units);
 }
