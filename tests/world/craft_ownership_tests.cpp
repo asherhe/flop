@@ -226,17 +226,22 @@ TEST_CASE(
   auto &session = *universe.control(*session_id);
   session.submit(SetThrottle{0.5});
   session.submit(ToggleAutoSteer{});
+  session.submit(SelectAutoSteerHold{flop::craft::AutoSteerMode::prograde, 0});
   const auto before = universe.sample_live_craft(id).value();
   const auto mass_before_kg = universe.craft(id).mass_properties().total_mass_kg;
   session.submit(ActivateStage{});
   const auto result = universe.step(StepRequest::service);
-  REQUIRE(result.commands.size() == 3);
+  REQUIRE(result.commands.size() == 4);
   CHECK(result.commands.back().status == CommandRouter::Status::applied);
   REQUIRE(universe.craft_count() == 2);
   CHECK(session.craft() == id);
   CHECK(universe.ut_sec() == 0);
   REQUIRE(universe.craft(id).find_auto_steer_command());
   CHECK(universe.craft(id).find_auto_steer_command()->auto_steer_enabled());
+  CHECK(
+      universe.craft(id).find_auto_steer_command()->auto_steer_mode() ==
+      flop::craft::AutoSteerMode::prograde
+  );
   CHECK(universe.craft(id).parts().front().id == (command_on_booster ? "booster" : "pod_1"));
   const auto child = universe.craft_ids().back();
   CHECK_FALSE(universe.open_control(child));
