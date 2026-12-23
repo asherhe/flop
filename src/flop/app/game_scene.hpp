@@ -19,8 +19,7 @@ struct GameScene {
   std::vector<world::CraftId> craft;
 };
 
-// the save loaded at startup. a later menu can choose among saves; for now the
-// first scene always loads the orbital test save.
+// the default save loaded at startup
 [[nodiscard]] inline config::AssetPath scene_save_path() {
   return config::AssetPath("assets/saves/orbital_test.yaml");
 }
@@ -28,7 +27,9 @@ struct GameScene {
 // Discover bodies and load resources, then load the save with its referenced
 // part types and add every craft to the Universe.
 [[nodiscard]] GameScene load_game_scene(
-    const config::AssetResolver &resolver, world::PhysicsSettings physics = {}
+    const config::AssetResolver &resolver,
+    world::PhysicsSettings physics = {},
+    config::AssetPath save_path = scene_save_path()
 );
 
 } // namespace flop::app

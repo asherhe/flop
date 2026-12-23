@@ -46,11 +46,13 @@ namespace fs = std::filesystem;
 struct StartupOptions {
   config::AssetResolver assets;
   bool tonemap_preview;
+  std::optional<std::string> save;
 };
 
 std::optional<StartupOptions> startup_options(int argc, char **argv) {
   bool tonemap_preview = false;
   std::optional<fs::path> explicit_root;
+  std::optional<std::string> save;
   for (int i = 1; i < argc; ++i) {
     const std::string_view arg = argv[i];
     if (arg == "--assets") {
@@ -58,6 +60,9 @@ std::optional<StartupOptions> startup_options(int argc, char **argv) {
         return std::nullopt;
       }
       explicit_root = fs::path(argv[++i]);
+    } else if (arg == "--save") {
+      if (i + 1 >= argc) return std::nullopt;
+      save = argv[++i];
     } else if (arg == "--tonemap-preview") {
       tonemap_preview = true;
     }
@@ -68,7 +73,9 @@ std::optional<StartupOptions> startup_options(int argc, char **argv) {
   } else {
     base = fs::current_path();
   }
-  return StartupOptions{config::AssetResolver::from_startup(base, explicit_root), tonemap_preview};
+  return StartupOptions{
+      config::AssetResolver::from_startup(base, explicit_root), tonemap_preview, save
+  };
 }
 
 void update_solar_exposure(AppState &state) {
@@ -110,7 +117,7 @@ void update_tonemap_title(const AppState &state) {
 std::optional<AppState> App::setup(int argc, char **argv, int &exit_code) {
   const auto options = startup_options(argc, argv);
   if (!options) {
-    std::fprintf(stderr, "flop: --assets requires a path argument\n");
+    std::fprintf(stderr, "flop: --assets and --save each require a path argument\n");
     exit_code = 2;
     return std::nullopt;
   }
@@ -118,7 +125,8 @@ std::optional<AppState> App::setup(int argc, char **argv, int &exit_code) {
   AppState state;
   state.tonemap_preview = options->tonemap_preview;
   try {
-    state.game.replace_scene(load_game_scene(options->assets, {.enabled = true}));
+    const auto save = options->save ? config::AssetPath(*options->save) : scene_save_path();
+    state.game.replace_scene(load_game_scene(options->assets, {.enabled = true}, save));
   } catch (const std::exception &error) {
     std::fprintf(stderr, "flop: failed to load scene: %s\n", error.what());
     exit_code = 1;
@@ -462,9 +470,7 @@ bool App::loop_once(AppState &state) {
         return change && change->ut_sec == stop.ut_sec && change->effective == 1.0;
       });
       if (stop.reason == world::PhysicsStopReason::incomplete_forecast)
-        append_notice(
-            std::format("Incomplete encounter forecast for {}. Warp cancelled.", name)
-        );
+        append_notice(std::format("Incomplete encounter forecast for {}. Warp cancelled.", name));
       else if (cancelled)
         append_notice(std::format("Close to {}. Warp cancelled for physics.", name));
     }
@@ -472,9 +478,7 @@ bool App::loop_once(AppState &state) {
       !input.switch_to && selected != reversed_commands.end() &&
       selected->warp->effective < selected->warp->requested
   ) {
-    append_notice(
-        std::format("Warp limited to x{:g}. Physics required.", universe.warp().warp)
-    );
+    append_notice(std::format("Warp limited to x{:g}. Physics required.", universe.warp().warp));
   } else if (!input.switch_to && result.budget_limited && result.due_steps > 0) {
     const double completed_warp =
         result.simulated_sec / (result.due_steps * world::NOMINAL_STEP_SEC);
