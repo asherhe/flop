@@ -64,6 +64,7 @@ struct Atmosphere {
   float output_transmittance;
   shader::Float4 eye;
   shader::Float4 ray;
+  shader::Float4 depth_uv;
 };
 
 struct Scattering {
@@ -270,19 +271,21 @@ struct PlanetPass::Drawing {
   std::unordered_map<std::string, SurfaceMaterial> materials{};
   std::vector<std::byte> scratch{};
   SDL_GPUTexture *target{};
+  SDL_GPUGraphicsPipeline *surface_depth_pipeline{};
   SDL_GPUGraphicsPipeline *atmosphere_pipeline{};
   SDL_GPUGraphicsPipeline *attenuation_pipeline{};
   shader::UniformBuffer<Atmosphere> atmosphere;
   shader::TextureSlot transmittance;
   shader::TextureSlot sun_transmittance;
+  shader::TextureSlot scene_depth;
   SDL_GPUSampler *transmittance_sampler{};
   view::Viewport target_extent{};
   bool prepared{};
 
-  void resize(view::Viewport scene_extent) {
+  void resize(view::Viewport scene_extent, double pixels_per_texel) {
     // Allow a partly visible texel at both ends of a fractional crop.
-    const auto capacity = [](int pixels) {
-      return static_cast<int>(std::ceil(pixels / view::PlanetGrid::pixels_per_texel)) + 1;
+    const auto capacity = [pixels_per_texel](int pixels) {
+      return static_cast<int>(std::ceil(pixels / pixels_per_texel)) + 1;
     };
     const view::Viewport extent{capacity(scene_extent.width), capacity(scene_extent.height)};
     if (target && target_extent.width == extent.width && target_extent.height == extent.height)
@@ -351,6 +354,10 @@ PlanetPass::PlanetPass(
       shader::find_texture_slot(surface, format, "sun_transmittance_lut"),
       shader::find_texture_slot(composite, format, "planet_layer")
   });
+  const auto &depth_composite = shaders.find("shader:planet/surface_composite");
+  drawing_->surface_depth_pipeline = pipelines.get(
+      depth_composite, planet_blend, scene_format, PipelineCache::VertexLayout::procedural, true
+  );
   const auto &haze = shaders.find("shader:planet/atmosphere");
   drawing_->atmosphere_pipeline = pipelines.get(haze, opaque, scene_format);
   drawing_->attenuation_pipeline = pipelines.get(composite, attenuation, scene_format);
@@ -368,10 +375,12 @@ PlanetPass::PlanetPass(
        {"output_transmittance",
         shader::uniform_source<Atmosphere, &Atmosphere::output_transmittance>()},
        {"eye", shader::uniform_source<Atmosphere, &Atmosphere::eye>()},
-       {"ray", shader::uniform_source<Atmosphere, &Atmosphere::ray>()}}
+       {"ray", shader::uniform_source<Atmosphere, &Atmosphere::ray>()},
+       {"depth_uv", shader::uniform_source<Atmosphere, &Atmosphere::depth_uv>()}}
   );
   drawing_->transmittance = shader::find_texture_slot(haze, format, "transmittance_lut");
   drawing_->sun_transmittance = shader::find_texture_slot(haze, format, "sun_transmittance_lut");
+  drawing_->scene_depth = shader::find_texture_slot(haze, format, "scene_depth");
   SDL_GPUSamplerCreateInfo sampler{};
   sampler.min_filter = SDL_GPU_FILTER_LINEAR;
   sampler.mag_filter = SDL_GPU_FILTER_LINEAR;
@@ -442,7 +451,11 @@ bool PlanetPass::can_draw(const view::MapDiscDraw &body) const {
 }
 
 void PlanetPass::record(
-    SDL_GPUCommandBuffer *commands, SDL_GPUTexture *scene, const view::MapDrawData &map
+    SDL_GPUCommandBuffer *commands,
+    SDL_GPUTexture *scene,
+    const view::MapDrawData &map,
+    Layer layer,
+    SDL_GPUTexture *depth
 ) {
   auto &drawing = *drawing_;
   for (const auto &body : map.bodies) {
@@ -452,10 +465,17 @@ void PlanetPass::record(
         material.transmittance && material.sun_transmittance && body.radius_meters > 0.0
             ? &*material.atmosphere
             : nullptr;
-    const auto grid =
+    auto grid =
         visible_planet_grid(body, map.viewport, atmosphere, map.virtual_focal_length_pixels);
     if (!grid) continue;
-    drawing.resize(map.viewport);
+    const bool flight_haze = map.virtual_focal_length_pixels > 0 && layer == Layer::atmosphere;
+    const double texel_pixels = flight_haze ? 1.0 : view::PlanetGrid::pixels_per_texel;
+    if (flight_haze) {
+      grid = view::PlanetGrid{
+          {0, 0}, -body.center_pixels / body.radius_pixels, 1.0 / body.radius_pixels, map.viewport
+      };
+    }
+    drawing.resize(map.viewport, map.virtual_focal_length_pixels > 0 ? 1.0 : texel_pixels);
     const float width = static_cast<float>(grid->extent.width);
     const float height = static_cast<float>(grid->extent.height);
 
@@ -466,8 +486,8 @@ void PlanetPass::record(
     const Composite composite{
         {static_cast<float>(grid->origin_pixels.x),
          static_cast<float>(grid->origin_pixels.y),
-         width * static_cast<float>(view::PlanetGrid::pixels_per_texel),
-         height * static_cast<float>(view::PlanetGrid::pixels_per_texel)},
+         width * static_cast<float>(texel_pixels),
+         height * static_cast<float>(texel_pixels)},
         {width / drawing.target_extent.width, height / drawing.target_extent.height, 0, 0}
     };
     // Each layer is consumed before the cropped target is cleared for the next one.
@@ -493,7 +513,16 @@ void PlanetPass::record(
       scene_target.texture = scene;
       scene_target.load_op = SDL_GPU_LOADOP_LOAD;
       scene_target.store_op = SDL_GPU_STOREOP_STORE;
-      auto *composite_pass = SDL_BeginGPURenderPass(commands, &scene_target, 1, nullptr);
+      SDL_GPUDepthStencilTargetInfo depth_target{};
+      depth_target.texture = depth;
+      depth_target.load_op = SDL_GPU_LOADOP_LOAD;
+      depth_target.store_op = SDL_GPU_STOREOP_STORE;
+      auto *composite_pass = SDL_BeginGPURenderPass(
+          commands,
+          &scene_target,
+          1,
+          scene_pipeline == drawing.surface_depth_pipeline ? &depth_target : nullptr
+      );
       if (!composite_pass) throw failure("begin planet composite pass");
       const std::unique_ptr<SDL_GPURenderPass, decltype(&SDL_EndGPURenderPass)> composite_scope{
           composite_pass, SDL_EndGPURenderPass
@@ -523,9 +552,11 @@ void PlanetPass::record(
          0}
     };
     const bool show_sample_count = atmosphere && map.show_atmosphere_sample_count;
-    if (!show_sample_count) {
+    if (!show_sample_count && layer != Layer::atmosphere) {
       draw_layer(
-          drawing.surface_pipeline, drawing.composite_pipeline, [&](SDL_GPURenderPass *pass) {
+          drawing.surface_pipeline,
+          depth ? drawing.surface_depth_pipeline : drawing.composite_pipeline,
+          [&](SDL_GPURenderPass *pass) {
             shader::push_uniforms(commands, drawing.surface, surface, drawing.scratch);
             shader::bind_texture(pass, drawing.albedo, material.albedo, drawing.sampler);
             shader::bind_texture(pass, drawing.normal, material.normal, drawing.sampler);
@@ -542,7 +573,7 @@ void PlanetPass::record(
           }
       );
     }
-    if (atmosphere) {
+    if (atmosphere && layer != Layer::surface) {
       auto rayleigh = atmosphere->rayleigh;
       auto mie = atmosphere->mie;
       auto mie_absorption = atmosphere->mie_absorption;
@@ -566,28 +597,41 @@ void PlanetPass::record(
           0.0f,
           {},
           {},
+          {},
       };
       const auto focal = map.virtual_focal_length_pixels;
       if (focal > 0) {
         const Vec2d screen_center{map.viewport.width * 0.5, map.viewport.height * 0.5};
         const auto eye = (screen_center - body.center_pixels) / body.radius_pixels;
-        const auto depth = focal / body.radius_pixels;
+        const auto eye_depth = focal / body.radius_pixels;
         const auto ray = (grid->origin_pixels - screen_center) / focal;
         haze.eye = {
             static_cast<float>(eye.x),
             static_cast<float>(-eye.y),
-            static_cast<float>(depth),
-            static_cast<float>(eye.dot(eye) + depth * depth - 1.0)
+            static_cast<float>(eye_depth),
+            static_cast<float>(eye.dot(eye) + eye_depth * eye_depth - 1.0)
+        };
+        haze.depth_uv = {
+            static_cast<float>(grid->origin_pixels.x / map.viewport.width),
+            static_cast<float>(grid->origin_pixels.y / map.viewport.height),
+            static_cast<float>(texel_pixels / map.viewport.width),
+            static_cast<float>(texel_pixels / map.viewport.height)
         };
         haze.ray = {
             static_cast<float>(ray.x),
             static_cast<float>(ray.y),
-            static_cast<float>(view::PlanetGrid::pixels_per_texel / focal),
+            static_cast<float>(texel_pixels / focal),
             0
         };
       }
       const auto bind_atmosphere = [&](SDL_GPURenderPass *pass) {
         shader::push_uniforms(commands, drawing.atmosphere, haze, drawing.scratch);
+        shader::bind_texture(
+            pass,
+            drawing.scene_depth,
+            depth ? depth : drawing.clear_sun_transmittance,
+            drawing.sampler
+        );
         shader::bind_texture(
             pass, drawing.transmittance, material.transmittance, drawing.transmittance_sampler
         );

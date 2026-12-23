@@ -33,6 +33,7 @@ struct VertexOutput {
 VertexOutput vertex(uint id : SV_VertexID) {
   VertexOutput result;
   result.position = project_quad_vertex(id, origin_pixels, xy_axis, pixel_to_clip);
+  result.position.z = 0.5;
   result.uv_transform = quad_uv_transform(origin_pixels, xy_axis);
   return result;
 }
@@ -53,7 +54,7 @@ float4 fragment(VertexOutput input) : SV_Target0 {
   shaded += main.rgb * local_light.Sample(local_light_sampler, input.position.xy / float2(light_width, light_height)).rgb;
   float4 emission = emission_map.Sample(emission_map_sampler, uv);
   float alpha = emission.a + main.a * (1.0 - emission.a);
-  if (alpha <= 0.0) return 0.0;
+  if (alpha <= 0.0) discard;
   // Combine reflected light and emission in premultiplied linear RGB.
   float3 radiance = shaded * main.a + emission.rgb * emission.a;
   return float4(radiance / alpha, alpha);

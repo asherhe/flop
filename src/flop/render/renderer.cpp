@@ -198,6 +198,7 @@ struct Renderer::FlightTargets {
     if (light) SDL_ReleaseGPUTexture(device, light);
     if (normal) SDL_ReleaseGPUTexture(device, normal);
     if (scene) SDL_ReleaseGPUTexture(device, scene);
+    if (depth) SDL_ReleaseGPUTexture(device, depth);
   }
 
   void resize(Uint32 new_width, Uint32 new_height) {
@@ -220,9 +221,13 @@ struct Renderer::FlightTargets {
     replacement.light = create("create light texture");
     replacement.normal = create("create normal texture");
     replacement.scene = create("create scene texture");
+    info.format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
+    info.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    replacement.depth = create("create scene depth texture");
     std::swap(light, replacement.light);
     std::swap(normal, replacement.normal);
     std::swap(scene, replacement.scene);
+    std::swap(depth, replacement.depth);
     width = new_width;
     height = new_height;
   }
@@ -231,6 +236,7 @@ struct Renderer::FlightTargets {
   SDL_GPUTexture *light{};
   SDL_GPUTexture *normal{};
   SDL_GPUTexture *scene{};
+  SDL_GPUTexture *depth{};
   Uint32 width{}, height{};
 };
 
@@ -272,7 +278,7 @@ struct Renderer::TerrainPass {
   ) :
       device(device),
       pipeline(pipelines.get(
-          program, {.enabled = false}, scene_format, PipelineCache::VertexLayout::trajectory
+          program, {.enabled = false}, scene_format, PipelineCache::VertexLayout::trajectory, true
       )),
       camera(
           shader::prepare_uniform_buffer<shader::CameraUniforms>(
@@ -571,7 +577,13 @@ const Renderer::PreparedMaterial &Renderer::prepare_material(
   auto material = materials_->prepare(*config, draw_kind, *textures_, sprite_sampler_);
   for (const auto &buffer : material.resources().cbuffers)
     uniform_scratch_.reserve(buffer.bytes.size());
-  auto *pipeline = pipelines_->get(material.shader(), material.blend(), scene_format);
+  auto *pipeline = pipelines_->get(
+      material.shader(),
+      material.blend(),
+      scene_format,
+      PipelineCache::VertexLayout::procedural,
+      true
+  );
   auto prepared =
       std::make_unique<PreparedMaterial>(PreparedMaterial{std::move(material), pipeline});
   return *cache.emplace(config, std::move(prepared)).first->second;
@@ -760,14 +772,24 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
         frame.orientation_rad, {static_cast<int>(targets.width), static_cast<int>(targets.height)}
     );
     background_pass_->record(commands, pass, framing);
-    if (!planets.bodies.empty()) {
-      scene_pass.reset();
-      flight_planets_->record(commands, targets.scene, planets);
-      target.load_op = SDL_GPU_LOADOP_LOAD;
-      scene_pass.reset(SDL_BeginGPURenderPass(commands, &target, 1, nullptr));
-      pass = scene_pass.get();
-      if (!pass) throw failure("resume flight scene after planets");
-    }
+    scene_pass.reset();
+    target.load_op = SDL_GPU_LOADOP_LOAD;
+    SDL_GPUDepthStencilTargetInfo depth_target{};
+    depth_target.texture = targets.depth;
+    depth_target.clear_depth = 1.0f;
+    depth_target.load_op = SDL_GPU_LOADOP_CLEAR;
+    depth_target.store_op = SDL_GPU_STOREOP_STORE;
+    auto *clear_depth = SDL_BeginGPURenderPass(commands, &target, 1, &depth_target);
+    if (!clear_depth) throw failure("clear flight scene depth");
+    SDL_EndGPURenderPass(clear_depth);
+    depth_target.load_op = SDL_GPU_LOADOP_LOAD;
+    if (!planets.bodies.empty())
+      flight_planets_->record(
+          commands, targets.scene, planets, PlanetPass::Layer::surface, targets.depth
+      );
+    scene_pass.reset(SDL_BeginGPURenderPass(commands, &target, 1, &depth_target));
+    pass = scene_pass.get();
+    if (!pass) throw failure("begin flight geometry pass");
     if (draw_geometry) {
       if (draw_terrain)
         terrain_pass_->draw(commands, pass, camera, flight_strips, uniform_scratch_);
@@ -816,6 +838,10 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
       }
     }
     scene_pass.reset();
+    if (!planets.bodies.empty())
+      flight_planets_->record(
+          commands, targets.scene, planets, PlanetPass::Layer::atmosphere, targets.depth
+      );
   }
   // an empty viewport can occur just before restore; reuse the last scene until a valid frame
   post_processor_->record(

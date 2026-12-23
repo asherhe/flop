@@ -11,12 +11,15 @@ cbuffer Atmosphere : register(b0, space3) {
   float output_transmittance;
   float4 eye;
   float4 ray;
+  float4 depth_uv;
 };
 
 [[vk::combinedImageSampler]] Texture2D transmittance_lut : register(t0, space2);
 [[vk::combinedImageSampler]] SamplerState transmittance_sampler : register(s0, space2);
 [[vk::combinedImageSampler]] Texture2D sun_transmittance_lut : register(t1, space2);
 [[vk::combinedImageSampler]] SamplerState sun_transmittance_sampler : register(s1, space2);
+[[vk::combinedImageSampler]] Texture2D scene_depth : register(t2, space2);
+[[vk::combinedImageSampler]] SamplerState scene_depth_sampler : register(s2, space2);
 
 #include "sun_transmittance.hlsli"
 
@@ -156,13 +159,10 @@ float4 perspective_atmosphere(float2 position) {
   if (back <= 0.0) return float4(output_transmittance.xxx, 0.0);
   const float front = max(0.0, shell_offset / back);
 
-  // A camera below the reference sphere sees a virtual ground at its local datum.
-  const float ground_offset = max(0.0, eye.w);
-  const float ground_discriminant = projected_eye * projected_eye - ground_offset;
-  const bool hits_ground = ground_discriminant > 0.0 && projected_eye < 0.0;
-  const float ground_distance = hits_ground
-      ? ground_offset / (-projected_eye + sqrt(ground_discriminant)) : back;
-  const float end = max(front, min(back, ground_distance));
+  // depth 1 denotes background; finite depth encodes axial distance relative to the image plane
+  const float depth = scene_depth.SampleLevel(scene_depth_sampler, depth_uv.xy + position * depth_uv.zw, 0).r;
+  const float distance = depth < 1.0 ? eye.z * depth / ((1.0 - depth) * -direction.z) : back;
+  const float end = max(front, min(back, distance));
   const float closest = clamp(-projected_eye, front, end);
   const float3 light_direction = normalize(sun.xyz);
   const float cos_theta = -dot(light_direction, direction);

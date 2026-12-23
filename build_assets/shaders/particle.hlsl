@@ -19,10 +19,12 @@ struct VertexOutput {
 VertexOutput vertex(uint id : SV_VertexID) {
   VertexOutput result;
   result.position = project_quad_vertex(id, origin_pixels, xy_axis, pixel_to_clip);
+  result.position.z = 0.5;
   result.color = color;
   return result;
 }
 
 float4 fragment(VertexOutput input) : SV_Target0 {
+  if (input.color.a <= 0.0) discard;
   return input.color;
 }

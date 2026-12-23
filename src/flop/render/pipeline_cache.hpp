@@ -24,13 +24,14 @@ public:
       const shader::Shader &shader,
       material::BlendState blend,
       SDL_GPUTextureFormat target,
-      VertexLayout layout = VertexLayout::procedural
+      VertexLayout layout = VertexLayout::procedural,
+      bool depth = false
   );
 
 private:
   // Shader format and all other fixed pipeline state are constant per cache.
   using Key =
-      std::tuple<std::string_view, material::BlendState, SDL_GPUTextureFormat, VertexLayout>;
+      std::tuple<std::string_view, material::BlendState, SDL_GPUTextureFormat, VertexLayout, bool>;
   SDL_GPUDevice *device_;
   shader::ShaderFormat format_;
   std::map<Key, SDL_GPUGraphicsPipeline *> pipelines_;

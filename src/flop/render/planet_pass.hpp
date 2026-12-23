@@ -44,7 +44,14 @@ public:
       std::span<const config::BodyVisualConfig> visuals
   );
   [[nodiscard]] bool can_draw(const view::MapDiscDraw &body) const;
-  void record(SDL_GPUCommandBuffer *commands, SDL_GPUTexture *scene, const view::MapDrawData &map);
+  enum class Layer { all, surface, atmosphere };
+  void record(
+      SDL_GPUCommandBuffer *commands,
+      SDL_GPUTexture *scene,
+      const view::MapDrawData &map,
+      Layer layer = Layer::all,
+      SDL_GPUTexture *depth = nullptr
+  );
 
 private:
   struct Drawing;
