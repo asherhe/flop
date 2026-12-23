@@ -884,7 +884,8 @@ void Universe::reconcile_actuation(std::vector<TickFact> &facts) {
     const auto capability = vehicle.actuation_capability();
     const bool throttle_requested = control.throttle() > 0.0;
     ActuationCeased ceased{id, ut_sec()};
-    if (!capability.can_actuate_throttle && throttle_requested && !landed_state(id)) {
+    if (!capability.can_actuate_throttle && throttle_requested && vehicle.has_command_plugin() &&
+        !landed_state(id)) {
       control.set_throttle(0);
       ceased.throttle = true;
     }

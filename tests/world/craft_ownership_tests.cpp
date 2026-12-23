@@ -2,6 +2,7 @@
 // clean failure for stale ids. These exercise the boundary added for the SDL
 // application build, not the simulation stepping (covered elsewhere).
 
+#include <cmath>
 #include <concepts>
 #include <limits>
 #include <numbers>
@@ -202,6 +203,10 @@ StagingStack staging_stack(bool command_on_booster, bool redundant_link, bool ra
            .values = CommandConfig{.auto_steerable = true},
            .id = "command"}
       );
+  (command_on_booster ? booster : upper)
+      .plugins.push_back(
+          {.name = "ReactionWheelPlugin", .values = ReactionWheelConfig{1000}, .id = "wheel"}
+      );
   config.parts.push_back(std::move(booster));
   config.stages = {{"release", "booster_engine"}};
   return {std::move(config), {std::move(upper_type), std::move(booster_type)}};
@@ -245,6 +250,7 @@ TEST_CASE(
   CHECK(universe.craft(id).parts().front().id == (command_on_booster ? "booster" : "pod_1"));
   const auto child = universe.craft_ids().back();
   CHECK_FALSE(universe.open_control(child));
+  CHECK(universe.craft(child).control().throttle() == 0.5);
   const auto booster_id = command_on_booster ? id : child;
   const auto upper_id = command_on_booster ? child : id;
   const auto &booster = universe.craft(booster_id);
@@ -491,7 +497,13 @@ TEST_CASE(
         (after[0].velocity_m_per_s - before[index].velocity_m_per_s).length();
     CAPTURE(index, pose_error_meters, velocity_error_m_per_s);
     CHECK(pose_error_meters < 1e-5);
-    CHECK(after[0].pose.angle_rad == Catch::Approx(before[index].pose.angle_rad).margin(1e-6));
+    CHECK(
+        std::abs(
+            std::remainder(
+                after[0].pose.angle_rad - before[index].pose.angle_rad, 2 * std::numbers::pi
+            )
+        ) < 1e-6
+    );
     CHECK(velocity_error_m_per_s < 1e-5);
     CHECK(
         after[0].angular_velocity_rad_per_s ==
