@@ -361,9 +361,9 @@ TEST_CASE("A grounded stage returns support to the lower fragment", "[staging]")
   const auto booster = universe.craft_ids().back();
   CHECK_FALSE(universe.landed_state(id));
   CHECK_FALSE(universe.landed_state(booster));
-  const auto *solver = test::UniversePhysicsAccess::neighborhood(universe, id);
+  const auto *solver = flop::world::test::UniversePhysicsAccess::neighborhood(universe, id);
   REQUIRE(solver);
-  CHECK(solver == test::UniversePhysicsAccess::neighborhood(universe, booster));
+  CHECK(solver == flop::world::test::UniversePhysicsAccess::neighborhood(universe, booster));
   for (int step = 0; step < 360 && !universe.craft_has_sustained_support(booster); ++step) {
     const auto tick = universe.step(StepRequest::due);
     REQUIRE_FALSE(tick.blocked);
@@ -393,8 +393,64 @@ TEST_CASE("A weak separation can recontact under ordinary collision response", "
   for (int step = 0; step < 60 && !recontact; ++step) {
     const auto tick = universe.step(StepRequest::due);
     REQUIRE_FALSE(tick.blocked);
-    const auto *solver = test::UniversePhysicsAccess::neighborhood(universe, id);
+    const auto *solver = flop::world::test::UniversePhysicsAccess::neighborhood(universe, id);
     recontact = solver && solver->has_touching_contacts(id, booster);
   }
   CHECK(recontact);
+}
+
+TEST_CASE("Staging in rails warp consumes the press without advancing the sequence", "[staging]") {
+  using namespace flop::world;
+  auto [config, types] = staging_stack(false, false);
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
+  const auto id = universe.add_craft(std::move(config), types);
+  const auto session_id = universe.open_control(id);
+  REQUIRE(session_id);
+  auto &session = *universe.control(*session_id);
+
+  universe.submit(WorldCommand{StepWarp{100}});
+  (void)universe.step(StepRequest::service);
+  REQUIRE(universe.warp().rails_only);
+  session.submit(ActivateStage{});
+  const auto locked = universe.step(StepRequest::paused);
+  REQUIRE(locked.commands.size() == 1);
+  CHECK(locked.commands.front().status == CommandRouter::Status::pilot_locked);
+  universe.submit(WorldCommand{CancelWarp{}});
+  (void)universe.step(StepRequest::service);
+  REQUIRE_FALSE(universe.warp().rails_only);
+  CHECK(universe.craft_count() == 1);
+
+  session.submit(ActivateStage{});
+  (void)universe.step(StepRequest::service);
+  CHECK(universe.craft_count() == 2);
+}
+
+TEST_CASE(
+    "A failed action consumes the tail of its stage after a successful release", "[staging]"
+) {
+  using namespace flop::craft;
+  using namespace flop::craft::plugin;
+  using namespace flop::world;
+  auto [config, types] = staging_stack(false, true);
+  auto &actions = config.stages.front();
+  actions = {"release", "release", "second", "booster_engine"};
+  config.stages.push_back({"second"});
+  Universe universe(
+      {.bodies = {root_body()}, .resources = resource_types(), .physics = {.enabled = true}}
+  );
+  const auto id = universe.add_craft(std::move(config), types);
+  const auto session_id = universe.open_control(id);
+  REQUIRE(session_id);
+  auto &session = *universe.control(*session_id);
+  session.submit(ActivateStage{});
+  const auto partial = universe.step(StepRequest::service);
+  REQUIRE(partial.commands.size() == 1);
+  CHECK(partial.commands.front().status == CommandRouter::Status::unsupported);
+  REQUIRE(universe.craft_count() == 1);
+  const auto &craft = universe.craft(id);
+  CHECK(craft.parts().front().attachments.size() == 1);
+  CHECK_FALSE(craft.parts()[1].find_plugin(PluginId("booster_engine"))->enabled());
+  session.submit(ActivateStage{});
+  (void)universe.step(StepRequest::service);
+  CHECK(universe.craft_count() == 2);
 }
