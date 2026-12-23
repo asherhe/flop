@@ -182,7 +182,6 @@ struct PostProcessSettings {
   [[nodiscard]] float effective_exposure_stops() const;
 };
 inline constexpr double flight_virtual_fov_rad = std::numbers::pi / 6;
-inline constexpr double flight_trajectory_width_pixels = 3.0;
 
 struct FlightDrawData {
   double ut_sec{};
@@ -193,7 +192,6 @@ struct FlightDrawData {
   std::vector<std::pair<world::CraftId, Vec2d>> craft_pixels;
   std::vector<PlanetDraw> planets;
   std::vector<TerrainDraw> terrain;
-  std::vector<TerrainDraw> trajectories;
   std::vector<SpriteDraw> sprites;
   std::vector<LightDraw> lights;
   std::vector<ParticleDraw> particles;

@@ -255,7 +255,7 @@ struct Renderer::TerrainPass {
     float sweep_phase{-1};
   };
   using Vertex = std::array<float, 4>;
-  using Strips = std::array<std::span<const view::TerrainDraw>, 2>;
+  using Strips = std::array<std::span<const view::TerrainDraw>, 1>;
   SDL_GPUDevice *device;
   SDL_GPUGraphicsPipeline *pipeline;
   shader::UniformBuffer<shader::CameraUniforms> camera;
@@ -633,8 +633,8 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
     };
     targets.resize(width, height);
     bool draw_terrain = false;
-    const TerrainPass::Strips flight_strips{frame.trajectories, frame.terrain};
-    if (draw_geometry && (!frame.terrain.empty() || !frame.trajectories.empty())) {
+    const TerrainPass::Strips flight_strips{frame.terrain};
+    if (draw_geometry && !frame.terrain.empty()) {
       if (!terrain_pass_) {
         terrain_pass_ = std::make_unique<TerrainPass>(
             device_, shader_registry_.find("shader:map/trajectory"), shader_format_, *pipelines_

@@ -10,10 +10,8 @@
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/craft/plugins/resource.hpp"
 #include "flop/view/font7x9.hpp"
-#include "flop/view/map_draw_data.hpp"
 #include "flop/view/particle_scene.hpp"
 #include "flop/view/text_format.hpp"
-#include "flop/world/atmospheric_motion.hpp"
 #include "flop/world/coord_frame.hpp"
 
 namespace flop::view {
@@ -458,37 +456,6 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
     }
   }
 
-  if (const auto sample = universe.sample_live_craft(context.subject);
-      sample && world::in_atmosphere(universe.body(sample->output_origin_id), sample->state) &&
-      !universe.landed_state(context.subject)) {
-    const double end_ut = sample->ut_sec + world::atmospheric_forecast_duration_sec;
-    const orbit::OrbitState seed{sample->ut_sec, sample->state, sample->output_origin_id};
-    const orbit::OrbitPatchSegments nominal{{{seed, sample->ut_sec, end_ut}}, end_ut};
-    const auto route = universe.predict_atmosphere(context.subject, nominal, end_ut);
-    if (route.passage.size() >= 2) {
-      TrajectoryPath path{.origin_id = sample->output_origin_id, .samples = {}, .closed = false};
-      for (const auto &point : route.passage)
-        path.samples.push_back({point.epoch, point.state.position});
-      const auto origin =
-          view_frame.to_local(universe.orbital_origins(), {sample->ut_sec, {}, path.origin_id})
-              .position;
-      std::vector<std::vector<Vec2d>> strips;
-      (void)draw_trajectory_path(
-          path,
-          universe.orbital_origins(),
-          path.origin_id,
-          origin,
-          projection,
-          flight_trajectory_width_pixels,
-          strips
-      );
-      for (const auto &strip : strips) {
-        auto &draw = result.trajectories.emplace_back(craft_trajectory_color.srgb_to_linear());
-        for (const auto point : strip)
-          draw.vertices.push_back({static_cast<float>(point.x), static_cast<float>(point.y)});
-      }
-    }
-  }
   for (const auto &craft : universe.crafts()) {
     const auto id = static_cast<world::CraftId>(craft.runtime_id());
     const auto sample = universe.sample_live_craft(id).value();
