@@ -49,6 +49,7 @@ struct TrajectoryPath {
   std::optional<ManeuverTrajectorySource> maneuver_source{};
   // A recurring conic is drawn once even when more laps have been verified.
   double verified_end_ut{-std::numeric_limits<double>::infinity()};
+  bool atmospheric{};
 };
 
 struct SampledTrajectories {

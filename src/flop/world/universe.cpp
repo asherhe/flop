@@ -417,6 +417,70 @@ CraftId Universe::add_craft(
   return id;
 }
 
+std::optional<AtmosphericPrediction> Universe::predict_atmosphere(
+    CraftId id, const orbit::OrbitPatchSegments &ballistic, double end_ut, std::size_t search_steps
+) const {
+  const auto *vehicle = find_craft(id);
+  if (!vehicle || vehicle->parts().empty() || landed_state(id) || craft_is_frozen(id)) return {};
+  const auto inertia = vehicle->mass_properties().moment_of_inertia_kg_m2;
+  const auto spin = inertia > 0 ? vehicle->newtonian().angular_momentum_kg_m2_per_s() / inertia : 0;
+  AtmosphericPrediction prediction{{{}, ut_sec_}, {}, {{}, ut_sec_}};
+  for (const auto &patch : ballistic.patches) {
+    const auto &primary = body(patch.orbit.origin_id);
+    const auto begin_ut = std::max(ut_sec_, patch.begin_ut);
+    if (patch.end_ut < begin_ut) continue;
+    if (!primary.atmosphere()) {
+      prediction.incoming.patches.push_back(patch);
+      continue;
+    }
+    const auto propagator =
+        orbit::UniversalPropagator(primary.gravitational_parameter(), patch.orbit);
+    auto state = propagator.state_at(begin_ut);
+    const auto entry = in_atmosphere(primary, state)
+                           ? std::optional{begin_ut}
+                           : atmospheric_entry_ut(primary, patch.orbit, begin_ut, patch.end_ut);
+    if (!entry) {
+      prediction.incoming.patches.push_back(patch);
+      continue;
+    }
+    if (*entry > begin_ut) {
+      prediction.incoming.patches.push_back({patch.orbit, begin_ut, *entry});
+      state = propagator.state_at(*entry);
+    }
+    prediction.incoming.searched_through = *entry;
+    const AtmosphericState initial{
+        {*entry, state, patch.orbit.origin_id},
+        vehicle->newtonian().angle_rad() + spin * (*entry - ut_sec_),
+        spin,
+    };
+    world::TerrainProfile terrain(primary.name(), primary.config().radius_meters);
+    const auto clearance = [&](const orbit::OrbitState &sample) {
+      const auto &position = sample.state.position;
+      const auto altitude = position.length() - primary.config().radius_meters;
+      if (altitude > terrain.maximum_relief_m()) return altitude;
+      const auto longitude =
+          std::atan2(position.y, position.x) - primary.rotation().angle_rad(sample.epoch);
+      return altitude - terrain.elevation(longitude);
+    };
+    prediction.passage.push_back(initial.orbit);
+    const auto end = advance_atmosphere(
+        primary,
+        *vehicle,
+        initial,
+        std::min(end_ut, *entry + atmospheric_forecast_duration_sec),
+        &prediction.passage,
+        clearance
+    );
+    if (prediction.passage.size() < 2) return {};
+    if (!in_atmosphere(primary, end.orbit.state) && clearance(end.orbit) > 0) {
+      prediction.outgoing =
+          orbit::build_patches(origins_, end.orbit, end.orbit.epoch, end_ut, search_steps);
+    }
+    return prediction;
+  }
+  return {};
+}
+
 const orbit::OrbitForecast *Universe::predict_craft(
     CraftId id, double end_ut, std::size_t search_steps
 ) {

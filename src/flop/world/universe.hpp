@@ -85,6 +85,12 @@ struct CraftOrbitStamp {
   int orbital_orientation{};
 };
 
+struct AtmosphericPrediction {
+  orbit::OrbitPatchSegments incoming;
+  std::vector<orbit::OrbitState> passage;
+  orbit::OrbitPatchSegments outgoing;
+};
+
 struct LiveOrbitSample {
   double ut_sec;
   orbit::OriginId output_origin_id;
@@ -329,6 +335,12 @@ public:
   // get CelestialBody by name
   [[nodiscard]] const CelestialBody &body(std::string_view name) const;
   [[nodiscard]] const CelestialBody &body(orbit::OriginId id) const;
+  [[nodiscard]] std::optional<AtmosphericPrediction> predict_atmosphere(
+      CraftId id,
+      const orbit::OrbitPatchSegments &ballistic,
+      double end_ut,
+      std::size_t search_steps = orbit::DEFAULT_ENCOUNTER_STEP_LIMIT
+  ) const;
 
   [[nodiscard]] const orbit::OriginHierarchy &orbital_origins() const noexcept override {
     return origins_;
