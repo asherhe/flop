@@ -127,6 +127,13 @@ Craft::Craft(
   newtonian_.coast(mass_properties().moment_of_inertia_kg_m2, 0);
 }
 
+Craft::Craft(const Craft &source, std::uint64_t runtime_id) :
+    context_(source.context_), runtime_id_(runtime_id), name_(source.name_),
+    seed_revision_(source.seed_revision_),
+    forecast_{{}, source.forecast_.forecast_revision + 1, {}},
+    velocity_reference_(source.velocity_reference_),
+    altitude_reference_(source.altitude_reference_), control_(source.control_) {}
+
 std::vector<physics::PartColliders> Craft::part_colliders() const {
   std::vector<physics::PartColliders> result;
   result.reserve(parts_.size());

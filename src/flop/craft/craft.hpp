@@ -144,6 +144,7 @@ private:
   friend class world::PhysicsManager;
   friend struct world::test::UniverseTickAccess;
 
+  Craft(const Craft &source, std::uint64_t runtime_id);
   Vec2d step(const plugin::StepState &step);
   // analytical rotational coast for one rails interval; plugin evaluation is
   // the caller's responsibility
