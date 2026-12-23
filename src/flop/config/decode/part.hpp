@@ -84,7 +84,7 @@ template <> struct ConfigDecoder<craft::PartTypeConfig> {
         {},
         {},
     };
-    if (const auto aero = document.optional("aero")) result.aero = detail::decode_aero(*aero);
+    result.aero = detail::decode_aero(document.required("aero"));
     if (const auto friction = document.optional("friction")) {
       const auto value = friction->checked_finite(friction->as<float>());
       if (value < 0) friction->fail(friction->mark(), "Expected nonnegative friction");
