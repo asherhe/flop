@@ -24,6 +24,7 @@ add_executable(flop_core_tests
     orbit/state_tests.cpp
     physics/instant_response_tests.cpp
     world/celestial_body_tests.cpp
+    world/atmospheric_motion_tests.cpp
     world/comoving_frame_tests.cpp
     world/command_router_tests.cpp
     world/craft_interaction_tests.cpp
