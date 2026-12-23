@@ -916,7 +916,7 @@ void PhysicsNeighborhood::Solver::advance(
   refinement.begin(bodies);
   double elapsed = 0;
   // provisional maximum between air-load samples, pending ascent measurements
-  constexpr double max_aerodynamic_step_sec = 1.0 / 30;
+  constexpr double aerodynamic_load_sample_interval_sec = 1.0 / 30;
   double window_end = compound || aerodynamics ? 0 : duration;
   int window_calls = 0;
   SolverInputs refreshed;
@@ -933,7 +933,8 @@ void PhysicsNeighborhood::Solver::advance(
           bodies[i].angular_acceleration = inputs->bodies[i].angular_acceleration;
         }
       }
-      double bound = aerodynamics ? max_aerodynamic_step_sec : MAX_QUIET_COMPOUND_STEP_SEC;
+      double bound =
+          aerodynamics ? aerodynamic_load_sample_interval_sec : MAX_QUIET_COMPOUND_STEP_SEC;
 
       // The turn bound guards quiet contact; separated craft coast analytically and dynamic contact
       // is bounded by fine stepping. Applying it unconditionally splits every interval into windows
@@ -954,24 +955,17 @@ void PhysicsNeighborhood::Solver::advance(
     }
     const double remaining = window_end - elapsed;
     const double load_turn = -frame_spin * elapsed;
-    if (inputs && load_turn != 0 && !inputs->loads.empty()) {
+    if (inputs && (aerodynamics || (load_turn != 0 && !inputs->loads.empty()))) {
       for (std::size_t i = 0; i < inputs->bodies.size(); ++i) {
         const auto &update = inputs->bodies[i];
         bodies[i].acceleration = solver_vector(
             (from_solver(update.gravity_force_newtons) + update.force_newtons.rotate(load_turn)) /
             update.mass.mass
         );
+        if (aerodynamics) bodies[i].angular_acceleration = update.angular_acceleration;
       }
     }
     if (aerodynamics) {
-      for (std::size_t i = 0; i < inputs->bodies.size(); ++i) {
-        const auto &update = inputs->bodies[i];
-        bodies[i].acceleration = solver_vector(
-            (from_solver(update.gravity_force_newtons) + update.force_newtons.rotate(load_turn)) /
-            update.mass.mass
-        );
-        bodies[i].angular_acceleration = update.angular_acceleration;
-      }
       std::size_t body_index = 0;
       for (const auto &[id, assembly] : assemblies) {
         for (std::size_t i = 0; i < assembly->part_ids.size(); ++i) {

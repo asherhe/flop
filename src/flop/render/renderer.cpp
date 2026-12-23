@@ -6,6 +6,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -254,6 +255,7 @@ struct Renderer::TerrainPass {
     float sweep_phase{-1};
   };
   using Vertex = std::array<float, 4>;
+  using Strips = std::array<std::span<const view::TerrainDraw>, 2>;
   SDL_GPUDevice *device;
   SDL_GPUGraphicsPipeline *pipeline;
   shader::UniformBuffer<shader::CameraUniforms> camera;
@@ -298,13 +300,15 @@ struct Renderer::TerrainPass {
     if (transfer) SDL_ReleaseGPUTransferBuffer(device, transfer);
   }
 
-  bool upload(SDL_GPUCommandBuffer *commands, const std::vector<view::TerrainDraw> &draws) {
+  bool upload(SDL_GPUCommandBuffer *commands, const Strips &strips) {
     std::size_t count = 0;
     constexpr auto max_vertices = std::numeric_limits<Uint32>::max() / sizeof(Vertex);
-    for (const auto &draw : draws) {
-      if (draw.vertices.size() > max_vertices - count)
-        throw std::length_error("terrain vertex buffer");
-      count += draw.vertices.size();
+    for (const auto draws : strips) {
+      for (const auto &draw : draws) {
+        if (draw.vertices.size() > max_vertices - count)
+          throw std::length_error("terrain vertex buffer");
+        count += draw.vertices.size();
+      }
     }
     if (!count) return false;
     const auto bytes = static_cast<Uint32>(count * sizeof(Vertex));
@@ -328,9 +332,10 @@ struct Renderer::TerrainPass {
     }
     auto *out = static_cast<Vertex *>(SDL_MapGPUTransferBuffer(device, transfer, true));
     if (!out) throw failure("map terrain transfer buffer");
-    for (const auto &draw : draws)
-      for (const auto &point : draw.vertices)
-        *out++ = {point.x, point.y, -1, 1};
+    for (const auto draws : strips)
+      for (const auto &draw : draws)
+        for (const auto &point : draw.vertices)
+          *out++ = {point.x, point.y, -1, 1};
     SDL_UnmapGPUTransferBuffer(device, transfer);
     auto *copy = SDL_BeginGPUCopyPass(commands);
     if (!copy) throw failure("begin terrain upload");
@@ -345,7 +350,7 @@ struct Renderer::TerrainPass {
       SDL_GPUCommandBuffer *commands,
       SDL_GPURenderPass *pass,
       const shader::CameraUniforms &projection,
-      const std::vector<view::TerrainDraw> &draws,
+      const Strips &strips,
       std::vector<std::byte> &scratch
   ) {
     SDL_BindGPUGraphicsPipeline(pass, pipeline);
@@ -353,11 +358,13 @@ struct Renderer::TerrainPass {
     const SDL_GPUBufferBinding binding{vertices, 0};
     SDL_BindGPUVertexBuffers(pass, 0, &binding, 1);
     Uint32 first = 0;
-    for (const auto &draw : draws) {
-      const auto &c = draw.color;
-      shader::push_uniforms(commands, style, Style{{c.r, c.g, c.b, 1}, -1}, scratch);
-      SDL_DrawGPUPrimitives(pass, static_cast<Uint32>(draw.vertices.size()), 1, first, 0);
-      first += static_cast<Uint32>(draw.vertices.size());
+    for (const auto draws : strips) {
+      for (const auto &draw : draws) {
+        const auto &c = draw.color;
+        shader::push_uniforms(commands, style, Style{{c.r, c.g, c.b, 1}, -1}, scratch);
+        SDL_DrawGPUPrimitives(pass, static_cast<Uint32>(draw.vertices.size()), 1, first, 0);
+        first += static_cast<Uint32>(draw.vertices.size());
+      }
     }
   }
 };
@@ -626,13 +633,8 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
     };
     targets.resize(width, height);
     bool draw_terrain = false;
-    std::vector<view::TerrainDraw> flight_strips;
+    const TerrainPass::Strips flight_strips{frame.trajectories, frame.terrain};
     if (draw_geometry && (!frame.terrain.empty() || !frame.trajectories.empty())) {
-      flight_strips.reserve(frame.terrain.size() + frame.trajectories.size());
-      flight_strips.insert(
-          flight_strips.end(), frame.trajectories.begin(), frame.trajectories.end()
-      );
-      flight_strips.insert(flight_strips.end(), frame.terrain.begin(), frame.terrain.end());
       if (!terrain_pass_) {
         terrain_pass_ = std::make_unique<TerrainPass>(
             device_, shader_registry_.find("shader:map/trajectory"), shader_format_, *pipelines_
