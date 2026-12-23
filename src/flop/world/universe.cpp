@@ -14,6 +14,7 @@
 #include "flop/craft/plugins/engine.hpp"
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/math/utils.hpp"
+#include "flop/world/atmospheric_motion.hpp"
 #include "flop/world/comoving_frame.hpp"
 #include "flop/world/physics_manager.hpp"
 #include "flop/world/warp_manager.hpp"
@@ -26,6 +27,8 @@ struct PreparedCraftStep {
   craft::plugin::StepState endpoint;
   std::optional<orbit::OrbitState> fallback_seed;
   orbit::OrbitState start;
+  std::optional<AtmosphericState> atmospheric_start{};
+  std::optional<AtmosphericState> atmospheric_end{};
 };
 
 struct PreparedCrossing {
@@ -33,6 +36,20 @@ struct PreparedCrossing {
   orbit::OriginId from;
   orbit::OrbitState destination;
 };
+
+AtmosphericState advance_atmospheric_interval(
+    const CelestialBody &body, const craft::Craft &craft, AtmosphericState start, double end_ut
+) {
+  auto end = advance_atmosphere(body, craft, start, end_ut);
+  if (end.orbit.epoch < end_ut) {
+    const auto elapsed_sec = end_ut - end.orbit.epoch;
+    end.orbit.state =
+        orbit::UniversalPropagator(body.gravitational_parameter(), end.orbit).state_at(end_ut);
+    end.orbit.epoch = end_ut;
+    end.angle_rad += elapsed_sec * end.angular_velocity_rad_per_s;
+  }
+  return end;
+}
 
 double event_limit(std::span<const TimedEventCandidate> candidates, double end_ut) {
   const auto first = std::ranges::min_element(candidates, {}, &TimedEventCandidate::ut_sec);
@@ -963,6 +980,15 @@ StepResult Universe::step(StepRequest request, AdvanceInterval advance_interval)
       if (result.advanced || stopped) publish_limits();
       return result;
     }
+    if (warp().rails_only) {
+      const auto limits = physics_manager_->warp_limits(*this, false);
+      if (std::ranges::any_of(limits, [](const WarpLimit &limit) {
+            return limit.reason == WarpLimitReason::atmosphere;
+          })) {
+        select_warp(CONTROLLABLE_WARP_INDEX, result);
+        break;
+      }
+    }
     if (stopped) break;
   }
   if (discard_locked_held) discard_held_input();
@@ -1055,7 +1081,51 @@ TickResult Universe::advance_motion(
           );
         }
       }
-      const double limit = event_limit(candidates, next_ut_sec);
+      auto atmospheric_limit = next_ut_sec;
+      bool controlled_entry = false;
+      for (const auto id : craft_order_) {
+        const auto &entry = craft_.at(id);
+        if (entry.landed || entry.frozen) continue;
+        try {
+          const auto sample = sample_live_craft(id);
+          if (!sample) continue;
+          const auto &primary = body(sample->output_origin_id);
+          const auto controlled = session_for_craft(id) != ControlSessionId::invalid;
+          if (in_atmosphere(primary, sample->state)) {
+            if (pilot_locked && controlled && boundaries) {
+              controlled_entry = true;
+              break;
+            }
+            if (entry.solver_owns_motion() || (controlled && !pilot_locked)) continue;
+            const auto altitude = sample->state.position.length() - primary.config().radius_meters;
+            const auto step_sec = altitude < primary.atmosphere()->scale_height_meters
+                                      ? atmospheric_surface_step_sec
+                                      : atmospheric_max_step_sec;
+            atmospheric_limit = std::min(atmospheric_limit, ut_sec_ + step_sec);
+            continue;
+          }
+          if (entry.solver_owns_motion()) continue;
+          const auto seed = orbit::OrbitState{ut_sec_, sample->state, sample->output_origin_id};
+          if (const auto ingress = atmospheric_entry_ut(primary, seed, ut_sec_, atmospheric_limit);
+              ingress && *ingress > ut_sec_) {
+            atmospheric_limit = *ingress;
+          } else if (pilot_locked && origins_.origins().size() > 1) {
+            const auto patches = orbit::build_patches(origins_, seed, ut_sec_, atmospheric_limit);
+            for (const auto &patch : patches.patches) {
+              if (patch.begin_ut <= ut_sec_ || patch.begin_ut >= atmospheric_limit) continue;
+              if (const auto ingress = atmospheric_entry_ut(
+                      body(patch.orbit.origin_id), patch.orbit, patch.begin_ut, patch.end_ut
+                  ))
+                atmospheric_limit = std::min(atmospheric_limit, *ingress);
+            }
+          }
+        } catch (const std::exception &) {
+          // the existing preparation pass owns invalid trajectories and recovery
+        }
+      }
+      if (controlled_entry) break;
+      if (atmospheric_limit < next_ut_sec) interval.subdivided = true;
+      const double limit = event_limit(candidates, atmospheric_limit);
       if (!interval.changed.empty()) {
         result.blocked = physics_manager_->reconsider_checkpoint(
             *this, std::exchange(interval.changed, {}), limit, result.facts
@@ -1174,7 +1244,10 @@ TickResult Universe::advance_motion(
         break;
       }
       if (ut_sec_ < limit || !interval.changed.empty()) continue;
-      if (contacts.empty() || contacts.front().ut_sec != limit) break;
+      if (contacts.empty() || contacts.front().ut_sec != limit) {
+        if (limit < next_ut_sec && limit == atmospheric_limit) continue;
+        break;
+      }
       prepare_subdivided_actuation(interval, result.facts);
       std::set<CraftId> impacted;
       for (const auto &event : contacts) {
@@ -1361,6 +1434,34 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
         if (live) {
           (void)current_state();
           return {};
+        }
+        const auto &primary = body(working_seed.origin_id);
+        if (!entry.frozen && primary.atmosphere() && !craft.parts().empty()) {
+          const auto state = current_state();
+          if (in_atmosphere(primary, state)) {
+            const auto inertia = craft.mass_properties().moment_of_inertia_kg_m2;
+            const AtmosphericState start{
+                {ut_sec_, state, working_seed.origin_id},
+                craft.newtonian().angle_rad(),
+                inertia > 0 ? craft.newtonian().angular_momentum_kg_m2_per_s() / inertia : 0,
+            };
+            const auto end = advance_atmospheric_interval(primary, craft, start, next_ut_sec);
+            steps.push_back({
+                id,
+                {next_ut_sec,
+                 dt_sec,
+                 end.orbit.origin_id,
+                 end.orbit.state,
+                 pilot_locked,
+                 orbit::orbital_orientation(end.orbit.state),
+                 autosteer_actuation_permitted(id)},
+                {},
+                start.orbit,
+                start,
+                end,
+            });
+            return {};
+          }
         }
         const auto coverage =
             recover ? orbit::build_step_patches(origins_, working_seed, ut_sec_, next_ut_sec)
@@ -1618,6 +1719,12 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
               auto seed = step.start;
               for (const auto &crossing : crossings)
                 if (crossing.id == step.id) seed = crossing.destination;
+              if (step.atmospheric_start) {
+                step.atmospheric_end = advance_atmospheric_interval(
+                    body(seed.origin_id), craft(step.id), *step.atmospheric_start, reached
+                );
+                seed = step.atmospheric_end->orbit;
+              }
               if (step.fallback_seed) {
                 step.fallback_seed = orbit::numerical_coast(origins_, step.start, reached);
                 if (!step.fallback_seed)
@@ -1685,10 +1792,21 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
   for (const auto &step : steps) {
     if (initially_local.contains(step.id)) continue;
     auto &registered = *craft_.at(step.id).craft;
+    const auto advance_attitude = [&] {
+      if (step.atmospheric_end) {
+        const auto &end = *step.atmospheric_end;
+        const auto inertia = registered.mass_properties().moment_of_inertia_kg_m2;
+        registered.newtonian().set_solved_attitude(
+            end.angle_rad, end.angular_velocity_rad_per_s, end.angular_velocity_rad_per_s * inertia
+        );
+      } else {
+        registered.coast_rails_motion(dt_sec);
+      }
+    };
     if (interval.subdivided) {
-      registered.coast_rails_motion(dt_sec);
+      advance_attitude();
     } else if (!prepared_plugins_->settled_rails.contains(step.id)) {
-      registered.coast_rails_motion(dt_sec);
+      advance_attitude();
       registered.tick_part_plugins(step.endpoint);
       registered.settle_prepared(dt_sec);
       prepared_plugins_->settled_rails.insert(step.id);
@@ -1749,6 +1867,10 @@ std::optional<BlockedTick> Universe::advance_motion_segment(
     if (step.fallback_seed && (!outcome || !outcome->motion)) {
       craft.install_orbit_seed(*step.fallback_seed);
       facts.emplace_back(NumericalFallback{step.id, next_ut_sec});
+    }
+    if (step.atmospheric_end && !initially_local.contains(step.id)) {
+      craft.install_orbit_seed(step.atmospheric_end->orbit);
+      if (interval.subdivided) interval.changed.insert(step.id);
     }
     if (outcome) {
       outcome->coast_if_needed(craft, dt_sec);

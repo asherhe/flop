@@ -15,6 +15,7 @@
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/math/utils.hpp"
 #include "flop/physics/contact_settings.hpp"
+#include "flop/world/atmospheric_motion.hpp"
 #include "flop/world/warp_manager.hpp"
 
 namespace flop::world {
@@ -4052,9 +4053,7 @@ PhysicsManager::MandatoryReasons PhysicsManager::mandatory_reasons(
   if (body.atmosphere() && controlled(universe, id) && !universe.landed_state(id)) {
     try {
       if (const auto sample = universe.sample_live_craft(id)) {
-        const auto radius = body.config().radius_meters + body.atmosphere()->extent_meters;
-        const auto &motion = sample->state;
-        if (motion.position.length() <= radius) reasons |= reason_bit(MandatoryReason::atmosphere);
+        if (in_atmosphere(body, sample->state)) reasons |= reason_bit(MandatoryReason::atmosphere);
       }
     } catch (const std::exception &) {
       // trajectory preflight reports invalid motion
