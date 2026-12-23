@@ -856,7 +856,8 @@ void Renderer::present(
     output_height = capture_output_extent_[1]
                         ? capture_output_extent_[1]
                         : static_cast<Uint32>(std::max(1, frame.viewport.height));
-    const Uint32 bytes = capture_full_frame_ ? output_width * output_height * 4
+    const Uint32 bytes = capture_full_frame_
+                             ? output_width * output_height * (capture_scene_ ? 8 : 4)
                          : (capture_normal_ || capture_scene_ || capture_sanitized_) ? 8
                                                                                      : 4;
     capture.create(
@@ -891,7 +892,10 @@ void Renderer::present(
         capture_full_frame_ ? output_width : 1,
         capture_full_frame_ ? output_height : 1
     );
-    if (capture_normal_ || capture_scene_ || capture_sanitized_) {
+    if (capture_scene_ && capture_full_frame_) {
+      captured_scene_frame_.resize(static_cast<std::size_t>(output_width) * output_height * 4);
+      std::memcpy(captured_scene_frame_.data(), pixels, captured_scene_frame_.size() * 2);
+    } else if (capture_normal_ || capture_scene_ || capture_sanitized_) {
       std::memcpy(captured_normal_.data(), pixels, 8);
     } else {
       const auto format = SDL_GetGPUSwapchainTextureFormat(device_, window_);
@@ -1215,6 +1219,23 @@ std::array<std::uint16_t, 4> Renderer::readback_scene(const view::FlightDrawData
   capture_ = false;
   capture_scene_ = false;
   return captured_normal_;
+}
+std::vector<std::uint16_t> Renderer::readback_scene_frame(const view::FlightDrawData &frame) {
+  capture_ = true;
+  capture_full_frame_ = true;
+  capture_scene_ = true;
+  try {
+    present(frame);
+  } catch (...) {
+    capture_ = false;
+    capture_full_frame_ = false;
+    capture_scene_ = false;
+    throw;
+  }
+  capture_ = false;
+  capture_full_frame_ = false;
+  capture_scene_ = false;
+  return std::exchange(captured_scene_frame_, {});
 }
 std::array<std::uint16_t, 4> Renderer::readback_sanitized(const view::FlightDrawData &frame) {
   capture_ = true;

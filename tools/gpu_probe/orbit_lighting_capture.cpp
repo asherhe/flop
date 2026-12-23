@@ -3,7 +3,9 @@
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <iomanip>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <numbers>
 #include <span>
@@ -21,19 +23,24 @@
 #include "flop/config/body_catalog.hpp"
 #include "flop/config/decode/resources.hpp"
 #include "flop/config/decode/save.hpp"
+#include "flop/orbit/propagators/universal.hpp"
 #include "flop/render/renderer.hpp"
 #include "flop/render/shader/shader_embed.hpp"
 #include "flop/view/flight_view.hpp"
 #include "flop/view/lighting.hpp"
 #include "flop/view/map_scene.hpp"
+#include "flop/view/planet_grid.hpp"
 #include "flop/view/view_state.hpp"
 
 namespace {
 
 using namespace flop;
 constexpr view::Viewport capture_extent{1280, 720};
+constexpr view::Viewport coverage_extent{3840, 720};
 enum class Capture {
   flight,
+  blackout,
+  coverage,
   atmosphere,
   scattering,
   zoom,
@@ -97,7 +104,7 @@ void check_live_trajectory(
   (void)universe.step(flop::world::StepRequest::service);
 
   view::MapViewState map;
-  map.camera = view::make_map_camera(universe, scene.craft.at(0), capture_extent);
+  map.camera = view::make_map_camera(universe, scene.craft.at(0));
   map.post_process.solar_exposure_stops =
       map.solar_exposure.update(map.camera.offset_to_sun(universe), universe.ut_sec());
   map.body_orbits = view::sample_body_orbits(universe.orbital_origins());
@@ -365,7 +372,7 @@ void capture_atmosphere(
 ) {
   view::MapViewState map_view;
   auto &camera = map_view.camera;
-  camera = view::CameraState{name};
+  camera = view::camera::State{name};
   const auto to_sun = camera.offset_to_sun(universe);
   camera.orientation_rad = std::atan2(to_sun.y, to_sun.x) - std::numbers::pi;
   auto &settings = map_view.post_process;
@@ -383,8 +390,7 @@ void capture_atmosphere(
     const bool close = pixels > capture_extent.height;
     camera.lens_span_meters = capture_extent.height * radius / pixels;
     // Center the close-up on a diagonal stretch of the sunlit horizon.
-    camera.position_meters =
-        close ? Vec2d{-radius, 0}.rotate(camera.orientation_rad - 0.5) : Vec2d{};
+    camera.offset = close ? Vec2d{-radius, 0}.rotate(camera.orientation_rad - 0.5) : Vec2d{};
     auto map = view::build_map_view({universe, world::CraftId::invalid, camera, capture_extent});
     const auto body = std::ranges::find(map.draw.bodies, name, &view::MapDiscDraw::name);
     if (body == map.draw.bodies.end()) throw std::runtime_error("missing map body");
@@ -519,6 +525,204 @@ void capture_orbits(
       window.get(), resolver, render::shader::ShaderRegistry(render::shader::embedded_manifest())
   );
 
+  if (mode == Capture::coverage) {
+    const auto save = config::load_save(resolver, app::scene_save_path());
+    if (save.crafts.empty() || !save.crafts.front().orbit)
+      throw std::runtime_error("orbital save has no craft orbit");
+    const auto &seed = *save.crafts.front().orbit;
+    world::Universe initial(world::UniverseConfig{.bodies = bodies, .resources = resources});
+    const auto origin = initial.origin_id(seed.parent_name);
+    const orbit::UniversalPropagator propagator(
+        initial.body(seed.parent_name).gravitational_parameter(),
+        {seed.epoch_sec, seed.state, origin}
+    );
+    const auto half = [](std::uint16_t value) {
+      const int exponent = (value >> 10) & 31;
+      const int fraction = value & 1023;
+      const double sign = value & 0x8000 ? -1.0 : 1.0;
+      if (exponent == 31) return std::numeric_limits<double>::quiet_NaN();
+      if (exponent == 0) return sign * std::ldexp(static_cast<double>(fraction), -24);
+      return sign * std::ldexp(1.0 + fraction / 1024.0, exponent - 15);
+    };
+    const std::array scenarios{
+        std::pair{0, 0.0},
+        std::pair{0, 3 * std::numbers::pi / 4},
+        std::pair{300, 0.0},
+        std::pair{3500, 0.0}
+    };
+    for (const auto [time, angle] : scenarios) {
+      world::Universe universe(world::UniverseConfig{.bodies = bodies, .resources = resources});
+      auto craft = save.crafts.front();
+      craft.orbit = craft::CraftOrbitState{seed.parent_name, propagator.state_at(time), 0};
+      const auto id = universe.add_craft(std::move(craft), save.part_types);
+      (void)universe.step(world::StepRequest::service);
+      view::camera::State camera{id};
+      camera.orientation_rad = angle;
+      auto frame = view::build_flight(camera, {universe, id, visuals, nullptr, coverage_extent});
+      frame.hud = {};
+      frame.resource_table.reset();
+      frame.sprites.clear();
+      frame.lights.clear();
+      frame.post_process.tonemapping = false;
+      frame.post_process.antialiasing = false;
+      frame.post_process.vignette_intensity = 0;
+      renderer.prepare_scene(view::collect_materials(universe));
+      const auto lit = renderer.readback_scene_frame(frame);
+      for (auto &body : frame.planets)
+        body.sun_intensity = 0;
+      const auto all = renderer.readback_scene_frame(frame);
+      const auto bodies_in_frame = frame.planets;
+      frame.planets.clear();
+      const auto base = renderer.readback_scene_frame(frame);
+      const auto sample = [&](const std::vector<std::uint16_t> &pixels, int x, int y, int channel) {
+        return half(
+            pixels[(static_cast<std::size_t>(y) * coverage_extent.width + x) * 4 + channel]
+        );
+      };
+      const auto report = [&](const std::string &name, const std::vector<std::uint16_t> &pixels) {
+        std::size_t dim = 0, opaque = 0;
+        double alpha_min = 1, alpha_max = 0;
+        for (std::size_t i = 0; i < pixels.size(); i += 4) {
+          const double reference = half(base[i]);
+          const double transmission = reference > 1e-6 ? half(pixels[i]) / reference : 1;
+          if (transmission < 0.5) ++dim;
+          if (transmission < 0.01) ++opaque;
+          const double alpha = half(pixels[i + 3]);
+          alpha_min = std::min(alpha_min, alpha);
+          alpha_max = std::max(alpha_max, alpha);
+        }
+        std::cout << name << " T<.5 " << dim << " T<.01 " << opaque << " alpha " << alpha_min
+                  << ".." << alpha_max << " samples";
+        for (int y : {0, coverage_extent.height / 2, coverage_extent.height - 1}) {
+          std::cout << " [";
+          for (int x :
+               {0,
+                coverage_extent.width / 4,
+                coverage_extent.width / 2,
+                3 * coverage_extent.width / 4,
+                coverage_extent.width - 1}) {
+            const double reference = sample(base, x, y, 0);
+            std::cout << ' ' << std::fixed << std::setprecision(3)
+                      << (reference > 1e-6 ? sample(pixels, x, y, 0) / reference : 1);
+          }
+          std::cout << " ]";
+        }
+        std::cout << '\n';
+      };
+      const auto state = universe.sample_live_craft(id)->state;
+      std::cout << "coverage t " << time << " angle " << angle << " position " << state.position.x
+                << ' ' << state.position.y << " size " << coverage_extent.width << 'x'
+                << coverage_extent.height << '\n';
+      report("all", all);
+      if (time == 0 && angle != 0) {
+        const auto ratio = [&](int x) {
+          const double reference = sample(base, x, 360, 0);
+          if (reference <= 1e-6)
+            throw std::runtime_error("coverage check requires a gray background");
+          return sample(all, x, 360, 0) / reference;
+        };
+        const double hit = ratio(960), away = ratio(2880);
+        const double lit_hit = sample(lit, 960, 360, 0);
+        const double dark_hit = sample(all, 960, 360, 0);
+        std::cout << "regression hit " << hit << " away " << away << " scattering "
+                  << lit_hit - dark_hit << '\n';
+        if (hit < 0.75 || hit > 0.87 || std::abs(away - 1.0) > 0.01 || lit_hit <= dark_hit + 1e-5)
+          throw std::runtime_error("perspective atmosphere coverage regression");
+      }
+      for (const auto &body : bodies_in_frame) {
+        if (!body.visual.atmosphere || body.root) continue;
+        const double shell_padding =
+            body.visual.atmosphere->height_meters * body.radius_pixels / body.radius_meters;
+        const double diagonal = std::hypot(coverage_extent.width, coverage_extent.height);
+        const auto padded = view::PlanetGrid::visible(
+            body.center_pixels, body.radius_pixels, coverage_extent, shell_padding + diagonal
+        );
+        const auto perspective = view::PlanetGrid::visible_perspective(
+            body.center_pixels,
+            body.radius_pixels,
+            1.0 + body.visual.atmosphere->height_meters / body.radius_meters,
+            coverage_extent,
+            coverage_extent.height / (2 * std::tan(view::flight_virtual_fov_rad / 2))
+        );
+        std::cout << "grid " << body.name << " old " << bool(padded) << " perspective "
+                  << bool(perspective);
+        if (perspective)
+          std::cout << " origin " << perspective->origin_pixels.x << ','
+                    << perspective->origin_pixels.y << " extent " << perspective->extent.width
+                    << 'x' << perspective->extent.height;
+        std::cout << '\n';
+        if (!perspective) continue;
+        frame.planets = {body};
+        report(body.name, renderer.readback_scene_frame(frame));
+      }
+    }
+    return;
+  }
+
+  if (mode == Capture::blackout) {
+    const auto save = config::load_save(resolver, app::scene_save_path());
+    if (save.crafts.empty() || !save.crafts.front().orbit)
+      throw std::runtime_error("orbital save has no craft orbit");
+    const auto &seed = *save.crafts.front().orbit;
+    world::Universe initial(world::UniverseConfig{.bodies = bodies, .resources = resources});
+    const auto origin = initial.origin_id(seed.parent_name);
+    const orbit::UniversalPropagator propagator(
+        initial.body(seed.parent_name).gravitational_parameter(),
+        {seed.epoch_sec, seed.state, origin}
+    );
+    for (const int time : {-300, -200, -100, 0, 100, 200, 300, 400, 500, 3500}) {
+      world::Universe universe(world::UniverseConfig{.bodies = bodies, .resources = resources});
+      auto craft = save.crafts.front();
+      craft.orbit = craft::CraftOrbitState{seed.parent_name, propagator.state_at(time), 0};
+      const auto id = universe.add_craft(std::move(craft), save.part_types);
+      (void)universe.step(world::StepRequest::service);
+      view::camera::State camera{id};
+      auto frame = view::build_flight(camera, {universe, id, visuals, nullptr, capture_extent});
+      frame.hud = {};
+      frame.resource_table.reset();
+      frame.sprites.clear();
+      frame.lights.clear();
+      frame.post_process.tonemapping = false;
+      frame.post_process.antialiasing = false;
+      frame.post_process.vignette_intensity = 0;
+      renderer.prepare_scene(view::collect_materials(universe));
+      const auto with_atmosphere = renderer.readback_frame(frame);
+      const auto planet = std::ranges::find(frame.planets, "Hamswell", &view::PlanetDraw::name);
+      if (planet == frame.planets.end()) throw std::runtime_error("missing Hamswell");
+      planet->sun_intensity = 0;
+      const auto attenuation_only = renderer.readback_frame(frame);
+      std::erase_if(frame.planets, [](const auto &body) { return body.name == "Hamswell"; });
+      const auto without_atmosphere = renderer.readback_frame(frame);
+      std::size_t darkened = 0;
+      int max_drop = 0;
+      int max_attenuation_drop = 0;
+      std::size_t attenuated = 0;
+      for (std::size_t i = 0; i < with_atmosphere.size(); i += 4) {
+        const int drop = int(without_atmosphere[i]) - int(with_atmosphere[i]);
+        if (drop > 5) ++darkened;
+        max_drop = std::max(max_drop, drop);
+        const int attenuation_drop = int(without_atmosphere[i]) - int(attenuation_only[i]);
+        if (attenuation_drop > 5) ++attenuated;
+        max_attenuation_drop = std::max(max_attenuation_drop, attenuation_drop);
+      }
+      const auto state = universe.sample_live_craft(id)->state;
+      std::cout << "t " << time << " position " << state.position.x << ", " << state.position.y
+                << "; pixels darkened " << darkened << "; max drop " << max_drop
+                << "; attenuation only " << attenuated << "; max drop " << max_attenuation_drop
+                << '\n';
+      if (time == 0 || time == 100 || time == 200 || time == 3500) {
+        write_capture(output / ("blackout-" + std::to_string(time) + "-with.png"), with_atmosphere);
+        write_capture(
+            output / ("blackout-" + std::to_string(time) + "-without.png"), without_atmosphere
+        );
+        write_capture(
+            output / ("blackout-" + std::to_string(time) + "-attenuation.png"), attenuation_only
+        );
+      }
+    }
+    return;
+  }
+
   if (mode == Capture::scattering) {
     // Black out surface radiance while keeping the opaque disc and its atmospheric shadow.
     for (auto &visual : visuals) {
@@ -564,7 +768,7 @@ void capture_orbits(
 
     view::FlightViewState flight;
     auto &camera = flight.camera;
-    camera = view::CameraState{id};
+    camera = view::camera::State{id};
     camera.orientation_rad = attitude;
     flight.post_process.solar_exposure_stops =
         flight.solar_exposure.update(camera.offset_to_sun(universe), universe.ut_sec());
@@ -589,7 +793,9 @@ void capture_orbits(
 int main(int argc, char **argv) {
   Capture mode = Capture::flight;
   const std::string_view option = argc >= 4 ? argv[3] : "";
-  if (option == "--atmosphere") mode = Capture::atmosphere;
+  if (option == "--coverage") mode = Capture::coverage;
+  else if (option == "--blackout") mode = Capture::blackout;
+  else if (option == "--atmosphere") mode = Capture::atmosphere;
   else if (option == "--scattering-only") mode = Capture::scattering;
   else if (option == "--atmosphere-benchmark") mode = Capture::benchmark;
   else if (option == "--atmosphere-sample-count") mode = Capture::sample_count;
@@ -598,7 +804,8 @@ int main(int argc, char **argv) {
   else if (option == "--map-mask") mode = Capture::mask;
   if (argc < 3 || argc > 5 || (argc > 3 && mode == Capture::flight)) {
     std::cerr << "usage: flop_orbit_lighting_capture <assets-directory> <output-directory> "
-                 "[--atmosphere|--scattering-only|--atmosphere-zoom|--atmosphere-benchmark|--"
+                 "[--coverage|--blackout|--atmosphere|--scattering-only|--atmosphere-zoom|--"
+                 "atmosphere-benchmark|--"
                  "atmosphere-sample-count|--atmosphere-background|--map-mask [body]]\n";
     return 2;
   }

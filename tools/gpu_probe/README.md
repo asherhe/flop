@@ -84,3 +84,29 @@ The capture loads the first craft from the bundled orbital test save. At UT zero
 places a copy in a circular, sunlit orbit at 1.1 body radii around Pyrov, Hamswell,
 Gus, and Discus. The camera framing and Sun angle relative to the craft are fixed.
 The tool saves the full 1280 × 720 flight renderer output as one PNG per body.
+
+# Flight atmosphere coverage measurement
+
+Build `flop_orbit_lighting_capture` and run `--coverage` with a copied asset
+root whose `shared/images/space.png` is a solid mid-gray PNG. The check uses
+a 3840 x 720 viewport, propagates the default save orbit while retaining the
+initial lighting epoch, and reads HDR scene color and alpha before post-processing.
+It reports grid coverage and samples each atmospheric body separately. It checks
+that a shell-intersecting ray is attenuated and lit, while an away-facing ray
+remains clear.
+
+For example, on Windows with Python and Pillow installed:
+
+```powershell
+Copy-Item -Recurse assets build/windows-debug/coverage-assets
+python -c "from PIL import Image; Image.new('RGBA',(64,64),(128,128,128,255)).save('build/windows-debug/coverage-assets/shared/images/space.png')"
+build/windows-debug/tools/gpu_probe/flop_orbit_lighting_capture.exe build/windows-debug/coverage-assets build/windows-debug/coverage --coverage
+```
+
+At the initial negative-x orbit position and a 135-degree camera rotation, the
+old screen-plane square culls the entire atmosphere grid despite wide-angle rays
+intersecting the shell. An independent integral gives red transmission about
+0.807 at pixel (960, 360); the GPU measured 0.802 and added 0.025 linear red
+of scattering. A ray at (2880, 360) transmitted 1.000. Scene alpha was 1
+throughout and no other atmosphere grid overlapped the sampled scene.
+The prior `--blackout` mode captures the same orbit at 1280 x 720 for comparison.

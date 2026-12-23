@@ -98,6 +98,7 @@ public:
   );
   std::array<std::uint16_t, 4> readback_normal(const view::FlightDrawData &frame);
   std::array<std::uint16_t, 4> readback_scene(const view::FlightDrawData &frame);
+  std::vector<std::uint16_t> readback_scene_frame(const view::FlightDrawData &frame);
   std::array<std::uint16_t, 4> readback_sanitized(const view::FlightDrawData &frame);
 #endif
 
@@ -166,6 +167,7 @@ private:
   std::array<unsigned, 2> capture_output_extent_{};
   std::array<std::uint8_t, 4> captured_{};
   std::vector<std::uint8_t> captured_frame_;
+  std::vector<std::uint16_t> captured_scene_frame_;
   std::array<std::uint16_t, 4> captured_normal_{};
 #endif
 };

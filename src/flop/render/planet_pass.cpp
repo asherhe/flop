@@ -220,10 +220,17 @@ std::optional<view::PlanetGrid> visible_planet_grid(
     const Scattering *atmosphere,
     double focal_length_pixels = 0
 ) {
-  const double extension =
-      focal_length_pixels > 0 ? std::hypot(viewport.width, viewport.height) : 0;
+  if (atmosphere && focal_length_pixels > 0) {
+    return view::PlanetGrid::visible_perspective(
+        body.center_pixels,
+        body.radius_pixels,
+        1.0 + atmosphere->height / body.radius_meters,
+        viewport,
+        focal_length_pixels
+    );
+  }
   const double padding =
-      atmosphere ? atmosphere->height * body.radius_pixels / body.radius_meters + extension : 0.0;
+      atmosphere ? atmosphere->height * body.radius_pixels / body.radius_meters : 0.0;
   return view::PlanetGrid::visible(body.center_pixels, body.radius_pixels, viewport, padding);
 }
 
