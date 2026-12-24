@@ -921,6 +921,26 @@ std::uint64_t Universe::automatic_surface_reference_revision(CraftId id) const n
   return found == craft_.end() ? 0 : found->second.automatic_surface_reference_revision;
 }
 
+void Universe::reset_reference_mode(CraftId id) noexcept {
+  const auto found = craft_.find(id);
+  if (found == craft_.end()) return;
+  auto &entry = found->second;
+  if (entry.frozen) return;
+  try {
+    const auto sample = sample_live_craft(id);
+    if (!sample || !sample->craft) return;
+    update_velocity_reference(
+        entry,
+        {sample->ut_sec, sample->state, sample->output_origin_id},
+        sample->craft->seed_revision,
+        !entry.solver_owns_motion() && !entry.landed,
+        true
+    );
+  } catch (const std::exception &) {
+    entry.reference_altitude.reset();
+  }
+}
+
 const craft::Craft *Universe::find_craft(CraftId id) const noexcept {
   const auto found = craft_.find(id);
   return found == craft_.end() ? nullptr : found->second.craft.get();
@@ -1153,7 +1173,11 @@ void Universe::publish_tick(double ut_sec) noexcept {
 }
 
 void Universe::update_velocity_reference(
-    CraftEntry &entry, const orbit::OrbitState &sample, std::uint64_t seed_revision, bool coast
+    CraftEntry &entry,
+    const orbit::OrbitState &sample,
+    std::uint64_t seed_revision,
+    bool coast,
+    bool reset
 ) noexcept {
   constexpr double switch_altitude_meters = 10000.0;
   try {
@@ -1162,32 +1186,57 @@ void Universe::update_velocity_reference(
     const auto index = static_cast<std::size_t>(body - body_origin_ids_.begin());
     const double boundary_meters = bodies_[index].config().radius_meters + switch_altitude_meters;
     const bool below = sample.state.position.length() <= boundary_meters;
+
+    // the desired mode follows from the current altitude: surface below the
+    // boundary, orbital above it. the previous state is the craft's current
+    // reference setting, not a stored crossing history.
+    const auto desired =
+        below ? craft::VelocityReference::surface : craft::VelocityReference::orbital;
+    const auto current = entry.craft->velocity_reference();
+
+    // decide whether automatic evaluation may act on the craft this update.
+    // a reset (selection, reload, startup) always re-aligns the mode to the
+    // scenario. during ordinary flight the automatic switch fires only when the
+    // boundary is crossed, so a manual override persists until the craft crosses
+    // the boundary again and a newly added craft keeps its authored default.
     const auto &previous = entry.reference_altitude;
-    bool crossed = previous && previous->below != below;
-    // a rails interval can enter and leave the boundary between committed samples
-    if (!crossed && previous && previous->orbit.origin_id == sample.origin_id &&
-        previous->seed_revision == seed_revision && sample.epoch > previous->orbit.epoch && coast) {
-      try {
-        const double mu = origins_.origin(sample.origin_id).gravitational_parameter;
-        const auto conic = orbit::geometry(mu, previous->orbit);
-        const bool reaches_other_side =
-            below ? conic.apoapsis > boundary_meters : conic.periapsis < boundary_meters;
-        if (reaches_other_side) {
-          const auto apsis = orbit::next_apsis_times(mu, previous->orbit);
-          const auto turn = below ? apsis.apoapsis_ut : apsis.periapsis_ut;
-          crossed = turn && *turn <= sample.epoch;
+    bool act = reset;
+    if (!act && previous) {
+      bool crossed = previous->below != below;
+      // a rails interval can enter and leave the boundary between committed
+      // samples. detect the hidden crossing from the apsis geometry so the
+      // endpoint mode is still corrected when the craft returns to one side.
+      if (!crossed && coast && previous->orbit.origin_id == sample.origin_id &&
+          previous->seed_revision == seed_revision && sample.epoch > previous->orbit.epoch) {
+        try {
+          const double mu = origins_.origin(sample.origin_id).gravitational_parameter;
+          const auto conic = orbit::geometry(mu, previous->orbit);
+          const bool reaches_other_side =
+              below ? conic.apoapsis > boundary_meters : conic.periapsis < boundary_meters;
+          if (reaches_other_side) {
+            const auto apsis = orbit::next_apsis_times(mu, previous->orbit);
+            const auto turn = below ? apsis.apoapsis_ut : apsis.periapsis_ut;
+            crossed = turn && *turn <= sample.epoch;
+          }
+        } catch (const std::exception &) {
+          // retain the valid sample even when an apsis cannot be evaluated
         }
-      } catch (const std::exception &) {
-        // retain the valid sample even when an apsis cannot be evaluated
       }
+      act = crossed;
     }
-    if (crossed) {
-      const auto reference =
-          below ? craft::VelocityReference::surface : craft::VelocityReference::orbital;
-      if (reference == craft::VelocityReference::surface &&
-          entry.craft->velocity_reference() == craft::VelocityReference::orbital)
+
+    if (act) {
+      // velocity and altitude reference switch together: surface with terrain
+      // below the boundary, orbital with datum above it. setting both is
+      // idempotent, so a crossing still corrects the altitude reference even
+      // when the velocity reference already matches the desired mode.
+      // only an automatic orbital to surface switch during flight drives the
+      // camera reference conversion. a reset re-aligns the ui without pulling
+      // the camera, which selection and reload reset separately.
+      if (!reset && desired == craft::VelocityReference::surface &&
+          current == craft::VelocityReference::orbital)
         ++entry.automatic_surface_reference_revision;
-      entry.craft->set_velocity_reference(reference);
+      entry.craft->set_velocity_reference(desired);
       entry.craft->set_altitude_reference(
           below ? craft::AltitudeReference::terrain : craft::AltitudeReference::datum
       );

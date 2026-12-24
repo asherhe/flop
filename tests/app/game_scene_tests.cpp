@@ -1800,3 +1800,60 @@ TEST_CASE("Only automatic orbital to surface switching changes a free flight cam
     CHECK(views.flight.camera.reference() == Reference::free);
   }
 }
+
+TEST_CASE("Selecting a craft resets its reference mode to the scenario") {
+  using namespace flop;
+  using craft::AltitudeReference;
+  using craft::VelocityReference;
+  auto scene = flop::test::orbital_scene();
+  auto &universe = *scene.universe;
+  const auto above = scene.craft.front();
+  // Hamswell has radius 3e6, so a craft within 3.01e6 of its center is below
+  // the ten kilometer boundary.
+  auto below_config = flop::test::powered_stack("below-");
+  below_config.orbit->state = {{3'005'000, 0}, {0, 100}};
+  const auto below = universe.add_craft(std::move(below_config), flop::test::stack_types());
+  scene.craft.push_back(below);
+
+  // a newly added craft keeps its authored default until it is selected
+  CHECK(universe.craft(below).velocity_reference() == VelocityReference::orbital);
+
+  input::PilotController pilot;
+  view::ViewState views;
+  const auto select = [&](world::CraftId id) {
+    return app::switch_active_craft(scene, pilot, views, id);
+  };
+
+  // selecting the above-boundary craft resets it to orbital even after a manual override
+  static_cast<world::CraftAccess &>(universe).mutable_craft(above)->set_velocity_reference(
+      VelocityReference::surface
+  );
+  static_cast<world::CraftAccess &>(universe).mutable_craft(above)->set_altitude_reference(
+      AltitudeReference::terrain
+  );
+  REQUIRE(select(above).status == app::CraftSwitch::Status::changed);
+  CHECK(universe.craft(above).velocity_reference() == VelocityReference::orbital);
+  CHECK(universe.craft(above).altitude_reference() == AltitudeReference::datum);
+  // the flight camera keeps the free view for an above-boundary craft
+  CHECK(views.flight.camera.reference() == view::camera::Reference::free);
+
+  // a manual override on the below-boundary craft, then selecting it resets to surface
+  static_cast<world::CraftAccess &>(universe).mutable_craft(below)->set_velocity_reference(
+      VelocityReference::orbital
+  );
+  static_cast<world::CraftAccess &>(universe).mutable_craft(below)->set_altitude_reference(
+      AltitudeReference::datum
+  );
+  REQUIRE(select(below).status == app::CraftSwitch::Status::changed);
+  CHECK(universe.craft(below).velocity_reference() == VelocityReference::surface);
+  CHECK(universe.craft(below).altitude_reference() == AltitudeReference::terrain);
+  // the flight camera follows the scenario into the surface view below the boundary
+  CHECK(views.flight.camera.reference() == view::camera::Reference::surface);
+
+  // switching back to the above-boundary craft returns the camera to free view;
+  // the surface to free reset applies on selection even though a natural ascent
+  // across the boundary would leave the surface view in place
+  REQUIRE(select(above).status == app::CraftSwitch::Status::changed);
+  CHECK(universe.craft(above).velocity_reference() == VelocityReference::orbital);
+  CHECK(views.flight.camera.reference() == view::camera::Reference::free);
+}

@@ -400,6 +400,13 @@ public:
   [[nodiscard]] const craft::Craft *find_craft(CraftId id) const noexcept override;
   [[nodiscard]] std::uint64_t automatic_surface_reference_revision(CraftId id) const noexcept;
 
+  // Re-align a craft's velocity and altitude reference mode to the scenario by
+  // evaluating its current altitude against the boundary. Call this on craft
+  // selection and on reload so the reference ui state matches the newly active
+  // craft. Unlike the automatic in-flight evaluation, this overrides a manual
+  // reference choice and does not drive the camera reference conversion.
+  void reset_reference_mode(CraftId id) noexcept;
+
   // available once colliders have been installed, including after release to rails
   [[nodiscard]] std::optional<double> craft_interaction_radius_meters(CraftId id) const;
 
@@ -549,7 +556,11 @@ private:
   void publish_tick(double ut_sec) noexcept;
   void update_velocity_references() noexcept;
   void update_velocity_reference(
-      CraftEntry &entry, const orbit::OrbitState &sample, std::uint64_t seed_revision, bool coast
+      CraftEntry &entry,
+      const orbit::OrbitState &sample,
+      std::uint64_t seed_revision,
+      bool coast,
+      bool reset = false
   ) noexcept;
   [[nodiscard]] CoordFrameHandle effect_frame(CraftId craft, bool create);
   void update_nozzle_frames();

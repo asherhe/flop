@@ -3,14 +3,14 @@ craft:
   orbit:
     parent: Hamswell
     pos:
-      x: 3000004.8772727274
+      x: -3000004.8772727274
       y: 0.0
     vel:
       x: 0.0
-      y: 218.16651118457293
+      y: -218.16651118457293
     t0: 0
   rotation:
-    angle: -1.5707963267948966
+    angle: 1.5707963267948966
     momentum: 0
   parts:
   - type: TestingCommandPod
