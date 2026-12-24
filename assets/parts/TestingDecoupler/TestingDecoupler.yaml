@@ -12,23 +12,26 @@ aero:
   angular_damping: 0.05
 
 colliders:
-  - [[-1, -0.25], [1, -0.25], [1, 0.25], [-1, 0.25]]
+  - [[-1, -0.1875], [1, -0.1875], [1, 0.1875], [-1, 0.1875]]
 
 attachment_nodes:
   - name: top
-    pos: { x: 0, y: 0.25 }
+    pos: { x: 0, y: 0.1875 }
   - name: bottom
-    pos: { x: 0, y: -0.25 }
+    pos: { x: 0, y: -0.1875 }
 
 plugins:
   - id: sprite
     type: SpritePlugin
-    size_meters: { x: 2, y: 0.5 }
+    size_meters: { x: 2.0, y: 0.375 }
     pivot: { x: 0.5, y: 0.5 }
     material:
       id: material:craft/lit_sprite
       resources:
         textures:
+          albedo:
+            path: assets/parts/TestingDecoupler/albedo.png
+            color_space: srgb
           normal_map:
             path: assets/parts/TestingDecoupler/normal.png
             color_space: linear

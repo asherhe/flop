@@ -7,7 +7,7 @@ namespace flop::world {
 
 struct PhysicsSettings {
   bool enabled{};
-  physics::WeldSettings weld{8, 6, 1, 1};
+  physics::WeldSettings weld{16, 12, 1, 1};
   RecenterThresholds recenter{100, 10};
   int substeps{4};
   int step_cap{8};
