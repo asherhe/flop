@@ -415,24 +415,80 @@ CraftId Universe::add_craft(
   return id;
 }
 
-AtmosphericPrediction Universe::predict_atmosphere(
+struct Universe::AtmosphericCache {
+  struct Part {
+    Vec2d position_meters;
+    double angle_rad;
+    craft::AeroConfig aero;
+    bool operator==(const Part &) const = default;
+  };
+  struct Inputs {
+    double ut_sec;
+    std::uint64_t revision;
+    double angle_rad;
+    double momentum_kg_m2_per_s;
+    double mass_kg;
+    Vec2d center_meters;
+    double inertia_kg_m2;
+    std::vector<Part> parts;
+    bool operator==(const Inputs &) const = default;
+  };
+  Inputs inputs{};
+  orbit::OrbitPatchSegments ballistic{};
+  double end_ut_sec{};
+  std::size_t search_steps{};
+  std::shared_ptr<const AtmosphericPrediction> result;
+  std::vector<AtmosphericState> steps{};
+};
+
+std::shared_ptr<const AtmosphericPrediction> Universe::predict_atmosphere(
     CraftId id,
     const orbit::OrbitPatchSegments &ballistic,
     double end_ut_sec,
     std::size_t search_steps
 ) const {
   using Status = AtmosphericPredictionStatus;
-  AtmosphericPrediction prediction{{{}, ut_sec_}, {}, {{}, ut_sec_}};
+
   const auto *vehicle = find_craft(id);
   if (!vehicle || vehicle->parts().empty() || landed_state(id) || craft_is_frozen(id) ||
       std::ranges::none_of(bodies_, [](const auto &body) {
         return body.atmosphere().has_value();
       })) {
-    prediction.status = Status::no_passage;
-    return prediction;
+    return std::make_shared<AtmosphericPrediction>(
+        AtmosphericPrediction{{{}, ut_sec_}, {}, {{}, ut_sec_}, Status::no_passage}
+    );
   }
+
+  // bodies, terrain and the origin hierarchy are immutable within this universe
+  const auto mass = vehicle->mass_properties();
+  AtmosphericCache::Inputs inputs{
+      ut_sec_,
+      vehicle->seed_revision(),
+      vehicle->newtonian().angle_rad(),
+      vehicle->newtonian().angular_momentum_kg_m2_per_s(),
+      mass.total_mass_kg,
+      mass.center_of_mass_meters,
+      mass.moment_of_inertia_kg_m2,
+      {}
+  };
+  for (const auto &part : vehicle->parts())
+    inputs.parts.push_back({part.position_meters, part.angle_rad, part.aero});
+  auto &cache = craft_.at(id).atmosphere;
+  const bool unchanged = cache && cache->inputs == inputs;
+  if (unchanged && cache->ballistic == ballistic && cache->end_ut_sec == end_ut_sec &&
+      cache->search_steps == search_steps)
+    return cache->result;
+  auto result = std::make_shared<AtmosphericPrediction>(
+      AtmosphericPrediction{{{}, ut_sec_}, {}, {{}, ut_sec_}}
+  );
+  auto &prediction = *result;
+  auto previous = std::move(cache);
+  cache = std::make_shared<AtmosphericCache>(
+      AtmosphericCache{std::move(inputs), ballistic, end_ut_sec, search_steps, result}
+  );
+  if (unchanged) cache->steps = std::move(previous->steps);
   try {
-    const auto inertia_kg_m2 = vehicle->mass_properties().moment_of_inertia_kg_m2;
+    const auto inertia_kg_m2 = mass.moment_of_inertia_kg_m2;
     const auto spin_rad_per_s =
         inertia_kg_m2 > 0 ? vehicle->newtonian().angular_momentum_kg_m2_per_s() / inertia_kg_m2 : 0;
     for (const auto &patch : ballistic.patches) {
@@ -457,7 +513,7 @@ AtmosphericPrediction Universe::predict_atmosphere(
         prediction.incoming.patches.push_back({patch.orbit, begin_ut_sec, search.searched_through});
       prediction.incoming.searched_through = search.searched_through;
       if (!search.crossing_ut) {
-        if (search.searched_through < limit_ut_sec) return prediction;
+        if (search.searched_through < limit_ut_sec) return result;
         continue;
       }
 
@@ -480,16 +536,29 @@ AtmosphericPrediction Universe::predict_atmosphere(
       prediction.passage.push_back(initial.orbit);
       if (clearance_meters(initial.orbit) <= 0) {
         prediction.status = Status::immediate_contact;
-        return prediction;
+        return result;
       }
-      const auto end = advance_atmosphere(
-          primary,
-          *vehicle,
-          initial,
-          std::min(end_ut_sec, entry_ut_sec + atmospheric_forecast_duration_sec),
-          &prediction.passage,
-          clearance_meters
-      );
+      const auto limit_sec = std::min(end_ut_sec, entry_ut_sec + atmospheric_forecast_duration_sec);
+      auto &steps = cache->steps;
+      if (steps.empty() || steps.front().orbit != initial.orbit) steps = {initial};
+      // the last step may have been clipped to a different horizon. resume at
+      // the preceding adaptive knot so the new endpoint matches a fresh solve.
+      const auto stop = std::ranges::lower_bound(steps, limit_sec, {}, [](const auto &step) {
+        return step.orbit.epoch;
+      });
+      const auto prefix = std::min<std::size_t>(stop - steps.begin(), steps.size() - 1);
+      for (std::size_t i = 1; i < prefix; ++i)
+        prediction.passage.push_back(steps[i].orbit);
+      const auto start = prefix ? steps[prefix - 1] : initial;
+      std::vector<AtmosphericState> tail;
+      const auto end =
+          advance_atmosphere(primary, *vehicle, start, limit_sec, &tail, clearance_meters);
+      for (const auto &step : tail)
+        prediction.passage.push_back(step.orbit);
+      if (end.orbit.epoch > steps.back().orbit.epoch) {
+        steps.resize(std::max<std::size_t>(prefix, 1));
+        steps.insert(steps.end(), tail.begin(), tail.end());
+      }
       if (clearance_meters(end.orbit) <= 0) {
         prediction.status = Status::passage;
       } else if (!in_atmosphere(primary, end.orbit.state)) {
@@ -499,7 +568,7 @@ AtmosphericPrediction Universe::predict_atmosphere(
       } else if (end.orbit.epoch == end_ut_sec && end_ut_sec > entry_ut_sec) {
         prediction.status = Status::passage;
       }
-      return prediction;
+      return result;
     }
     if (prediction.incoming.searched_through == ballistic.searched_through)
       prediction.incoming.endpoint_resolved = ballistic.endpoint_resolved;
@@ -513,7 +582,7 @@ AtmosphericPrediction Universe::predict_atmosphere(
   } catch (const std::invalid_argument &) {
     prediction.status = Status::failed;
   }
-  return prediction;
+  return result;
 }
 
 StageResult Universe::activate_stage(CraftId id) {

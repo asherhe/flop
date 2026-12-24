@@ -167,14 +167,14 @@ TEST_CASE("Passive atmospheric advancement agrees with predicted tumbling motion
   const auto id = add_capsule(universe, {{radius_meters + 32000, 0}, {-25, 2600}}, 0.2, 20);
   constexpr double end_ut = 30;
   const auto prediction = universe.predict_atmosphere(id, nominal(universe, id, end_ut), end_ut);
-  REQUIRE(prediction.passage.size() >= 2);
-  REQUIRE(prediction.passage.back().epoch == end_ut);
+  REQUIRE(prediction->passage.size() >= 2);
+  REQUIRE(prediction->passage.back().epoch == end_ut);
   const auto result = UniverseTickAccess::tick(universe, end_ut);
   REQUIRE_FALSE(result.blocked);
   CHECK(universe.ut_sec() == end_ut);
   const auto actual = universe.sample_live_craft(id).value();
-  CHECK(actual.state.position.approx(prediction.passage.back().state.position, 0, 0.5));
-  CHECK(actual.state.velocity.approx(prediction.passage.back().state.velocity, 0, 0.05));
+  CHECK(actual.state.position.approx(prediction->passage.back().state.position, 0, 0.5));
+  CHECK(actual.state.velocity.approx(prediction->passage.back().state.velocity, 0, 0.05));
   CHECK(std::abs(universe.craft(id).newtonian().angular_momentum_kg_m2_per_s() - 20) > 1);
 }
 
@@ -191,10 +191,10 @@ TEST_CASE(
   CHECK(std::isinf(orbit::geometry(mu, seed).apoapsis));
   constexpr double end_ut = 1000;
   const auto prediction = universe.predict_atmosphere(id, nominal(universe, id, end_ut), end_ut);
-  REQUIRE(prediction.passage.size() >= 2);
-  REQUIRE_FALSE(prediction.outgoing.patches.empty());
-  const auto &last = prediction.passage.back();
-  CHECK(last == prediction.outgoing.patches.front().orbit);
+  REQUIRE(prediction->passage.size() >= 2);
+  REQUIRE_FALSE(prediction->outgoing.patches.empty());
+  const auto &last = prediction->passage.back();
+  CHECK(last == prediction->outgoing.patches.front().orbit);
   CHECK(std::abs(last.state.position.length() - shell) < 1e-3);
   CHECK(last.state.position.dot(last.state.velocity) > 0);
   CHECK(std::isfinite(orbit::geometry(mu, last).apoapsis));
@@ -240,9 +240,9 @@ TEST_CASE("Bound craft lose orbital energy on successive atmospheric passes", "[
     return state.velocity.dot(state.velocity) / 2 - mu / state.position.length();
   };
   const auto motion = universe.predict_atmosphere(id, nominal(universe, id, 1000), 1000);
-  REQUIRE(motion.passage.size() >= 2);
-  REQUIRE_FALSE(motion.outgoing.patches.empty());
-  const auto first_exit = motion.passage.back().epoch;
+  REQUIRE(motion->passage.size() >= 2);
+  REQUIRE_FALSE(motion->outgoing.patches.empty());
+  const auto first_exit = motion->passage.back().epoch;
   REQUIRE_FALSE(UniverseTickAccess::tick(universe, first_exit + 1).blocked);
   const auto first = universe.sample_live_craft(id).value();
   CHECK(orbital_energy(first.state) < orbital_energy(before.state));
@@ -264,9 +264,9 @@ TEST_CASE("A disposal forecast terminates at Hamswell terrain", "[atmosphere]") 
   const auto id = add_capsule(universe, {{radius_meters + 2500, 0}, {-65, 215}}, 0);
   constexpr double end_ut = 180;
   const auto prediction = universe.predict_atmosphere(id, nominal(universe, id, end_ut), end_ut);
-  REQUIRE(prediction.passage.size() >= 2);
-  REQUIRE(prediction.outgoing.patches.empty());
-  const auto hit = prediction.passage.back();
+  REQUIRE(prediction->passage.size() >= 2);
+  REQUIRE(prediction->outgoing.patches.empty());
+  const auto hit = prediction->passage.back();
   REQUIRE(hit.epoch < end_ut);
   TerrainProfile terrain("Hamswell", radius_meters);
   const double longitude = std::atan2(hit.state.position.y, hit.state.position.x) -
@@ -425,6 +425,28 @@ TEST_CASE("Live atmospheric flight distinguishes stable and unstable trim", "[at
 }
 
 TEST_CASE(
+    "Atmospheric forecasts share immutable coverage only for matching inputs", "[atmosphere]"
+) {
+  auto universe = make_universe();
+  const auto id = add_capsule(universe, {{radius_meters + 42000, 0}, {-75, 4700}});
+  const auto arc = nominal(universe, id, 45);
+  const auto first = universe.predict_atmosphere(id, arc, 45);
+  REQUIRE(first->passage.size() > 2);
+  CHECK(first == universe.predict_atmosphere(id, nominal(universe, id, 45), 45));
+  const auto shorter = universe.predict_atmosphere(id, arc, 12);
+  REQUIRE_FALSE(shorter->passage.empty());
+  CHECK(shorter->passage.back().epoch == 12);
+  CHECK(first->passage.back().epoch == 45);
+  auto changed = arc;
+  changed.patches.front().orbit.state.velocity.x += 1;
+  const auto revised = universe.predict_atmosphere(id, changed, 12);
+  REQUIRE_FALSE(revised->passage.empty());
+  CHECK(revised->passage.front() != shorter->passage.front());
+  CHECK(revised != universe.predict_atmosphere(id, changed, 12, 0));
+  CHECK(first->passage == universe.predict_atmosphere(id, arc, 45)->passage);
+}
+
+TEST_CASE(
     "Atmospheric prediction reports churn and simultaneous integration cost", "[atmosphere]"
 ) {
   auto universe = make_universe();
@@ -439,11 +461,11 @@ TEST_CASE(
   const auto perturbed =
       universe.predict_atmosphere(nearby, nominal(universe, nearby, end_ut), end_ut);
   const auto prediction_time = std::chrono::steady_clock::now() - before_prediction;
-  REQUIRE(baseline.passage.size() >= 2);
-  REQUIRE(perturbed.passage.size() >= 2);
-  REQUIRE(baseline.passage.back().epoch == perturbed.passage.back().epoch);
+  REQUIRE(baseline->passage.size() >= 2);
+  REQUIRE(perturbed->passage.size() >= 2);
+  REQUIRE(baseline->passage.back().epoch == perturbed->passage.back().epoch);
   const auto displacement =
-      (baseline.passage.back().state.position - perturbed.passage.back().state.position).length();
+      (baseline->passage.back().state.position - perturbed->passage.back().state.position).length();
   CHECK(displacement < 2);
   // separate simultaneous examples enough to keep the encounter broadphase clear
   auto fleet = make_universe();
@@ -596,22 +618,22 @@ TEST_CASE("Atmospheric predictions distinguish four outcomes without a passage",
       add_capsule(universe, {{radius_meters + terrain.elevation(0) - 1, 0}, {-2, 220}});
   constexpr double end_ut_sec = 10;
   CHECK(
-      universe.predict_atmosphere(clear, nominal(universe, clear, end_ut_sec), end_ut_sec).status ==
+      universe.predict_atmosphere(clear, nominal(universe, clear, end_ut_sec), end_ut_sec)->status ==
       Status::no_passage
   );
   const auto immediate =
       universe.predict_atmosphere(contact, nominal(universe, contact, end_ut_sec), end_ut_sec);
-  CHECK(immediate.status == Status::immediate_contact);
-  CHECK(immediate.passage.size() == 1);
-  CHECK(immediate.outgoing.patches.empty());
+  CHECK(immediate->status == Status::immediate_contact);
+  CHECK(immediate->passage.size() == 1);
+  CHECK(immediate->outgoing.patches.empty());
   const auto partial =
       universe.predict_atmosphere(incoming, nominal(universe, incoming, end_ut_sec), end_ut_sec, 0);
-  CHECK(partial.status == Status::incomplete_coverage);
-  CHECK(partial.incoming.searched_through == 0);
-  CHECK(partial.outgoing.patches.empty());
+  CHECK(partial->status == Status::incomplete_coverage);
+  CHECK(partial->incoming.searched_through == 0);
+  CHECK(partial->outgoing.patches.empty());
   auto invalid = nominal(universe, incoming, end_ut_sec);
   invalid.patches.front().orbit.state.position = {};
-  CHECK(universe.predict_atmosphere(incoming, invalid, end_ut_sec).status == Status::failed);
+  CHECK(universe.predict_atmosphere(incoming, invalid, end_ut_sec)->status == Status::failed);
 }
 
 TEST_CASE("Terrain torque bounds include aerodynamic points outside the hull", "[atmosphere]") {

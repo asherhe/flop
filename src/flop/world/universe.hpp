@@ -351,7 +351,7 @@ public:
   // get CelestialBody by name
   [[nodiscard]] const CelestialBody &body(std::string_view name) const;
   [[nodiscard]] const CelestialBody &body(orbit::OriginId id) const;
-  [[nodiscard]] AtmosphericPrediction predict_atmosphere(
+  [[nodiscard]] std::shared_ptr<const AtmosphericPrediction> predict_atmosphere(
       CraftId id,
       const orbit::OrbitPatchSegments &ballistic,
       double end_ut_sec,
@@ -542,6 +542,7 @@ private:
     bool below;
   };
 
+  struct AtmosphericCache;
   struct CraftEntry {
     std::unique_ptr<craft::Craft> craft;
     orbit::OrbitState published_seed;
@@ -556,6 +557,7 @@ private:
     std::optional<TerrainContact> pending_touchdown{};
     std::optional<ReferenceAltitudeSample> reference_altitude{};
     std::uint64_t automatic_surface_reference_revision{};
+    mutable std::shared_ptr<AtmosphericCache> atmosphere{};
 
     [[nodiscard]] bool solver_owns_motion() const noexcept {
       return motion_authority == MotionAuthority::neighborhood ||

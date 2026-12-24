@@ -490,8 +490,9 @@ std::span<const TrajectoryPath> MapTrajectory::update(
   }
 
   const auto &forecast = forecast_;
-  const auto atmospheric =
+  const auto prediction =
       universe.predict_atmosphere(id, forecast.segments, request_->end_ut, search_steps);
+  const auto &atmospheric = *prediction;
   if (atmospheric.status != world::AtmosphericPredictionStatus::no_passage) {
     auto incoming = sample_trajectory_paths(atmospheric.incoming, origins, ut);
     paths_ = std::move(incoming.paths);

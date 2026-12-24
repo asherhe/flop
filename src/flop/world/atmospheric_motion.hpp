@@ -74,7 +74,7 @@ public:
     const craft::Craft &craft,
     AtmosphericState state,
     double end_ut_sec,
-    std::vector<orbit::OrbitState> *samples = nullptr,
+    std::vector<AtmosphericState> *samples = nullptr,
     const std::function<double(const orbit::OrbitState &)> &ground_clearance_meters = {},
     double step_limit_sec = atmospheric_coast_step_limit_sec
 ) {
@@ -231,7 +231,7 @@ public:
       }
     }
     state = next;
-    if (samples) samples->push_back(state.orbit);
+    if (samples) samples->push_back(state);
   }
   return state;
 }

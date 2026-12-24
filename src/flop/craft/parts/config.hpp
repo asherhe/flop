@@ -21,6 +21,7 @@ struct AeroConfig {
   double transverse_m2{};
   Vec2d application_point_meters;
   double angular_damping_m5_per_s{};
+  bool operator==(const AeroConfig &) const = default;
 };
 
 struct PartTypeConfig {
