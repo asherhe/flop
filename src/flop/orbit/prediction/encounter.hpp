@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include "flop/orbit/state.hpp"
@@ -34,6 +35,24 @@ struct SOISearchResult {
 };
 
 inline constexpr std::size_t DEFAULT_ENCOUNTER_STEP_LIMIT = 250000;
+
+// a conic, a sampled passage in its native frame, or a corotating point
+struct EncounterArc {
+  OrbitState seed;
+  std::span<const OrbitState> samples{};
+  std::optional<double> spin_rad_per_s{};
+
+  [[nodiscard]] StateVectors state_at(const OriginHierarchy &origins, double ut_sec) const;
+};
+
+[[nodiscard]] EncounterSearchResult search_encounter_arcs(
+    const OriginHierarchy &origins,
+    EncounterArc first,
+    EncounterArc second,
+    double begin_ut_sec,
+    double end_ut_sec,
+    std::size_t step_limit = DEFAULT_ENCOUNTER_STEP_LIMIT
+);
 
 // gets a list of encounters with the given orbit over the requested time interval.
 // both orbits must name the same frame in frames. propagation uses that frame's gravity.
