@@ -9,11 +9,6 @@
 struct SDL_GPUTexture;
 struct SDL_GPUSampler;
 
-namespace flop::view {
-struct SpriteSunlight;
-struct SpritePlanetShine;
-} // namespace flop::view
-
 namespace flop::render::shader {
 
 using Float2 = std::array<float, 2>;
@@ -28,23 +23,12 @@ struct QuadGeometry {
   Float4 xy_axis;
 };
 
-struct SpriteLightingInputs {
-  const view::SpriteSunlight &sun;
-  const view::SpritePlanetShine &planet_shine;
-};
-
-struct TerrainInputs {
-  Float4 albedo;
-  Float2 world_to_view;
-};
-
 struct UniformProviders {
   const QuadGeometry &quad;
   const CameraUniforms &camera;
-  const SpriteLightingInputs *sprite_lighting{};
   const Float4 *particle_color{};
   const Float4 *sprite_rotation{};
-  const TerrainInputs *terrain{};
+  const Float4 *terrain_albedo{};
 };
 
 template <class Inputs> using UniformReader = const void *(*)(const Inputs &);
@@ -64,7 +48,7 @@ template <class Inputs> struct UniformBuffer {
 
 using ShaderCBuffer = UniformBuffer<UniformProviders>;
 
-enum class TextureSource { material, local_light, lighting };
+enum class TextureSource { material, lighting };
 
 struct ShaderTexture {
   Stage stage;

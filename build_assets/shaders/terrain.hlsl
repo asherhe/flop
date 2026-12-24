@@ -2,7 +2,7 @@ cbuffer Camera : register(b0, space1) {
   float4 pixel_to_clip;
 };
 
-cbuffer TerrainLighting : register(b0, space3) {
+cbuffer TerrainMaterial : register(b0, space3) {
   // linear rgb albedo with straight alpha
   float4 terrain_albedo;
 };

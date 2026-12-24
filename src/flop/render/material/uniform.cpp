@@ -15,7 +15,6 @@
 #include "flop/config/load.hpp"
 #include "flop/config/material_config.hpp"
 #include "flop/render/shader/binding.hpp"
-#include "flop/view/lighting.hpp"
 
 namespace flop::render::material {
 namespace {
@@ -59,34 +58,10 @@ std::optional<AutomaticUniform> automatic_uniform(
     return automatic_uniform_from<[](const UniformProviders &inputs) -> const auto & {
       return *inputs.sprite_rotation;
     }>(DrawKind::sprite);
-  if (stage == Stage::vertex && buffer == "TerrainNormal" && field == "world_to_view")
+  if (buffer == "TerrainMaterial" && field == "terrain_albedo")
     return automatic_uniform_from<[](const UniformProviders &inputs) -> const auto & {
-      return inputs.terrain->world_to_view;
+      return *inputs.terrain_albedo;
     }>(DrawKind::terrain);
-  if (buffer == "TerrainLighting") {
-    if (field == "terrain_albedo")
-      return automatic_uniform_from<[](const UniformProviders &inputs) -> const auto & {
-        return inputs.terrain->albedo;
-      }>(DrawKind::terrain);
-  }
-  if (buffer == "SpriteLighting") {
-    if (field == "sun_direction")
-      return automatic_uniform_from<[](const UniformProviders &inputs) -> const auto & {
-        return inputs.sprite_lighting->sun.direction;
-      }>(DrawKind::sprite);
-    if (field == "sun_color")
-      return automatic_uniform_from<[](const UniformProviders &inputs) -> const auto & {
-        return inputs.sprite_lighting->sun.color;
-      }>(DrawKind::sprite);
-    if (field == "planet_shine_direction_and_spread")
-      return automatic_uniform_from<[](const UniformProviders &inputs) -> const auto & {
-        return inputs.sprite_lighting->planet_shine.direction_and_spread;
-      }>(DrawKind::sprite);
-    if (field == "planet_shine_color")
-      return automatic_uniform_from<[](const UniformProviders &inputs) -> const auto & {
-        return inputs.sprite_lighting->planet_shine.color;
-      }>(DrawKind::sprite);
-  }
   return std::nullopt;
 }
 

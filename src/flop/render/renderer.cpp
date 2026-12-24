@@ -207,28 +207,18 @@ std::vector<std::uint8_t> rgba_frame(
 }
 #endif
 
-struct SceneLightTextures {
-  SDL_GPUTexture *local{};
-  SDL_GPUTexture *combined{};
-};
-
 void bind_material(
     SDL_GPUCommandBuffer *commands,
     SDL_GPURenderPass *pass,
     const shader::ShaderResources &resources,
     const shader::UniformProviders &inputs,
-    SceneLightTextures lights,
+    SDL_GPUTexture *lighting,
     std::vector<std::byte> &scratch
 ) {
   for (const auto &buffer : resources.cbuffers)
     shader::push_uniforms(commands, buffer, inputs, scratch);
   for (const auto &texture : resources.textures) {
-    auto *source = texture.texture;
-    switch (texture.source) {
-    case shader::TextureSource::material: break;
-    case shader::TextureSource::local_light: source = lights.local; break;
-    case shader::TextureSource::lighting: source = lights.combined; break;
-    }
+    auto *source = texture.source == shader::TextureSource::lighting ? lighting : texture.texture;
     shader::bind_texture(pass, {texture.stage, texture.slot}, source, texture.sampler);
   }
 }
@@ -239,11 +229,10 @@ void bind_sprite_material(
     const shader::ShaderResources &resources,
     const view::SpriteDraw &sprite,
     const shader::CameraUniforms &camera,
-    SceneLightTextures lights,
+    SDL_GPUTexture *lighting,
     std::vector<std::byte> &scratch
 ) {
   const auto quad = pack_sprite_geometry(sprite);
-  const shader::SpriteLightingInputs lighting{sprite.sun, sprite.planet_shine};
   const shader::Float4 rotation{
       static_cast<float>(std::cos(sprite.angle_rad)),
       static_cast<float>(std::sin(sprite.angle_rad)),
@@ -254,8 +243,8 @@ void bind_sprite_material(
       commands,
       pass,
       resources,
-      {.quad = quad, .camera = camera, .sprite_lighting = &lighting, .sprite_rotation = &rotation},
-      lights,
+      {.quad = quad, .camera = camera, .sprite_rotation = &rotation},
+      lighting,
       scratch
   );
 }
@@ -371,7 +360,9 @@ struct Renderer::TerrainPass {
     if (transfer) SDL_ReleaseGPUTransferBuffer(device, transfer);
   }
 
-  bool upload(SDL_GPUCommandBuffer *commands, const Strips &strips) {
+  bool upload(
+      SDL_GPUCommandBuffer *commands, const Strips &strips, const view::BackgroundFraming &framing
+  ) {
     std::size_t count = 0;
     constexpr auto max_vertices = std::numeric_limits<Uint32>::max() / sizeof(Vertex);
     for (const auto draws : strips) {
@@ -403,12 +394,14 @@ struct Renderer::TerrainPass {
     }
     auto *out = static_cast<Vertex *>(SDL_MapGPUTransferBuffer(device, transfer, true));
     if (!out) throw failure("map terrain transfer buffer");
+    const auto c = static_cast<float>(framing.cos_orientation);
+    const auto s = static_cast<float>(framing.sin_orientation);
     for (const auto draws : strips)
       for (const auto &draw : draws)
         for (std::size_t i = 0; i < draw.vertices.size(); ++i) {
           const auto &point = draw.vertices[i];
           const auto up = i < draw.up_normals.size() ? draw.up_normals[i] : view::PointF{0, 1};
-          *out++ = {point.x, point.y, up.x, up.y};
+          *out++ = {point.x, point.y, c * up.x - s * up.y, s * up.x + c * up.y};
         }
     SDL_UnmapGPUTransferBuffer(device, transfer);
     auto *copy = SDL_BeginGPUCopyPass(commands);
@@ -425,9 +418,8 @@ struct Renderer::TerrainPass {
       SDL_GPURenderPass *pass,
       const shader::CameraUniforms &projection,
       const Strips &strips,
-      SceneLightTextures lights,
+      SDL_GPUTexture *lighting,
       std::vector<std::byte> &scratch,
-      const shader::Float2 &world_to_view,
       bool normals
   ) {
     SDL_BindGPUGraphicsPipeline(pass, normals ? normal_pipeline : pipeline);
@@ -439,13 +431,13 @@ struct Renderer::TerrainPass {
     for (const auto draws : strips) {
       for (const auto &draw : draws) {
         const auto &c = draw.color;
-        const shader::TerrainInputs inputs{{c.r, c.g, c.b, 1}, world_to_view};
+        const shader::Float4 albedo{c.r, c.g, c.b, 1};
         bind_material(
             commands,
             pass,
             resources,
-            {.quad = quad, .camera = projection, .terrain = &inputs},
-            lights,
+            {.quad = quad, .camera = projection, .terrain_albedo = &albedo},
+            lighting,
             scratch
         );
         SDL_DrawGPUPrimitives(pass, static_cast<Uint32>(draw.vertices.size()), 1, first, 0);
@@ -594,7 +586,13 @@ Renderer::Renderer(
          grid_slots,
          pipelines_->get(directional, {.enabled = false}, scene_format)}
     });
-    uniform_scratch_.reserve(lighting_passes_->point_light.uniforms.bytes.size());
+    uniform_scratch_.reserve(
+        std::max(
+            {lighting_passes_->point_light.uniforms.bytes.size(),
+             lighting_passes_->point_light.camera.bytes.size(),
+             lighting_passes_->grid.uniforms.bytes.size()}
+        )
+    );
 
     SDL_GPUSamplerCreateInfo sampler{};
     sampler.min_filter = SDL_GPU_FILTER_NEAREST;
@@ -756,10 +754,9 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
     targets.resize(width, height);
     bool draw_terrain = false;
     const TerrainPass::Strips flight_strips{frame.terrain};
-    const shader::Float2 world_to_view{
-        static_cast<float>(std::cos(frame.orientation_rad)),
-        static_cast<float>(-std::sin(frame.orientation_rad))
-    };
+    const auto framing = view::BackgroundFraming::make(
+        frame.orientation_rad, {static_cast<int>(targets.width), static_cast<int>(targets.height)}
+    );
     if (draw_geometry && !frame.terrain.empty()) {
       if (!terrain_pass_) {
         terrain_pass_ = std::make_unique<TerrainPass>(
@@ -773,7 +770,7 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
             *pipelines_
         );
       }
-      draw_terrain = terrain_pass_->upload(commands, flight_strips);
+      draw_terrain = terrain_pass_->upload(commands, flight_strips, framing);
     }
 
     if (draw_geometry && !frame.planets.empty()) {
@@ -793,9 +790,7 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
     auto *normal_pass = SDL_BeginGPURenderPass(commands, &normal_target, 1, nullptr);
     if (!normal_pass) throw failure("begin normal render pass");
     if (draw_terrain)
-      terrain_pass_->draw(
-          commands, normal_pass, camera, flight_strips, {}, uniform_scratch_, world_to_view, true
-      );
+      terrain_pass_->draw(commands, normal_pass, camera, flight_strips, {}, uniform_scratch_, true);
     if (draw_geometry) {
       SDL_GPUGraphicsPipeline *bound_pipeline = nullptr;
       for (std::size_t i = 0; i < frame.sprites.size(); ++i) {
@@ -852,15 +847,12 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
           light_pass, directional.grid_textures[i], targets.directional[i], directional_sampler_
       );
     SDL_DrawGPUPrimitives(light_pass, 3, 1, 0, 0);
-    SDL_EndGPURenderPass(light_pass);
-
-    light_target.load_op = SDL_GPU_LOADOP_LOAD;
-    light_pass = SDL_BeginGPURenderPass(commands, &light_target, 1, nullptr);
-    if (!light_pass) throw failure("begin point light render pass");
     const auto &point_light = lighting_passes_->point_light;
-    SDL_BindGPUGraphicsPipeline(light_pass, point_light.pipeline);
-    shader::bind_texture(light_pass, point_light.normal_texture, targets.normal, sprite_sampler_);
-    if (draw_geometry) {
+    if (draw_geometry && std::ranges::any_of(frame.lights, [](const auto &light) {
+          return light.outer_radius_pixels > 0.0f;
+        })) {
+      SDL_BindGPUGraphicsPipeline(light_pass, point_light.pipeline);
+      shader::bind_texture(light_pass, point_light.normal_texture, targets.normal, sprite_sampler_);
       shader::push_uniforms(commands, point_light.camera, camera, uniform_scratch_);
       for (const auto &light : frame.lights) {
         if (!(light.outer_radius_pixels > 0.0f)) continue;
@@ -877,9 +869,6 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
       }
     }
     SDL_EndGPURenderPass(light_pass);
-    // legacy and final material bindings share the combined lighting texture
-    const SceneLightTextures lights{targets.light, targets.light};
-
     SDL_GPUColorTargetInfo target{};
     target.texture = targets.scene;
     target.clear_color = SDL_FColor{0.0f, 0.0f, 0.0f, 1.0f};
@@ -892,9 +881,6 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
     if (!pass) throw failure("SDL_BeginGPURenderPass");
     // draw the star field first so geometry draws over it; the exposure stage in
     // post fades it near the sun and reveals it in deep space.
-    const auto framing = view::BackgroundFraming::make(
-        frame.orientation_rad, {static_cast<int>(targets.width), static_cast<int>(targets.height)}
-    );
     background_pass_->record(commands, pass, framing);
     scene_pass.reset();
     target.load_op = SDL_GPU_LOADOP_LOAD;
@@ -913,7 +899,7 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
     if (draw_geometry) {
       if (draw_terrain)
         terrain_pass_->draw(
-            commands, pass, camera, flight_strips, lights, uniform_scratch_, world_to_view, false
+            commands, pass, camera, flight_strips, targets.light, uniform_scratch_, false
         );
       SDL_GPUGraphicsPipeline *pipeline = nullptr;
       const auto bind_pipeline = [&](const PreparedMaterial &prepared) {
@@ -937,7 +923,7 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
             pass,
             prepared.material.passes.at("main").resources,
             {.quad = geometry, .camera = camera, .particle_color = &particle.color},
-            lights,
+            targets.light,
             uniform_scratch_
         );
         SDL_DrawGPUPrimitives(pass, 4, 1, 0, 0);
@@ -952,7 +938,7 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
             prepared.material.passes.at("main").resources,
             draw,
             camera,
-            lights,
+            targets.light,
             uniform_scratch_
         );
         SDL_DrawGPUPrimitives(pass, 4, 1, 0, 0);

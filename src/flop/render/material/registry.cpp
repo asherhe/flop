@@ -38,7 +38,6 @@ struct Layout {
 };
 
 TextureSource texture_source(std::string_view name) {
-  if (name == "local_light") return TextureSource::local_light;
   if (name == "lighting") return TextureSource::lighting;
   return TextureSource::material;
 }

@@ -412,7 +412,7 @@ TEST_CASE("Sprite patches merge authored fields and reset them when switching ma
               "size_meters: {x: 1, y: 1}\npivot: {x: 0.5, y: 0.5}\n"
               "material:\n  id: material:craft/lit_sprite\n  blend: alpha\n"
               "  resources:\n    cbuffers:\n"
-              "      SpriteLighting: {sun_direction: [0, 0, 1, 0], sun_color: [1, 1, 1, 1]}\n"
+              "      FixtureLighting: {sun_direction: [0, 0, 1, 0], sun_color: [1, 1, 1, 1]}\n"
           ),
           "assets/parts/fixture.yaml"
       )
@@ -422,7 +422,7 @@ TEST_CASE("Sprite patches merge authored fields and reset them when switching ma
       ConfigView(
           YAML::Load(
               "material:\n  blend: opaque\n  resources:\n    cbuffers:\n"
-              "      SpriteLighting: {sun_direction: [-1, 0, 0, 0]}\n"
+              "      FixtureLighting: {sun_direction: [-1, 0, 0, 0]}\n"
           ),
           "craft.yaml"
       )
@@ -431,7 +431,7 @@ TEST_CASE("Sprite patches merge authored fields and reset them when switching ma
   REQUIRE(material.settings.blend);
   CHECK_FALSE(material.settings.blend->enabled);
   const auto &cbuffers = material.settings.resources.cbuffers;
-  const auto &fields = cbuffers.at("SpriteLighting");
+  const auto &fields = cbuffers.at("FixtureLighting");
   CHECK(std::get<std::vector<std::string>>(fields.at("sun_direction").value)[0] == "-1");
   CHECK(fields.at("sun_color").source_address == "assets/parts/fixture.yaml");
   flop::config::apply_part_plugin_fields(

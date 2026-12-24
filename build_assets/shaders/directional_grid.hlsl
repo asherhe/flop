@@ -23,13 +23,27 @@ float half_chord(float radius, float impact) {
 }
 
 // optical depth along the forward ray, clipped to the source and the atmosphere
-float3 transmittance(float2 body_to_receiver, float2 direction, float source_distance) {
+float3 transmittance(float2 body_to_receiver, float2 direction, float source_distance,
+                     float far_chord_fraction, float solar_limb_distance = 0.0) {
   float radius = body.z, shell = radius + body.w;
   if (body.w <= 0.0) return 1.0;
+  if (solar_limb_distance > 0.0 && solar_limb_distance < radius) {
+    // The mean-radius atmosphere begins at sea level even where terrain lies below it.
+    body_to_receiver *= radius / solar_limb_distance;
+    solar_limb_distance = radius;
+  }
   float impact = abs(cross_2d(body_to_receiver, direction));
   if (impact >= shell) return 1.0;
 
   float t = -dot(body_to_receiver, direction);
+  if (impact < radius && t > 0.0 && solar_limb_distance >= radius) {
+    // Once the center ray is blocked, represent the exposed portion of the
+    // disc by its limiting ray at the limb, ending at the point of contact.
+    // The shrinking segment into the solid would brighten the exposed disc.
+    impact = radius;
+    t = half_chord(solar_limb_distance, radius);
+    far_chord_fraction = 0.0;
+  }
   float h = half_chord(shell, impact);
   float begin = max(0.0, t - h);
   float end = min(source_distance, t + h);
@@ -44,6 +58,11 @@ float3 transmittance(float2 body_to_receiver, float2 direction, float source_dis
       if (t > 0.0) return 1.0;
       begin = max(begin, exit);
     }
+  } else if (t > begin) {
+    // At a grazing center ray the neighboring blocked rays only traverse the
+    // near half of the shell. Restore the far half as the solar disc clears
+    // the limb so the column meets the clipped interval at tangency.
+    end = lerp(min(end, t), end, far_chord_fraction);
   }
   if (end <= begin) return 1.0;
 
@@ -102,17 +121,24 @@ DirectionalLight sample_sun(float2 receiver, float2 body_to_receiver) {
   float2 direction = to_sun / distance;
   float angle = asin(saturate(sun.z / distance));
   float visibility = 1.0;
+  float far_chord_fraction = 1.0;
   float body_distance = length(body_to_receiver);
+  float solar_limb_distance = 0.0;
   if (body.z > 0.0 && body_distance < distance) {
     float2 to_body = body_distance > 0.0 ? -body_to_receiver / body_distance : direction;
     float separation = abs(atan2(cross_2d(direction, to_body), dot(direction, to_body)));
     float occluder_angle = asin(saturate(body.z / max(body_distance, body.z)));
     visibility = disc_visibility(angle, occluder_angle, separation);
+    far_chord_fraction = smoothstep(0.0, angle, separation - occluder_angle);
+    solar_limb_distance = body_distance;
   }
   float intensity = sun.w / distance;
   intensity *= intensity;
   light.direction_spread = float4(direction, 0.0, angle);
-  light.color = float4(intensity * transmittance(body_to_receiver, direction, distance), visibility);
+  light.color = float4(
+      intensity * transmittance(
+          body_to_receiver, direction, distance, far_chord_fraction, solar_limb_distance),
+      visibility);
   return light;
 }
 
@@ -145,7 +171,7 @@ DirectionalLight sample_shine(float2 receiver, float2 body_to_receiver) {
   float strength = 0.5 * fraction * angle_effect * ratio * ratio;
   light.direction_spread = float4(direction, 0.0, sine / (sine + 1.0));
   light.color = float4(shine_color * strength *
-                       transmittance(body_to_receiver, direction, source_distance), 1.0);
+                       transmittance(body_to_receiver, direction, source_distance, 1.0), 1.0);
   return light;
 }
 

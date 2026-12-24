@@ -583,7 +583,7 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
       result.hud.auto_steer = auto_steer_draw(
           craft,
           sample,
-          camera.orientation_rad,
+          result.orientation_rad,
           projection.project(center),
           AutoSteerPlacement::craft_center,
           context.maneuver_direction,
@@ -630,7 +630,7 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
               plugin->id(),
               part_position,
               project(part_position),
-              sprite_angle - camera.orientation_rad,
+              sprite_angle - result.orientation_rad,
               sprite->visual(),
               pixels,
           });
