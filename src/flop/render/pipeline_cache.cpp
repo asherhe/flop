@@ -114,8 +114,21 @@ SDL_GPUGraphicsPipeline *PipelineCache::get(
       SDL_GPUVertexAttribute{0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, 0},
       SDL_GPUVertexAttribute{1, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, 2 * sizeof(float)},
   };
+  // terrain vertices carry pixel position, up normal, and incident sun color
+  const SDL_GPUVertexBufferDescription terrain_buffer{
+      0, 7 * sizeof(float), SDL_GPU_VERTEXINPUTRATE_VERTEX, 0
+  };
+  const std::array terrain_attributes{
+      SDL_GPUVertexAttribute{0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, 0},
+      SDL_GPUVertexAttribute{1, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, 2 * sizeof(float)},
+      SDL_GPUVertexAttribute{2, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, 4 * sizeof(float)},
+  };
   if (layout == VertexLayout::trajectory) {
     info.vertex_input_state = {&position_buffer, 1, attributes.data(), attributes.size()};
+  } else if (layout == VertexLayout::terrain) {
+    info.vertex_input_state = {
+        &terrain_buffer, 1, terrain_attributes.data(), terrain_attributes.size()
+    };
   }
   info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP;
   info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;

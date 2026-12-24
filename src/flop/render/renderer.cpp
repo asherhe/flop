@@ -259,9 +259,8 @@ struct Renderer::TerrainPass {
   struct Lighting {
     shader::Float4 albedo;
     shader::Float4 sun_direction;
-    shader::Float4 sun_color;
   };
-  using Vertex = std::array<float, 4>;
+  using Vertex = std::array<float, 7>;
   using Strips = std::array<std::span<const view::TerrainDraw>, 1>;
   SDL_GPUDevice *device;
   SDL_GPUGraphicsPipeline *pipeline;
@@ -280,7 +279,7 @@ struct Renderer::TerrainPass {
   ) :
       device(device),
       pipeline(pipelines.get(
-          program, {.enabled = false}, scene_format, PipelineCache::VertexLayout::trajectory, true
+          program, {.enabled = false}, scene_format, PipelineCache::VertexLayout::terrain, true
       )),
       camera(
           shader::prepare_uniform_buffer<shader::CameraUniforms>(
@@ -299,8 +298,7 @@ struct Renderer::TerrainPass {
               format,
               "TerrainLighting",
               {{"terrain_albedo", shader::uniform_source<Lighting, &Lighting::albedo>()},
-               {"sun_direction", shader::uniform_source<Lighting, &Lighting::sun_direction>()},
-               {"sun_color", shader::uniform_source<Lighting, &Lighting::sun_color>()}}
+               {"sun_direction", shader::uniform_source<Lighting, &Lighting::sun_direction>()}}
           )
       ),
       local_light(shader::find_texture_slot(program, format, "local_light")) {}
@@ -348,7 +346,11 @@ struct Renderer::TerrainPass {
           const auto &point = draw.vertices[i];
           const auto up =
               i < draw.up_normals.size() ? draw.up_normals[i] : view::PointF{0, 1};
-          *out++ = {point.x, point.y, up.x, up.y};
+          const auto sun = i < draw.sun_colors.size()
+                               ? draw.sun_colors[i]
+                               : std::array<float, 3>{draw.sun.color[0], draw.sun.color[1],
+                                                      draw.sun.color[2]};
+          *out++ = {point.x, point.y, up.x, up.y, sun[0], sun[1], sun[2]};
         }
     SDL_UnmapGPUTransferBuffer(device, transfer);
     auto *copy = SDL_BeginGPUCopyPass(commands);
@@ -381,7 +383,7 @@ struct Renderer::TerrainPass {
         shader::push_uniforms(
             commands,
             lighting,
-            Lighting{{c.r, c.g, c.b, 1}, draw.sun.direction, draw.sun.color},
+            Lighting{{c.r, c.g, c.b, 1}, draw.sun.direction},
             scratch
         );
         SDL_DrawGPUPrimitives(pass, static_cast<Uint32>(draw.vertices.size()), 1, first, 0);

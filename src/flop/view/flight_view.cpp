@@ -429,6 +429,13 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
           TerrainDraw draw{color->srgb_to_linear(), {}};
           draw.color.a = 1;
           draw.sun = insolation;
+          const auto atmosphere = sun_atmosphere(*visual, body.config().radius_meters);
+          const auto vertex_sun = [&](Vec2d body_to_point) {
+            const Sunlight lit =
+                atmosphere ? attenuate_sunlight(insolation, body_to_point, *atmosphere)
+                           : insolation;
+            return std::array<float, 3>{lit.color[0], lit.color[1], lit.color[2]};
+          };
           if (visible.solid_viewport) {
             const float w = static_cast<float>(projection.viewport.width);
             const float h = static_cast<float>(projection.viewport.height);
@@ -438,6 +445,7 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
             draw.up_normals.assign(
                 4, {static_cast<float>(up.x), static_cast<float>(up.y)}
             );
+            draw.sun_colors.assign(4, vertex_sun(up * body.config().radius_meters));
           } else {
             const auto &v = projection.viewport;
             const double view_radius = std::max({
@@ -450,16 +458,21 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
             const double depth = 4 * view_radius + 4 * world::TerrainProfile::maximum_elevation_m;
             draw.vertices.reserve(2 * visible.surface.size());
             draw.up_normals.reserve(2 * visible.surface.size());
+            draw.sun_colors.reserve(2 * visible.surface.size());
             for (const auto &vertex : visible.surface) {
               const PointF up{
                   static_cast<float>(-vertex.inward.x), static_cast<float>(-vertex.inward.y)
               };
               draw.vertices.push_back(project(vertex.camera_relative_meters));
               draw.up_normals.push_back(up);
+              // the bottom fill vertex inherits the surface vertex sun color
+              const auto sun_color = vertex_sun(vertex.camera_relative_meters - pos);
+              draw.sun_colors.push_back(sun_color);
               draw.vertices.push_back(
                   project(vertex.camera_relative_meters + depth * vertex.inward)
               );
               draw.up_normals.push_back(up);
+              draw.sun_colors.push_back(sun_color);
             }
           }
           result.terrain.push_back(std::move(draw));
@@ -522,6 +535,12 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
           sun_visibility(to_sun, craft_position, sun->config().radius_meters, shadow_radius);
       for (std::size_t i = 0; i < 3; ++i)
         sunlight.color[i] *= visibility;
+      const auto visual =
+          std::ranges::find_if(visuals, [&](const auto &v) { return v.name == parent.name; });
+      if (visual != visuals.end()) {
+        if (const auto atmosphere = sun_atmosphere(*visual, radius))
+          sunlight = attenuate_sunlight(sunlight, craft_position, *atmosphere);
+      }
     }
     if (sun != universe.bodies().end() && parent.parent) {
       const auto visual =

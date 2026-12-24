@@ -3,6 +3,7 @@
 #include <array>
 #include <optional>
 
+#include "flop/config/body_visual_config.hpp"
 #include "flop/math/vec2.hpp"
 
 namespace flop::view {
@@ -43,6 +44,28 @@ PlanetShine compute_planet_shine(
 );
 
 Sunlight compute_sunlight(Vec2d to_sun);
+
+// visual atmosphere parameters for sun-ray transmittance, parsed from the
+// authored scattering material so lit surfaces match the haze
+struct SunAtmosphere {
+  double radius_meters{};
+  double height_meters{};
+  double rayleigh_height_meters{};
+  double mie_height_meters{};
+  // extinction coefficients per meter, linear rgb
+  std::array<float, 3> rayleigh{};
+  std::array<float, 3> mie{};
+};
+
+[[nodiscard]] std::optional<SunAtmosphere> sun_atmosphere(
+    const config::BodyVisualConfig &visual, double radius_meters
+);
+
+// attenuate sun color by transmittance along the single ray from the shaded
+// point toward the sun, disregarding terrain
+[[nodiscard]] Sunlight attenuate_sunlight(
+    Sunlight sunlight, Vec2d body_to_point, const SunAtmosphere &atmosphere
+);
 
 class SolarExposure {
 public:

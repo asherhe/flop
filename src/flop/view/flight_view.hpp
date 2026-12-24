@@ -61,6 +61,9 @@ struct TerrainDraw {
   std::vector<PointF> vertices;
   // local radial up per vertex in world xy, parallel to vertices
   std::vector<PointF> up_normals;
+  // incident sun color per vertex, parallel to vertices, already attenuated
+  // through the atmosphere along each surface vertex sun ray
+  std::vector<std::array<float, 3>> sun_colors;
   Sunlight sun;
 };
 struct SpriteDraw {
