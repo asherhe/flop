@@ -27,7 +27,12 @@ TEST_CASE("The linked shader package contains reflected craft sprite variants") 
       CHECK(entry.reflection.uniform_buffers.size() == entry.uniform_buffers);
       CHECK(entry.reflection.textures.size() == entry.samplers);
       if (stage == "vertex") CHECK_FALSE(entry.reflection.uniform_buffers.empty());
-      else CHECK_FALSE(entry.reflection.textures.empty());
+      else {
+        CHECK(entry.reflection.uniform_buffers.empty());
+        REQUIRE(entry.reflection.textures.size() == 3);
+        for (const std::string_view name : {"albedo", "emission_map", "lighting"})
+          CHECK(std::ranges::count(entry.reflection.textures, name, &ReflectedTexture::name) == 1);
+      }
       if (format == "spirv") spirv = &entry;
       else dxil = &entry;
     }
@@ -38,13 +43,16 @@ TEST_CASE("The linked shader package contains reflected craft sprite variants") 
     CHECK(spirv->storage_buffers == dxil->storage_buffers);
     REQUIRE(spirv->reflection.textures.size() == dxil->reflection.textures.size());
     for (const auto &texture : spirv->reflection.textures) {
-      const auto match = std::ranges::find(dxil->reflection.textures, texture.slot, &ReflectedTexture::slot);
+      const auto match =
+          std::ranges::find(dxil->reflection.textures, texture.slot, &ReflectedTexture::slot);
       REQUIRE(match != dxil->reflection.textures.end());
       CHECK(match->name == texture.name);
     }
     REQUIRE(spirv->reflection.uniform_buffers.size() == dxil->reflection.uniform_buffers.size());
     for (const auto &buffer : spirv->reflection.uniform_buffers) {
-      const auto match = std::ranges::find(dxil->reflection.uniform_buffers, buffer.slot, &ReflectedUniformBuffer::slot);
+      const auto match = std::ranges::find(
+          dxil->reflection.uniform_buffers, buffer.slot, &ReflectedUniformBuffer::slot
+      );
       REQUIRE(match != dxil->reflection.uniform_buffers.end());
       REQUIRE(buffer.members.size() == match->members.size());
       for (std::size_t i = 0; i < buffer.members.size(); ++i) {
