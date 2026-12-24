@@ -134,7 +134,9 @@ DirectionalLight sample_sun(float2 receiver, float2 body_to_receiver) {
   }
   float intensity = sun.w / distance;
   intensity *= intensity;
-  light.direction_spread = float4(direction, 0.0, angle);
+  // set z to 0.3 so that parts facing the viewer are better illuminated; the
+  // lighting pass normalizes this before taking the diffuse dot product.
+  light.direction_spread = float4(normalize(float3(direction, 0.3)), angle);
   light.color = float4(
       intensity * transmittance(
           body_to_receiver, direction, distance, far_chord_fraction, solar_limb_distance),
