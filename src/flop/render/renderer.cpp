@@ -41,11 +41,6 @@ constexpr material::BlendState add{
     {material::BlendFactor::one, material::BlendFactor::one}
 };
 
-struct NormalInputs {
-  const shader::QuadGeometry &quad;
-  shader::Float4 rotation;
-};
-
 struct PointLightInputs {
   shader::Float4 center_radii;
   shader::Float2 falloff_z_offset;
@@ -169,23 +164,57 @@ std::vector<std::uint8_t> rgba_frame(
 }
 #endif
 
+struct SceneLightTextures {
+  SDL_GPUTexture *local{};
+  SDL_GPUTexture *combined{};
+};
+
 void bind_material(
     SDL_GPUCommandBuffer *commands,
     SDL_GPURenderPass *pass,
     const shader::ShaderResources &resources,
     const shader::UniformProviders &inputs,
-    SDL_GPUTexture *local_light,
+    SceneLightTextures lights,
     std::vector<std::byte> &scratch
 ) {
   for (const auto &buffer : resources.cbuffers)
     shader::push_uniforms(commands, buffer, inputs, scratch);
-  for (const auto &texture : resources.textures)
-    shader::bind_texture(
-        pass,
-        {texture.stage, texture.slot},
-        texture.texture ? texture.texture : local_light,
-        texture.sampler
-    );
+  for (const auto &texture : resources.textures) {
+    auto *source = texture.texture;
+    switch (texture.source) {
+    case shader::TextureSource::material: break;
+    case shader::TextureSource::local_light: source = lights.local; break;
+    case shader::TextureSource::lighting: source = lights.combined; break;
+    }
+    shader::bind_texture(pass, {texture.stage, texture.slot}, source, texture.sampler);
+  }
+}
+
+void bind_sprite_material(
+    SDL_GPUCommandBuffer *commands,
+    SDL_GPURenderPass *pass,
+    const shader::ShaderResources &resources,
+    const view::SpriteDraw &sprite,
+    const shader::CameraUniforms &camera,
+    SceneLightTextures lights,
+    std::vector<std::byte> &scratch
+) {
+  const auto quad = pack_sprite_geometry(sprite);
+  const shader::SpriteLightingInputs lighting{sprite.sun, sprite.planet_shine};
+  const shader::Float4 rotation{
+      static_cast<float>(std::cos(sprite.angle_rad)),
+      static_cast<float>(std::sin(sprite.angle_rad)),
+      0,
+      0
+  };
+  bind_material(
+      commands,
+      pass,
+      resources,
+      {.quad = quad, .camera = camera, .sprite_lighting = &lighting, .sprite_rotation = &rotation},
+      lights,
+      scratch
+  );
 }
 
 } // namespace
@@ -242,12 +271,6 @@ struct Renderer::FlightTargets {
 
 struct Renderer::LightingPasses {
   struct {
-    shader::UniformBuffer<NormalInputs> uniforms;
-    shader::UniformBuffer<shader::CameraUniforms> camera;
-    shader::TextureSlot albedo, normal_map;
-    SDL_GPUGraphicsPipeline *pipeline;
-  } normal;
-  struct {
     shader::UniformBuffer<PointLightInputs> uniforms;
     shader::UniformBuffer<shader::CameraUniforms> camera;
     shader::TextureSlot normal_texture;
@@ -256,52 +279,23 @@ struct Renderer::LightingPasses {
 };
 
 struct Renderer::TerrainPass {
-  struct Lighting {
-    shader::Float4 albedo;
-    shader::Float4 sun_direction;
-  };
   using Vertex = std::array<float, 7>;
   using Strips = std::array<std::span<const view::TerrainDraw>, 1>;
   SDL_GPUDevice *device;
+  material::Material material;
   SDL_GPUGraphicsPipeline *pipeline;
-  shader::UniformBuffer<shader::CameraUniforms> camera;
-  shader::UniformBuffer<Lighting> lighting;
-  shader::TextureSlot local_light;
   SDL_GPUBuffer *vertices{};
   SDL_GPUTransferBuffer *transfer{};
   Uint32 capacity{};
 
-  TerrainPass(
-      SDL_GPUDevice *device,
-      const shader::Shader &program,
-      shader::ShaderFormat format,
-      PipelineCache &pipelines
-  ) :
-      device(device),
-      pipeline(pipelines.get(
-          program, {.enabled = false}, scene_format, PipelineCache::VertexLayout::terrain, true
-      )),
-      camera(
-          shader::prepare_uniform_buffer<shader::CameraUniforms>(
-              program,
-              format,
-              "Camera",
-              {{"pixel_to_clip",
-                shader::uniform_source<
-                    shader::CameraUniforms,
-                    &shader::CameraUniforms::pixel_to_clip>()}}
-          )
-      ),
-      lighting(
-          shader::prepare_uniform_buffer<Lighting>(
-              program,
-              format,
-              "TerrainLighting",
-              {{"terrain_albedo", shader::uniform_source<Lighting, &Lighting::albedo>()},
-               {"sun_direction", shader::uniform_source<Lighting, &Lighting::sun_direction>()}}
-          )
-      ),
-      local_light(shader::find_texture_slot(program, format, "local_light")) {}
+  TerrainPass(SDL_GPUDevice *device, material::Material prepared, PipelineCache &pipelines) :
+      device(device), material(std::move(prepared)), pipeline(pipelines.get(
+                                                         material.passes.at("main").shader,
+                                                         material.blend,
+                                                         scene_format,
+                                                         PipelineCache::VertexLayout::terrain,
+                                                         true
+                                                     )) {}
 
   ~TerrainPass() {
     if (vertices) SDL_ReleaseGPUBuffer(device, vertices);
@@ -344,12 +338,11 @@ struct Renderer::TerrainPass {
       for (const auto &draw : draws)
         for (std::size_t i = 0; i < draw.vertices.size(); ++i) {
           const auto &point = draw.vertices[i];
-          const auto up =
-              i < draw.up_normals.size() ? draw.up_normals[i] : view::PointF{0, 1};
-          const auto sun = i < draw.sun_colors.size()
-                               ? draw.sun_colors[i]
-                               : std::array<float, 3>{draw.sun.color[0], draw.sun.color[1],
-                                                      draw.sun.color[2]};
+          const auto up = i < draw.up_normals.size() ? draw.up_normals[i] : view::PointF{0, 1};
+          const auto sun =
+              i < draw.sun_colors.size()
+                  ? draw.sun_colors[i]
+                  : std::array<float, 3>{draw.sun.color[0], draw.sun.color[1], draw.sun.color[2]};
           *out++ = {point.x, point.y, up.x, up.y, sun[0], sun[1], sun[2]};
         }
     SDL_UnmapGPUTransferBuffer(device, transfer);
@@ -367,23 +360,25 @@ struct Renderer::TerrainPass {
       SDL_GPURenderPass *pass,
       const shader::CameraUniforms &projection,
       const Strips &strips,
-      SDL_GPUTexture *light_texture,
-      SDL_GPUSampler *light_sampler,
+      SceneLightTextures lights,
       std::vector<std::byte> &scratch
   ) {
     SDL_BindGPUGraphicsPipeline(pass, pipeline);
-    shader::push_uniforms(commands, camera, projection, scratch);
-    shader::bind_texture(pass, local_light, light_texture, light_sampler);
+    const auto &resources = material.passes.at("main").resources;
+    const shader::QuadGeometry quad{};
     const SDL_GPUBufferBinding binding{vertices, 0};
     SDL_BindGPUVertexBuffers(pass, 0, &binding, 1);
     Uint32 first = 0;
     for (const auto draws : strips) {
       for (const auto &draw : draws) {
         const auto &c = draw.color;
-        shader::push_uniforms(
+        const shader::TerrainInputs inputs{{c.r, c.g, c.b, 1}, draw.sun.direction};
+        bind_material(
             commands,
-            lighting,
-            Lighting{{c.r, c.g, c.b, 1}, draw.sun.direction},
+            pass,
+            resources,
+            {.quad = quad, .camera = projection, .terrain = &inputs},
+            lights,
             scratch
         );
         SDL_DrawGPUPrimitives(pass, static_cast<Uint32>(draw.vertices.size()), 1, first, 0);
@@ -395,6 +390,7 @@ struct Renderer::TerrainPass {
 struct Renderer::PreparedMaterial {
   material::Material material;
   SDL_GPUGraphicsPipeline *pipeline;
+  SDL_GPUGraphicsPipeline *normal_pipeline;
 };
 
 Renderer::Renderer(
@@ -457,7 +453,6 @@ Renderer::Renderer(
     pipelines_ = std::make_unique<PipelineCache>(device_, format);
     materials_ = std::make_unique<material::MaterialRegistry>(resolver, shader_registry_, format);
 
-    const auto &normal = shader_registry_.find("shader:craft/normal");
     const auto &point_light = shader_registry_.find("shader:point_light");
     const auto prepare_camera = [format](const shader::Shader &shader) {
       return shader::prepare_uniform_buffer<shader::CameraUniforms>(
@@ -471,28 +466,6 @@ Renderer::Renderer(
       );
     };
     lighting_passes_ = std::make_unique<LightingPasses>(LightingPasses{
-        {shader::prepare_uniform_buffer<NormalInputs>(
-             normal,
-             format,
-             "NormalGeometry",
-             {{"origin_pixels",
-               shader::uniform_source<
-                   NormalInputs,
-                   [](const NormalInputs &inputs) -> const auto & {
-                     return inputs.quad.origin_pixels;
-                   }>()},
-              {"xy_axis",
-               shader::uniform_source<
-                   NormalInputs,
-                   [](const NormalInputs &inputs) -> const auto & {
-                     return inputs.quad.xy_axis;
-                   }>()},
-              {"rotation", shader::uniform_source<NormalInputs, &NormalInputs::rotation>()}}
-         ),
-         prepare_camera(normal),
-         shader::find_texture_slot(normal, format, "albedo"),
-         shader::find_texture_slot(normal, format, "normal_map"),
-         pipelines_->get(normal, alpha, scene_format)},
         {shader::prepare_uniform_buffer<PointLightInputs>(
              point_light,
              format,
@@ -507,12 +480,7 @@ Renderer::Renderer(
          shader::find_texture_slot(point_light, format, "normal_texture"),
          pipelines_->get(point_light, add, scene_format)}
     });
-    uniform_scratch_.reserve(
-        std::max(
-            lighting_passes_->normal.uniforms.bytes.size(),
-            lighting_passes_->point_light.uniforms.bytes.size()
-        )
-    );
+    uniform_scratch_.reserve(lighting_passes_->point_light.uniforms.bytes.size());
 
     SDL_GPUSamplerCreateInfo sampler{};
     sampler.min_filter = SDL_GPU_FILTER_NEAREST;
@@ -593,17 +561,22 @@ const Renderer::PreparedMaterial &Renderer::prepare_material(
   auto &cache = draw_kind == material::DrawKind::sprite ? sprite_materials_ : particle_materials_;
   if (const auto existing = cache.find(config); existing != cache.end()) return *existing->second;
   auto material = materials_->prepare(*config, draw_kind, *textures_, sprite_sampler_);
-  for (const auto &buffer : material.resources().cbuffers)
-    uniform_scratch_.reserve(buffer.bytes.size());
+  for (const auto &[pass, program] : material.passes)
+    for (const auto &buffer : program.resources.cbuffers)
+      uniform_scratch_.reserve(buffer.bytes.size());
   auto *pipeline = pipelines_->get(
-      material.shader(),
-      material.blend(),
+      material.passes.at("main").shader,
+      material.blend,
       scene_format,
       PipelineCache::VertexLayout::procedural,
       true
   );
-  auto prepared =
-      std::make_unique<PreparedMaterial>(PreparedMaterial{std::move(material), pipeline});
+  SDL_GPUGraphicsPipeline *normal_pipeline = nullptr;
+  if (const auto normal = material.passes.find("normal"); normal != material.passes.end())
+    normal_pipeline = pipelines_->get(normal->second.shader, alpha, scene_format);
+  auto prepared = std::make_unique<PreparedMaterial>(
+      PreparedMaterial{std::move(material), pipeline, normal_pipeline}
+  );
   return *cache.emplace(config, std::move(prepared)).first->second;
 }
 
@@ -667,7 +640,14 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
     if (draw_geometry && !frame.terrain.empty()) {
       if (!terrain_pass_) {
         terrain_pass_ = std::make_unique<TerrainPass>(
-            device_, shader_registry_.find("shader:terrain"), shader_format_, *pipelines_
+            device_,
+            materials_->prepare(
+                {.material_id = "material:terrain", .settings = {}},
+                material::DrawKind::terrain,
+                *textures_,
+                sprite_sampler_
+            ),
+            *pipelines_
         );
       }
       draw_terrain = terrain_pass_->upload(commands, flight_strips);
@@ -689,37 +669,24 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
     normal_target.store_op = SDL_GPU_STOREOP_STORE;
     auto *normal_pass = SDL_BeginGPURenderPass(commands, &normal_target, 1, nullptr);
     if (!normal_pass) throw failure("begin normal render pass");
-    const auto &normal = lighting_passes_->normal;
-    SDL_BindGPUGraphicsPipeline(normal_pass, normal.pipeline);
     if (draw_geometry) {
-      auto bound_camera = camera;
-      shader::push_uniforms(commands, normal.camera, bound_camera, uniform_scratch_);
+      SDL_GPUGraphicsPipeline *bound_pipeline = nullptr;
       for (std::size_t i = 0; i < frame.sprites.size(); ++i) {
-        const auto &resources = sprites[i]->material.resources();
-        if (!resources.albedo || !resources.normal_map) continue;
-        const auto &sprite = frame.sprites[i];
-        auto sprite_camera = camera;
-        if (const auto &value = resources.pixel_to_clip_override)
-          std::copy_n(value->value.begin(), value->components, sprite_camera.pixel_to_clip.begin());
-        if (sprite_camera.pixel_to_clip != bound_camera.pixel_to_clip) {
-          shader::push_uniforms(commands, normal.camera, sprite_camera, uniform_scratch_);
-          bound_camera = sprite_camera;
+        const auto &prepared = *sprites[i];
+        if (!prepared.normal_pipeline) continue;
+        if (bound_pipeline != prepared.normal_pipeline) {
+          bound_pipeline = prepared.normal_pipeline;
+          SDL_BindGPUGraphicsPipeline(normal_pass, bound_pipeline);
         }
-        auto quad = pack_sprite_geometry(sprite);
-        if (const auto &value = resources.origin_pixels_override)
-          std::copy_n(value->value.begin(), value->components, quad.origin_pixels.begin());
-        if (const auto &value = resources.xy_axis_override)
-          std::copy_n(value->value.begin(), value->components, quad.xy_axis.begin());
-        const NormalInputs inputs{
-            quad,
-            {static_cast<float>(std::cos(sprite.angle_rad)),
-             static_cast<float>(std::sin(sprite.angle_rad)),
-             0,
-             0}
-        };
-        shader::push_uniforms(commands, normal.uniforms, inputs, uniform_scratch_);
-        shader::bind_texture(normal_pass, normal.albedo, resources.albedo, sprite_sampler_);
-        shader::bind_texture(normal_pass, normal.normal_map, resources.normal_map, sprite_sampler_);
+        bind_sprite_material(
+            commands,
+            normal_pass,
+            prepared.material.passes.at("normal").resources,
+            frame.sprites[i],
+            camera,
+            {},
+            uniform_scratch_
+        );
         SDL_DrawGPUPrimitives(normal_pass, 4, 1, 0, 0);
       }
     }
@@ -752,6 +719,7 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
       }
     }
     SDL_EndGPURenderPass(light_pass);
+    const SceneLightTextures lights{targets.light, targets.light};
 
     SDL_GPUColorTargetInfo target{};
     target.texture = targets.scene;
@@ -785,9 +753,7 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
     if (!pass) throw failure("begin flight geometry pass");
     if (draw_geometry) {
       if (draw_terrain)
-        terrain_pass_->draw(
-            commands, pass, camera, flight_strips, targets.light, sprite_sampler_, uniform_scratch_
-        );
+        terrain_pass_->draw(commands, pass, camera, flight_strips, lights, uniform_scratch_);
       SDL_GPUGraphicsPipeline *pipeline = nullptr;
       const auto bind_pipeline = [&](const PreparedMaterial &prepared) {
         if (pipeline == prepared.pipeline) return;
@@ -808,9 +774,9 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
         bind_material(
             commands,
             pass,
-            prepared.material.resources(),
+            prepared.material.passes.at("main").resources,
             {.quad = geometry, .camera = camera, .particle_color = &particle.color},
-            targets.light,
+            lights,
             uniform_scratch_
         );
         SDL_DrawGPUPrimitives(pass, 4, 1, 0, 0);
@@ -819,14 +785,13 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
         const auto &draw = frame.sprites[i];
         const auto &prepared = *sprites[i];
         bind_pipeline(prepared);
-        const auto geometry = pack_sprite_geometry(draw);
-        const shader::SpriteLightingInputs lighting{draw.sun, draw.planet_shine};
-        bind_material(
+        bind_sprite_material(
             commands,
             pass,
-            prepared.material.resources(),
-            {.quad = geometry, .camera = camera, .sprite_lighting = &lighting},
-            targets.light,
+            prepared.material.passes.at("main").resources,
+            draw,
+            camera,
+            lights,
             uniform_scratch_
         );
         SDL_DrawGPUPrimitives(pass, 4, 1, 0, 0);

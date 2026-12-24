@@ -1,4 +1,6 @@
-shader: shader:craft/lit_sprite
+shader:
+  main: shader:craft/lit_sprite
+  normal: shader:craft/normal
 blend: alpha
 resources:
   textures:

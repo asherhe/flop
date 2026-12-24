@@ -20,24 +20,17 @@
 namespace flop::render::material {
 namespace {
 
-using shader::GeometryOverride;
 using shader::ScalarType;
-using shader::ShaderResources;
 using shader::Stage;
 using shader::UniformProviders;
 
 struct AutomaticUniform {
   shader::UniformSource<UniformProviders> source;
   std::optional<DrawKind> draw_kind{};
-  std::optional<GeometryOverride> ShaderResources::*geometry_override{};
 };
 
-template <auto Read>
-AutomaticUniform automatic_uniform_from(
-    std::optional<DrawKind> draw_kind,
-    std::optional<GeometryOverride> ShaderResources::*geometry_override = nullptr
-) {
-  return {shader::uniform_source<UniformProviders, Read>(), draw_kind, geometry_override};
+template <auto Read> AutomaticUniform automatic_uniform_from(std::optional<DrawKind> draw_kind) {
+  return {shader::uniform_source<UniformProviders, Read>(), draw_kind};
 }
 
 std::optional<AutomaticUniform> automatic_uniform(
@@ -46,22 +39,36 @@ std::optional<AutomaticUniform> automatic_uniform(
   if (buffer == "Camera" && field == "pixel_to_clip")
     return automatic_uniform_from<[](const UniformProviders &inputs) -> const auto & {
       return inputs.camera.pixel_to_clip;
-    }>(std::nullopt, &ShaderResources::pixel_to_clip_override);
+    }>(std::nullopt);
   const bool particle_geometry = stage == Stage::vertex && buffer == "ParticleGeometry";
   if (buffer == "SpriteGeometry" || particle_geometry) {
     if (field == "origin_pixels")
       return automatic_uniform_from<[](const UniformProviders &inputs) -> const auto & {
         return inputs.quad.origin_pixels;
-      }>(std::nullopt, &ShaderResources::origin_pixels_override);
+      }>(std::nullopt);
     if (field == "xy_axis")
       return automatic_uniform_from<[](const UniformProviders &inputs) -> const auto & {
         return inputs.quad.xy_axis;
-      }>(std::nullopt, &ShaderResources::xy_axis_override);
+      }>(std::nullopt);
   }
   if (particle_geometry && field == "color")
     return automatic_uniform_from<[](const UniformProviders &inputs) -> const auto & {
       return *inputs.particle_color;
     }>(DrawKind::particle);
+  if (stage == Stage::vertex && buffer == "NormalGeometry" && field == "rotation")
+    return automatic_uniform_from<[](const UniformProviders &inputs) -> const auto & {
+      return *inputs.sprite_rotation;
+    }>(DrawKind::sprite);
+  if (buffer == "TerrainLighting") {
+    if (field == "terrain_albedo")
+      return automatic_uniform_from<[](const UniformProviders &inputs) -> const auto & {
+        return inputs.terrain->albedo;
+      }>(DrawKind::terrain);
+    if (field == "sun_direction")
+      return automatic_uniform_from<[](const UniformProviders &inputs) -> const auto & {
+        return inputs.terrain->sun_direction;
+      }>(DrawKind::terrain);
+  }
   if (buffer == "SpriteLighting") {
     if (field == "sun_direction")
       return automatic_uniform_from<[](const UniformProviders &inputs) -> const auto & {
@@ -120,7 +127,6 @@ std::array<T, 4> decode_uniform(const config::MaterialUniformConfig &value, unsi
 } // namespace
 
 void prepare_uniform_field(
-    shader::ShaderResources &resources,
     shader::ShaderCBuffer &buffer,
     std::string_view buffer_name,
     const shader::ReflectedUniformMember &field,
@@ -128,10 +134,6 @@ void prepare_uniform_field(
     const config::MaterialUniformConfig *value
 ) {
   const auto automatic = automatic_uniform(buffer.stage, buffer_name, field.name);
-  if (automatic && automatic->geometry_override && field.components > automatic->source.components)
-    throw std::runtime_error(
-        "Uniform " + std::string(field.name) + " exceeds the supported geometry size"
-    );
   if (!value) {
     if (!automatic)
       throw std::runtime_error("Missing uniform value for " + std::string(field.name));
@@ -152,16 +154,6 @@ void prepare_uniform_field(
         components.data(),
         sizeof(components.front()) * field.components
     );
-    if (automatic && automatic->geometry_override) {
-      GeometryOverride geometry{{}, field.components};
-      std::transform(
-          components.begin(),
-          components.begin() + field.components,
-          geometry.value.begin(),
-          [](auto component) { return static_cast<float>(component); }
-      );
-      resources.*automatic->geometry_override = geometry;
-    }
   };
   if (field.type == ScalarType::float32) {
     copy(decode_uniform<float>(*value, field.components));

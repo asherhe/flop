@@ -16,6 +16,7 @@ namespace {
 
 using shader::ShaderFormat;
 using shader::Stage;
+using shader::TextureSource;
 
 struct UniformLayout {
   std::string name;
@@ -28,12 +29,19 @@ struct TextureLayout {
   std::string name;
   Stage stage;
   unsigned slot;
+  TextureSource source;
 };
 
 struct Layout {
   std::vector<UniformLayout> buffers;
   std::vector<TextureLayout> textures;
 };
+
+TextureSource texture_source(std::string_view name) {
+  if (name == "local_light") return TextureSource::local_light;
+  if (name == "lighting") return TextureSource::lighting;
+  return TextureSource::material;
+}
 
 Layout read_layout(const Shader &shader, ShaderFormat format) {
   Layout layout;
@@ -49,7 +57,10 @@ Layout read_layout(const Shader &shader, ShaderFormat format) {
     for (const auto &texture : code.reflection.textures) {
       if (texture.slot >= code.samplers || !texture_slots.insert(texture.slot).second)
         throw std::runtime_error("Invalid texture slot for " + std::string(texture.name));
-      layout.textures.push_back({std::string(texture.name), stage, texture.slot});
+      const auto source = texture_source(texture.name);
+      if (source != TextureSource::material && stage != Stage::fragment)
+        throw std::runtime_error("Scene lighting requires a fragment texture");
+      layout.textures.push_back({std::string(texture.name), stage, texture.slot, source});
     }
     if (texture_slots.size() != code.samplers)
       throw std::runtime_error("Shader texture count does not match reflection");
@@ -84,13 +95,15 @@ void validate_names(const config::MaterialResourcesConfig &resources, const Layo
     }
   }
   for (const auto &[name, texture] : resources.textures) {
-    if (std::ranges::find(layout.textures, name, &TextureLayout::name) != layout.textures.end())
+    const bool scene_lighting = texture_source(name) != TextureSource::material;
+    if (!scene_lighting &&
+        std::ranges::find(layout.textures, name, &TextureLayout::name) != layout.textures.end())
       continue;
+    const auto message =
+        scene_lighting ? "Cannot author scene lighting texture " + name : "Unknown texture " + name;
     if (const auto *file = std::get_if<config::AssetReference>(&texture.source))
-      throw config::ConfigError(
-          file->source_address, file->key_path, file->mark, "Unknown texture " + name
-      );
-    throw std::runtime_error("Unknown texture " + name);
+      throw config::ConfigError(file->source_address, file->key_path, file->mark, message);
+    throw std::runtime_error(message);
   }
 }
 
@@ -121,8 +134,12 @@ SDL_GPUTexture *load_texture(TextureCache &textures, const config::MaterialTextu
 struct MaterialRegistry::Definition {
   config::AssetPath path;
   config::MaterialConfig config;
-  const Shader &shader;
-  std::shared_ptr<const Layout> layout;
+  struct Pass {
+    const Shader &shader;
+    std::shared_ptr<const Layout> layout;
+  };
+  std::map<std::string, Pass, std::less<>> passes;
+  Layout inputs;
 };
 
 MaterialRegistry::MaterialRegistry(
@@ -138,14 +155,25 @@ MaterialRegistry::MaterialRegistry(
     const std::string id = "material:" + name;
     auto definition = config::load_config<config::MaterialConfig>(resolver, path);
     try {
-      if (!shaders.contains(definition.shader_id))
-        throw std::runtime_error("Unknown shader " + definition.shader_id);
-      const auto &shader = shaders.find(definition.shader_id);
-      auto &layout = layouts[&shader];
-      if (!layout) layout = std::make_shared<Layout>(read_layout(shader, format));
-      validate_names(definition.settings.resources, *layout);
-      auto entry =
-          std::make_unique<Definition>(Definition{path, std::move(definition), shader, layout});
+      auto entry = std::make_unique<Definition>(Definition{path, std::move(definition), {}, {}});
+      for (const auto &[pass, shader_id] : entry->config.shaders) {
+        if (!shaders.contains(shader_id))
+          throw std::runtime_error("Unknown shader " + shader_id + " for pass " + pass);
+        const auto &shader = shaders.find(shader_id);
+        auto &layout = layouts[&shader];
+        if (!layout) layout = std::make_shared<Layout>(read_layout(shader, format));
+        entry->passes.emplace(pass, Definition::Pass{shader, layout});
+        entry->inputs.buffers.insert(
+            entry->inputs.buffers.end(), layout->buffers.begin(), layout->buffers.end()
+        );
+        entry->inputs.textures.insert(
+            entry->inputs.textures.end(), layout->textures.begin(), layout->textures.end()
+        );
+      }
+      validate_names(entry->config.settings.resources, entry->inputs);
+      for (const auto &input : entry->inputs.textures)
+        if (input.source != TextureSource::material && !entry->passes.contains("normal"))
+          throw std::runtime_error("Scene lighting requires a normal shader");
       if (!definitions_.emplace(id, std::move(entry)).second)
         throw std::runtime_error("Duplicate material ID " + id);
     } catch (const config::ConfigError &) {
@@ -180,39 +208,46 @@ Material MaterialRegistry::prepare(
   const auto &definition = *it->second;
   const auto &overrides = instance.settings.resources;
   const auto &defaults = definition.config.settings.resources;
-  const auto &layout = *definition.layout;
-  ShaderResources resources;
+  Material material{instance.settings.blend.value_or(*definition.config.settings.blend), {}};
   try {
-    validate_names(overrides, layout);
-    for (const auto &entry : layout.buffers) {
-      shader::ShaderCBuffer buffer{entry.stage, entry.slot, std::vector<std::byte>(entry.size), {}};
-      for (const auto &field : entry.fields) {
-        const std::string name(field.name);
-        const auto *value = find_field(overrides, entry.name, name);
-        if (!value) value = find_field(defaults, entry.name, name);
-        prepare_uniform_field(resources, buffer, entry.name, field, draw_kind, value);
-      }
-      resources.cbuffers.push_back(std::move(buffer));
-    }
-    // Select a single source by name before asking the cache to upload anything.
+    if (draw_kind == DrawKind::particle && definition.passes.contains("normal"))
+      throw std::runtime_error("Particle draws cannot use materials with a normal shader");
+    validate_names(overrides, definition.inputs);
     std::map<std::string_view, SDL_GPUTexture *> resolved;
-    for (const auto &entry : layout.textures) {
-      const auto authored = overrides.textures.find(entry.name);
-      const auto fallback = defaults.textures.find(entry.name);
-      auto &texture = resolved[entry.name];
-      if (!texture) {
-        if (authored != overrides.textures.end())
-          texture = load_texture(textures, authored->second);
-        else if (fallback != defaults.textures.end())
-          texture = load_texture(textures, fallback->second);
-        else if (entry.name != "local_light")
-          throw std::runtime_error("Missing texture " + entry.name);
+    for (const auto &[pass, program] : definition.passes) {
+      ShaderResources resources;
+      for (const auto &entry : program.layout->buffers) {
+        shader::ShaderCBuffer buffer{
+            entry.stage, entry.slot, std::vector<std::byte>(entry.size), {}
+        };
+        for (const auto &field : entry.fields) {
+          const std::string name(field.name);
+          const auto *value = find_field(overrides, entry.name, name);
+          if (!value) value = find_field(defaults, entry.name, name);
+          prepare_uniform_field(buffer, entry.name, field, draw_kind, value);
+        }
+        resources.cbuffers.push_back(std::move(buffer));
       }
-      resources.textures.push_back({entry.stage, entry.slot, texture, sampler});
-      if (definition.config.shader_id == "shader:craft/lit_sprite") {
-        if (entry.name == "albedo") resources.albedo = texture;
-        if (entry.name == "normal_map") resources.normal_map = texture;
+      for (const auto &entry : program.layout->textures) {
+        SDL_GPUTexture *texture = nullptr;
+        if (entry.source == TextureSource::material) {
+          auto [binding, inserted] = resolved.try_emplace(entry.name);
+          if (inserted) {
+            const auto authored = overrides.textures.find(entry.name);
+            const auto fallback = defaults.textures.find(entry.name);
+            if (authored != overrides.textures.end())
+              binding->second = load_texture(textures, authored->second);
+            else if (fallback != defaults.textures.end())
+              binding->second = load_texture(textures, fallback->second);
+            else throw std::runtime_error("Missing texture " + entry.name + " for pass " + pass);
+          }
+          texture = binding->second;
+        } else if (pass == "normal") {
+          throw std::runtime_error("The normal pass cannot sample scene lighting");
+        }
+        resources.textures.push_back({entry.stage, entry.slot, entry.source, texture, sampler});
       }
+      material.passes.emplace(pass, MaterialPass{program.shader, std::move(resources)});
     }
   } catch (const config::ConfigError &) {
     throw;
@@ -221,8 +256,7 @@ Material MaterialRegistry::prepare(
         definition.path.address() + " [" + instance.material_id + "]: " + error.what()
     );
   }
-  const auto blend = instance.settings.blend.value_or(*definition.config.settings.blend);
-  return Material(instance.material_id, definition.shader, blend, std::move(resources));
+  return material;
 }
 
 } // namespace flop::render::material

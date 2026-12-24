@@ -2,7 +2,6 @@
 
 #include <array>
 #include <cstddef>
-#include <optional>
 #include <vector>
 
 #include "flop/render/shader/shader.hpp"
@@ -34,11 +33,18 @@ struct SpriteLightingInputs {
   const view::SpritePlanetShine &planet_shine;
 };
 
+struct TerrainInputs {
+  Float4 albedo;
+  Float4 sun_direction;
+};
+
 struct UniformProviders {
   const QuadGeometry &quad;
   const CameraUniforms &camera;
   const SpriteLightingInputs *sprite_lighting{};
   const Float4 *particle_color{};
+  const Float4 *sprite_rotation{};
+  const TerrainInputs *terrain{};
 };
 
 template <class Inputs> using UniformReader = const void *(*)(const Inputs &);
@@ -58,26 +64,19 @@ template <class Inputs> struct UniformBuffer {
 
 using ShaderCBuffer = UniformBuffer<UniformProviders>;
 
+enum class TextureSource { material, local_light, lighting };
+
 struct ShaderTexture {
   Stage stage;
   unsigned slot;
-  // A null texture selects the current local-light attachment.
+  TextureSource source;
   SDL_GPUTexture *texture;
   SDL_GPUSampler *sampler;
-};
-
-struct GeometryOverride {
-  Float4 value;
-  unsigned components;
 };
 
 struct ShaderResources {
   std::vector<ShaderCBuffer> cbuffers;
   std::vector<ShaderTexture> textures;
-  // position overrides shared by the sprite scene draw and normal prepass
-  std::optional<GeometryOverride> origin_pixels_override, xy_axis_override, pixel_to_clip_override;
-  SDL_GPUTexture *albedo{};
-  SDL_GPUTexture *normal_map{};
 };
 
 } // namespace flop::render::shader

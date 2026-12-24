@@ -362,7 +362,9 @@ TEST_CASE("Material definitions decode presets, explicit blend and solid default
   using flop::render::material::BlendFactor;
   const auto sprite = ConfigDecoder<MaterialConfig>::decode(ConfigView(
       YAML::Load(R"(
-shader: shader:craft/lit_sprite
+shader:
+  main: shader:craft/lit_sprite
+  normal: shader:craft/normal
 blend: alpha
 resources:
   textures:
@@ -371,7 +373,8 @@ resources:
 )"),
       "sprite.yaml"
   ));
-  CHECK(sprite.shader_id == "shader:craft/lit_sprite");
+  CHECK(sprite.shaders.at("main") == "shader:craft/lit_sprite");
+  CHECK(sprite.shaders.at("normal") == "shader:craft/normal");
   REQUIRE(sprite.settings.blend);
   CHECK(sprite.settings.blend->color.dest == BlendFactor::one_minus_src_alpha);
   const auto &textures = sprite.settings.resources.textures;
@@ -388,6 +391,13 @@ blend:
       "particle.yaml"
   ));
   REQUIRE(particle.settings.blend);
+  CHECK(particle.shaders.at("main") == "shader:particle");
+  CHECK_THROWS_WITH(
+      ConfigDecoder<MaterialConfig>::decode(ConfigView(
+          YAML::Load("shader: {normal: 'shader:craft/normal'}\nblend: alpha"), "sprite.yaml"
+      )),
+      ContainsSubstring("[shader.main]")
+  );
   const flop::render::material::BlendState additive{
       {BlendFactor::src_alpha, BlendFactor::one}, {BlendFactor::zero, BlendFactor::one}
   };

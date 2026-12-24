@@ -183,12 +183,14 @@ MaterialOverrideConfig read_material_override(const ConfigView &value, ReadMode 
 MaterialConfig ConfigDecoder<MaterialConfig>::decode(const ConfigView &document) {
   MapReader reader(document);
   MaterialConfig config;
-  reader.assign(
-      "shader",
-      config.shader_id,
-      [](const ConfigView &field) { return decode_id(field, "shader:"); },
-      Required::on_create
-  );
+  const auto shader = *reader.read("shader", Required::on_create);
+  if (shader.type() == YAML::NodeType::Scalar) {
+    config.shaders.emplace("main", decode_id(shader, "shader:"));
+  } else {
+    for (const auto &entry : shader.entries())
+      config.shaders.emplace(entry.key, decode_id(entry.value, "shader:"));
+    static_cast<void>(shader.required("main"));
+  }
   config.settings = read_material_settings(reader, Required::on_create);
   reader.finish();
   return config;

@@ -1,0 +1,4 @@
+shader:
+  main: shader:terrain
+  normal: shader:terrain_normal
+blend: opaque

@@ -1,12 +1,15 @@
 #include "../quad_geometry.hlsli"
-cbuffer NormalGeometry : register(b0, space1) {
+cbuffer SpriteGeometry : register(b0, space1) {
   float2 origin_pixels;
   float4 xy_axis;
-  float4 rotation;
 };
 
 cbuffer Camera : register(b1, space1) {
   float4 pixel_to_clip;
+};
+
+cbuffer NormalGeometry : register(b2, space1) {
+  float4 rotation;
 };
 
 [[vk::combinedImageSampler]] Texture2D albedo : register(t0, space2);

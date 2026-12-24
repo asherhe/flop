@@ -10,10 +10,9 @@ struct MaterialUniformConfig;
 
 namespace flop::render::material {
 
-enum class DrawKind { sprite, particle };
+enum class DrawKind { sprite, particle, terrain };
 
 void prepare_uniform_field(
-    shader::ShaderResources &resources,
     shader::ShaderCBuffer &buffer,
     std::string_view buffer_name,
     const shader::ReflectedUniformMember &field,

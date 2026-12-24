@@ -36,7 +36,7 @@ struct MaterialSettingsConfig {
 };
 
 struct MaterialConfig {
-  std::string shader_id;
+  std::map<std::string, std::string, std::less<>> shaders;
   MaterialSettingsConfig settings;
 };
 
