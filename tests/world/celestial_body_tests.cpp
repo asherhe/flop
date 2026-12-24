@@ -1,10 +1,12 @@
 #include <cmath>
 #include <limits>
+#include <numbers>
 #include <stdexcept>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "flop/craft/aerodynamics.hpp"
 #include "flop/world/celestial_body.hpp"
 
 #include "support/stub_universe_context.hpp"
@@ -27,6 +29,38 @@ const flop::testing::StubUniverseContext CONTEXT{
 };
 
 } // namespace
+
+TEST_CASE("Atmospheric density follows datum pressure and scale height") {
+  auto config = ROOT;
+  config.surface_gravity_m_per_s2 = 9.8;
+  config.atmosphere = flop::world::AtmosphereConfig{101325, 5000, 80000};
+  const CelestialBody body(config, G, CONTEXT);
+  const CelestialBody airless(ROOT, G, CONTEXT);
+  REQUIRE(body.atmosphere());
+  CHECK_FALSE(airless.atmosphere());
+  CHECK(body.atmosphere()->density_kg_per_m3(0) == Approx(2.067857142857143));
+  CHECK(body.atmosphere()->density_kg_per_m3(5000) == Approx(2.067857142857143 / std::exp(1.0)));
+  CHECK(body.atmosphere()->density_kg_per_m3(80000) == 0);
+  const flop::Vec2d position{10, 0};
+  const auto air_velocity = body.air_velocity_m_per_s(position);
+  CHECK(air_velocity.y == Approx(std::numbers::pi / 5));
+  CHECK(
+      flop::craft::aerodynamic_load(
+          {{0, 1}, 2, 3, 4, {}, 5}, 2, air_velocity - body.air_velocity_m_per_s(position), 0
+      )
+          .force_newtons == flop::Vec2d{}
+  );
+}
+
+TEST_CASE("Axial drag resolves front rear and transverse flow") {
+  const flop::craft::AeroConfig aero{{0, 1}, 2, 3, 4, {}, 5};
+  CHECK(flop::craft::aerodynamic_load(aero, 2, {0, 2}, 0).force_newtons.approx({0, -8}));
+  CHECK(flop::craft::aerodynamic_load(aero, 2, {0, -2}, 0).force_newtons.approx({0, 12}));
+  CHECK(flop::craft::aerodynamic_load(aero, 2, {2, 0}, 0).force_newtons.approx({-16, 0}));
+  const auto oblique = flop::craft::aerodynamic_load(aero, 2, {3, -4}, 2);
+  CHECK(oblique.force_newtons.approx({-60, 60}));
+  CHECK(oblique.torque_newton_meters == -20);
+}
 
 TEST_CASE("Celestial body owns its config and derives gravity and mass") {
   auto config = ROOT;

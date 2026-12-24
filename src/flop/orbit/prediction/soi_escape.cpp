@@ -293,6 +293,24 @@ SOISearchResult first_soi_escape(
   );
 }
 
+SOISearchResult first_radius_entry(
+    double mu,
+    const OrbitState &subject,
+    double radius_meters,
+    double begin_ut,
+    double end_ut,
+    std::size_t step_limit
+) {
+  detail::validate_interval(begin_ut, end_ut);
+  if (!(radius_meters > 0) || !std::isfinite(radius_meters))
+    throw std::invalid_argument("Invalid entry radius");
+  const UniversalPropagator propagator(mu, subject);
+  const detail::Search search(mu, propagator, nullptr, subject);
+  return detail::search_sphere_crossing(
+      search, search.at(begin_ut), radius_meters, -1, end_ut, step_limit
+  );
+}
+
 SOISearchResult first_radius_exit(
     double mu,
     const OrbitState &subject,

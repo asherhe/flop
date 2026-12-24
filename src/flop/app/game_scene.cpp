@@ -11,7 +11,11 @@
 #include "flop/world/body_config.hpp"
 
 namespace flop::app {
-GameScene load_game_scene(const config::AssetResolver &resolver, world::PhysicsSettings physics) {
+GameScene load_game_scene(
+    const config::AssetResolver &resolver,
+    world::PhysicsSettings physics,
+    config::AssetPath save_path
+) {
   auto body_definitions = config::load_body_catalog(resolver);
   std::vector<world::BodyConfig> bodies;
   GameScene scene;
@@ -32,7 +36,7 @@ GameScene load_game_scene(const config::AssetResolver &resolver, world::PhysicsS
       world::UniverseConfig{.bodies = std::move(bodies), .resources = resources, .physics = physics}
   );
 
-  auto saved = config::load_save(resolver, scene_save_path());
+  auto saved = config::load_save(resolver, save_path);
   scene.craft.reserve(saved.crafts.size());
   for (auto &craft : saved.crafts) {
     scene.craft.push_back(scene.universe->add_craft(std::move(craft), saved.part_types));

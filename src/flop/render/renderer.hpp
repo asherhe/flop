@@ -47,6 +47,7 @@ class TextureCache;
 class PipelineCache;
 class PostProcessor;
 class MapPass;
+class FlightAtmospherePass;
 class UiPass;
 class BackgroundPass;
 namespace material {
@@ -97,6 +98,7 @@ public:
   );
   std::array<std::uint16_t, 4> readback_normal(const view::FlightDrawData &frame);
   std::array<std::uint16_t, 4> readback_scene(const view::FlightDrawData &frame);
+  std::vector<std::uint16_t> readback_scene_frame(const view::FlightDrawData &frame);
   std::array<std::uint16_t, 4> readback_sanitized(const view::FlightDrawData &frame);
 #endif
 
@@ -141,6 +143,7 @@ private:
   SDL_Window *window_{};
   SDL_GPUDevice *device_{};
   std::unique_ptr<FlightTargets> flight_targets_;
+  std::unique_ptr<FlightAtmospherePass> flight_atmosphere_;
   SDL_GPUSampler *sprite_sampler_{};
   shader::ShaderRegistry shader_registry_;
   shader::ShaderFormat shader_format_{};
@@ -164,6 +167,7 @@ private:
   std::array<unsigned, 2> capture_output_extent_{};
   std::array<std::uint8_t, 4> captured_{};
   std::vector<std::uint8_t> captured_frame_;
+  std::vector<std::uint16_t> captured_scene_frame_;
   std::array<std::uint16_t, 4> captured_normal_{};
 #endif
 };

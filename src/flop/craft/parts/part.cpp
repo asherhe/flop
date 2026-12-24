@@ -26,6 +26,7 @@ Part &Part::operator=(Part &&other) noexcept {
   crossfeed = other.crossfeed;
   attachment_nodes = std::move(other.attachment_nodes);
   colliders = std::move(other.colliders);
+  aero = other.aero;
   attachments = std::move(other.attachments);
   plugins = std::move(other.plugins);
   installed_plugins_ = std::move(other.installed_plugins_);

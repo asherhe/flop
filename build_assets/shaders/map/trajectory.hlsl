@@ -18,7 +18,7 @@ struct VertexOutput {
 
 VertexOutput vertex(float2 position_pixels : TEXCOORD0, float2 sweep_and_opacity : TEXCOORD1) {
   VertexOutput result;
-  result.position = float4(position_pixels * pixel_to_clip.xy + pixel_to_clip.zw, 0.0, 1.0);
+  result.position = float4(position_pixels * pixel_to_clip.xy + pixel_to_clip.zw, 0.5, 1.0);
   result.sweep_position = sweep_and_opacity.x;
   result.opacity = sweep_and_opacity.y;
   return result;

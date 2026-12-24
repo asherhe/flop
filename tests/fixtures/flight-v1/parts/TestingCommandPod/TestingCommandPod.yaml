@@ -4,6 +4,15 @@ name: Testing Command Pod
 mass: 0.8 # t
 crossfeed: true
 
+# provisional aerodynamic areas in m^2 and angular damping in m^5/s
+aero:
+  axis: { x: 0.0, y: 1.0 }
+  axial_front: 0.24
+  axial_rear: 0.65
+  transverse: 0.60
+  application_point: { x: 0.0, y: 0.0 } # m
+  angular_damping: 0.12
+
 colliders:
   - [[-0.95, -1], [0.95, -1], [0.55, 1], [-0.55, 1]]
 

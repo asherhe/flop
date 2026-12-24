@@ -14,6 +14,15 @@ struct AttachmentNodeConfig {
   Vec2d position_meters;
 };
 
+struct AeroConfig {
+  Vec2d axis{0, 1};
+  double axial_front_m2{};
+  double axial_rear_m2{};
+  double transverse_m2{};
+  Vec2d application_point_meters;
+  double angular_damping_m5_per_s{};
+};
+
 struct PartTypeConfig {
   std::string type_id;
   std::string name;
@@ -22,6 +31,7 @@ struct PartTypeConfig {
   std::vector<AttachmentNodeConfig> attachment_nodes;
   std::vector<plugin::PartPluginConfig> plugins;
   physics::PartColliders colliders{};
+  AeroConfig aero{};
 };
 
 struct PartAttachmentConfig {

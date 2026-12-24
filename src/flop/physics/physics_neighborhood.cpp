@@ -183,9 +183,8 @@ std::vector<std::vector<b2Polygon>> prepare_colliders(std::span<const PartCollid
   part_polygons.reserve(colliders.size());
   for (const auto &collider : colliders) {
     if ((collider.friction && (!std::isfinite(*collider.friction) || *collider.friction < 0)) ||
-        (collider.restitution &&
-         (!std::isfinite(*collider.restitution) || *collider.restitution < 0 ||
-          *collider.restitution > 1)))
+        (collider.restitution && (!std::isfinite(*collider.restitution) ||
+                                  *collider.restitution < 0 || *collider.restitution > 1)))
       throw std::invalid_argument("Invalid part contact material");
     auto &polygons = part_polygons.emplace_back();
     polygons.reserve(collider.polygons.size());
@@ -362,7 +361,13 @@ std::unique_ptr<CraftAssembly> make_rails_assembly(
   }
   validate_assembly_setup(craft, colliders, weld);
   return make_assembly(
-      world, craft, craft.sample_parts(center, frame), colliders, weld, representation, surface_frame
+      world,
+      craft,
+      craft.sample_parts(center, frame),
+      colliders,
+      weld,
+      representation,
+      surface_frame
   );
 }
 
@@ -714,8 +719,7 @@ struct PhysicsNeighborhood::Solver {
     if (assembly_type == world::CollisionRepresentation::rails)
       throw std::invalid_argument("A physics neighborhood cannot use the rails representation");
     auto definition = b2DefaultWorldDef();
-    definition.maximumLinearSpeed =
-        static_cast<float>(NEIGHBORHOOD_MAXIMUM_LINEAR_SPEED_M_PER_S);
+    definition.maximumLinearSpeed = static_cast<float>(NEIGHBORHOOD_MAXIMUM_LINEAR_SPEED_M_PER_S);
     definition.gravity = {};
     definition.enableSleep = false;
     definition.workerCount = 0;
@@ -765,7 +769,8 @@ struct PhysicsNeighborhood::Solver {
       const CompoundInterval *compound_interval = nullptr,
       double frame_spin = 0,
       std::set<world::CraftId> *changed = nullptr,
-      double *stopped_ut = nullptr
+      double *stopped_ut = nullptr,
+      const AerodynamicSample &aerodynamics = {}
   );
   [[nodiscard]] bool coast(const CompoundInterval &interval, double begin, double end) const;
   [[nodiscard]] SolverInputs sample_gravity(const CompoundInterval &interval, double ut) const;
@@ -874,7 +879,8 @@ void PhysicsNeighborhood::Solver::advance(
     const CompoundInterval *compound_interval,
     double frame_spin,
     std::set<world::CraftId> *changed,
-    double *stopped_ut
+    double *stopped_ut,
+    const AerodynamicSample &aerodynamics
 ) {
   world_steps = 0;
   contact_stats = {};
@@ -882,7 +888,7 @@ void PhysicsNeighborhood::Solver::advance(
   impacted_craft.clear();
   impacted_by_terrain.clear();
   const bool compound = representation == world::CollisionRepresentation::compound;
-  if (!compound && assemblies.size() < 2 && terrain.empty()) {
+  if (!aerodynamics && !compound && assemblies.size() < 2 && terrain.empty()) {
     refinement = {};
     b2World_Step(world, static_cast<float>(duration), substeps);
     world_steps = 1;
@@ -909,7 +915,9 @@ void PhysicsNeighborhood::Solver::advance(
     );
   refinement.begin(bodies);
   double elapsed = 0;
-  double window_end = compound ? 0 : duration;
+  // provisional maximum between air-load samples, pending ascent measurements
+  constexpr double aerodynamic_load_sample_interval_sec = 1.0 / 30;
+  double window_end = compound || aerodynamics ? 0 : duration;
   int window_calls = 0;
   SolverInputs refreshed;
   while (elapsed < duration) {
@@ -925,7 +933,8 @@ void PhysicsNeighborhood::Solver::advance(
           bodies[i].angular_acceleration = inputs->bodies[i].angular_acceleration;
         }
       }
-      double bound = MAX_QUIET_COMPOUND_STEP_SEC;
+      double bound =
+          aerodynamics ? aerodynamic_load_sample_interval_sec : MAX_QUIET_COMPOUND_STEP_SEC;
 
       // The turn bound guards quiet contact; separated craft coast analytically and dynamic contact
       // is bounded by fine stepping. Applying it unconditionally splits every interval into windows
@@ -946,13 +955,40 @@ void PhysicsNeighborhood::Solver::advance(
     }
     const double remaining = window_end - elapsed;
     const double load_turn = -frame_spin * elapsed;
-    if (inputs && load_turn != 0 && !inputs->loads.empty()) {
+    if (inputs && (aerodynamics || (load_turn != 0 && !inputs->loads.empty()))) {
       for (std::size_t i = 0; i < inputs->bodies.size(); ++i) {
         const auto &update = inputs->bodies[i];
         bodies[i].acceleration = solver_vector(
             (from_solver(update.gravity_force_newtons) + update.force_newtons.rotate(load_turn)) /
             update.mass.mass
         );
+        if (aerodynamics) bodies[i].angular_acceleration = update.angular_acceleration;
+      }
+    }
+    if (aerodynamics) {
+      std::size_t body_index = 0;
+      for (const auto &[id, assembly] : assemblies) {
+        for (std::size_t i = 0; i < assembly->part_ids.size(); ++i) {
+          const auto part = assembly->part_state(i);
+          const auto load = aerodynamics(id, i, part, begin_ut + elapsed);
+          const auto index = body_index + (assembly->compound() ? 0 : i);
+          auto &target = bodies[index];
+          const auto &mass = inputs->bodies[index].mass;
+          const auto force = load.force_in_part_newtons.rotate(part.pose.angle_rad);
+          const auto point =
+              part.pose.position_meters + load.point_in_part_meters.rotate(part.pose.angle_rad);
+          const auto center = from_solver(b2ToVec2(b2Body_GetWorldCenter(target.body)));
+          const auto torque = (point - center).cross(force) + load.torque_newton_meters;
+          if (force != Vec2d{}) {
+            b2Body_ApplyForceToCenter(target.body, solver_vector(force), true);
+            target.acceleration = b2Add(target.acceleration, solver_vector(force / mass.mass));
+          }
+          if (torque != 0) {
+            b2Body_ApplyTorque(target.body, solver_scalar(torque), true);
+            target.angular_acceleration += solver_scalar(torque / mass.rotationalInertia);
+          }
+        }
+        body_index += assembly->bodies.size();
       }
     }
     const double step = refinement.plan(
@@ -1045,7 +1081,13 @@ void PhysicsNeighborhood::add_craft(
   solver_->assemblies.emplace(
       id,
       make_rails_assembly(
-          solver_->world, craft, center_of_mass, frame_, colliders, weld, representation(),
+          solver_->world,
+          craft,
+          center_of_mass,
+          frame_,
+          colliders,
+          weld,
+          representation(),
           solver_->surface_frame
       )
   );
@@ -1316,9 +1358,12 @@ bool PhysicsNeighborhood::has_touching_contacts(world::CraftId a, world::CraftId
 
 bool PhysicsNeighborhood::has_sustained_support(world::CraftId id) const {
   const auto &timing = solver_->refinement.timing();
-  return std::ranges::any_of(timing.terrain_episodes, [&](const auto &entry) {
-           return entry.first.first == id && entry.second.quiet_sec >= SUPPORT_QUIET_SEC;
-         }) ||
+  return std::ranges::any_of(
+             timing.terrain_episodes,
+             [&](const auto &entry) {
+               return entry.first.first == id && entry.second.quiet_sec >= SUPPORT_QUIET_SEC;
+             }
+         ) ||
          std::ranges::any_of(timing.craft_contact_quiet_sec, [&](const auto &entry) {
            const auto &[pair, quiet_sec] = entry;
            return (pair.first == id || pair.second == id) && quiet_sec >= SUPPORT_QUIET_SEC;
@@ -1365,7 +1410,8 @@ bool PhysicsNeighborhood::synchronize_part_masses(
     if (mass != b2Body_GetMass(body))
       changed.emplace_back(body, part_mass_data(mass, assembly.part_inertia_per_mass_m2[i]));
   }
-  for (const auto &[body, mass] : changed) b2Body_SetMassData(body, mass);
+  for (const auto &[body, mass] : changed)
+    b2Body_SetMassData(body, mass);
   return !changed.empty();
 }
 
@@ -1421,14 +1467,12 @@ void PhysicsNeighborhood::apply_impulse_at_part_center(
 bool PhysicsNeighborhood::rigid_increment_within_cap(
     world::CraftId id, Vec2d delta_velocity_m_per_s, double delta_spin_rad_per_s
 ) const {
-  if (!is_finite(delta_velocity_m_per_s) || !std::isfinite(delta_spin_rad_per_s))
-    return false;
+  if (!is_finite(delta_velocity_m_per_s) || !std::isfinite(delta_spin_rad_per_s)) return false;
   const auto &assembly = solver_->assembly(id);
   const auto center = assembly.motion().center_of_mass.position;
   for (const auto body : assembly.bodies) {
     const auto body_center = from_solver(b2ToVec2(b2Body_GetWorldCenter(body)));
-    const auto predicted = from_solver(b2Body_GetLinearVelocity(body)) +
-                           delta_velocity_m_per_s +
+    const auto predicted = from_solver(b2Body_GetLinearVelocity(body)) + delta_velocity_m_per_s +
                            delta_spin_rad_per_s * (body_center - center).perpendicular();
     const double spin = b2Body_GetAngularVelocity(body) + delta_spin_rad_per_s;
     if (!is_finite(predicted) || !std::isfinite(spin) ||
@@ -1437,8 +1481,7 @@ bool PhysicsNeighborhood::rigid_increment_within_cap(
       return false;
     const auto rounded = solver_vector(predicted);
     const double cap = NEIGHBORHOOD_MAXIMUM_LINEAR_SPEED_M_PER_S;
-    if (from_solver(rounded).length() > cap || b2LengthSquared(rounded) > cap * cap)
-      return false;
+    if (from_solver(rounded).length() > cap || b2LengthSquared(rounded) > cap * cap) return false;
   }
   return true;
 }
@@ -1580,7 +1623,8 @@ std::set<world::CraftId> PhysicsNeighborhood::step_in_frame(
     const world::CoordFrameSnapshot &end,
     const FrameSample &sample,
     int substeps,
-    bool stop_at_impulse
+    bool stop_at_impulse,
+    const AerodynamicSample &aerodynamics
 ) {
   if (!std::isfinite(end.orientation_rad) || !std::isfinite(end.angular_velocity_rad_per_s))
     throw std::invalid_argument("Frame step requires finite rotation");
@@ -1591,7 +1635,8 @@ std::set<world::CraftId> PhysicsNeighborhood::step_in_frame(
       end.origin.epoch - frame_.origin.epoch,
       substeps,
       stop_at_impulse ? &changed : nullptr,
-      &stopped_ut
+      &stopped_ut,
+      aerodynamics
   );
   frame_ = stopped_ut < end.origin.epoch ? sample(stopped_ut).value() : end;
   awaiting_frame_finish_ = true;
@@ -1639,10 +1684,13 @@ void PhysicsNeighborhood::restore(const Rollback &saved) {
   auto &state = *saved.state_;
   if (state.owner != solver_.get() || state.terrain_revision != solver_->terrain_revision)
     throw std::logic_error("Cannot restore a snapshot across a committed terrain change");
-  if (!b2World_RestoreFromSnapshot(solver_->world, state.image.data(), static_cast<int>(state.image.size())))
+  if (!b2World_RestoreFromSnapshot(
+          solver_->world, state.image.data(), static_cast<int>(state.image.size())
+      ))
     throw std::runtime_error("Could not restore a physics world snapshot");
   // Box2D snapshots retain contact caches and shape IDs but clear host pointers.
-  for (const auto &[shape, data] : state.shape_data) b2Shape_SetUserData(shape, data);
+  for (const auto &[shape, data] : state.shape_data)
+    b2Shape_SetUserData(shape, data);
   // the snapshot preserves chain and shape ids, so the canonical segment
   // associations stay valid without restoring a host pointer on each edge
   solver_->refinement = state.refinement;
@@ -1663,7 +1711,8 @@ std::set<world::CraftId> PhysicsNeighborhood::step_compound(
     const FrameSample &sample,
     int substeps,
     bool stop_at_impulse,
-    bool allow_analytic_coast
+    bool allow_analytic_coast,
+    const AerodynamicSample &aerodynamics
 ) {
   assert(representation() == world::CollisionRepresentation::compound && !awaiting_frame_finish_);
   const auto end = motion.end();
@@ -1671,7 +1720,9 @@ std::set<world::CraftId> PhysicsNeighborhood::step_compound(
   checked_step_duration(duration, substeps);
   std::set<world::CraftId> reforecast;
   double stopped_ut = end.origin.epoch;
-  const CompoundInterval interval{inputs, motion, gravity, origins, sample, allow_analytic_coast};
+  const CompoundInterval interval{
+      inputs, motion, gravity, origins, sample, allow_analytic_coast && !aerodynamics
+  };
   auto batch = solver_->sample_gravity(interval, frame_.origin.epoch);
   for (auto &[id, assembly] : solver_->assemblies)
     assembly->part_masses_kg = inputs.at(id).part_masses_kg;
@@ -1684,7 +1735,8 @@ std::set<world::CraftId> PhysicsNeighborhood::step_compound(
       &interval,
       0,
       stop_at_impulse ? &reforecast : nullptr,
-      &stopped_ut
+      &stopped_ut,
+      aerodynamics
   );
   frame_ = stopped_ut < end.origin.epoch ? sample(stopped_ut).value() : end;
   awaiting_frame_finish_ = true;
@@ -1855,7 +1907,13 @@ void PhysicsNeighborhood::reseed(
   if (awaiting_frame_finish_) throw std::logic_error("Finish the preceding physics frame step");
   auto &slot = solver_->assemblies.at(static_cast<world::CraftId>(craft.runtime_id()));
   slot = make_rails_assembly(
-      solver_->world, craft, center_of_mass, frame_, colliders, weld, representation(),
+      solver_->world,
+      craft,
+      center_of_mass,
+      frame_,
+      colliders,
+      weld,
+      representation(),
       solver_->surface_frame
   );
 }
@@ -1865,7 +1923,8 @@ void PhysicsNeighborhood::solve(
     double dt_sec,
     int substeps,
     std::set<world::CraftId> *changed,
-    double *stopped_ut
+    double *stopped_ut,
+    const AerodynamicSample &aerodynamics
 ) {
   if (awaiting_frame_finish_) throw std::logic_error("Finish the preceding physics frame step");
   checked_step_duration(dt_sec, substeps);
@@ -1891,7 +1950,8 @@ void PhysicsNeighborhood::solve(
       nullptr,
       frame_.angular_velocity_rad_per_s,
       changed,
-      stopped_ut
+      stopped_ut,
+      aerodynamics
   );
 }
 

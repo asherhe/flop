@@ -3,6 +3,7 @@
 #include <array>
 #include <map>
 #include <memory>
+#include <numbers>
 #include <optional>
 #include <span>
 #include <string>
@@ -55,8 +56,15 @@ struct PointF {
   float x{}, y{};
 };
 struct TerrainDraw {
+  // solid terrain color treated as linear rgb albedo
   Color color;
   std::vector<PointF> vertices;
+  // local radial up per vertex in world xy, parallel to vertices
+  std::vector<PointF> up_normals;
+  // incident sun color per vertex, parallel to vertices, already attenuated
+  // through the atmosphere along each surface vertex sun ray
+  std::vector<std::array<float, 3>> sun_colors;
+  Sunlight sun;
 };
 struct SpriteDraw {
   world::CraftId craft;
@@ -88,10 +96,14 @@ struct LightDraw {
 struct PlanetDraw {
   std::string name;
   Vec2d camera_relative_meters;
-  PointF center_pixels;
+  Vec2d center_pixels;
   double radius_meters{};
-  float radius_pixels{};
+  double radius_pixels{};
   config::BodyVisualConfig visual;
+  Vec2d sun_direction{};
+  double surface_angle_rad{};
+  float sun_intensity{};
+  bool root{};
 };
 enum class HudAnchor { top_left, bottom_center, bottom_right };
 enum class HudControl { velocity_reference, altitude_reference, auto_steer };
@@ -176,12 +188,12 @@ struct PostProcessSettings {
 
   [[nodiscard]] float effective_exposure_stops() const;
 };
+inline constexpr double flight_virtual_fov_rad = std::numbers::pi / 6;
+
 struct FlightDrawData {
   double ut_sec{};
   Viewport viewport{};
-  // camera span across the smaller drawable dimension and the camera orientation,
-  // used to frame the star background. Zero span disables the background.
-  double span_meters{};
+  // camera orientation used to frame the star background
   double orientation_rad{};
   PostProcessSettings post_process;
   std::vector<std::pair<world::CraftId, Vec2d>> craft_pixels;

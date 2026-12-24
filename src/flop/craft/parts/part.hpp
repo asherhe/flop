@@ -47,6 +47,7 @@ public:
   bool crossfeed{};
   std::vector<AttachmentNodeConfig> attachment_nodes;
   physics::PartColliders colliders;
+  AeroConfig aero;
   std::vector<PartAttachmentConfig> attachments;
   std::vector<plugin::PartPluginConfig> plugins;
 

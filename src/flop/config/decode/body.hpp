@@ -25,6 +25,22 @@ template <> struct ConfigDecoder<world::BodyConfig> {
     if (tidal_locked && !orbit) {
       day_length.fail(day_length.mark(), "A tidally locked body must have an orbit");
     }
+    std::optional<world::AtmosphereConfig> atmosphere;
+    if (const auto air = document.optional("atmosphere")) {
+      if (air->type() == YAML::NodeType::Map) {
+        constexpr double pascals_per_atm = 101325.0;
+        const auto pressure = air->required("sea_level_pressure");
+        const auto scale_height = air->required("scale_height");
+        const auto extent = air->required("height");
+        atmosphere = world::AtmosphereConfig{
+            pressure.checked_finite(pressure.positive_double() * pascals_per_atm),
+            scale_height.checked_finite(scale_height.positive_double() * 1000),
+            extent.checked_finite(extent.positive_double() * 1000),
+        };
+      } else if (air->as<bool>()) {
+        air->fail(air->mark(), "Atmosphere must be a mapping or false");
+      }
+    }
     return {
         document.required("name").nonempty_string(),
         radius.checked_finite(radius.positive_double() * 1000),
@@ -32,6 +48,7 @@ template <> struct ConfigDecoder<world::BodyConfig> {
         tidal_locked ? 0.0 : day_length.checked_finite(day_length.positive_double() * 3600),
         std::move(orbit),
         tidal_locked,
+        atmosphere,
     };
   }
 };

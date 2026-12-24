@@ -21,10 +21,13 @@ struct VertexOutput {
 VertexOutput vertex(uint id : SV_VertexID) {
   VertexOutput result;
   result.position = project_quad_vertex(id, origin_pixels, xy_axis, pixel_to_clip);
+  result.position.z = 0.5;
   result.uv_transform = quad_uv_transform(origin_pixels, xy_axis);
   return result;
 }
 
 float4 fragment(VertexOutput input) : SV_Target0 {
-  return albedo.Sample(albedo_sampler, quad_uv_at_pixel(input.uv_transform, input.position.xy));
+  float4 color = albedo.Sample(albedo_sampler, quad_uv_at_pixel(input.uv_transform, input.position.xy));
+  if (color.a <= 0.0) discard;
+  return color;
 }

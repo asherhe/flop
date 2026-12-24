@@ -1760,3 +1760,38 @@ TEST_CASE("Altimeter selects datum and terrain independently of velocity referen
   CHECK(altitude_label(landed).text == "AGL");
   CHECK(altitude_value(landed).text == altitude_value(surface).text);
 }
+
+TEST_CASE("Perspective atmosphere grid covers the visible shell from the default orbit") {
+  using namespace flop;
+  constexpr view::Viewport viewport{3840, 720};
+  constexpr double radius = 3000000.0;
+  const double span = GENERATE(0.2, 14.4, 2000.0);
+  const double pixels_per_meter = viewport.height / span;
+  constexpr double altitude = 80000.0;
+  const double focal = viewport.height / (2 * std::tan(view::flight_virtual_fov_rad / 2));
+  const Vec2d craft{-1775017.642566629, 2763005.5625398336};
+  const view::OrthographicProjection projection{
+      viewport, pixels_per_meter, 3 * std::numbers::pi / 4
+  };
+  const auto center = projection.project(-craft);
+  const double radius_pixels = radius * pixels_per_meter;
+  const double padding = altitude * pixels_per_meter + std::hypot(viewport.width, viewport.height);
+  CHECK_FALSE(view::PlanetGrid::visible(center, radius_pixels, viewport, padding));
+
+  const auto grid = view::PlanetGrid::visible_perspective(
+      center, radius_pixels, 1 + altitude / radius, viewport, focal
+  );
+  REQUIRE(grid);
+  CHECK(grid->origin_pixels.x <= 0);
+  CHECK(grid->origin_pixels.y <= 0);
+  CHECK(grid->origin_pixels.x + grid->extent.width * grid->pixels_per_texel >= viewport.width);
+  CHECK(grid->origin_pixels.y + grid->extent.height * grid->pixels_per_texel >= viewport.height);
+
+  // the shell lies outside this rotated frustum and should not allocate a grid
+  const view::OrthographicProjection away{viewport, pixels_per_meter, std::numbers::pi / 4};
+  CHECK_FALSE(
+      view::PlanetGrid::visible_perspective(
+          away.project(-craft), radius_pixels, 1 + altitude / radius, viewport, focal
+      )
+  );
+}

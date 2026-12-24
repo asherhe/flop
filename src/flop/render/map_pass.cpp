@@ -707,6 +707,8 @@ struct MapPass::Drawing {
   shader::TextureSlot world;
   shader::TextureSlot orbits;
   shader::TextureSlot coverage;
+  shader::TextureSlot trajectories;
+  shader::TextureSlot planet_coverage;
   SDL_GPUSampler *sampler;
   SDL_GPUGraphicsPipeline *polar_grid_overlay_pipeline;
   shader::TextureSlot polar_grid_texture;
@@ -843,6 +845,8 @@ MapPass::MapPass(
       shader::find_texture_slot(composite, format, "world"),
       shader::find_texture_slot(composite, format, "orbits"),
       shader::find_texture_slot(composite, format, "coverage"),
+      shader::find_texture_slot(composite, format, "trajectories"),
+      shader::find_texture_slot(composite, format, "planet_coverage"),
       nearest_sampler,
       pipelines.get(grid_overlay, add_grid, scene_format),
       shader::find_texture_slot(grid_overlay, format, "grid"),
@@ -872,6 +876,8 @@ MapPass::~MapPass() {
   if (display_) SDL_ReleaseGPUTexture(device_, display_);
   if (scene_) SDL_ReleaseGPUTexture(device_, scene_);
   if (orbits_) SDL_ReleaseGPUTexture(device_, orbits_);
+  if (trajectories_) SDL_ReleaseGPUTexture(device_, trajectories_);
+  if (planet_coverage_) SDL_ReleaseGPUTexture(device_, planet_coverage_);
   if (polar_grid_) SDL_ReleaseGPUTexture(device_, polar_grid_);
 }
 
@@ -911,19 +917,25 @@ void MapPass::resize(view::Viewport viewport) {
   };
   auto scene = create("create map scene texture");
   auto display = create("create map display texture");
+  auto planet_coverage = create("create map planet coverage texture");
   const auto grid = view::UiGrid::make(viewport);
   info.width = grid ? static_cast<Uint32>(grid->extent.width) : 1;
   info.height = grid ? static_cast<Uint32>(grid->extent.height) : 1;
   auto orbits = create("create map orbit texture");
+  auto trajectories = create("create map trajectories texture");
   info.format = polar_grid_format;
   auto polar_grid = create("create map polar grid texture");
   if (scene_) release(scene_);
   if (display_) release(display_);
   if (orbits_) release(orbits_);
+  if (trajectories_) release(trajectories_);
+  if (planet_coverage_) release(planet_coverage_);
   if (polar_grid_) release(polar_grid_);
   scene_ = scene.release();
   display_ = display.release();
   orbits_ = orbits.release();
+  trajectories_ = trajectories.release();
+  planet_coverage_ = planet_coverage.release();
   polar_grid_ = polar_grid.release();
   extent_ = viewport;
 }
@@ -1002,7 +1014,7 @@ std::vector<view::PresentedMapLabel> MapPass::record(
     target.texture = orbits_;
     auto *orbit_pass = SDL_BeginGPURenderPass(commands, &target, 1, nullptr);
     if (!orbit_pass) throw failure("begin map orbit pass");
-    const std::unique_ptr<SDL_GPURenderPass, decltype(&SDL_EndGPURenderPass)> orbits{
+    std::unique_ptr<SDL_GPURenderPass, decltype(&SDL_EndGPURenderPass)> orbits{
         orbit_pass, SDL_EndGPURenderPass
     };
     if (!map.spheres_of_influence.empty()) {
@@ -1026,8 +1038,15 @@ std::vector<view::PresentedMapLabel> MapPass::record(
       );
       SDL_DrawGPUPrimitives(orbit_pass, 4, 1, 0, 0);
     }
+    orbits.reset();
+    target.texture = trajectories_;
+    auto *trajectory_pass = SDL_BeginGPURenderPass(commands, &target, 1, nullptr);
+    if (!trajectory_pass) throw failure("begin map trajectory pass");
+    const std::unique_ptr<SDL_GPURenderPass, decltype(&SDL_EndGPURenderPass)> trajectory{
+        trajectory_pass, SDL_EndGPURenderPass
+    };
     if (has_trajectory)
-      drawing_->draw_trajectories(commands, orbit_pass, projection, layers, map.sweep);
+      drawing_->draw_trajectories(commands, trajectory_pass, projection, layers, map.sweep);
   }
   target.texture = scene_;
   // World alpha carries accumulated foreground coverage. The post-processor reads RGB.
@@ -1056,6 +1075,24 @@ std::vector<view::PresentedMapLabel> MapPass::record(
   }
   bodies.reset();
   planets_->record(commands, scene_, map);
+
+  if (world_grid) {
+    target.texture = planet_coverage_;
+    target.clear_color = {0, 0, 0, 0};
+    auto *pass = SDL_BeginGPURenderPass(commands, &target, 1, nullptr);
+    if (!pass) throw failure("begin map planet coverage pass");
+    const std::unique_ptr<SDL_GPURenderPass, decltype(&SDL_EndGPURenderPass)> coverage{
+        pass, SDL_EndGPURenderPass
+    };
+    SDL_BindGPUGraphicsPipeline(pass, drawing_->body_pipeline);
+    shader::push_uniforms(
+        commands, drawing_->camera, camera_uniforms(map.viewport), drawing_->scratch
+    );
+    for (const auto &body : map.bodies)
+      drawing_->draw(
+          commands, pass, map.viewport, body.center_pixels, body.radius_pixels, {0, 0, 0, 1}
+      );
+  }
 
   post_process_.record(
       commands,
@@ -1097,6 +1134,12 @@ std::vector<view::PresentedMapLabel> MapPass::record(
         pass, drawing_->orbits, world_grid ? orbits_ : display_, drawing_->sampler
     );
     shader::bind_texture(pass, drawing_->coverage, scene_, drawing_->sampler);
+    shader::bind_texture(
+        pass, drawing_->trajectories, world_grid ? trajectories_ : display_, drawing_->sampler
+    );
+    shader::bind_texture(
+        pass, drawing_->planet_coverage, world_grid ? planet_coverage_ : scene_, drawing_->sampler
+    );
     SDL_DrawGPUPrimitives(pass, 4, 1, 0, 0);
   }
 

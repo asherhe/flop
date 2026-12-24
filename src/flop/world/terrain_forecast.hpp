@@ -29,7 +29,7 @@ struct TerrainForecast {
     double attitude_rad{};
     double attitude_ut_sec{};
     double spin_rad_per_s{};
-    double max_angular_acceleration{};
+    double max_angular_acceleration_rad_per_s2{};
     double extent_m{};
     // Bounds departure of the actual geometry from the sampled rigid pose.
     double position_uncertainty_m{};

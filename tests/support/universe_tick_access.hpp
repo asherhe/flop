@@ -13,9 +13,17 @@ struct UniverseTickAccess {
     universe.mutable_craft(id)->install_orbit_seed(seed);
   }
 
-  static void publish_at_current_ut(Universe &universe) { universe.publish_tick(universe.ut_sec()); }
+  static void publish_at_current_ut(Universe &universe) {
+    universe.publish_tick(universe.ut_sec());
+  }
 
   static TickResult tick(Universe &universe, double dt_sec) { return universe.tick_exact(dt_sec); }
+
+  static TickResult atmospheric_interval(
+      Universe &universe, double dt_sec, std::size_t search_steps
+  ) {
+    return universe.advance_motion(dt_sec, false, false, false, true, nullptr, search_steps);
+  }
 
   static StepResult step(
       Universe &universe, TickResult (*interval)(Universe &, double, bool, bool)

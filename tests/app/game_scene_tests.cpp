@@ -691,6 +691,7 @@ orbit: {parent: Root, semimajor_axis: 10000, eccentricity: 0, longitude_periapsi
 name: Probe
 mass: 0.1
 crossfeed: true
+aero: {axis: {x: 0, y: 1}, axial_front: 0, axial_rear: 0, transverse: 0, application_point: {x: 0, y: 0}, angular_damping: 0}
 colliders: [[[-1, -1], [1, -1], [1, 1], [-1, 1]]]
 attachment_nodes: []
 plugins:
@@ -723,7 +724,10 @@ craft:
   REQUIRE(scene.body_visuals.size() == bodies.size());
   for (std::size_t i = 0; i < bodies.size(); ++i)
     CHECK(scene.body_visuals[i].name == bodies[i].name());
-  CHECK(universe.orbital_origins().origin(universe.origin_id("Child")).parent == universe.origin_id("Root"));
+  CHECK(
+      universe.orbital_origins().origin(universe.origin_id("Child")).parent ==
+      universe.origin_id("Root")
+  );
   REQUIRE(scene.craft.size() == 1);
   const auto id = scene.craft.front();
   const auto &craft = universe.craft(id);
@@ -745,7 +749,8 @@ craft:
   double expected{};
   for (std::size_t i = 0; i < craft.parts().size(); ++i) {
     const auto offset = craft.parts()[i].position_meters - loaded.center_of_mass_meters;
-    expected += physics->part_inertia_kg_m2(id, i) + physics->part_mass_kg(id, i) * offset.dot(offset);
+    expected +=
+        physics->part_inertia_kg_m2(id, i) + physics->part_mass_kg(id, i) * offset.dot(offset);
   }
   // The single collider is a two-metre square; its centroidal inertia is m*(w²+h²)/12.
   const double geometry_inertia = loaded.total_mass_kg * (2.0 * 2.0 + 2.0 * 2.0) / 12.0;
@@ -913,27 +918,42 @@ TEST_CASE("Autosteer settles and holds at controllable warp under committed step
   CHECK_FALSE(fast.universe->warp().rails_only);
   const int ratio = static_cast<int>(world::CONTROLLABLE_WARP_LIMIT);
   const auto advance = [&](int fast_steps) {
-    for (int i = 0; i < fast_steps; ++i) REQUIRE_FALSE(fast.universe->step().blocked);
-    for (int i = 0; i < fast_steps * ratio; ++i) REQUIRE_FALSE(normal.universe->step().blocked);
+    for (int i = 0; i < fast_steps; ++i)
+      REQUIRE_FALSE(fast.universe->step().blocked);
+    for (int i = 0; i < fast_steps * ratio; ++i)
+      REQUIRE_FALSE(normal.universe->step().blocked);
     CHECK(fast.universe->ut_sec() == Catch::Approx(normal.universe->ut_sec()).margin(1e-9));
     CHECK(fast.universe->warp().warp == world::CONTROLLABLE_WARP_LIMIT);
     CHECK_FALSE(fast.universe->warp().rails_only);
   };
   advance(5);
-  CHECK(fast.universe->ut_sec() == Catch::Approx(5 * world::CONTROLLABLE_WARP_LIMIT * world::NOMINAL_STEP_SEC));
+  CHECK(
+      fast.universe->ut_sec() ==
+      Catch::Approx(5 * world::CONTROLLABLE_WARP_LIMIT * world::NOMINAL_STEP_SEC)
+  );
   const double target = start - 0.5;
   for (auto *scene : {&normal, &fast}) {
     submit_craft(*scene->universe, id, world::AimAutoSteer{target});
     REQUIRE_FALSE(scene->universe->step(world::StepRequest::service).blocked);
-    CHECK(scene->universe->craft(id).find_auto_steer_command()->auto_steer_target_rad() == Catch::Approx(target));
+    CHECK(
+        scene->universe->craft(id).find_auto_steer_command()->auto_steer_target_rad() ==
+        Catch::Approx(target)
+    );
   }
   advance(18);
   for (int sample = 0; sample < 4; ++sample) {
     const auto &normal_attitude = normal.universe->craft(id).newtonian();
     const auto &fast_attitude = fast.universe->craft(id).newtonian();
-    const auto error = [&](double angle) { return std::remainder(angle - target, 2 * std::numbers::pi); };
+    const auto error = [&](double angle) {
+      return std::remainder(angle - target, 2 * std::numbers::pi);
+    };
     CHECK(std::abs(error(normal_attitude.angle_rad()) - error(fast_attitude.angle_rad())) < 0.1);
-    CHECK(std::abs(normal_attitude.angular_velocity_rad_per_s() - fast_attitude.angular_velocity_rad_per_s()) < 0.1);
+    CHECK(
+        std::abs(
+            normal_attitude.angular_velocity_rad_per_s() -
+            fast_attitude.angular_velocity_rad_per_s()
+        ) < 0.1
+    );
     for (const auto *scene : {&normal, &fast}) {
       const auto &attitude = scene->universe->craft(id).newtonian();
       CHECK(std::abs(error(attitude.angle_rad())) < 0.05);

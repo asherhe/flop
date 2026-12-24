@@ -340,6 +340,7 @@ private:
     pending_part_load = 1u << 2,
     contact = 1u << 3,
     settling = 1u << 4,
+    atmosphere = 1u << 5,
   };
   using MandatoryReasons = std::uint8_t;
   [[nodiscard]] static constexpr MandatoryReasons reason_bit(MandatoryReason reason) noexcept {

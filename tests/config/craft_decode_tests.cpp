@@ -77,13 +77,13 @@ TEST_CASE("Craft decoder validates its parts collection and part fields") {
   yaml.replace(yaml.find("type: Pod"), 9, "type: ''");
   CHECK_THROWS_WITH(decode(yaml), ContainsSubstring("[parts[0].type]"));
   {
-  auto yaml = INSTANCE_YAML;
-  yaml.replace(yaml.find("parent: Hamswell"), 16, "parent: ''");
-  CHECK_THROWS_WITH(decode(yaml), ContainsSubstring("[orbit.parent]"));
+    auto yaml = INSTANCE_YAML;
+    yaml.replace(yaml.find("parent: Hamswell"), 16, "parent: ''");
+    CHECK_THROWS_WITH(decode(yaml), ContainsSubstring("[orbit.parent]"));
 
-  yaml = TEMPLATE_YAML;
-  yaml.replace(yaml.find("momentum: -5"), 12, "momentum: .nan");
-  CHECK_THROWS_WITH(decode(yaml), ContainsSubstring("[rotation.momentum]"));
+    yaml = TEMPLATE_YAML;
+    yaml.replace(yaml.find("momentum: -5"), 12, "momentum: .nan");
+    CHECK_THROWS_WITH(decode(yaml), ContainsSubstring("[rotation.momentum]"));
   }
 }
 
@@ -114,7 +114,10 @@ TEST_CASE("Missing craft texture identifies the override file and key") {
     REQUIRE(file.good());
   }
   const auto part_yaml = YAML::Load(
-      "name: Pod\nmass: 1\ncrossfeed: true\nattachment_nodes: []\nplugins:\n"
+      "name: Pod\nmass: 1\ncrossfeed: true\n"
+      "aero: {axis: {x: 0, y: 1}, axial_front: 0, axial_rear: 0, transverse: 0, application_point: "
+      "{x: 0, y: 0}, angular_damping: 0}\n"
+      "attachment_nodes: []\nplugins:\n"
       "  - id: sprite\n    type: SpritePlugin\n"
       "    size_meters: {x: 1, y: 1}\n    pivot: {x: 0.5, y: 0.5}\n"
       "    material:\n      id: material:craft/sprite\n"

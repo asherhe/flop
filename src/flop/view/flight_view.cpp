@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <map>
 #include <stdexcept>
 #include <string_view>
 
@@ -378,9 +379,6 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
   result.ut_sec = universe.ut_sec();
   result.viewport = projection.viewport;
   result.orientation_rad = projection.orientation_rad;
-  // span across the smaller drawable dimension matches the camera lens span
-  const int smaller = std::min(projection.viewport.width, projection.viewport.height);
-  result.span_meters = pixels_per_meter > 0.0 ? smaller / pixels_per_meter : 0.0;
 
   const auto sun = std::ranges::find_if(universe.bodies(), [](const auto &body) {
     return body.name() == "Sun";
@@ -391,6 +389,12 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
   const auto view_frame =
       camera_mount.snapshot({{result.ut_sec, {focus.position, focus.velocity}, focus.origin_id}});
 
+  const auto sun_position =
+      sun != universe.bodies().end()
+          ? universe.sample_live_body(sun->id(), focus.origin_id).value().state.position
+          : Vec2d{};
+  std::map<orbit::OriginId, Vec2d> sun_positions{{focus.origin_id, sun_position}};
+
   for (const auto &body : universe.bodies()) {
     const auto visual =
         std::ranges::find_if(visuals, [&](const auto &v) { return v.name == body.name(); });
@@ -398,13 +402,20 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
       throw std::invalid_argument("missing visual for body " + body.name());
     const auto sample = universe.sample_live_body(body.id(), focus.origin_id).value();
     const Vec2d pos = sample.state.position - focus.position - camera_offset;
+    const auto to_sun = sun_position - sample.state.position;
+    const auto sun_distance = to_sun.length();
+    const auto insolation = compute_sunlight(to_sun);
     result.planets.push_back({
         body.name(),
         pos,
-        project(pos),
+        projection.project(pos),
         body.config().radius_meters,
-        static_cast<float>(body.config().radius_meters * pixels_per_meter),
+        body.config().radius_meters * pixels_per_meter,
         *visual,
+        sun_distance > 0 ? (to_sun / sun_distance).rotate(-projection.orientation_rad) : Vec2d{},
+        body.rotation().angle_rad(result.ut_sec) - projection.orientation_rad,
+        insolation.color[0],
+        !universe.orbital_origins().origin(universe.origin_id(body.name())).parent,
     });
     if (context.terrain_views && projection.viewport.width > 0 && projection.viewport.height > 0) {
       const auto color = parse_hex_color(visual->color);
@@ -417,10 +428,24 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
         if (visible.solid_viewport || !visible.surface.empty()) {
           TerrainDraw draw{color->srgb_to_linear(), {}};
           draw.color.a = 1;
+          draw.sun = insolation;
+          const auto atmosphere = sun_atmosphere(*visual, body.config().radius_meters);
+          const auto vertex_sun = [&](Vec2d body_to_point) {
+            const Sunlight lit =
+                atmosphere ? attenuate_sunlight(insolation, body_to_point, *atmosphere)
+                           : insolation;
+            return std::array<float, 3>{lit.color[0], lit.color[1], lit.color[2]};
+          };
           if (visible.solid_viewport) {
             const float w = static_cast<float>(projection.viewport.width);
             const float h = static_cast<float>(projection.viewport.height);
             draw.vertices = {{0, 0}, {0, h}, {w, 0}, {w, h}};
+            const double camera_distance = pos.length();
+            const Vec2d up = camera_distance > 0 ? -pos / camera_distance : Vec2d{0, 1};
+            draw.up_normals.assign(
+                4, {static_cast<float>(up.x), static_cast<float>(up.y)}
+            );
+            draw.sun_colors.assign(4, vertex_sun(up * body.config().radius_meters));
           } else {
             const auto &v = projection.viewport;
             const double view_radius = std::max({
@@ -432,11 +457,22 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
             });
             const double depth = 4 * view_radius + 4 * world::TerrainProfile::maximum_elevation_m;
             draw.vertices.reserve(2 * visible.surface.size());
+            draw.up_normals.reserve(2 * visible.surface.size());
+            draw.sun_colors.reserve(2 * visible.surface.size());
             for (const auto &vertex : visible.surface) {
+              const PointF up{
+                  static_cast<float>(-vertex.inward.x), static_cast<float>(-vertex.inward.y)
+              };
               draw.vertices.push_back(project(vertex.camera_relative_meters));
+              draw.up_normals.push_back(up);
+              // the bottom fill vertex inherits the surface vertex sun color
+              const auto sun_color = vertex_sun(vertex.camera_relative_meters - pos);
+              draw.sun_colors.push_back(sun_color);
               draw.vertices.push_back(
                   project(vertex.camera_relative_meters + depth * vertex.inward)
               );
+              draw.up_normals.push_back(up);
+              draw.sun_colors.push_back(sun_color);
             }
           }
           result.terrain.push_back(std::move(draw));
@@ -473,7 +509,10 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
     Vec2d to_sun{};
     if (sun != universe.bodies().end()) {
       // subtract positions in double before the lighting calculation narrows to float
-      body_to_sun = universe.sample_live_body(sun->id(), primary).value().state.position;
+      auto [position, inserted] = sun_positions.try_emplace(primary);
+      if (inserted)
+        position->second = universe.sample_live_body(sun->id(), primary).value().state.position;
+      body_to_sun = position->second;
       to_sun = body_to_sun - craft_position;
     }
 
@@ -482,14 +521,26 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
     std::array<float, 3> shine_rgb{};
     const auto &parent = universe.orbital_origins().origin(primary);
     if (sun != universe.bodies().end() && parent.parent) {
-      const float visibility = sun_visibility(
-          to_sun,
-          craft_position,
-          static_cast<float>(sun->config().radius_meters),
-          static_cast<float>(universe.body(parent.name).config().radius_meters)
-      );
+      const auto &body = universe.body(parent.name);
+      const auto radius = body.config().radius_meters;
+      const world::TerrainProfile terrain(body.name(), radius);
+      double shadow_radius = radius;
+      const auto distance = craft_position.length();
+      if (distance < radius + terrain.maximum_relief_m()) {
+        const auto longitude = std::atan2(craft_position.y, craft_position.x) -
+                               body.rotation().angle_rad(result.ut_sec);
+        shadow_radius = std::min(distance, radius + terrain.elevation(longitude));
+      }
+      const float visibility =
+          sun_visibility(to_sun, craft_position, sun->config().radius_meters, shadow_radius);
       for (std::size_t i = 0; i < 3; ++i)
         sunlight.color[i] *= visibility;
+      const auto visual =
+          std::ranges::find_if(visuals, [&](const auto &v) { return v.name == parent.name; });
+      if (visual != visuals.end()) {
+        if (const auto atmosphere = sun_atmosphere(*visual, radius))
+          sunlight = attenuate_sunlight(sunlight, craft_position, *atmosphere);
+      }
     }
     if (sun != universe.bodies().end() && parent.parent) {
       const auto visual =

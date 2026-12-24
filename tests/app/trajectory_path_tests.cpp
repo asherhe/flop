@@ -10,6 +10,15 @@
 #include "flop/orbit/prediction/patched_conics.hpp"
 #include "flop/view/trajectory_path.hpp"
 
+TEST_CASE("A default trajectory path is open") {
+  constexpr auto default_path_is_closed = [] {
+    flop::view::TrajectoryPath path;
+    return path.closed;
+  };
+  CHECK_FALSE(default_path_is_closed());
+  static_assert(!default_path_is_closed());
+}
+
 namespace {
 
 using flop::Vec2d;

@@ -1,13 +1,14 @@
-#include <vector>
 #include <fstream>
-#include "support/temp_directory.hpp"
+#include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "flop/config/decode/save.hpp"
-#include "flop/world/universe.hpp"
 #include "flop/craft/plugins/resource.hpp"
+#include "flop/world/universe.hpp"
+
+#include "support/temp_directory.hpp"
 
 using namespace flop::config;
 
@@ -36,6 +37,7 @@ TEST_CASE("Saved balances override defaults while preserving capacity and orbit"
 name: Tank
 mass: 1
 crossfeed: true
+aero: {axis: {x: 0, y: 1}, axial_front: 0, axial_rear: 0, transverse: 0, application_point: {x: 0, y: 0}, angular_damping: 0}
 attachment_nodes: []
 plugins: [{id: fuel, type: ResourceContainerPlugin, max_amount: {Fuel: 12}, amount: {Fuel: 1}}]
 )"),

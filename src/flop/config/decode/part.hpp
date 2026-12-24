@@ -17,6 +17,34 @@ inline Vec2d decode_part_position(const ConfigView &value) {
   return {value.required("x").as<double>(), value.required("y").as<double>()};
 }
 
+inline craft::AeroConfig decode_aero(const ConfigView &aero) {
+  const auto axis_field = aero.required("axis");
+  const auto axis = decode_part_position(axis_field);
+  const auto length = axis.length();
+  if (!std::isfinite(length) || length <= 0)
+    axis_field.fail(axis_field.mark(), "Expected a finite, nonzero aerodynamic axis");
+
+  const auto point_field = aero.required("application_point");
+  const auto point = decode_part_position(point_field);
+  if (!is_finite(point))
+    point_field.fail(point_field.mark(), "Expected a finite aerodynamic application point");
+
+  const auto nonnegative = [&](const char *key) {
+    const auto field = aero.required(key);
+    const auto value = field.checked_finite(field.as<double>());
+    if (value < 0) field.fail(field.mark(), "Expected a nonnegative aerodynamic coefficient");
+    return value;
+  };
+  return {
+      axis / length,
+      nonnegative("axial_front"),
+      nonnegative("axial_rear"),
+      nonnegative("transverse"),
+      point,
+      nonnegative("angular_damping"),
+  };
+}
+
 } // namespace detail
 
 template <> struct ConfigDecoder<craft::PartConfig> {
@@ -56,6 +84,7 @@ template <> struct ConfigDecoder<craft::PartTypeConfig> {
         {},
         {},
     };
+    result.aero = detail::decode_aero(document.required("aero"));
     if (const auto friction = document.optional("friction")) {
       const auto value = friction->checked_finite(friction->as<float>());
       if (value < 0) friction->fail(friction->mark(), "Expected nonnegative friction");

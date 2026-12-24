@@ -37,7 +37,7 @@ struct TrajectoryDisplacement {
 struct TrajectoryPath {
   orbit::OriginId origin_id;
   std::vector<TrajectorySample> samples;
-  bool closed;
+  bool closed{};
   std::vector<TrajectoryMarker> markers{};
   double apsis_fade_size_meters{std::numeric_limits<double>::infinity()};
   double orbit_epoch{};
@@ -49,6 +49,7 @@ struct TrajectoryPath {
   std::optional<ManeuverTrajectorySource> maneuver_source{};
   // A recurring conic is drawn once even when more laps have been verified.
   double verified_end_ut{-std::numeric_limits<double>::infinity()};
+  bool atmospheric{};
 };
 
 struct SampledTrajectories {

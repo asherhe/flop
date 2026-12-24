@@ -91,8 +91,10 @@ TerrainForecast forecast_terrain(
         } else {
           return result;
         }
-  if (!std::isfinite(extent) || extent < 0 || !std::isfinite(path.max_angular_acceleration) ||
-      path.max_angular_acceleration < 0 || !std::isfinite(path.rotation.rate_rad_per_s()))
+  if (!std::isfinite(extent) || extent < 0 ||
+      !std::isfinite(path.max_angular_acceleration_rad_per_s2) ||
+      path.max_angular_acceleration_rad_per_s2 < 0 ||
+      !std::isfinite(path.rotation.rate_rad_per_s()))
     return result;
   if (!std::isfinite(path.position_uncertainty_m) || path.position_uncertainty_m < 0) return result;
   result.motion.extent_m = extent;
@@ -276,11 +278,12 @@ TerrainForecast forecast_terrain(
         const auto last = static_cast<std::int64_t>(std::floor(coverage.end_rad / sample_angle));
         if (last - first < max_segments_per_span && std::isfinite(start.pose.angle_rad) &&
             std::isfinite(end.pose.angle_rad)) {
-          const double spin_bound =
-              std::abs(start.angular_velocity_rad_per_s) + path.max_angular_acceleration * duration;
+          const double spin_bound = std::abs(start.angular_velocity_rad_per_s) +
+                                    path.max_angular_acceleration_rad_per_s2 * duration;
           const double margin =
               fixed_error + rounding + uncertainty +
-              extent * (spin_bound * spin_bound + path.max_angular_acceleration) * chord_scale;
+              extent * (spin_bound * spin_bound + path.max_angular_acceleration_rad_per_s2) *
+                  chord_scale;
           // Both endpoint polygons are in this hull. The acceleration bound
           // encloses every moving vertex between them.
           const bool intersects = for_polygons([&](craft::PartId part,

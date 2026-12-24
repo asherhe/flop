@@ -74,11 +74,12 @@ SDL_GPUGraphicsPipeline *PipelineCache::get(
     const shader::Shader &program,
     material::BlendState blend,
     SDL_GPUTextureFormat format,
-    VertexLayout layout
+    VertexLayout layout,
+    bool depth
 ) {
   const auto &vertex_entry = program.stage(shader::Stage::vertex, format_);
   if (!blend.enabled) blend = {.enabled = false};
-  const Key key{vertex_entry.id, blend, format, layout};
+  const Key key{vertex_entry.id, blend, format, layout, depth};
   if (const auto existing = pipelines_.find(key); existing != pipelines_.end())
     return existing->second;
 
@@ -113,8 +114,21 @@ SDL_GPUGraphicsPipeline *PipelineCache::get(
       SDL_GPUVertexAttribute{0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, 0},
       SDL_GPUVertexAttribute{1, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, 2 * sizeof(float)},
   };
+  // terrain vertices carry pixel position, up normal, and incident sun color
+  const SDL_GPUVertexBufferDescription terrain_buffer{
+      0, 7 * sizeof(float), SDL_GPU_VERTEXINPUTRATE_VERTEX, 0
+  };
+  const std::array terrain_attributes{
+      SDL_GPUVertexAttribute{0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, 0},
+      SDL_GPUVertexAttribute{1, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, 2 * sizeof(float)},
+      SDL_GPUVertexAttribute{2, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, 4 * sizeof(float)},
+  };
   if (layout == VertexLayout::trajectory) {
     info.vertex_input_state = {&position_buffer, 1, attributes.data(), attributes.size()};
+  } else if (layout == VertexLayout::terrain) {
+    info.vertex_input_state = {
+        &terrain_buffer, 1, terrain_attributes.data(), terrain_attributes.size()
+    };
   }
   info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP;
   info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
@@ -122,6 +136,13 @@ SDL_GPUGraphicsPipeline *PipelineCache::get(
   info.multisample_state.sample_count = SDL_GPU_SAMPLECOUNT_1;
   info.target_info.color_target_descriptions = &target;
   info.target_info.num_color_targets = 1;
+  if (depth) {
+    info.target_info.has_depth_stencil_target = true;
+    info.target_info.depth_stencil_format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
+    info.depth_stencil_state.enable_depth_test = true;
+    info.depth_stencil_state.enable_depth_write = true;
+    info.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_LESS_OR_EQUAL;
+  }
   auto *pipeline = SDL_CreateGPUGraphicsPipeline(device_, &info);
   if (!pipeline)
     throw std::runtime_error(std::string(vertex_entry.id) + " pipeline: " + SDL_GetError());

@@ -109,6 +109,14 @@ TEST_CASE("Flight terrain fills the solid side of rotated viewport extremes", "[
       CHECK(draw.color.r == expected.r);
       CHECK(draw.color.g == expected.g);
       CHECK(draw.color.b == expected.b);
+      REQUIRE(draw.up_normals.size() == draw.vertices.size());
+      for (const auto up : draw.up_normals) {
+        CHECK(std::hypot(up.x, up.y) == Catch::Approx(1.0f).margin(1e-6));
+        // the camera sits on the +x side, so radial up points mostly toward +x
+        CHECK(up.x > 0.9f);
+      }
+      // this world has no sun body, so terrain sunlight is unavailable
+      CHECK(draw.sun.color[0] == 0.0f);
       const auto projection = camera.projection({1280, 720});
       for (int y = 0; y <= 720; y += 120) {
         for (int x = 0; x <= 1280; x += 160) {

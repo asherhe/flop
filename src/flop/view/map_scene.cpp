@@ -468,7 +468,9 @@ std::span<const TrajectoryPath> MapTrajectory::update(
     }
   }
 
-  if (request_->reached_solar_limit) return paths_;
+  if (request_->reached_solar_limit &&
+      (paths_.empty() || !std::ranges::any_of(paths_, &TrajectoryPath::atmospheric)))
+    return paths_;
 
   for (std::size_t pass = 0; pass < map_forecast_horizon_passes; ++pass) {
     const double requested_end = std::max(ut, request_->end_ut);
@@ -488,6 +490,32 @@ std::span<const TrajectoryPath> MapTrajectory::update(
   }
 
   const auto &forecast = forecast_;
+  const auto atmospheric =
+      universe.predict_atmosphere(id, forecast.segments, request_->end_ut, search_steps);
+  if (atmospheric.status != world::AtmosphericPredictionStatus::no_passage) {
+    auto incoming = sample_trajectory_paths(atmospheric.incoming, origins, ut);
+    paths_ = std::move(incoming.paths);
+    const auto &passage = atmospheric.passage;
+    if (passage.size() >= 2) {
+      auto &path = paths_.emplace_back(
+          TrajectoryPath{.origin_id = passage.front().origin_id, .samples = {}, .closed = false}
+      );
+      path.orbit_epoch = passage.front().epoch;
+      path.verified_end_ut = passage.back().epoch;
+      path.atmospheric = true;
+      path.samples.reserve(passage.size());
+      for (const auto &point : passage)
+        path.samples.push_back({point.epoch, point.state.position});
+      auto outgoing = sample_trajectory_paths(atmospheric.outgoing, origins, passage.back().epoch);
+      std::ranges::move(outgoing.paths, std::back_inserter(paths_));
+    }
+    coverage_.orbit_through =
+        paths_.empty() ? -std::numeric_limits<double>::infinity() : paths_.back().verified_end_ut;
+    coverage_.orbit_limited = !atmospheric.outgoing.patch_at(request_->end_ut);
+    sampled_revision_.reset();
+    encounters_.invalidate();
+    return paths_;
+  }
   if (forecast.forecast_revision == sampled_revision_) return paths_;
   auto sampled =
       sample_trajectory_paths(forecast.segments, origins, request_->begin_ut, request_->end_ut);
@@ -989,7 +1017,7 @@ MapViewSnapshot build_map_view(const MapBuildInputs &inputs) {
       // The attachment body stays at its current position. Only motion within
       // that body's frame is evaluated at the forecast time.
       const auto draw_path = [&](orbit::OriginId attachment, Vec2d origin, float opacity) {
-        if (!pick_only && !passive)
+        if (!pick_only && !passive && !path.atmospheric)
           result.maneuver_placements.push_back(
               {path.origin_id,
                attachment,
@@ -1035,7 +1063,7 @@ MapViewSnapshot build_map_view(const MapBuildInputs &inputs) {
               opacities.push_back(end_opacity(path, time));
             }
           }
-          if (passive) continue;
+          if (passive || path.atmospheric) continue;
           const auto &vertices =
               pick_only ? strips[j] : result.draw.trajectory_strips[first_strip + j].vertices;
           auto &picks = pick_only ? result.maneuver.time_edit_arcs : result.maneuver.arcs;
