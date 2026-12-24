@@ -413,8 +413,10 @@ public:
   );
 
   // Control sessions: the only path for craft commands and held pilot input. One session per
-  // craft. open_control returns nullopt if the craft is unknown, already has a session, or has
-  // no CommandPlugin. The session starts attached. The universe owns session lifetimes.
+  // craft. A session is a request to simulate the craft at full detail; it does not imply the
+  // craft can accept pilot commands. open_control returns nullopt only if the craft is unknown
+  // or already has a session; command capability is enforced at the craft's end when a command
+  // is delivered. The session starts attached. The universe owns session lifetimes.
   [[nodiscard]] std::optional<ControlSessionId> open_control(CraftId craft);
   void close_control(ControlSessionId id);
   // the open session controlling this craft, attached or detached, or invalid if none

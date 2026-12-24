@@ -153,6 +153,10 @@ std::vector<CommandRouter::Result> CommandRouter::drain(
                     } else if (pilot_locked_) {
                       return CommandRouter::Status::unsupported;
                     } else if constexpr (std::is_same_v<T, SetThrottle>) {
+                      // Pilot throttle is a command routed through a command plugin. A craft
+                      // with none cannot accept it; its retained throttle is left untouched so a
+                      // separated, uncommanded fragment keeps burning under its standing state.
+                      if (!recipient->has_command_plugin()) return Status::unsupported;
                       if (!std::isfinite(value.throttle)) return Status::unsupported;
                       recipient->control().set_throttle(value.throttle);
                       return CommandRouter::Status::applied;
@@ -179,6 +183,10 @@ CommandRouter::Status CommandRouter::apply_held_input(
   const CraftId craft_id = access_->session_craft(session);
   auto *target = craft_id == CraftId::invalid ? nullptr : access_->mutable_craft(craft_id);
   if (!target) return Status::missing_target;
+  // Held throttle and steering are pilot commands routed through a command plugin. A craft with
+  // none refuses them, leaving its retained throttle and steering undisturbed so a separated,
+  // uncommanded fragment keeps its standing state.
+  if (!target->has_command_plugin()) return Status::unsupported;
   if (pilot_locked_ || !std::isfinite(input.throttle_delta) || !std::isfinite(input.steering) ||
       (input.throttle_set && !std::isfinite(*input.throttle_set)))
     return Status::unsupported;

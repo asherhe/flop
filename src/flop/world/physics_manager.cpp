@@ -4018,7 +4018,9 @@ PhysicsManager::MandatoryReasons PhysicsManager::mandatory_reasons(
   control.reset_steering();
   if (preview_held) {
     const auto *session = universe.control(universe.session_for_craft(id));
-    if (session && session->attached()) {
+    // A craft with no command plugin refuses held pilot input, so previewing it here would
+    // mandate a neighborhood the actual step never actuates. Only commandable craft preview.
+    if (session && session->attached() && craft.has_command_plugin()) {
       const auto &input = session->held();
       if (std::isfinite(input.throttle_delta) && std::isfinite(input.steering) &&
           (!input.throttle_set || std::isfinite(*input.throttle_set))) {

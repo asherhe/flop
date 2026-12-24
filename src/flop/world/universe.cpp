@@ -937,9 +937,11 @@ CraftId Universe::session_craft(ControlSessionId id) const noexcept {
 }
 
 std::optional<ControlSessionId> Universe::open_control(CraftId craft) {
-  const auto *vehicle = find_craft(craft);
-  if (!vehicle || craft_sessions_.contains(craft) || !vehicle->has_command_plugin())
-    return std::nullopt;
+  // a control session is a request to pay attention to a craft at full detail; it is not a
+  // statement that the craft can accept pilot commands. any existing craft may be controlled,
+  // whether or not it installs a command plugin. the craft refuses pilot commands it cannot
+  // route at delivery, so command capability is enforced at the craft's end, not here.
+  if (!find_craft(craft) || craft_sessions_.contains(craft)) return std::nullopt;
   const auto id = static_cast<ControlSessionId>(next_session_id_++);
   sessions_.emplace(id, std::unique_ptr<ControlSession>(new ControlSession(id, craft, *this)));
   craft_sessions_.emplace(craft, id);
@@ -958,8 +960,11 @@ void Universe::close_control(ControlSessionId id) {
       std::make_move_iterator(prefix.begin()),
       std::make_move_iterator(prefix.end())
   );
-  // Shut down the craft's throttle, steering, and autosteer.
-  if (auto *vehicle = mutable_craft(craft)) {
+  // Shut down the craft's throttle, steering, and autosteer. Only a craft that could accept
+  // pilot commands had any session-driven control to retract: an uncommanded fragment keeps its
+  // retained throttle and standing state so a separated booster goes on burning after the
+  // session that was watching it closes.
+  if (auto *vehicle = mutable_craft(craft); vehicle && vehicle->has_command_plugin()) {
     vehicle->control().set_throttle(0);
     vehicle->control().set_steering(0);
     if (auto *pod = vehicle->find_auto_steer_command()) {
