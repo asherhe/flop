@@ -55,12 +55,13 @@ std::optional<double> PhysicsManager::first_entry(
 ) {
   if (prediction.distance_meters <= radius) return universe.ut_sec();
   if (!prediction.encounter) return {};
+  if (prediction.entry_ut_sec) return prediction.entry_ut_sec;
   double outside = universe.ut_sec();
   double inside = prediction.encounter->ut_sec;
   for (;;) {
     const double mid = std::midpoint(outside, inside);
     if (mid == outside || mid == inside) return inside;
-    if (universe.predict_craft_interaction(first, second, radius, mid, 0).encounter) inside = mid;
+    if (universe.predict_craft_interaction(first, second, radius, mid).encounter) inside = mid;
     else outside = mid;
   }
 }
@@ -107,12 +108,42 @@ std::optional<PhysicsManager::EncounterEnvelope> PhysicsManager::build_envelope(
   const auto &origins = universe.origins_;
   const auto &native = origins.origin(sample->output_origin_id);
   const bool landed = universe.landed_state(id) != nullptr;
-  const auto native_travel =
+  auto native_travel =
       landed ? std::optional{std::min(
                    2 * sample->state.position.length(), sample->state.velocity.length() * dt
                )}
              : travel_bound(sample->state, native.gravitational_parameter, dt);
   if (!native_travel) return {};
+  // a gravity-only displacement bound cannot exclude motion imparted by rotating air
+  if (!landed) {
+    const auto &body = universe.body(native.id);
+    const double radius_meters = sample->state.position.length();
+    if (body.atmosphere() && radius_meters - *native_travel <=
+                                 body.config().radius_meters + body.atmosphere()->extent_meters) {
+      // in rotating axes drag dissipates the sum of translation and spin energy.
+      // coriolis does no work. bound gravity and centrifugal acceleration while
+      // displacement is below half the initial radius, then add frame rotation.
+      const auto &craft = universe.craft(id);
+      const auto mass = craft.mass_properties();
+      const auto rate_rad_per_s = body.rotation().rate_rad_per_s();
+      const auto air_m_per_s = rate_rad_per_s * sample->state.position.perpendicular();
+      const auto spin_rad_per_s =
+          mass.moment_of_inertia_kg_m2 > 0
+              ? craft.newtonian().angular_momentum_kg_m2_per_s() / mass.moment_of_inertia_kg_m2
+              : 0;
+      const auto speed_m_per_s = std::hypot(
+          (sample->state.velocity - air_m_per_s).length(),
+          (spin_rad_per_s - rate_rad_per_s) *
+              std::sqrt(mass.moment_of_inertia_kg_m2 / mass.total_mass_kg)
+      );
+      const auto half_radius_meters = radius_meters / 2;
+      const auto acceleration_m_per_s2 =
+          native.gravitational_parameter / half_radius_meters / half_radius_meters +
+          3 * half_radius_meters * rate_rad_per_s * rate_rad_per_s;
+      native_travel = (speed_m_per_s + air_m_per_s.length() + acceleration_m_per_s2 * dt / 2) * dt;
+      if (!(*native_travel < half_radius_meters)) return {};
+    }
+  }
   if (!landed && native.parent &&
       !(sample->state.position.length() + *native_travel < native.sphere_of_influence_radius))
     return {};

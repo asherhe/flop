@@ -543,6 +543,8 @@ std::shared_ptr<const AtmosphericPrediction> Universe::predict_atmosphere(
         return altitude_meters - terrain.elevation(longitude_rad);
       };
       prediction.passage.push_back(initial.orbit);
+      prediction.end_angle_rad = initial.angle_rad;
+      prediction.end_spin_rad_per_s = initial.angular_velocity_rad_per_s;
       if (clearance_meters(initial.orbit) <= 0) {
         prediction.status = Status::immediate_contact;
         return result;
@@ -555,13 +557,22 @@ std::shared_ptr<const AtmosphericPrediction> Universe::predict_atmosphere(
       const auto stop = std::ranges::lower_bound(steps, limit_sec, {}, [](const auto &step) {
         return step.orbit.epoch;
       });
-      const auto prefix = std::min<std::size_t>(stop - steps.begin(), steps.size() - 1);
+      const bool terminal =
+          steps.back().orbit.epoch <= limit_sec &&
+          (steps.back().orbit.epoch == limit_sec || clearance_meters(steps.back().orbit) <= 0 ||
+           !in_atmosphere(primary, steps.back().orbit.state));
+      const auto prefix =
+          terminal ? steps.size() : std::min<std::size_t>(stop - steps.begin(), steps.size() - 1);
       for (std::size_t i = 1; i < prefix; ++i)
         prediction.passage.push_back(steps[i].orbit);
       const auto start = prefix ? steps[prefix - 1] : initial;
       std::vector<AtmosphericState> tail;
       const auto end =
-          advance_atmosphere(primary, *vehicle, start, limit_sec, &tail, clearance_meters);
+          terminal
+              ? start
+              : advance_atmosphere(primary, *vehicle, start, limit_sec, &tail, clearance_meters);
+      prediction.end_angle_rad = end.angle_rad;
+      prediction.end_spin_rad_per_s = end.angular_velocity_rad_per_s;
       for (const auto &step : tail)
         prediction.passage.push_back(step.orbit);
       if (end.orbit.epoch > steps.back().orbit.epoch) {

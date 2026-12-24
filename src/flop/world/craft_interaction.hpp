@@ -35,6 +35,7 @@ struct CraftInteraction {
   std::optional<CraftApproach> encounter;
   double searched_through_ut_sec;
   bool complete;
+  std::optional<double> entry_ut_sec{};
 };
 
 } // namespace flop::world

@@ -93,11 +93,24 @@ enum class AtmosphericPredictionStatus : std::uint8_t {
   failed,
 };
 
+struct EncounterInterval {
+  orbit::EncounterArc arc;
+  double begin_ut_sec;
+  double end_ut_sec;
+};
+
 struct AtmosphericPrediction {
   orbit::OrbitPatchSegments incoming;
   std::vector<orbit::OrbitState> passage;
   orbit::OrbitPatchSegments outgoing;
   AtmosphericPredictionStatus status{AtmosphericPredictionStatus::incomplete_coverage};
+  double end_angle_rad{};
+  double end_spin_rad_per_s{};
+
+  // sampled intervals borrow their knots from this prediction
+  [[nodiscard]] std::vector<EncounterInterval> encounter_intervals(
+      const orbit::OrbitPatchSegments &ballistic
+  ) const;
 };
 
 struct LiveOrbitSample {

@@ -490,10 +490,13 @@ std::span<const TrajectoryPath> MapTrajectory::update(
   }
 
   const auto &forecast = forecast_;
+  search_steps_ = search_steps;
   const auto prediction =
       universe.predict_atmosphere(id, forecast.segments, request_->end_ut, search_steps);
   const auto &atmospheric = *prediction;
   if (atmospheric.status != world::AtmosphericPredictionStatus::no_passage) {
+    if (!paths_.empty() && sampled_prediction_.lock() == prediction) return paths_;
+    sampled_prediction_ = prediction;
     auto incoming = sample_trajectory_paths(atmospheric.incoming, origins, ut);
     paths_ = std::move(incoming.paths);
     const auto &passage = atmospheric.passage;
@@ -517,6 +520,7 @@ std::span<const TrajectoryPath> MapTrajectory::update(
     encounters_.invalidate();
     return paths_;
   }
+  sampled_prediction_.reset();
   if (forecast.forecast_revision == sampled_revision_) return paths_;
   auto sampled =
       sample_trajectory_paths(forecast.segments, origins, request_->begin_ut, request_->end_ut);
@@ -535,8 +539,21 @@ std::span<const MapEncounter> MapTrajectory::encounters(
     const world::Universe &universe, const std::optional<Focus> &target
 ) {
   const auto subject = request_ ? request_->craft : world::CraftId::invalid;
-  const auto encounters =
-      encounters_.update(universe, subject, target, paths_, coverage_.orbit_through);
+  auto prediction = sampled_prediction_.lock();
+  if (!prediction && request_ && std::ranges::any_of(paths_, &TrajectoryPath::atmospheric))
+    prediction =
+        universe.predict_atmosphere(subject, forecast_.segments, request_->end_ut, search_steps_);
+  const auto passage = prediction ? std::span<const orbit::OrbitState>{prediction->passage}
+                                  : std::span<const orbit::OrbitState>{};
+  const auto encounters = encounters_.update(
+      universe,
+      subject,
+      target,
+      paths_,
+      coverage_.orbit_through,
+      MapEncounterForecast::default_search_steps,
+      passage
+  );
   coverage_.encounter_through = encounters_.searched_through();
   coverage_.encounter_limited =
       target && *target != Focus{subject} && coverage_.encounter_through < coverage_.orbit_through;
@@ -549,7 +566,8 @@ std::span<const MapEncounter> MapEncounterForecast::update(
     const std::optional<Focus> &target,
     std::span<const TrajectoryPath> paths,
     double orbit_through,
-    std::size_t search_steps
+    std::size_t search_steps,
+    std::span<const orbit::OrbitState> passage
 ) {
   if (target_ != target || craft_ != active) {
     target_ = target;
@@ -566,7 +584,8 @@ std::span<const MapEncounter> MapEncounterForecast::update(
 
   const auto &origins = universe.orbital_origins();
   const double now = universe.ut_sec();
-  std::span<const orbit::OrbitPatch> target_patches;
+  std::vector<world::EncounterInterval> target_intervals;
+  std::shared_ptr<const world::AtmosphericPrediction> target_prediction;
   std::optional<orbit::OriginId> body_frame;
   std::uint64_t revision = 0;
   double verified_end = std::numeric_limits<double>::infinity();
@@ -583,7 +602,7 @@ std::span<const MapEncounter> MapEncounterForecast::update(
       revision = committed->craft->seed_revision;
       double horizon = now;
       for (const auto &path : paths) {
-        if (path.seed && !path.samples.empty()) {
+        if ((path.seed || path.atmospheric) && !path.samples.empty()) {
           horizon = std::max({horizon, path.samples.back().ut_sec, path.verified_end_ut});
         }
       }
@@ -609,14 +628,20 @@ std::span<const MapEncounter> MapEncounterForecast::update(
       }
       if (target_forecast_) {
         const auto &coverage = target_forecast_->segments;
-        verified_end = coverage.endpoint_resolved
-                           ? coverage.searched_through
-                           : std::nextafter(coverage.searched_through, -verified_end);
-        target_patches = coverage.patches;
+        target_prediction = universe.predict_atmosphere(craft_id, coverage, horizon, search_steps);
+        target_intervals = target_prediction->encounter_intervals(coverage);
+        if (!target_intervals.empty()) verified_end = target_intervals.back().end_ut_sec;
+        if (target_prediction->status != world::AtmosphericPredictionStatus::no_passage) {
+          if (target_prediction_ != target_prediction) invalidate();
+          target_prediction_ = target_prediction;
+        } else if (target_prediction_) {
+          invalidate();
+          target_prediction_.reset();
+        }
       }
     }
   }
-  if (target_patches.empty() && !body_frame) {
+  if (target_intervals.empty() && !body_frame) {
     target_revision_.reset();
     searched_through_ = -std::numeric_limits<double>::infinity();
     return {};
@@ -636,10 +661,15 @@ std::span<const MapEncounter> MapEncounterForecast::update(
   std::vector<MapEncounter> batch;
   for (const auto &path : paths) {
     // The path's primary is already represented by the radial apsis markers.
-    if (!path.seed || path.samples.empty() || path.origin_id == body_frame) continue;
+    if ((!path.seed && (!path.atmospheric || passage.empty())) || path.samples.empty() ||
+        path.origin_id == body_frame)
+      continue;
+    const orbit::EncounterArc subject = path.atmospheric
+                                            ? orbit::EncounterArc{passage.front(), passage}
+                                            : orbit::EncounterArc{*path.seed};
 
     const auto mu = origins.origin(path.origin_id).gravitational_parameter;
-    const double period = orbit::geometry(mu, *path.seed).period;
+    const double period = path.seed ? orbit::geometry(mu, *path.seed).period : 0;
     const double verified_path_end = std::max(path.samples.back().ut_sec, path.verified_end_ut);
     const auto collect = [&](const orbit::EncounterSearchResult &result,
                              double end,
@@ -676,8 +706,13 @@ std::span<const MapEncounter> MapEncounterForecast::update(
       if (path_begin < path_end) {
         const auto &target_orbit = origins.origin(*body_frame).orbit_about_parent;
         collect(
-            orbit::closest_approaches_to_origin(
-                origins, *path.seed, *body_frame, path_begin, path_end, search_steps
+            orbit::search_encounter_arcs(
+                origins,
+                subject,
+                {{path_begin, {}, *body_frame}, {}, 0.0},
+                path_begin,
+                path_end,
+                search_steps
             ),
             path_end,
             target_orbit ? &*target_orbit : nullptr
@@ -685,16 +720,14 @@ std::span<const MapEncounter> MapEncounterForecast::update(
       }
       continue;
     }
-    for (const auto &patch : target_patches) {
-      const double begin = std::max(path_begin, patch.begin_ut);
-      const double end = std::min(path_end, patch.end_ut);
+    for (const auto &interval : target_intervals) {
+      const double begin = std::max(path_begin, interval.begin_ut_sec);
+      const double end = std::min(path_end, interval.end_ut_sec);
       if (begin < end) {
         collect(
-            orbit::closest_approaches_in_first_origin(
-                origins, *path.seed, patch.orbit, begin, end, search_steps
-            ),
+            orbit::search_encounter_arcs(origins, subject, interval.arc, begin, end, search_steps),
             end,
-            &patch.orbit
+            interval.arc.samples.empty() ? &interval.arc.seed : nullptr
         );
       }
     }

@@ -489,7 +489,8 @@ private:
       const CraftInteraction &prediction
   );
   [[nodiscard]] static orbit::StateVectors instant_trajectory_state(
-      Universe &universe, CraftId id, double at, orbit::OriginId origin_id
+      Universe &universe, CraftId id, double at, orbit::OriginId origin_id,
+      double *angle_rad = nullptr, double *spin_rad_per_s = nullptr
   );
   [[nodiscard]] physics::InstantCraftState instant_state(
       Universe &universe, CraftId id, double approach_ut_sec, orbit::OriginId origin_id

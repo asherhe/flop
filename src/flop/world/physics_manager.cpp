@@ -3217,7 +3217,12 @@ bool PhysicsManager::instant_participant(CraftId id, double now_ut_sec) const {
 }
 
 orbit::StateVectors PhysicsManager::instant_trajectory_state(
-    Universe &universe, CraftId id, double at, orbit::OriginId origin_id
+    Universe &universe,
+    CraftId id,
+    double at,
+    orbit::OriginId origin_id,
+    double *angle_rad,
+    double *spin_rad_per_s
 ) {
   auto &entry = universe.craft_.at(id);
   if (entry.landed) {
@@ -3226,7 +3231,18 @@ orbit::StateVectors PhysicsManager::instant_trajectory_state(
   }
   auto &craft = *entry.craft;
   const auto &patches = craft.predict_patches(universe.ut_sec(), at).segments;
-  const auto sample = patches.sample_at(at, universe.origins_);
+  const auto prediction = universe.predict_atmosphere(id, patches, at);
+  auto sample = patches.sample_at(at, universe.origins_);
+  if (!prediction->passage.empty()) {
+    const auto &last = prediction->passage.back();
+    sample = last.epoch == at ? std::optional{orbit::ForecastSample{last.origin_id, last.state}}
+                              : prediction->outgoing.sample_at(at, universe.origins_);
+    if (angle_rad)
+      *angle_rad = prediction->end_angle_rad + prediction->end_spin_rad_per_s * (at - last.epoch);
+    if (spin_rad_per_s) *spin_rad_per_s = prediction->end_spin_rad_per_s;
+  } else if (prediction->status != AtmosphericPredictionStatus::no_passage) {
+    sample = prediction->incoming.sample_at(at, universe.origins_);
+  }
   if (!sample) throw std::domain_error("Rapid-pass forecast does not reach the sample epoch");
   auto state = sample->state;
   if (sample->native_origin_id != origin_id) {
@@ -3246,12 +3262,16 @@ physics::InstantCraftState PhysicsManager::instant_state(
   const auto landed_frame =
       entry.landed ? std::optional{universe.landed_frame(*entry.landed, approach_ut_sec)}
                    : std::nullopt;
-  const double spin =
+  double spin =
       landed_frame ? landed_frame->angular_velocity_rad_per_s
       : mass.moment_of_inertia_kg_m2 > 0
           ? craft.newtonian().angular_momentum_kg_m2_per_s() / mass.moment_of_inertia_kg_m2
           : 0;
-  const auto state = instant_trajectory_state(universe, id, approach_ut_sec, origin_id);
+  double angle = landed_frame
+                     ? landed_frame->orientation_rad
+                     : craft.newtonian().angle_rad() + spin * (approach_ut_sec - universe.ut_sec());
+  const auto state =
+      instant_trajectory_state(universe, id, approach_ut_sec, origin_id, &angle, &spin);
   physics::InstantCraftState result;
   result.center_meters = state.position;
   result.velocity_m_per_s = state.velocity;
@@ -3259,9 +3279,7 @@ physics::InstantCraftState PhysicsManager::instant_state(
   result.mass_kg = mass.total_mass_kg;
   result.inertia_kg_m2 = mass.moment_of_inertia_kg_m2;
   result.interaction_radius_meters = interaction_radius(universe, id).value_or(0);
-  const double angle =
-      landed_frame ? landed_frame->orientation_rad
-                   : craft.newtonian().angle_rad() + spin * (approach_ut_sec - universe.ut_sec());
+
   const auto parts = craft.parts();
   result.parts.reserve(parts.size());
   for (std::size_t i = 0; i < parts.size(); ++i) {
@@ -3483,7 +3501,7 @@ void PhysicsManager::scan_instant_encounters(
         try {
           auto prediction =
               universe.predict_craft_interaction(first.id, second.id, combined, forecast_end);
-          // The incoming ballistic speed can cross the threshold before the
+          // the incoming speed can cross the threshold before the
           // interaction radius is entered, even with unchanged orbit seeds.
           const auto entry = first_entry(universe, first.id, second.id, combined, prediction);
           if (entry && *entry > now) {

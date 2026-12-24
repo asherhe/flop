@@ -109,6 +109,7 @@ private:
 
 class MapEncounterForecast {
 public:
+  static constexpr std::size_t default_search_steps = 1024;
   void invalidate() { target_revision_.reset(); }
   [[nodiscard]] std::span<const MapEncounter> update(
       const world::Universe &universe,
@@ -116,7 +117,8 @@ public:
       const std::optional<Focus> &target,
       std::span<const TrajectoryPath> paths,
       double orbit_through,
-      std::size_t search_steps = 1024
+      std::size_t search_steps = default_search_steps,
+      std::span<const orbit::OrbitState> passage = {}
   );
   [[nodiscard]] double searched_through() const { return searched_through_; }
 
@@ -129,6 +131,7 @@ private:
   std::optional<Focus> target_;
   world::CraftId craft_{};
   std::optional<TargetForecast> target_forecast_;
+  std::shared_ptr<const world::AtmosphericPrediction> target_prediction_;
   std::optional<std::uint64_t> target_revision_;
   double resume_ut_{};
   std::vector<MapEncounter> encounters_;
@@ -157,6 +160,8 @@ private:
     bool reached_solar_limit{};
   };
 
+  std::weak_ptr<const world::AtmosphericPrediction> sampled_prediction_;
+  std::size_t search_steps_{};
   orbit::OrbitForecast forecast_{};
   std::optional<Request> request_;
   std::optional<std::uint64_t> sampled_revision_;

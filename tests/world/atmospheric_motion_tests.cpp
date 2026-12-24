@@ -5,6 +5,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "flop/view/map_scene.hpp"
 #include "flop/world/atmospheric_motion.hpp"
 #include "flop/world/universe.hpp"
 
@@ -162,6 +163,86 @@ orbit::OrbitPatchSegments nominal(const Universe &universe, CraftId id, double e
 
 } // namespace
 
+TEST_CASE("Map and interaction searches follow the same passive overtaking pass", "[atmosphere]") {
+  auto universe = make_universe();
+  constexpr double distance_meters = radius_meters + 12000;
+  const auto rear =
+      add_capsule(universe, {{distance_meters, 0}, {0, 1500}}, 0, 0, true, false, 8000);
+  const auto front =
+      add_capsule(universe, {{distance_meters, 300}, {0, 1500}}, 0, 0, true, false, 100);
+  constexpr double limit_sec = 5;
+  constexpr double combined_meters = 4;
+  const auto partial =
+      universe.predict_craft_interaction(rear, front, combined_meters, limit_sec, 1);
+  CHECK_FALSE(partial.complete);
+  CHECK_FALSE(partial.encounter);
+  const auto pair = universe.predict_craft_interaction(front, rear, combined_meters, limit_sec);
+  REQUIRE(pair.complete);
+  REQUIRE(pair.encounter);
+  REQUIRE(pair.entry_ut_sec);
+  CHECK(*pair.entry_ut_sec < pair.encounter->ut_sec);
+  CHECK_FALSE(pair.time_to_impact_sec);
+
+  view::MapTrajectory map;
+  const auto paths = map.update(universe, rear);
+  REQUIRE_FALSE(paths.empty());
+  REQUIRE(paths.front().atmospheric);
+  const auto events = map.encounters(universe, view::Focus{front});
+  REQUIRE_FALSE(events.empty());
+  const auto event = events.front();
+  CHECK(event.ut_sec == Catch::Approx(pair.encounter->ut_sec));
+  CHECK(event.separation_meters == Catch::Approx(pair.encounter->distance_meters).margin(1e-5));
+  CHECK_FALSE(event.target_orbit_point);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, *pair.entry_ut_sec).blocked);
+  const auto gap_meters = [&] {
+    return (universe.sample_live_craft(rear)->state.position -
+            universe.sample_live_craft(front)->state.position)
+        .length();
+  };
+  CHECK(gap_meters() == Catch::Approx(combined_meters).margin(0.01));
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, event.ut_sec - universe.ut_sec()).blocked);
+  CHECK(gap_meters() == Catch::Approx(event.separation_meters).margin(0.01));
+}
+
+TEST_CASE("Sampled approaches resolve minima between knots without extrapolation", "[atmosphere]") {
+  const auto universe = make_universe();
+  const auto &origins = universe.orbital_origins();
+  const auto origin = universe.origin_id("Hamswell");
+  const std::vector<orbit::OrbitState> samples{
+      {0, {{radius_meters, -1}, {0, 2}}, origin}, {1, {{radius_meters, 1}, {0, 2}}, origin}
+  };
+  const orbit::EncounterArc path{samples.front(), samples};
+  const orbit::EncounterArc target{{0, {{radius_meters, 0}, {}}, origin}, {}, 0.0};
+  const auto search = orbit::search_encounter_arcs(origins, path, target, 0, 1);
+  REQUIRE(search.encounters.size() == 1);
+  CHECK(search.encounters.front().ut == 0.5);
+  CHECK(orbit::search_encounter_arcs(origins, path, target, 0.5, 1).encounters.empty());
+  CHECK(orbit::search_encounter_arcs(origins, path, target, 0, 1, 0).searched_through == 0);
+  CHECK_THROWS_AS(path.state_at(origins, -1), std::domain_error);
+  CHECK_THROWS_AS(path.state_at(origins, 2), std::domain_error);
+}
+
+TEST_CASE("Drag can prevent a ballistic encounter", "[atmosphere]") {
+  auto universe = make_universe();
+  constexpr double distance_meters = radius_meters + 12000;
+  const auto rear =
+      add_capsule(universe, {{distance_meters, 0}, {0, 1600}}, 0, 0, true, false, 100);
+  const auto front =
+      add_capsule(universe, {{distance_meters, 300}, {0, 1500}}, 0, 0, true, false, 8000);
+  const auto pair = universe.predict_craft_interaction(rear, front, 4, 5);
+  REQUIRE(pair.complete);
+  REQUIRE(pair.time_to_impact_sec);
+  CHECK(*pair.time_to_impact_sec < 5);
+  CHECK_FALSE(pair.encounter);
+  CHECK_FALSE(pair.entry_ut_sec);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 3).blocked);
+  CHECK(
+      (universe.sample_live_craft(rear)->state.position -
+       universe.sample_live_craft(front)->state.position)
+          .length() > 300
+  );
+}
+
 TEST_CASE("Passive atmospheric advancement agrees with predicted tumbling motion", "[atmosphere]") {
   auto universe = make_universe();
   const auto id = add_capsule(universe, {{radius_meters + 32000, 0}, {-25, 2600}}, 0.2, 20);
@@ -275,6 +356,8 @@ TEST_CASE("A disposal forecast terminates at Hamswell terrain", "[atmosphere]") 
       hit.state.position.length() - radius_meters ==
       Catch::Approx(terrain.elevation(longitude)).margin(0.01)
   );
+  // independent flight on the far side must not require coverage beyond touchdown
+  add_capsule(universe, {{-radius_meters - 120000, 0}, {0, -5300}});
   const auto result = UniverseTickAccess::tick(universe, hit.epoch + 3);
   REQUIRE_FALSE(result.blocked);
   CHECK(universe.landed_state(id));
