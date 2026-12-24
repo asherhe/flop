@@ -20,6 +20,8 @@
 #include "flop/view/map_draw_data.hpp"
 #include "flop/view/planet_grid.hpp"
 
+#include "blue_noise_lookup.hpp"
+
 namespace flop::render {
 namespace {
 
@@ -93,7 +95,10 @@ struct PlanetPass::Drawing {
   shader::TextureSlot transmittance;
   shader::TextureSlot sun_transmittance;
   shader::TextureSlot scene_depth;
+  shader::TextureSlot blue_noise;
+  SDL_GPUTexture *blue_noise_texture{};
   SDL_GPUSampler *transmittance_sampler{};
+  SDL_GPUSampler *blue_noise_sampler{};
   view::Viewport target_extent{};
   bool prepared{};
 
@@ -196,6 +201,7 @@ PlanetPass::PlanetPass(
   drawing_->transmittance = shader::find_texture_slot(haze, format, "transmittance_lut");
   drawing_->sun_transmittance = shader::find_texture_slot(haze, format, "sun_transmittance_lut");
   drawing_->scene_depth = shader::find_texture_slot(haze, format, "scene_depth");
+  drawing_->blue_noise = shader::find_texture_slot(haze, format, "blue_noise");
   SDL_GPUSamplerCreateInfo sampler{};
   sampler.min_filter = SDL_GPU_FILTER_LINEAR;
   sampler.mag_filter = SDL_GPU_FILTER_LINEAR;
@@ -205,10 +211,18 @@ PlanetPass::PlanetPass(
   sampler.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
   drawing_->transmittance_sampler = SDL_CreateGPUSampler(device, &sampler);
   if (!drawing_->transmittance_sampler) throw failure("create planet transmittance sampler");
+  sampler.min_filter = SDL_GPU_FILTER_NEAREST;
+  sampler.mag_filter = SDL_GPU_FILTER_NEAREST;
+  sampler.address_mode_u = SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
+  sampler.address_mode_v = SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
+  sampler.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
+  drawing_->blue_noise_sampler = SDL_CreateGPUSampler(device, &sampler);
+  if (!drawing_->blue_noise_sampler) throw failure("create planet blue noise sampler");
 }
 
 PlanetPass::~PlanetPass() {
   SDL_ReleaseGPUSampler(drawing_->device, drawing_->transmittance_sampler);
+  SDL_ReleaseGPUSampler(drawing_->device, drawing_->blue_noise_sampler);
   if (drawing_->target) SDL_ReleaseGPUTexture(drawing_->device, drawing_->target);
 }
 
@@ -219,6 +233,8 @@ void PlanetPass::prepare(
 ) {
   if (!drawing_->prepared) {
     drawing_->clear_sun_transmittance = textures.get_solid({1, 1, 1, 1}, ColorSpace::linear);
+    drawing_->blue_noise_texture =
+        textures.get_embedded("blue noise", blue_noise::texture, sizeof(blue_noise::texture));
     for (const auto &visual : visuals) {
       const auto &properties = visual.surface_material.properties;
       const auto albedo = properties.find("_MainTex");
@@ -455,6 +471,9 @@ void PlanetPass::record(
             drawing.sun_transmittance,
             material.sun_transmittance,
             drawing.transmittance_sampler
+        );
+        shader::bind_texture(
+            pass, drawing.blue_noise, drawing.blue_noise_texture, drawing.blue_noise_sampler
         );
       };
       if (!show_sample_count) {

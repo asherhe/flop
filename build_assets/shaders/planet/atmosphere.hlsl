@@ -20,6 +20,8 @@ cbuffer Atmosphere : register(b0, space3) {
 [[vk::combinedImageSampler]] SamplerState sun_transmittance_sampler : register(s1, space2);
 [[vk::combinedImageSampler]] Texture2D scene_depth : register(t2, space2);
 [[vk::combinedImageSampler]] SamplerState scene_depth_sampler : register(s2, space2);
+[[vk::combinedImageSampler]] Texture2D blue_noise : register(t3, space2);
+[[vk::combinedImageSampler]] SamplerState blue_noise_sampler : register(s3, space2);
 
 #include "sun_transmittance.hlsli"
 
@@ -179,14 +181,21 @@ float4 perspective_atmosphere(float2 position) {
   float3 color = 0.0;
 
   // provisional quadrature budget, concentrated toward the closest point on each side
+  // blue noise jitters each sample within its stratum so quadrature error
+  // decorrelates between neighboring pixels instead of forming contour bands
+  // the offset depends only on screen position so it is stable across frames and
+  // identical for the attenuation and scattering passes of the same ray
+  const float jitter = blue_noise.SampleLevel(blue_noise_sampler, position / 128.0, 0).r;
   const int samples = 12;
   [loop] for (int i = 0; i < 2 * samples; ++i) {
     const bool near_side = i < samples;
     const float span = near_side ? closest - front : end - closest;
     if (span <= 0.0) continue;
-    const float u = ((near_side ? samples - i : i - samples + 1) - 0.5) / samples;
+    const int stratum = near_side ? samples - i - 1 : i - samples;
+    const float u = (stratum + jitter) / samples;
     const float distance = closest + (near_side ? -1.0 : 1.0) * span * u * u;
-    const float step_size = 2.0 * span * u / samples;
+    // each weight is the exact stratum width so the steps cover the full span
+    const float step_size = span * (2 * stratum + 1) / (samples * samples);
     const float radius_offset = eye.w + distance * (2.0 * projected_eye + distance);
     const float radius_squared = max(1.0, 1.0 + radius_offset);
     const float altitude = max(0.0, radius_offset / (sqrt(radius_squared) + 1.0));

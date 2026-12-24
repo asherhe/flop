@@ -13,6 +13,8 @@
 #include "flop/view/flight_view.hpp"
 #include "flop/view/planet_grid.hpp"
 
+#include "blue_noise_lookup.hpp"
+
 namespace flop::render {
 namespace {
 std::runtime_error failure(const char *operation) {
@@ -30,6 +32,8 @@ struct FlightAtmospherePass::Drawing {
   SDL_GPUTextureFormat format;
   SDL_GPUSampler *sampler;
   SDL_GPUSampler *transmittance_sampler{};
+  SDL_GPUSampler *blue_noise_sampler{};
+  SDL_GPUTexture *blue_noise_texture{};
   SDL_GPUGraphicsPipeline *atmosphere_pipeline;
   SDL_GPUGraphicsPipeline *attenuation_pipeline;
   SDL_GPUGraphicsPipeline *composite_pipeline;
@@ -39,6 +43,7 @@ struct FlightAtmospherePass::Drawing {
   shader::TextureSlot transmittance;
   shader::TextureSlot sun_transmittance;
   shader::TextureSlot scene_depth;
+  shader::TextureSlot blue_noise;
   shader::TextureSlot layer;
   std::unordered_map<std::string, Material> materials;
   std::vector<std::byte> scratch;
@@ -77,6 +82,8 @@ FlightAtmospherePass::FlightAtmospherePass(
       device,
       scene_format,
       nearest_sampler,
+      nullptr,
+      nullptr,
       nullptr,
       pipelines.get(haze, opaque, scene_format),
       pipelines.get(composite, attenuation, scene_format),
@@ -118,6 +125,7 @@ FlightAtmospherePass::FlightAtmospherePass(
       shader::find_texture_slot(haze, format, "transmittance_lut"),
       shader::find_texture_slot(haze, format, "sun_transmittance_lut"),
       shader::find_texture_slot(haze, format, "scene_depth"),
+      shader::find_texture_slot(haze, format, "blue_noise"),
       shader::find_texture_slot(composite, format, "planet_layer")
   });
   SDL_GPUSamplerCreateInfo sampler{};
@@ -128,16 +136,26 @@ FlightAtmospherePass::FlightAtmospherePass(
       SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
   drawing_->transmittance_sampler = SDL_CreateGPUSampler(device, &sampler);
   if (!drawing_->transmittance_sampler) throw failure("create flight transmittance sampler");
+  sampler.min_filter = SDL_GPU_FILTER_NEAREST;
+  sampler.mag_filter = SDL_GPU_FILTER_NEAREST;
+  sampler.address_mode_u = sampler.address_mode_v = sampler.address_mode_w =
+      SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
+  drawing_->blue_noise_sampler = SDL_CreateGPUSampler(device, &sampler);
+  if (!drawing_->blue_noise_sampler) throw failure("create flight blue noise sampler");
 }
 
 FlightAtmospherePass::~FlightAtmospherePass() {
   SDL_ReleaseGPUSampler(drawing_->device, drawing_->transmittance_sampler);
+  SDL_ReleaseGPUSampler(drawing_->device, drawing_->blue_noise_sampler);
   if (drawing_->target) SDL_ReleaseGPUTexture(drawing_->device, drawing_->target);
 }
 
 void FlightAtmospherePass::prepare(
     TextureCache &textures, std::span<const view::PlanetDraw> bodies, view::Viewport viewport
 ) {
+  if (!drawing_->blue_noise_texture)
+    drawing_->blue_noise_texture =
+        textures.get_embedded("blue noise", blue_noise::texture, sizeof(blue_noise::texture));
   const double focal =
       std::min(viewport.width, viewport.height) / (2 * std::tan(view::flight_virtual_fov_rad / 2));
   for (const auto &body : bodies) {
@@ -249,6 +267,9 @@ void FlightAtmospherePass::record(
       );
       shader::bind_texture(
           pass, drawing.sun_transmittance, material.sun_transmittance, drawing.transmittance_sampler
+      );
+      shader::bind_texture(
+          pass, drawing.blue_noise, drawing.blue_noise_texture, drawing.blue_noise_sampler
       );
       SDL_DrawGPUPrimitives(pass, 4, 1, 0, 0);
       SDL_EndGPURenderPass(pass);
