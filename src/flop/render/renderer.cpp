@@ -1,6 +1,7 @@
 #include "flop/render/renderer.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -32,6 +33,10 @@
 namespace flop::render {
 namespace {
 constexpr auto scene_format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+constexpr Uint32 directional_grid_divisor = 32;
+constexpr std::array<std::string_view, 4> directional_grid_textures{
+    "sun_direction_spread", "sun_color", "shine_direction_spread", "shine_color"
+};
 constexpr material::BlendState alpha{
     {material::BlendFactor::src_alpha, material::BlendFactor::one_minus_src_alpha},
     {material::BlendFactor::one, material::BlendFactor::one_minus_src_alpha}
@@ -40,6 +45,44 @@ constexpr material::BlendState add{
     {material::BlendFactor::one, material::BlendFactor::one},
     {material::BlendFactor::one, material::BlendFactor::one}
 };
+
+struct DirectionalGridInputs {
+  shader::Float2 view_size;
+  shader::Float4 sun, body;
+  shader::Float2 density;
+  std::array<float, 3> rayleigh_extinction, mie_extinction;
+  shader::Float4 shine_body;
+  shader::Float2 shine_sun_direction;
+  std::array<float, 3> shine_color;
+};
+
+DirectionalGridInputs pack_directional_grid(const view::FlightLighting &lighting) {
+  const auto pack = [](Vec2d v) -> shader::Float2 {
+    return {static_cast<float>(v.x), static_cast<float>(v.y)};
+  };
+  const auto sun = pack(lighting.sun_center);
+  const auto body = pack(lighting.body_center);
+  const auto shine = pack(lighting.shine.center);
+  const auto &air = lighting.environment;
+  return {
+      pack(lighting.view_size),
+      {sun[0],
+       sun[1],
+       static_cast<float>(lighting.sun_radius),
+       view::solar_reference_distance_meters},
+      {body[0],
+       body[1],
+       static_cast<float>(air.radius_meters),
+       static_cast<float>(air.height_meters)},
+      {static_cast<float>(1.0 / std::max(air.rayleigh_height_meters, 1.0)),
+       static_cast<float>(1.0 / std::max(air.mie_height_meters, 1.0))},
+      air.rayleigh,
+      air.mie,
+      {shine[0], shine[1], static_cast<float>(lighting.shine.radius), 0.0f},
+      pack(lighting.shine.sun_direction),
+      lighting.shine.color
+  };
+}
 
 struct PointLightInputs {
   shader::Float4 center_radii;
@@ -224,6 +267,8 @@ struct Renderer::FlightTargets {
   FlightTargets(const FlightTargets &) = delete;
   FlightTargets &operator=(const FlightTargets &) = delete;
   ~FlightTargets() {
+    for (auto *texture : directional)
+      if (texture) SDL_ReleaseGPUTexture(device, texture);
     if (light) SDL_ReleaseGPUTexture(device, light);
     if (normal) SDL_ReleaseGPUTexture(device, normal);
     if (scene) SDL_ReleaseGPUTexture(device, scene);
@@ -253,6 +298,13 @@ struct Renderer::FlightTargets {
     info.format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
     info.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
     replacement.depth = create("create scene depth texture");
+    info.format = scene_format;
+    info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    info.width = 1 + (new_width - 1) / directional_grid_divisor;
+    info.height = 1 + (new_height - 1) / directional_grid_divisor;
+    for (auto &texture : replacement.directional)
+      texture = create("create directional grid texture");
+    std::swap(directional, replacement.directional);
     std::swap(light, replacement.light);
     std::swap(normal, replacement.normal);
     std::swap(scene, replacement.scene);
@@ -263,6 +315,7 @@ struct Renderer::FlightTargets {
 
   SDL_GPUDevice *device;
   SDL_GPUTexture *light{};
+  std::array<SDL_GPUTexture *, directional_grid_textures.size()> directional{};
   SDL_GPUTexture *normal{};
   SDL_GPUTexture *scene{};
   SDL_GPUTexture *depth{};
@@ -276,6 +329,15 @@ struct Renderer::LightingPasses {
     shader::TextureSlot normal_texture;
     SDL_GPUGraphicsPipeline *pipeline;
   } point_light;
+  struct {
+    shader::UniformBuffer<DirectionalGridInputs> uniforms;
+    SDL_GPUGraphicsPipeline *pipeline;
+  } grid;
+  struct {
+    shader::TextureSlot normal_texture;
+    std::array<shader::TextureSlot, directional_grid_textures.size()> grid_textures;
+    SDL_GPUGraphicsPipeline *pipeline;
+  } directional;
 };
 
 struct Renderer::TerrainPass {
@@ -284,6 +346,7 @@ struct Renderer::TerrainPass {
   SDL_GPUDevice *device;
   material::Material material;
   SDL_GPUGraphicsPipeline *pipeline;
+  SDL_GPUGraphicsPipeline *normal_pipeline;
   SDL_GPUBuffer *vertices{};
   SDL_GPUTransferBuffer *transfer{};
   Uint32 capacity{};
@@ -295,7 +358,13 @@ struct Renderer::TerrainPass {
                                                          scene_format,
                                                          PipelineCache::VertexLayout::terrain,
                                                          true
-                                                     )) {}
+                                                     )),
+      normal_pipeline(pipelines.get(
+          material.passes.at("normal").shader,
+          {.enabled = false},
+          scene_format,
+          PipelineCache::VertexLayout::terrain_normal
+      )) {}
 
   ~TerrainPass() {
     if (vertices) SDL_ReleaseGPUBuffer(device, vertices);
@@ -361,10 +430,12 @@ struct Renderer::TerrainPass {
       const shader::CameraUniforms &projection,
       const Strips &strips,
       SceneLightTextures lights,
-      std::vector<std::byte> &scratch
+      std::vector<std::byte> &scratch,
+      const shader::Float2 &world_to_view,
+      bool normals
   ) {
-    SDL_BindGPUGraphicsPipeline(pass, pipeline);
-    const auto &resources = material.passes.at("main").resources;
+    SDL_BindGPUGraphicsPipeline(pass, normals ? normal_pipeline : pipeline);
+    const auto &resources = material.passes.at(normals ? "normal" : "main").resources;
     const shader::QuadGeometry quad{};
     const SDL_GPUBufferBinding binding{vertices, 0};
     SDL_BindGPUVertexBuffers(pass, 0, &binding, 1);
@@ -372,7 +443,7 @@ struct Renderer::TerrainPass {
     for (const auto draws : strips) {
       for (const auto &draw : draws) {
         const auto &c = draw.color;
-        const shader::TerrainInputs inputs{{c.r, c.g, c.b, 1}, draw.sun.direction};
+        const shader::TerrainInputs inputs{{c.r, c.g, c.b, 1}, draw.sun.direction, world_to_view};
         bind_material(
             commands,
             pass,
@@ -465,6 +536,12 @@ Renderer::Renderer(
                 &shader::CameraUniforms::pixel_to_clip>()}}
       );
     };
+    const auto &grid = shader_registry_.find("shader:directional_grid");
+    const auto &directional = shader_registry_.find("shader:lighting");
+    std::array<shader::TextureSlot, directional_grid_textures.size()> grid_slots{};
+    std::ranges::transform(directional_grid_textures, grid_slots.begin(), [&](auto name) {
+      return shader::find_texture_slot(directional, format, name);
+    });
     lighting_passes_ = std::make_unique<LightingPasses>(LightingPasses{
         {shader::prepare_uniform_buffer<PointLightInputs>(
              point_light,
@@ -478,7 +555,48 @@ Renderer::Renderer(
          ),
          prepare_camera(point_light),
          shader::find_texture_slot(point_light, format, "normal_texture"),
-         pipelines_->get(point_light, add, scene_format)}
+         pipelines_->get(point_light, add, scene_format)},
+        {shader::prepare_uniform_buffer<DirectionalGridInputs>(
+             grid,
+             format,
+             "DirectionalGrid",
+             {{"view_size",
+               shader::uniform_source<DirectionalGridInputs, &DirectionalGridInputs::view_size>()},
+              {"sun", shader::uniform_source<DirectionalGridInputs, &DirectionalGridInputs::sun>()},
+              {"body",
+               shader::uniform_source<DirectionalGridInputs, &DirectionalGridInputs::body>()},
+              {"density",
+               shader::uniform_source<DirectionalGridInputs, &DirectionalGridInputs::density>()},
+              {"rayleigh_extinction",
+               shader::uniform_source<
+                   DirectionalGridInputs,
+                   &DirectionalGridInputs::rayleigh_extinction>()},
+              {"mie_extinction",
+               shader::uniform_source<
+                   DirectionalGridInputs,
+                   &DirectionalGridInputs::mie_extinction>()},
+              {"shine_body",
+               shader::uniform_source<DirectionalGridInputs, &DirectionalGridInputs::shine_body>()},
+              {"shine_sun_direction",
+               shader::uniform_source<
+                   DirectionalGridInputs,
+                   &DirectionalGridInputs::shine_sun_direction>()},
+              {"shine_color",
+               shader::uniform_source<
+                   DirectionalGridInputs,
+                   &DirectionalGridInputs::shine_color>()}}
+         ),
+         pipelines_->get(
+             grid,
+             {.enabled = false},
+             scene_format,
+             PipelineCache::VertexLayout::procedural,
+             false,
+             static_cast<Uint32>(grid_slots.size())
+         )},
+        {shader::find_texture_slot(directional, format, "normal_texture"),
+         grid_slots,
+         pipelines_->get(directional, {.enabled = false}, scene_format)}
     });
     uniform_scratch_.reserve(lighting_passes_->point_light.uniforms.bytes.size());
 
@@ -491,6 +609,9 @@ Renderer::Renderer(
     sampler.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
     sprite_sampler_ = SDL_CreateGPUSampler(device_, &sampler);
     if (!sprite_sampler_) throw failure("SDL_CreateGPUSampler");
+    sampler.min_filter = sampler.mag_filter = SDL_GPU_FILTER_LINEAR;
+    directional_sampler_ = SDL_CreateGPUSampler(device_, &sampler);
+    if (!directional_sampler_) throw failure("create directional grid sampler");
 
     textures_ = std::make_unique<TextureCache>(device_, resolver);
     flight_targets_ = std::make_unique<FlightTargets>(device_);
@@ -512,6 +633,7 @@ Renderer::Renderer(
     textures_.reset();
     background_pass_.reset();
     pipelines_.reset();
+    if (directional_sampler_) SDL_ReleaseGPUSampler(device_, directional_sampler_);
     if (sprite_sampler_) SDL_ReleaseGPUSampler(device_, sprite_sampler_);
     SDL_ReleaseWindowFromGPUDevice(device_, window_);
     SDL_DestroyGPUDevice(device_);
@@ -534,6 +656,7 @@ Renderer::~Renderer() {
     pipelines_.reset();
     textures_.reset();
     flight_targets_.reset();
+    if (directional_sampler_) SDL_ReleaseGPUSampler(device_, directional_sampler_);
     if (sprite_sampler_) SDL_ReleaseGPUSampler(device_, sprite_sampler_);
     SDL_ReleaseWindowFromGPUDevice(device_, window_);
     SDL_DestroyGPUDevice(device_);
@@ -637,6 +760,10 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
     targets.resize(width, height);
     bool draw_terrain = false;
     const TerrainPass::Strips flight_strips{frame.terrain};
+    const shader::Float2 world_to_view{
+        static_cast<float>(std::cos(frame.orientation_rad)),
+        static_cast<float>(-std::sin(frame.orientation_rad))
+    };
     if (draw_geometry && !frame.terrain.empty()) {
       if (!terrain_pass_) {
         terrain_pass_ = std::make_unique<TerrainPass>(
@@ -669,6 +796,10 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
     normal_target.store_op = SDL_GPU_STOREOP_STORE;
     auto *normal_pass = SDL_BeginGPURenderPass(commands, &normal_target, 1, nullptr);
     if (!normal_pass) throw failure("begin normal render pass");
+    if (draw_terrain)
+      terrain_pass_->draw(
+          commands, normal_pass, camera, flight_strips, {}, uniform_scratch_, world_to_view, true
+      );
     if (draw_geometry) {
       SDL_GPUGraphicsPipeline *bound_pipeline = nullptr;
       for (std::size_t i = 0; i < frame.sprites.size(); ++i) {
@@ -692,6 +823,24 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
     }
     SDL_EndGPURenderPass(normal_pass);
 
+    std::array<SDL_GPUColorTargetInfo, directional_grid_textures.size()> grid_targets{};
+    for (std::size_t i = 0; i < grid_targets.size(); ++i) {
+      grid_targets[i].texture = targets.directional[i];
+      grid_targets[i].load_op = SDL_GPU_LOADOP_DONT_CARE;
+      grid_targets[i].store_op = SDL_GPU_STOREOP_STORE;
+    }
+    auto *grid_pass = SDL_BeginGPURenderPass(
+        commands, grid_targets.data(), static_cast<Uint32>(grid_targets.size()), nullptr
+    );
+    if (!grid_pass) throw failure("begin directional grid render pass");
+    const auto &grid = lighting_passes_->grid;
+    SDL_BindGPUGraphicsPipeline(grid_pass, grid.pipeline);
+    shader::push_uniforms(
+        commands, grid.uniforms, pack_directional_grid(frame.lighting), uniform_scratch_
+    );
+    SDL_DrawGPUPrimitives(grid_pass, 3, 1, 0, 0);
+    SDL_EndGPURenderPass(grid_pass);
+
     SDL_GPUColorTargetInfo light_target{};
     light_target.texture = targets.light;
     light_target.clear_color = SDL_FColor{0, 0, 0, 0};
@@ -699,6 +848,19 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
     light_target.store_op = SDL_GPU_STOREOP_STORE;
     auto *light_pass = SDL_BeginGPURenderPass(commands, &light_target, 1, nullptr);
     if (!light_pass) throw failure("begin light render pass");
+    const auto &directional = lighting_passes_->directional;
+    SDL_BindGPUGraphicsPipeline(light_pass, directional.pipeline);
+    shader::bind_texture(light_pass, directional.normal_texture, targets.normal, sprite_sampler_);
+    for (std::size_t i = 0; i < targets.directional.size(); ++i)
+      shader::bind_texture(
+          light_pass, directional.grid_textures[i], targets.directional[i], directional_sampler_
+      );
+    SDL_DrawGPUPrimitives(light_pass, 3, 1, 0, 0);
+    SDL_EndGPURenderPass(light_pass);
+
+    light_target.load_op = SDL_GPU_LOADOP_LOAD;
+    light_pass = SDL_BeginGPURenderPass(commands, &light_target, 1, nullptr);
+    if (!light_pass) throw failure("begin point light render pass");
     const auto &point_light = lighting_passes_->point_light;
     SDL_BindGPUGraphicsPipeline(light_pass, point_light.pipeline);
     shader::bind_texture(light_pass, point_light.normal_texture, targets.normal, sprite_sampler_);
@@ -719,6 +881,7 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
       }
     }
     SDL_EndGPURenderPass(light_pass);
+    // legacy and final material bindings share the combined lighting texture
     const SceneLightTextures lights{targets.light, targets.light};
 
     SDL_GPUColorTargetInfo target{};
@@ -753,7 +916,9 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
     if (!pass) throw failure("begin flight geometry pass");
     if (draw_geometry) {
       if (draw_terrain)
-        terrain_pass_->draw(commands, pass, camera, flight_strips, lights, uniform_scratch_);
+        terrain_pass_->draw(
+            commands, pass, camera, flight_strips, lights, uniform_scratch_, world_to_view, false
+        );
       SDL_GPUGraphicsPipeline *pipeline = nullptr;
       const auto bind_pipeline = [&](const PreparedMaterial &prepared) {
         if (pipeline == prepared.pipeline) return;

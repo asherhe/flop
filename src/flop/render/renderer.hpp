@@ -145,6 +145,7 @@ private:
   std::unique_ptr<FlightTargets> flight_targets_;
   std::unique_ptr<FlightAtmospherePass> flight_atmosphere_;
   SDL_GPUSampler *sprite_sampler_{};
+  SDL_GPUSampler *directional_sampler_{};
   shader::ShaderRegistry shader_registry_;
   shader::ShaderFormat shader_format_{};
   std::unique_ptr<TextureCache> textures_;

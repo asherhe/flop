@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <limits>
 #include <map>
 #include <stdexcept>
 #include <string_view>
@@ -188,6 +189,97 @@ void append_flight_hud(FlightDrawData &frame, const world::Universe &world, worl
   });
   append_auto_steer_status(hud, HudAnchor::bottom_center, {116, -inset});
 }
+const PlanetDraw *lighting_body(
+    std::span<const PlanetDraw> planets,
+    const OrthographicProjection &projection,
+    std::string_view focus_body
+) {
+  const PlanetDraw *visible = nullptr;
+  const PlanetDraw *focused = nullptr;
+  double closest_surface = std::numeric_limits<double>::infinity();
+  for (const auto &planet : planets) {
+    if (planet.name == "Sun") continue;
+    if (planet.name == focus_body) focused = &planet;
+    const auto [x, y] = planet.center_pixels;
+    const Vec2d nearest{
+        std::clamp(x, 0.0, static_cast<double>(projection.viewport.width)),
+        std::clamp(y, 0.0, static_cast<double>(projection.viewport.height))
+    };
+    const double air = planet.visual.atmosphere ? planet.visual.atmosphere->height_meters : 0.0;
+    if ((planet.center_pixels - nearest).length() >
+        planet.radius_pixels + air * projection.pixels_per_meter)
+      continue;
+    const double surface_distance = planet.camera_relative_meters.length() - planet.radius_meters;
+    if (surface_distance < closest_surface) {
+      closest_surface = surface_distance;
+      visible = &planet;
+    }
+  }
+  return visible ? visible : focused;
+}
+
+FlightLighting build_flight_lighting(
+    const world::Universe &universe,
+    const OrthographicProjection &projection,
+    orbit::OriginId focus_origin,
+    std::span<const PlanetDraw> planets,
+    const PlanetDraw *terrain_body,
+    const world::CelestialBody &sun,
+    Vec2d camera_to_sun
+) {
+  const Vec2d pixels{
+      static_cast<double>(projection.viewport.width),
+      static_cast<double>(projection.viewport.height)
+  };
+  if (!(pixels.x > 0 && pixels.y > 0 && projection.pixels_per_meter > 0)) return {};
+  const auto center = projection.unproject(pixels * 0.5);
+  const auto to_view = [&](Vec2d camera_relative) {
+    return (camera_relative - center).rotate(-projection.orientation_rad);
+  };
+  FlightLighting lighting{
+      .view_size = pixels / projection.pixels_per_meter,
+      .sun_center = to_view(camera_to_sun),
+      .sun_radius = sun.config().radius_meters
+  };
+  const auto &origins = universe.orbital_origins();
+  const auto *environment =
+      terrain_body ? terrain_body
+                   : lighting_body(planets, projection, origins.origin(focus_origin).name);
+  if (!environment) return lighting;
+  lighting.body_center = to_view(environment->camera_relative_meters);
+  lighting.environment = sun_atmosphere(environment->visual, environment->radius_meters)
+                             .value_or(SunAtmosphere{environment->radius_meters});
+
+  const auto &current = origins.origin(universe.origin_id(environment->name));
+  double strongest = 0.0;
+  for (const auto &planet : planets) {
+    if (planet.name == sun.name() || !planet.visual.planet_shine) continue;
+    const auto &source = origins.origin(universe.origin_id(planet.name));
+    if (source.id != current.id && current.parent != source.id && source.parent != current.id)
+      continue;
+    const auto position = to_view(planet.camera_relative_meters);
+    const auto to_sun = universe.sample_live_body(sun.id(), source.id).value().state.position;
+    const auto sunlight = compute_sunlight(to_sun);
+    const auto &shine = *planet.visual.planet_shine;
+    const auto color =
+        shine.color.scale_rgb(shine.intensity * planet.visual.albedo_gain * sunlight.color[0]);
+    // choose by potential brightness at the view center, so crossing the
+    // source's terminator cannot switch contributors within a stationary scene
+    const double ratio = planet.radius_meters / std::max(planet.radius_meters, position.length());
+    const double strength = std::max({color.r, color.g, color.b}) * ratio * ratio;
+    if (strength > strongest) {
+      strongest = strength;
+      lighting.shine = {
+          position,
+          planet.radius_meters,
+          Vec2d{sunlight.direction[0], sunlight.direction[1]}.rotate(-projection.orientation_rad),
+          {color.r, color.g, color.b}
+      };
+    }
+  }
+  return lighting;
+}
+
 } // namespace
 
 Vec2d hud_text_position(const TextDraw &draw, const UiGrid &grid) {
@@ -393,7 +485,7 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
       sun != universe.bodies().end()
           ? universe.sample_live_body(sun->id(), focus.origin_id).value().state.position
           : Vec2d{};
-  std::map<orbit::OriginId, Vec2d> sun_positions{{focus.origin_id, sun_position}};
+  std::optional<std::size_t> terrain_body;
 
   for (const auto &body : universe.bodies()) {
     const auto visual =
@@ -402,7 +494,8 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
       throw std::invalid_argument("missing visual for body " + body.name());
     const auto sample = universe.sample_live_body(body.id(), focus.origin_id).value();
     const Vec2d pos = sample.state.position - focus.position - camera_offset;
-    const auto to_sun = sun_position - sample.state.position;
+    const auto to_sun =
+        sun != universe.bodies().end() ? sun_position - sample.state.position : Vec2d{};
     const auto sun_distance = to_sun.length();
     const auto insolation = compute_sunlight(to_sun);
     result.planets.push_back({
@@ -428,24 +521,13 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
         if (visible.solid_viewport || !visible.surface.empty()) {
           TerrainDraw draw{color->srgb_to_linear(), {}};
           draw.color.a = 1;
-          draw.sun = insolation;
-          const auto atmosphere = sun_atmosphere(*visual, body.config().radius_meters);
-          const auto vertex_sun = [&](Vec2d body_to_point) {
-            const Sunlight lit =
-                atmosphere ? attenuate_sunlight(insolation, body_to_point, *atmosphere)
-                           : insolation;
-            return std::array<float, 3>{lit.color[0], lit.color[1], lit.color[2]};
-          };
           if (visible.solid_viewport) {
             const float w = static_cast<float>(projection.viewport.width);
             const float h = static_cast<float>(projection.viewport.height);
             draw.vertices = {{0, 0}, {0, h}, {w, 0}, {w, h}};
             const double camera_distance = pos.length();
             const Vec2d up = camera_distance > 0 ? -pos / camera_distance : Vec2d{0, 1};
-            draw.up_normals.assign(
-                4, {static_cast<float>(up.x), static_cast<float>(up.y)}
-            );
-            draw.sun_colors.assign(4, vertex_sun(up * body.config().radius_meters));
+            draw.up_normals.assign(4, {static_cast<float>(up.x), static_cast<float>(up.y)});
           } else {
             const auto &v = projection.viewport;
             const double view_radius = std::max({
@@ -458,27 +540,35 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
             const double depth = 4 * view_radius + 4 * world::TerrainProfile::maximum_elevation_m;
             draw.vertices.reserve(2 * visible.surface.size());
             draw.up_normals.reserve(2 * visible.surface.size());
-            draw.sun_colors.reserve(2 * visible.surface.size());
             for (const auto &vertex : visible.surface) {
               const PointF up{
                   static_cast<float>(-vertex.inward.x), static_cast<float>(-vertex.inward.y)
               };
               draw.vertices.push_back(project(vertex.camera_relative_meters));
               draw.up_normals.push_back(up);
-              // the bottom fill vertex inherits the surface vertex sun color
-              const auto sun_color = vertex_sun(vertex.camera_relative_meters - pos);
-              draw.sun_colors.push_back(sun_color);
               draw.vertices.push_back(
                   project(vertex.camera_relative_meters + depth * vertex.inward)
               );
               draw.up_normals.push_back(up);
-              draw.sun_colors.push_back(sun_color);
             }
           }
           result.terrain.push_back(std::move(draw));
+          if (body.name() != "Sun") terrain_body = result.planets.size() - 1;
         }
       }
     }
+  }
+
+  if (sun != universe.bodies().end()) {
+    result.lighting = build_flight_lighting(
+        universe,
+        projection,
+        focus.origin_id,
+        result.planets,
+        terrain_body ? &result.planets[*terrain_body] : nullptr,
+        *sun,
+        sun_position - focus.position - camera_offset
+    );
   }
 
   for (const auto &craft : universe.crafts()) {
@@ -504,59 +594,6 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
     const auto craft_radius = universe.craft_interaction_radius_meters(id);
     const bool draw_sprites = !craft_radius || *craft_radius * pixels_per_meter >= 1.0;
 
-    // assume position within craft has negligible effect
-    Vec2d body_to_sun{};
-    Vec2d to_sun{};
-    if (sun != universe.bodies().end()) {
-      // subtract positions in double before the lighting calculation narrows to float
-      auto [position, inserted] = sun_positions.try_emplace(primary);
-      if (inserted)
-        position->second = universe.sample_live_body(sun->id(), primary).value().state.position;
-      body_to_sun = position->second;
-      to_sun = body_to_sun - craft_position;
-    }
-
-    auto sunlight = compute_sunlight(to_sun);
-    PlanetShine shine;
-    std::array<float, 3> shine_rgb{};
-    const auto &parent = universe.orbital_origins().origin(primary);
-    if (sun != universe.bodies().end() && parent.parent) {
-      const auto &body = universe.body(parent.name);
-      const auto radius = body.config().radius_meters;
-      const world::TerrainProfile terrain(body.name(), radius);
-      double shadow_radius = radius;
-      const auto distance = craft_position.length();
-      if (distance < radius + terrain.maximum_relief_m()) {
-        const auto longitude = std::atan2(craft_position.y, craft_position.x) -
-                               body.rotation().angle_rad(result.ut_sec);
-        shadow_radius = std::min(distance, radius + terrain.elevation(longitude));
-      }
-      const float visibility =
-          sun_visibility(to_sun, craft_position, sun->config().radius_meters, shadow_radius);
-      for (std::size_t i = 0; i < 3; ++i)
-        sunlight.color[i] *= visibility;
-      const auto visual =
-          std::ranges::find_if(visuals, [&](const auto &v) { return v.name == parent.name; });
-      if (visual != visuals.end()) {
-        if (const auto atmosphere = sun_atmosphere(*visual, radius))
-          sunlight = attenuate_sunlight(sunlight, craft_position, *atmosphere);
-      }
-    }
-    if (sun != universe.bodies().end() && parent.parent) {
-      const auto visual =
-          std::ranges::find_if(visuals, [&](const auto &v) { return v.name == parent.name; });
-      if (visual != visuals.end() && visual->planet_shine) {
-        const auto &body = universe.body(parent.name);
-        shine = compute_planet_shine(
-            {static_cast<float>(body_to_sun.x), static_cast<float>(body_to_sun.y)},
-            {static_cast<float>(craft_position.x), static_cast<float>(craft_position.y)},
-            static_cast<float>(body.config().radius_meters),
-            static_cast<float>(visual->planet_shine->intensity * visual->albedo_gain)
-        );
-        const auto color = visual->planet_shine->color;
-        shine_rgb = {color.r, color.g, color.b};
-      }
-    }
     const auto states = universe.sample_craft_parts(id, view_frame);
     const auto parts = craft.parts();
     for (std::size_t index = 0; index < parts.size(); ++index) {
@@ -598,22 +635,6 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
               pixels,
           });
 
-          result.sprites.back().sun = to_sprite_local(sunlight, sprite_angle);
-          const float a = static_cast<float>(sprite_angle);
-          const float c = std::cos(a), s = std::sin(a);
-          auto &sprite_shine = result.sprites.back().planet_shine;
-          sprite_shine.direction_and_spread = {
-              c * shine.direction[0] + s * shine.direction[1],
-              -s * shine.direction[0] + c * shine.direction[1],
-              0,
-              shine.spread
-          };
-          sprite_shine.color = {
-              shine_rgb[0] * shine.intensity,
-              shine_rgb[1] * shine.intensity,
-              shine_rgb[2] * shine.intensity,
-              0
-          };
         } else if (
             const auto *light = dynamic_cast<const craft::plugin::LightPlugin *>(plugin.get())
         ) {

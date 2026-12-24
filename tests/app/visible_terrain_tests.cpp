@@ -116,7 +116,7 @@ TEST_CASE("Flight terrain fills the solid side of rotated viewport extremes", "[
         CHECK(up.x > 0.9f);
       }
       // this world has no sun body, so terrain sunlight is unavailable
-      CHECK(draw.sun.color[0] == 0.0f);
+      CHECK(result.lighting.sun_radius == 0.0);
       const auto projection = camera.projection({1280, 720});
       for (int y = 0; y <= 720; y += 120) {
         for (int x = 0; x <= 1280; x += 160) {

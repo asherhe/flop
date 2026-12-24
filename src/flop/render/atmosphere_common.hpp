@@ -8,7 +8,6 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-#include <yaml-cpp/yaml.h>
 
 #include "flop/config/body_visual_config.hpp"
 #include "flop/render/pipeline_cache.hpp"
@@ -62,38 +61,15 @@ struct Scattering {
 };
 
 Scattering scattering(const config::AtmosphereVisualConfig &config) {
-  const auto number = [&](const char *name, float fallback) {
-    const auto field = config.material.properties.find(name);
-    if (field == config.material.properties.end()) return fallback;
-    const float value = YAML::Load(field->second.value).as<float>();
-    if (!std::isfinite(value)) throw std::runtime_error(std::string("invalid atmosphere ") + name);
-    return value;
-  };
-  const auto coefficient = [&](const char *name) {
-    shader::Float4 result{};
-    const auto field = config.material.properties.find(name);
-    if (field == config.material.properties.end()) return result;
-    const auto values = YAML::Load(field->second.value);
-    if (!values.IsSequence() || values.size() < 3)
-      throw std::runtime_error(std::string("expected three atmosphere coefficients for ") + name);
-    for (int i = 0; i < 3; ++i) {
-      const auto value = values[i].as<float>();
-      if (!std::isfinite(value) || value < 0.0f)
-        throw std::runtime_error(std::string("invalid atmosphere coefficient for ") + name);
-      result[i] = static_cast<float>(value * config.sea_level_pressure_atm);
-    }
-    return result;
-  };
+  const auto &parameters = config.scattering;
   return {
       config.height_meters,
-      std::max(
-          1.0f, number("_RayleighScaleHeight", static_cast<float>(config.scale_height_meters))
-      ),
-      std::max(1.0f, number("_MieScaleHeight", static_cast<float>(config.scale_height_meters))),
-      std::clamp(number("_MiePhaseG", 0.0f), -0.99f, 0.99f),
-      coefficient("_RayleighScatteringCoeff"),
-      coefficient("_MieScatteringCoeff"),
-      coefficient("_MieAbsorptionCoeff")
+      parameters.rayleigh_height_meters,
+      parameters.mie_height_meters,
+      parameters.mie_g,
+      parameters.rayleigh,
+      parameters.mie_scattering,
+      parameters.mie_absorption
   };
 }
 

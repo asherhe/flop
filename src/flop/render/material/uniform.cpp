@@ -59,6 +59,10 @@ std::optional<AutomaticUniform> automatic_uniform(
     return automatic_uniform_from<[](const UniformProviders &inputs) -> const auto & {
       return *inputs.sprite_rotation;
     }>(DrawKind::sprite);
+  if (stage == Stage::vertex && buffer == "TerrainNormal" && field == "world_to_view")
+    return automatic_uniform_from<[](const UniformProviders &inputs) -> const auto & {
+      return inputs.terrain->world_to_view;
+    }>(DrawKind::terrain);
   if (buffer == "TerrainLighting") {
     if (field == "terrain_albedo")
       return automatic_uniform_from<[](const UniformProviders &inputs) -> const auto & {

@@ -3,16 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
-#include <stdexcept>
-#include <string>
-
-#include <yaml-cpp/yaml.h>
 
 namespace flop::view {
-namespace {
-constexpr float solar_reference_distance_meters = 9.219544e10f; // sqrt(8.5e21) metres
-} // namespace
-
 double point_light_falloff(
     double distance, double inner_radius, double outer_radius, double falloff
 ) {
@@ -45,39 +37,16 @@ std::optional<SunAtmosphere> sun_atmosphere(
 ) {
   if (!visual.atmosphere || !(radius_meters > 0.0)) return std::nullopt;
   const auto &config = *visual.atmosphere;
-  const auto number = [&](const char *name, double fallback) {
-    const auto field = config.material.properties.find(name);
-    if (field == config.material.properties.end()) return fallback;
-    const double value = YAML::Load(field->second.value).as<double>();
-    if (!std::isfinite(value)) throw std::runtime_error(std::string("invalid atmosphere ") + name);
-    return value;
-  };
-  const auto coefficient = [&](const char *name) {
-    std::array<float, 3> result{};
-    const auto field = config.material.properties.find(name);
-    if (field == config.material.properties.end()) return result;
-    const auto values = YAML::Load(field->second.value);
-    if (!values.IsSequence() || values.size() < 3)
-      throw std::runtime_error(std::string("expected three atmosphere coefficients for ") + name);
-    for (int i = 0; i < 3; ++i) {
-      const double value = values[i].as<double>();
-      if (!std::isfinite(value) || value < 0.0)
-        throw std::runtime_error(std::string("invalid atmosphere coefficient for ") + name);
-      result[i] = static_cast<float>(value * config.sea_level_pressure_atm);
-    }
-    return result;
-  };
+  const auto &scattering = config.scattering;
   SunAtmosphere result;
   result.radius_meters = radius_meters;
   result.height_meters = config.height_meters;
-  result.rayleigh_height_meters =
-      std::max(1.0, number("_RayleighScaleHeight", config.scale_height_meters));
-  result.mie_height_meters =
-      std::max(1.0, number("_MieScaleHeight", config.scale_height_meters));
-  result.rayleigh = coefficient("_RayleighScatteringCoeff");
-  const auto mie_scattering = coefficient("_MieScatteringCoeff");
-  const auto mie_absorption = coefficient("_MieAbsorptionCoeff");
-  for (int i = 0; i < 3; ++i) result.mie[i] = mie_scattering[i] + mie_absorption[i];
+  result.rayleigh_height_meters = scattering.rayleigh_height_meters;
+  result.mie_height_meters = scattering.mie_height_meters;
+  for (std::size_t i = 0; i < result.mie.size(); ++i) {
+    result.rayleigh[i] = scattering.rayleigh[i];
+    result.mie[i] = scattering.mie_scattering[i] + scattering.mie_absorption[i];
+  }
   return result;
 }
 
@@ -122,8 +91,8 @@ Sunlight attenuate_sunlight(
     mie_column += std::exp(-altitude / atmosphere.mie_height_meters) * segment;
   }
   for (int channel = 0; channel < 3; ++channel) {
-    const double tau = atmosphere.rayleigh[channel] * rayleigh_column +
-                       atmosphere.mie[channel] * mie_column;
+    const double tau =
+        atmosphere.rayleigh[channel] * rayleigh_column + atmosphere.mie[channel] * mie_column;
     sunlight.color[channel] *= static_cast<float>(std::exp(-tau));
   }
   return sunlight;

@@ -475,6 +475,35 @@ TEST_CASE("Flight readouts follow the viewed craft and its committed resources")
         Catch::Approx(viewed_before - fuel(viewed)).margin(1.01));
 }
 
+TEST_CASE("Flight lighting follows a stationary camera across pilot changes") {
+  using namespace flop;
+  auto scene = flop::test::orbital_scene();
+  auto &world = *scene.universe;
+  const auto anchor = scene.craft.front();
+  auto config = flop::test::powered_stack("distant-");
+  config.orbit = craft::CraftOrbitState{"Hamswell", {{3.6e6, 0}, {0, 3000}}, 0};
+  const auto offscreen = world.add_craft(config, flop::test::stack_types());
+  view::camera::State camera{anchor};
+  camera.orientation_rad = 0.4;
+
+  const auto anchored = view::build_flight(camera, {world, anchor, scene.body_visuals});
+  REQUIRE_FALSE(anchored.sprites.empty());
+  REQUIRE(anchored.lighting.sun_radius > 0.0);
+  REQUIRE(anchored.lighting.environment.radius_meters > 0.0);
+  for (const auto pilot : {offscreen, world::CraftId::invalid}) {
+    const auto frame = view::build_flight(camera, {world, pilot, scene.body_visuals});
+    CHECK(std::ranges::none_of(frame.sprites, [offscreen](const auto &sprite) {
+      return sprite.craft == offscreen;
+    }));
+    CHECK(frame.lighting.sun_radius == anchored.lighting.sun_radius);
+    CHECK(frame.lighting.sun_center.approx(anchored.lighting.sun_center));
+    CHECK(frame.lighting.body_center.approx(anchored.lighting.body_center));
+    CHECK(frame.lighting.environment.radius_meters == anchored.lighting.environment.radius_meters);
+    CHECK(frame.lighting.shine.center.approx(anchored.lighting.shine.center));
+    CHECK(frame.lighting.shine.color == anchored.lighting.shine.color);
+  }
+}
+
 TEST_CASE("Frame extraction tracks camera and enabled visual plugins without advancing the world") {
   auto scene = flop::test::orbital_scene();
   auto &world = *scene.universe;

@@ -4,6 +4,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace flop::render {
 namespace {
@@ -75,11 +76,12 @@ SDL_GPUGraphicsPipeline *PipelineCache::get(
     material::BlendState blend,
     SDL_GPUTextureFormat format,
     VertexLayout layout,
-    bool depth
+    bool depth,
+    Uint32 color_target_count
 ) {
   const auto &vertex_entry = program.stage(shader::Stage::vertex, format_);
   if (!blend.enabled) blend = {.enabled = false};
-  const Key key{vertex_entry.id, blend, format, layout, depth};
+  const Key key{vertex_entry.id, blend, format, layout, depth, color_target_count};
   if (const auto existing = pipelines_.find(key); existing != pipelines_.end())
     return existing->second;
 
@@ -125,17 +127,19 @@ SDL_GPUGraphicsPipeline *PipelineCache::get(
   };
   if (layout == VertexLayout::trajectory) {
     info.vertex_input_state = {&position_buffer, 1, attributes.data(), attributes.size()};
-  } else if (layout == VertexLayout::terrain) {
+  } else if (layout == VertexLayout::terrain || layout == VertexLayout::terrain_normal) {
+    const auto count = layout == VertexLayout::terrain ? terrain_attributes.size() : 2;
     info.vertex_input_state = {
-        &terrain_buffer, 1, terrain_attributes.data(), terrain_attributes.size()
+        &terrain_buffer, 1, terrain_attributes.data(), static_cast<Uint32>(count)
     };
   }
   info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP;
   info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
   info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
   info.multisample_state.sample_count = SDL_GPU_SAMPLECOUNT_1;
-  info.target_info.color_target_descriptions = &target;
-  info.target_info.num_color_targets = 1;
+  const std::vector targets(color_target_count, target);
+  info.target_info.color_target_descriptions = targets.data();
+  info.target_info.num_color_targets = color_target_count;
   if (depth) {
     info.target_info.has_depth_stencil_target = true;
     info.target_info.depth_stencil_format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;

@@ -8,6 +8,8 @@
 
 namespace flop::view {
 
+inline constexpr float solar_reference_distance_meters = 9.219544e10f; // sqrt(8.5e21) metres
+
 // direction points toward the sun in sprite-local xy with zero z
 // color is linear rgb with intensity included and the fourth component reserved as zero
 // zero color means unavailable sunlight and direction defaults to +z
@@ -45,8 +47,7 @@ PlanetShine compute_planet_shine(
 
 Sunlight compute_sunlight(Vec2d to_sun);
 
-// visual atmosphere parameters for sun-ray transmittance, parsed from the
-// authored scattering material so lit surfaces match the haze
+// extinction derived from the same prepared coefficients used for haze
 struct SunAtmosphere {
   double radius_meters{};
   double height_meters{};

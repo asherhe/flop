@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <string>
 #include <utility>
 #include <yaml-cpp/yaml.h>
@@ -49,13 +51,52 @@ inline craft::plugin::MaterialConfig decode_visual_material(const ConfigView &va
 inline AtmosphereVisualConfig decode_atmosphere_visual(const ConfigView &atmosphere) {
   const auto height = atmosphere.required("height");
   const auto scale_height = atmosphere.required("scale_height");
-  return {
+  const auto material = atmosphere.required("material");
+  AtmosphereVisualConfig result{
       // authored in kilometres; the renderer works in metres
       height.checked_finite(height.positive_double() * 1000),
       atmosphere.required("sea_level_pressure").positive_double(),
       scale_height.checked_finite(scale_height.positive_double() * 1000),
-      decode_visual_material(atmosphere.required("material")),
+      decode_visual_material(material),
   };
+  const auto properties = material.optional("properties");
+  const auto property = [&](std::string_view name) -> std::optional<ConfigView> {
+    if (!properties) return std::nullopt;
+    if (const auto entry = properties->optional(name)) return entry->required("value");
+    return std::nullopt;
+  };
+  const auto number = [&](std::string_view name, double fallback) {
+    const auto field = property(name);
+    if (!field) return static_cast<float>(fallback);
+    const auto value = field->as<float>();
+    if (!std::isfinite(value)) field->fail(field->mark(), "Expected a finite value");
+    return value;
+  };
+  const auto coefficient = [&](std::string_view name) {
+    std::array<float, 4> result_rgb{};
+    const auto field = property(name);
+    if (!field) return result_rgb;
+    std::size_t i = 0;
+    for (const auto &component : field->sequence()) {
+      if (i == 3) break;
+      const auto value = component.as<float>();
+      const auto scaled = static_cast<float>(value * result.sea_level_pressure_atm);
+      if (value < 0.0 || !std::isfinite(scaled))
+        component.fail(component.mark(), "Expected a finite nonnegative atmosphere coefficient");
+      result_rgb[i++] = scaled;
+    }
+    if (i < 3) field->fail(field->mark(), "Expected three atmosphere coefficients");
+    return result_rgb;
+  };
+  result.scattering = {
+      std::max(1.0f, number("_RayleighScaleHeight", result.scale_height_meters)),
+      std::max(1.0f, number("_MieScaleHeight", result.scale_height_meters)),
+      std::clamp(number("_MiePhaseG", 0.0), -0.99f, 0.99f),
+      coefficient("_RayleighScatteringCoeff"),
+      coefficient("_MieScatteringCoeff"),
+      coefficient("_MieAbsorptionCoeff")
+  };
+  return result;
 }
 
 inline PlanetShineConfig decode_planet_shine(const ConfigView &shine) {

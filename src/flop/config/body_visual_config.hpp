@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <optional>
 #include <string>
 
@@ -8,15 +9,26 @@
 
 namespace flop::config {
 
+struct AtmosphereScatteringConfig {
+  float rayleigh_height_meters{1.0f};
+  float mie_height_meters{1.0f};
+  float mie_g{};
+  // pressure-scaled coefficients per meter, in linear RGB
+  std::array<float, 4> rayleigh{};
+  std::array<float, 4> mie_scattering{};
+  std::array<float, 4> mie_absorption{};
+};
+
 // the atmosphere a body may carry, as authored. the physical fields drive the
 // simulation-adjacent gameplay (where one exists); the scattering material is a
-// compatibility selector plus the property map the renderer reads. absent for a
+// compatibility selector plus the authored property map. absent for a
 // body with `atmosphere: false`.
 struct AtmosphereVisualConfig {
   double height_meters{};
   double sea_level_pressure_atm{};
   double scale_height_meters{};
   craft::plugin::MaterialConfig material;
+  AtmosphereScatteringConfig scattering;
 };
 
 // a soft fill light a body casts on nearby craft (planet shine). absent when a

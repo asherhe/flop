@@ -190,12 +190,30 @@ struct PostProcessSettings {
 };
 inline constexpr double flight_virtual_fov_rad = std::numbers::pi / 6;
 
+struct FlightShineSource {
+  Vec2d center;
+  double radius{};
+  Vec2d sun_direction;
+  std::array<float, 3> color{};
+};
+
+struct FlightLighting {
+  // metre positions are relative to the viewport center, in y-up view axes
+  Vec2d view_size;
+  Vec2d sun_center;
+  double sun_radius{};
+  Vec2d body_center;
+  SunAtmosphere environment;
+  FlightShineSource shine;
+};
+
 struct FlightDrawData {
   double ut_sec{};
   Viewport viewport{};
   // camera orientation used to frame the star background
   double orientation_rad{};
   PostProcessSettings post_process;
+  FlightLighting lighting;
   std::vector<std::pair<world::CraftId, Vec2d>> craft_pixels;
   std::vector<PlanetDraw> planets;
   std::vector<TerrainDraw> terrain;

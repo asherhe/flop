@@ -1,3 +1,4 @@
+#include <array>
 #include <string>
 #include <yaml-cpp/yaml.h>
 
@@ -33,7 +34,7 @@ surface_material:
 atmosphere:
   height: 32
   scale_height: 2.5
-  sea_level_pressure: 1
+  sea_level_pressure: 2
   material:
     path: assets/haze.mat
     properties: {_MieAbsorptionCoeff: {type: Vector, value: [1, 2, 3, 0]}}
@@ -48,12 +49,20 @@ planet_shine: {color: '#8000ff', intensity: 0.5}
   CHECK(visual.atmosphere->scale_height_meters == Approx(2500.0));
   const auto &scatter = visual.atmosphere->material.properties;
   CHECK(scatter.at("_MieAbsorptionCoeff").type == "Vector");
+  const auto &parameters = visual.atmosphere->scattering;
+  CHECK(parameters.rayleigh_height_meters == Approx(2500.0f));
+  CHECK(parameters.mie_height_meters == Approx(2500.0f));
+  CHECK(parameters.mie_absorption == std::array{2.0f, 4.0f, 6.0f, 0.0f});
+  CHECK(parameters.mie_scattering == std::array{0.0f, 0.0f, 0.0f, 0.0f});
 
   REQUIRE(visual.planet_shine.has_value());
   CHECK(visual.planet_shine->color.r == Approx(0.21586).margin(0.001));
   CHECK(visual.planet_shine->color.g == Approx(0.0).margin(0.001));
   CHECK(visual.planet_shine->color.b == Approx(1.0));
-  const auto bare = decode("name: Bare\ncolor: '#ffffff'\nsurface_material: {path: assets/plain.mat}\natmosphere: false\n");
+  const auto bare = decode(
+      "name: Bare\ncolor: '#ffffff'\nsurface_material: {path: assets/plain.mat}\natmosphere: "
+      "false\n"
+  );
   CHECK(bare.surface_material.path == "assets/plain.mat");
   CHECK_FALSE(bare.atmosphere.has_value());
   CHECK_FALSE(bare.planet_shine.has_value());
