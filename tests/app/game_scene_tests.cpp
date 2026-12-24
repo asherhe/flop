@@ -183,16 +183,7 @@ TEST_CASE("Active craft reassignment updates the pilot and displays before physi
     CHECK(craft.control().throttle() == 0.5);
   }
 
-  SECTION("uncontrollable and stale requests do not disturb the current assignment") {
-    auto inert = flop::test::powered_stack("inert-");
-    inert.orbit->state.position.x += 1000;
-    for (auto &part : inert.parts) {
-      std::erase_if(part.plugins, [](const auto &plugin) {
-        return plugin.name == "CommandPlugin";
-      });
-    }
-    const auto b = universe.add_craft(std::move(inert), flop::test::stack_types());
-    scene.craft.push_back(b);
+  SECTION("a stale request leaves the current assignment undisturbed") {
     universe.control(pilot.session())->hold({0.5, 0, 1});
     auto &controls = static_cast<world::CraftAccess &>(universe).mutable_craft(a)->control();
     controls.set_throttle(0.5);
@@ -200,11 +191,10 @@ TEST_CASE("Active craft reassignment updates the pilot and displays before physi
     const auto session_before = pilot.session();
     const auto flight_anchor = views.flight.camera.anchor();
     const auto map_anchor = map.camera.anchor();
-    CHECK(select(b).status == unavailable);
-    CHECK(universe.session_for_craft(b) == world::ControlSessionId::invalid);
+    // A nonexistent craft is the only remaining meaning of unavailable.
     CHECK(select(world::CraftId::invalid).status == unavailable);
     CHECK(select(a).status == unchanged);
-    // The unavailable requests left the pilot on A with its steering intact.
+    // The stale request left the pilot on A with its steering intact.
     CHECK(pilot.session() == session_before);
     CHECK(pilot.craft() == a);
     REQUIRE(universe.control(session_before)->attached());
@@ -222,6 +212,27 @@ TEST_CASE("Active craft reassignment updates the pilot and displays before physi
     CHECK(views.flight.subject == a);
     CHECK(map.subject == a);
     CHECK(map.maneuvers.subject() == a);
+  }
+
+  SECTION("an uncommanded craft is selectable for full-detail attention") {
+    auto inert = flop::test::powered_stack("inert-");
+    inert.orbit->state.position.x += 1000;
+    for (auto &part : inert.parts) {
+      std::erase_if(part.plugins, [](const auto &plugin) {
+        return plugin.name == "CommandPlugin";
+      });
+    }
+    const auto b = universe.add_craft(std::move(inert), flop::test::stack_types());
+    scene.craft.push_back(b);
+    REQUIRE_FALSE(universe.craft(b).has_command_plugin());
+    // Switching to the uncommanded craft succeeds: the session follows it for full-detail
+    // simulation attention even though it cannot accept pilot commands. Command refusal itself
+    // is covered at the world boundary.
+    CHECK(select(b).status == changed);
+    CHECK(pilot.craft() == b);
+    CHECK(universe.session_for_craft(b) != world::ControlSessionId::invalid);
+    CHECK(views.flight.subject == b);
+    CHECK(map.subject == b);
   }
 
   SECTION("switching on rails preserves the next pair warning") {

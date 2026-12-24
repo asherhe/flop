@@ -338,7 +338,8 @@ TEST_CASE("Only one session may control a craft and a stale id resolves to nothi
   CHECK(universe.control(*first) == nullptr);
 }
 
-TEST_CASE("A craft without a command plugin cannot be controlled") {
+TEST_CASE("A craft without a command plugin takes a session but refuses pilot commands") {
+  using namespace flop::world;
   Universe universe({.bodies = {root_body()}, .resources = resource_types()});
   CraftConfig config{
       "Inert",
@@ -348,7 +349,18 @@ TEST_CASE("A craft without a command plugin cannot be controlled") {
   };
   config.plugins_resolved = true;
   const auto id = universe.add_craft(std::move(config), pod_types());
-  CHECK_FALSE(universe.open_control(id));
+  // A control session only requests full-detail attention; it does not require a command plugin.
+  const auto session_id = universe.open_control(id);
+  REQUIRE(session_id);
+  auto &session = *universe.control(*session_id);
+  // Give the craft a standing throttle directly, as a separated fragment would retain.
+  static_cast<CraftAccess &>(universe).mutable_craft(id)->control().set_throttle(0.4);
+  // A pilot throttle command is refused and leaves the retained throttle undisturbed.
+  session.submit(SetThrottle{1.0});
+  const auto result = universe.step(StepRequest::service);
+  REQUIRE(result.commands.size() == 1);
+  CHECK(result.commands.front().status == Status::unsupported);
+  CHECK(universe.craft(id).control().throttle() == 0.4);
 }
 
 TEST_CASE("Reassigning a pilot neutralizes the previous craft held input") {

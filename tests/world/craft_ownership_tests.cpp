@@ -252,7 +252,10 @@ TEST_CASE(
   );
   CHECK(universe.craft(id).parts().front().id == (command_on_booster ? "booster" : "pod_1"));
   const auto child = universe.craft_ids().back();
-  CHECK_FALSE(universe.open_control(child));
+  // The uncommanded fragment now accepts a control session for full-detail attention, while its
+  // retained throttle keeps burning. Pilot-command refusal is covered by a dedicated test.
+  CHECK(universe.open_control(child));
+  CHECK_FALSE(universe.craft(child).has_command_plugin());
   CHECK(universe.craft(child).control().throttle() == 0.5);
   const auto booster_id = command_on_booster ? id : child;
   const auto upper_id = command_on_booster ? child : id;
@@ -566,7 +569,10 @@ TEST_CASE(
   CHECK(universe.ut_sec() == release_ut_sec);
   const auto child = universe.craft_ids().back();
   CHECK(universe.craft(child).control().throttle() == 0.5);
-  CHECK_FALSE(universe.open_control(child));
+  // The uncommanded booster accepts a session for full-detail attention; its retained throttle
+  // keeps the engine burning.
+  CHECK(universe.open_control(child));
+  CHECK_FALSE(universe.craft(child).has_command_plugin());
   const auto fuel_units = [&](CraftId id) {
     const auto &fragment = universe.craft(id);
     return fragment.resources().read(fragment, 0, "NTO");
@@ -841,3 +847,108 @@ TEST_CASE("Staging between blocked tick attempts reevaluates the identity fragme
           .margin(1e-10)
   );
 }
+
+TEST_CASE(
+    "An uncommanded fragment takes a session and refuses pilot commands without disturbing its "
+    "retained throttle",
+    "[staging][control]"
+) {
+  using namespace flop::craft::plugin;
+  using namespace flop::world;
+  auto [config, types] = staging_stack(false, false);
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
+  const auto id = universe.add_craft(std::move(config), types);
+  const auto session_id = universe.open_control(id);
+  REQUIRE(session_id);
+  auto &session = *universe.control(*session_id);
+  // Burn under a standing throttle, then separate the booster.
+  session.submit(SetThrottle{0.75});
+  session.submit(ActivateStage{});
+  const auto release = universe.step(StepRequest::service);
+  REQUIRE(release.commands.size() == 2);
+  for (const auto &command : release.commands)
+    CHECK(command.status == CommandRouter::Status::applied);
+  REQUIRE(universe.craft_count() == 2);
+  // Identity and the original session follow the command-pod fragment.
+  CHECK(session.craft() == id);
+  CHECK(universe.craft(id).has_command_plugin());
+
+  const auto booster = universe.craft_ids().back();
+  REQUIRE_FALSE(universe.craft(booster).has_command_plugin());
+  // The separated booster keeps burning on its retained throttle.
+  CHECK(universe.craft(booster).control().throttle() == 0.75);
+  CHECK(universe.craft(booster).parts().front().get_plugin<EnginePlugin>()->enabled());
+
+  // A control session can be created for the uncommanded fragment: watching it at full detail
+  // does not require a command plugin.
+  const auto booster_session = universe.open_control(booster);
+  REQUIRE(booster_session);
+  CHECK(universe.session_for_craft(booster) == *booster_session);
+
+  // Every pilot command that routes through a command plugin is refused, and the retained
+  // throttle is left untouched.
+  auto &watch = *universe.control(*booster_session);
+  watch.submit(SetThrottle{0.0});
+  watch.submit(ToggleAutoSteer{});
+  watch.submit(ActivateStage{});
+  const auto refused = universe.step(StepRequest::service);
+  REQUIRE(refused.commands.size() == 3);
+  CHECK(refused.commands[0].status == CommandRouter::Status::unsupported); // SetThrottle
+  CHECK(refused.commands[1].status == CommandRouter::Status::unsupported); // ToggleAutoSteer
+  CHECK(refused.commands[2].status == CommandRouter::Status::unsupported); // ActivateStage
+  CHECK(universe.craft(booster).control().throttle() == 0.75);
+
+  // Held pilot axes applied over an advancing step are also refused: an absolute throttle cut
+  // and a steering deflection leave the retained throttle and steering undisturbed.
+  watch.hold({0.0, -1.0, 1.0});
+  const auto advanced = universe.step(StepRequest::due);
+  REQUIRE_FALSE(advanced.blocked);
+  CHECK(universe.craft(booster).control().throttle() == 0.75);
+  CHECK(universe.craft(booster).control().steering() == 0.0);
+
+  // The commanded fragment still accepts pilot throttle: the command applies rather than being
+  // refused. (Actuation reconciliation is a separate concern and unchanged by this work.)
+  session.submit(SetThrottle{0.25});
+  const auto commanded = universe.step(StepRequest::service);
+  REQUIRE(commanded.commands.size() == 1);
+  CHECK(commanded.commands.front().status == CommandRouter::Status::applied);
+  // Refusing the booster's input did not move its retained throttle.
+  CHECK(universe.craft(booster).control().throttle() == 0.75);
+}
+
+TEST_CASE(
+    "Full-detail simulation attention follows a session onto an uncommanded fragment",
+    "[staging][control]"
+) {
+  using namespace flop::craft::plugin;
+  using namespace flop::world;
+  auto [config, types] = staging_stack(false, false);
+  Universe universe(
+      {.bodies = {root_body()}, .resources = resource_types(), .physics = {.enabled = true}}
+  );
+  const auto id = universe.add_craft(std::move(config), types);
+  const auto session_id = universe.open_control(id);
+  REQUIRE(session_id);
+  auto &session = *universe.control(*session_id);
+  session.submit(SetThrottle{0.5});
+  session.submit(ActivateStage{});
+  (void)universe.step(StepRequest::service);
+  REQUIRE(universe.craft_count() == 2);
+  const auto booster = universe.craft_ids().back();
+  REQUIRE_FALSE(universe.craft(booster).has_command_plugin());
+
+  // With only the piloted fragment holding a session, step the world so residency settles.
+  (void)universe.step(StepRequest::due);
+
+  // Opening a session on the uncommanded booster brings it to full detail: it gains a physics
+  // neighborhood that attention follows, independent of any command plugin.
+  const auto booster_session = universe.open_control(booster);
+  REQUIRE(booster_session);
+  (void)universe.step(StepRequest::due);
+  CHECK(flop::world::test::UniversePhysicsAccess::neighborhood(universe, booster) != nullptr);
+
+  // Closing the session releases that attention once nothing else requires detail.
+  universe.close_control(*booster_session);
+  CHECK(universe.session_for_craft(booster) == ControlSessionId::invalid);
+}
+
