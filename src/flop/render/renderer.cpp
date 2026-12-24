@@ -256,16 +256,18 @@ struct Renderer::LightingPasses {
 };
 
 struct Renderer::TerrainPass {
-  struct Style {
-    shader::Float4 color;
-    float sweep_phase{-1};
+  struct Lighting {
+    shader::Float4 albedo;
+    shader::Float4 sun_direction;
+    shader::Float4 sun_color;
   };
   using Vertex = std::array<float, 4>;
   using Strips = std::array<std::span<const view::TerrainDraw>, 1>;
   SDL_GPUDevice *device;
   SDL_GPUGraphicsPipeline *pipeline;
   shader::UniformBuffer<shader::CameraUniforms> camera;
-  shader::UniformBuffer<Style> style;
+  shader::UniformBuffer<Lighting> lighting;
+  shader::TextureSlot local_light;
   SDL_GPUBuffer *vertices{};
   SDL_GPUTransferBuffer *transfer{};
   Uint32 capacity{};
@@ -291,15 +293,17 @@ struct Renderer::TerrainPass {
                     &shader::CameraUniforms::pixel_to_clip>()}}
           )
       ),
-      style(
-          shader::prepare_uniform_buffer<Style>(
+      lighting(
+          shader::prepare_uniform_buffer<Lighting>(
               program,
               format,
-              "TrajectoryStyle",
-              {{"trajectory_color", shader::uniform_source<Style, &Style::color>()},
-               {"sweep_phase", shader::uniform_source<Style, &Style::sweep_phase>()}}
+              "TerrainLighting",
+              {{"terrain_albedo", shader::uniform_source<Lighting, &Lighting::albedo>()},
+               {"sun_direction", shader::uniform_source<Lighting, &Lighting::sun_direction>()},
+               {"sun_color", shader::uniform_source<Lighting, &Lighting::sun_color>()}}
           )
-      ) {}
+      ),
+      local_light(shader::find_texture_slot(program, format, "local_light")) {}
 
   ~TerrainPass() {
     if (vertices) SDL_ReleaseGPUBuffer(device, vertices);
@@ -340,8 +344,12 @@ struct Renderer::TerrainPass {
     if (!out) throw failure("map terrain transfer buffer");
     for (const auto draws : strips)
       for (const auto &draw : draws)
-        for (const auto &point : draw.vertices)
-          *out++ = {point.x, point.y, -1, 1};
+        for (std::size_t i = 0; i < draw.vertices.size(); ++i) {
+          const auto &point = draw.vertices[i];
+          const auto up =
+              i < draw.up_normals.size() ? draw.up_normals[i] : view::PointF{0, 1};
+          *out++ = {point.x, point.y, up.x, up.y};
+        }
     SDL_UnmapGPUTransferBuffer(device, transfer);
     auto *copy = SDL_BeginGPUCopyPass(commands);
     if (!copy) throw failure("begin terrain upload");
@@ -357,17 +365,25 @@ struct Renderer::TerrainPass {
       SDL_GPURenderPass *pass,
       const shader::CameraUniforms &projection,
       const Strips &strips,
+      SDL_GPUTexture *light_texture,
+      SDL_GPUSampler *light_sampler,
       std::vector<std::byte> &scratch
   ) {
     SDL_BindGPUGraphicsPipeline(pass, pipeline);
     shader::push_uniforms(commands, camera, projection, scratch);
+    shader::bind_texture(pass, local_light, light_texture, light_sampler);
     const SDL_GPUBufferBinding binding{vertices, 0};
     SDL_BindGPUVertexBuffers(pass, 0, &binding, 1);
     Uint32 first = 0;
     for (const auto draws : strips) {
       for (const auto &draw : draws) {
         const auto &c = draw.color;
-        shader::push_uniforms(commands, style, Style{{c.r, c.g, c.b, 1}, -1}, scratch);
+        shader::push_uniforms(
+            commands,
+            lighting,
+            Lighting{{c.r, c.g, c.b, 1}, draw.sun.direction, draw.sun.color},
+            scratch
+        );
         SDL_DrawGPUPrimitives(pass, static_cast<Uint32>(draw.vertices.size()), 1, first, 0);
         first += static_cast<Uint32>(draw.vertices.size());
       }
@@ -649,7 +665,7 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
     if (draw_geometry && !frame.terrain.empty()) {
       if (!terrain_pass_) {
         terrain_pass_ = std::make_unique<TerrainPass>(
-            device_, shader_registry_.find("shader:map/trajectory"), shader_format_, *pipelines_
+            device_, shader_registry_.find("shader:terrain"), shader_format_, *pipelines_
         );
       }
       draw_terrain = terrain_pass_->upload(commands, flight_strips);
@@ -767,7 +783,9 @@ std::optional<view::AutoSteerLayout> Renderer::record_flight(
     if (!pass) throw failure("begin flight geometry pass");
     if (draw_geometry) {
       if (draw_terrain)
-        terrain_pass_->draw(commands, pass, camera, flight_strips, uniform_scratch_);
+        terrain_pass_->draw(
+            commands, pass, camera, flight_strips, targets.light, sprite_sampler_, uniform_scratch_
+        );
       SDL_GPUGraphicsPipeline *pipeline = nullptr;
       const auto bind_pipeline = [&](const PreparedMaterial &prepared) {
         if (pipeline == prepared.pipeline) return;

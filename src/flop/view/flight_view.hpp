@@ -56,8 +56,12 @@ struct PointF {
   float x{}, y{};
 };
 struct TerrainDraw {
+  // solid terrain color treated as linear rgb albedo
   Color color;
   std::vector<PointF> vertices;
+  // local radial up per vertex in world xy, parallel to vertices
+  std::vector<PointF> up_normals;
+  Sunlight sun;
 };
 struct SpriteDraw {
   world::CraftId craft;

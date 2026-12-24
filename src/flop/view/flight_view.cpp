@@ -428,10 +428,16 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
         if (visible.solid_viewport || !visible.surface.empty()) {
           TerrainDraw draw{color->srgb_to_linear(), {}};
           draw.color.a = 1;
+          draw.sun = insolation;
           if (visible.solid_viewport) {
             const float w = static_cast<float>(projection.viewport.width);
             const float h = static_cast<float>(projection.viewport.height);
             draw.vertices = {{0, 0}, {0, h}, {w, 0}, {w, h}};
+            const double camera_distance = pos.length();
+            const Vec2d up = camera_distance > 0 ? -pos / camera_distance : Vec2d{0, 1};
+            draw.up_normals.assign(
+                4, {static_cast<float>(up.x), static_cast<float>(up.y)}
+            );
           } else {
             const auto &v = projection.viewport;
             const double view_radius = std::max({
@@ -443,11 +449,17 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
             });
             const double depth = 4 * view_radius + 4 * world::TerrainProfile::maximum_elevation_m;
             draw.vertices.reserve(2 * visible.surface.size());
+            draw.up_normals.reserve(2 * visible.surface.size());
             for (const auto &vertex : visible.surface) {
+              const PointF up{
+                  static_cast<float>(-vertex.inward.x), static_cast<float>(-vertex.inward.y)
+              };
               draw.vertices.push_back(project(vertex.camera_relative_meters));
+              draw.up_normals.push_back(up);
               draw.vertices.push_back(
                   project(vertex.camera_relative_meters + depth * vertex.inward)
               );
+              draw.up_normals.push_back(up);
             }
           }
           result.terrain.push_back(std::move(draw));
