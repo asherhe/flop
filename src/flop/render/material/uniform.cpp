@@ -68,10 +68,6 @@ std::optional<AutomaticUniform> automatic_uniform(
       return automatic_uniform_from<[](const UniformProviders &inputs) -> const auto & {
         return inputs.terrain->albedo;
       }>(DrawKind::terrain);
-    if (field == "sun_direction")
-      return automatic_uniform_from<[](const UniformProviders &inputs) -> const auto & {
-        return inputs.terrain->sun_direction;
-      }>(DrawKind::terrain);
   }
   if (buffer == "SpriteLighting") {
     if (field == "sun_direction")

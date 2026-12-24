@@ -341,7 +341,7 @@ struct Renderer::LightingPasses {
 };
 
 struct Renderer::TerrainPass {
-  using Vertex = std::array<float, 7>;
+  using Vertex = std::array<float, 4>;
   using Strips = std::array<std::span<const view::TerrainDraw>, 1>;
   SDL_GPUDevice *device;
   material::Material material;
@@ -408,11 +408,7 @@ struct Renderer::TerrainPass {
         for (std::size_t i = 0; i < draw.vertices.size(); ++i) {
           const auto &point = draw.vertices[i];
           const auto up = i < draw.up_normals.size() ? draw.up_normals[i] : view::PointF{0, 1};
-          const auto sun =
-              i < draw.sun_colors.size()
-                  ? draw.sun_colors[i]
-                  : std::array<float, 3>{draw.sun.color[0], draw.sun.color[1], draw.sun.color[2]};
-          *out++ = {point.x, point.y, up.x, up.y, sun[0], sun[1], sun[2]};
+          *out++ = {point.x, point.y, up.x, up.y};
         }
     SDL_UnmapGPUTransferBuffer(device, transfer);
     auto *copy = SDL_BeginGPUCopyPass(commands);
@@ -443,7 +439,7 @@ struct Renderer::TerrainPass {
     for (const auto draws : strips) {
       for (const auto &draw : draws) {
         const auto &c = draw.color;
-        const shader::TerrainInputs inputs{{c.r, c.g, c.b, 1}, draw.sun.direction, world_to_view};
+        const shader::TerrainInputs inputs{{c.r, c.g, c.b, 1}, world_to_view};
         bind_material(
             commands,
             pass,

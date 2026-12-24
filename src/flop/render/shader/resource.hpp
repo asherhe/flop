@@ -35,7 +35,6 @@ struct SpriteLightingInputs {
 
 struct TerrainInputs {
   Float4 albedo;
-  Float4 sun_direction;
   Float2 world_to_view;
 };
 
