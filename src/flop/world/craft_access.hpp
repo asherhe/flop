@@ -10,10 +10,13 @@ class Craft;
 }
 
 namespace flop::world {
+enum class StageResult { applied, unsupported, pilot_locked, admission_failed };
+
 // narrow access to world-owned craft for external control operations
 class CraftAccess {
 public:
   virtual ~CraftAccess() = default;
+  virtual StageResult activate_stage(CraftId id) = 0;
   [[nodiscard]] virtual std::span<const CraftId> craft_order() const noexcept = 0;
   [[nodiscard]] virtual const craft::Craft *find_craft(CraftId id) const noexcept = 0;
   [[nodiscard]] virtual craft::Craft *mutable_craft(CraftId id) noexcept = 0;

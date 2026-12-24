@@ -36,7 +36,7 @@ namespace flop::craft {
 namespace plugin {
 class CommandPlugin;
 struct StepState;
-}
+} // namespace plugin
 
 enum class AltitudeReference { datum, terrain };
 
@@ -144,6 +144,7 @@ private:
   friend class world::PhysicsManager;
   friend struct world::test::UniverseTickAccess;
 
+  Craft(const Craft &source, std::uint64_t runtime_id);
   Vec2d step(const plugin::StepState &step);
   // analytical rotational coast for one rails interval; plugin evaluation is
   // the caller's responsibility
@@ -171,6 +172,7 @@ private:
   std::uint64_t seed_revision_{};
   orbit::OrbitForecast forecast_;
   std::vector<Part> parts_;
+  std::vector<std::vector<PluginId>> stages_;
   // Collider inertia per unit mass in installation order, retained for rails.
   std::vector<double> part_inertia_per_mass_m2_;
   VelocityReference velocity_reference_{VelocityReference::orbital};

@@ -36,8 +36,10 @@ std::vector<CommandRouter::Result> CommandRouter::drain(
   for (auto &entry : commands) {
     if (reference_only) {
       const auto *craft_command = std::get_if<CraftCommand>(&entry.command);
-      if (!craft_command || (!std::holds_alternative<ToggleVelocityReference>(*craft_command) &&
-                             !std::holds_alternative<ToggleAltitudeReference>(*craft_command))) {
+      if (!craft_command ||
+          (!std::holds_alternative<ToggleVelocityReference>(*craft_command) &&
+           !std::holds_alternative<ToggleAltitudeReference>(*craft_command) &&
+           !(pilot_locked_ && std::holds_alternative<ActivateStage>(*craft_command)))) {
         pending_.push_back(std::move(entry));
         continue;
       }
@@ -59,7 +61,16 @@ std::vector<CommandRouter::Result> CommandRouter::drain(
             : std::visit(
                   [&](auto &value) -> CommandRouter::Status {
                     using T = std::decay_t<decltype(value)>;
-                    if constexpr (std::is_same_v<T, ToggleVelocityReference>) {
+                    if constexpr (std::is_same_v<T, ActivateStage>) {
+                      if (pilot_locked_) return Status::pilot_locked;
+                      switch (access_->activate_stage(craft_id)) {
+                      case StageResult::applied: return Status::applied;
+                      case StageResult::pilot_locked: return Status::pilot_locked;
+                      case StageResult::admission_failed: return Status::stage_admission_failed;
+                      case StageResult::unsupported: return Status::unsupported;
+                      }
+                      return Status::unsupported;
+                    } else if constexpr (std::is_same_v<T, ToggleVelocityReference>) {
                       const auto reference = recipient->velocity_reference();
                       recipient->set_velocity_reference(
                           reference == craft::VelocityReference::orbital
@@ -142,6 +153,10 @@ std::vector<CommandRouter::Result> CommandRouter::drain(
                     } else if (pilot_locked_) {
                       return CommandRouter::Status::unsupported;
                     } else if constexpr (std::is_same_v<T, SetThrottle>) {
+                      // Pilot throttle is a command routed through a command plugin. A craft
+                      // with none cannot accept it; its retained throttle is left untouched so a
+                      // separated, uncommanded fragment keeps burning under its standing state.
+                      if (!recipient->has_command_plugin()) return Status::unsupported;
                       if (!std::isfinite(value.throttle)) return Status::unsupported;
                       recipient->control().set_throttle(value.throttle);
                       return CommandRouter::Status::applied;
@@ -168,6 +183,10 @@ CommandRouter::Status CommandRouter::apply_held_input(
   const CraftId craft_id = access_->session_craft(session);
   auto *target = craft_id == CraftId::invalid ? nullptr : access_->mutable_craft(craft_id);
   if (!target) return Status::missing_target;
+  // Held throttle and steering are pilot commands routed through a command plugin. A craft with
+  // none refuses them, leaving its retained throttle and steering undisturbed so a separated,
+  // uncommanded fragment keeps its standing state.
+  if (!target->has_command_plugin()) return Status::unsupported;
   if (pilot_locked_ || !std::isfinite(input.throttle_delta) || !std::isfinite(input.steering) ||
       (input.throttle_set && !std::isfinite(*input.throttle_set)))
     return Status::unsupported;

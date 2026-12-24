@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <numbers>
 #include <string>
@@ -50,6 +51,36 @@ inline void apply_fields(craft::plugin::ReactionWheelConfig &wheel, MapReader &r
       [](const ConfigView &field) { return field.checked_finite(field.positive_double() * 1000); },
       Required::on_create
   );
+}
+
+inline void apply_fields(craft::plugin::DecouplerConfig &decoupler, MapReader &reader) {
+  reader.assign(
+      "detach_node", decoupler.detach_node, &ConfigView::nonempty_string, Required::on_create
+  );
+  reader.assign(
+      "impulse",
+      decoupler.impulse_kg_m_per_s,
+      [](const ConfigView &field) {
+        const double value = field.as<double>();
+        if (value < 0) field.fail(field.mark(), "Expected a nonnegative impulse");
+        return value;
+      },
+      Required::on_create
+  );
+  reader.assign(
+      "direction",
+      decoupler.direction,
+      [](const ConfigView &field) {
+        const auto direction = decode_vec(field);
+        const double length = std::hypot(direction.x, direction.y);
+        if (!std::isfinite(length) || length == 0)
+          field.fail(field.mark(), "Invalid impulse direction");
+        return direction / length;
+      },
+      Required::on_create
+  );
+  if (reader.mode() == ReadMode::override)
+    reader.assign("consumed", decoupler.consumed, &ConfigView::as<bool>);
 }
 
 inline void apply_fields(craft::plugin::EngineConfig &engine, MapReader &reader) {
@@ -322,6 +353,8 @@ inline craft::plugin::PartPluginConfig decode_part_plugin(
     result.values = craft::plugin::CommandConfig{};
   } else if (result.name == "ReactionWheelPlugin") {
     result.values = craft::plugin::ReactionWheelConfig{};
+  } else if (result.name == "DecouplerPlugin") {
+    result.values = craft::plugin::DecouplerConfig{};
   } else if (result.name == "EnginePlugin") {
     result.values = craft::plugin::EngineConfig{};
   } else if (result.name == "ResourceContainerPlugin") {

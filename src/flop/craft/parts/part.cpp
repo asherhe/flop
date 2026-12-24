@@ -1,6 +1,7 @@
 #include "flop/craft/parts/part.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 #include <utility>
 
@@ -58,6 +59,18 @@ void Part::install_plugins(const ResourceRegistry &registry, std::size_t part_in
     plugin->set_part_index(part_index);
     plugin->set_id(std::move(plugin_id));
     installed_plugins_.push_back(std::move(plugin));
+  }
+  for (const auto &installed : installed_plugins_) {
+    const auto *decoupler = dynamic_cast<const plugin::DecouplerPlugin *>(installed.get());
+    if (!decoupler) continue;
+    const auto &config = decoupler->config();
+    if (std::ranges::find(attachment_nodes, config.detach_node, &AttachmentNodeConfig::name) ==
+        attachment_nodes.end())
+      throw std::invalid_argument("Unknown decoupler attachment node: " + config.detach_node);
+    if (!std::isfinite(config.impulse_kg_m_per_s) || config.impulse_kg_m_per_s < 0 ||
+        !is_finite(config.direction) || !std::isfinite(config.direction.length()) ||
+        config.direction.length() == 0)
+      throw std::invalid_argument("Invalid decoupler impulse");
   }
   std::vector<PluginId> claimed;
   for (const auto &config : plugins) {

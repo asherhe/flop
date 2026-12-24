@@ -662,3 +662,34 @@ parts:
     );
   }
 }
+
+TEST_CASE(
+    "A saved decoupler records consumption independently of installed attachments", "[staging]"
+) {
+  using namespace flop;
+  auto config = config::decode_part_plugin(
+      "DecouplerPlugin",
+      ConfigView(
+          YAML::Load("detach_node: bottom\nimpulse: 240\ndirection: {x: 0, y: 2}"), "part.yaml"
+      )
+  );
+  const auto &values = std::get<craft::plugin::DecouplerConfig>(config.values);
+  REQUIRE_FALSE(values.consumed);
+  CHECK(values.direction == Vec2d{0, 1});
+  CHECK(values.impulse_kg_m_per_s == 240);
+  config::apply_part_plugin_fields(config, ConfigView(YAML::Load("consumed: true"), "save.yaml"));
+
+  world::Universe universe({.bodies = {{"Root", 3e6, 9.8, 86400, {}}}});
+  const auto id = universe.add_craft(
+      {"Decoupler",
+       craft::CraftOrbitState{"Root", {{4e6, 0}, {0, 1000}}, 0},
+       {},
+       {{"Decoupler", "coupler", "Decoupler", {}, 0, {}, {config}}},
+       true},
+      {{"Decoupler", "Decoupler", 100, false, {{"bottom", {0, -0.25}}}, {}}}
+  );
+  const auto *decoupler =
+      universe.craft(id).parts().front().get_plugin<craft::plugin::DecouplerPlugin>();
+  REQUIRE(decoupler);
+  CHECK(decoupler->consumed());
+}

@@ -1,0 +1,181 @@
+craft:
+- name: Staging Test Craft
+  orbit:
+    parent: Hamswell
+    pos:
+      x: -3000004.8772727274
+      y: 0.0
+    vel:
+      x: 0.0
+      y: -218.16651118457293
+    t0: 0
+  rotation:
+    angle: 1.5707963267948966
+    momentum: 0
+  parts:
+  - type: TestingCommandPod
+    id: TestingCommandPod-0d0bd316-8d65-40e4-925c-0d99ba5625f3
+    name: Testing Command Pod
+    transform:
+      pos:
+        x: 0.0
+        y: 0.0
+      rot: 0
+    attachments:
+    - mode: Node
+      node: bottom
+      attach_part: TestingTank-8910d1d2-41ba-47aa-a921-de2035c4e1c9
+      attach_node: top
+    plugins:
+    - id: sprite-ee76c468-7fbc-48f4-8667-5d1af6e6bfb1
+      definition: sprite
+      enabled: true
+    - id: command-457bd761-ee4f-485b-a84b-eff6f748f0dc
+      definition: command
+      enabled: true
+    - id: reaction_wheel-69ad038e-ee7e-4c62-be72-526f7ccfa895
+      definition: reaction_wheel
+      enabled: true
+    - id: light-11e49f60-418e-442b-98ec-06a07adb7fa4
+      definition: light
+  - type: TestingTank
+    id: TestingTank-8910d1d2-41ba-47aa-a921-de2035c4e1c9
+    name: Testing Tank
+    transform:
+      pos:
+        x: 0.0
+        y: -2.0
+      rot: 0
+    attachments:
+    - mode: Node
+      node: top
+      attach_part: TestingCommandPod-0d0bd316-8d65-40e4-925c-0d99ba5625f3
+      attach_node: bottom
+    - mode: Node
+      node: bottom
+      attach_part: TestingEngine-604eacf0-ee32-4af6-acb9-a75cbb67eaca
+      attach_node: top
+    plugins:
+    - id: sprite-39114daa-600b-4914-9299-667d94b0c431
+      definition: sprite
+      enabled: true
+    - id: resources-e3a1a6c3-a818-499b-9eeb-ebbe679e701f
+      definition: resources
+      enabled: true
+      amount:
+        NTO: 1620
+        Hydrazine: 1080
+      priority:
+        NTO: 0
+        Hydrazine: 0
+  - type: TestingEngine
+    id: TestingEngine-604eacf0-ee32-4af6-acb9-a75cbb67eaca
+    name: Testing Engine
+    transform:
+      pos:
+        x: 0.0
+        y: -3.75
+      rot: 0
+    attachments:
+    - mode: Node
+      node: top
+      attach_part: TestingTank-8910d1d2-41ba-47aa-a921-de2035c4e1c9
+      attach_node: bottom
+    - mode: Node
+      node: bottom
+      attach_part: interstage
+      attach_node: top
+    plugins:
+    - id: sprite-a90b2a8e-0900-435e-b12d-3e1cb8a125de
+      definition: sprite
+      enabled: true
+    - id: engine-64cfe62f-9f87-4310-934f-d9b78aceccb6
+      definition: engine
+      enabled: false
+    - id: light-5d216b29-68ca-45a1-935b-f9feea92cae2
+      definition: light
+    - id: core-cd8693b4-2f24-46a9-b93e-8fa993607ef9
+      definition: core
+    - id: trail-7c40f6fe-7940-4835-bce2-4c200afe61f8
+      definition: trail
+  - type: TestingDecoupler
+    id: interstage
+    name: Testing Decoupler
+    transform:
+      pos:
+        x: 0.0
+        y: -4.75
+      rot: 0
+    attachments:
+    - mode: Node
+      node: top
+      attach_part: TestingEngine-604eacf0-ee32-4af6-acb9-a75cbb67eaca
+      attach_node: bottom
+    - mode: Node
+      node: bottom
+      attach_part: booster-tank
+      attach_node: top
+    plugins:
+    - id: interstage-sprite
+      definition: sprite
+    - id: release-interstage
+      definition: decoupler
+  - type: TestingTank
+    id: booster-tank
+    name: Booster Tank
+    transform:
+      pos:
+        x: 0.0
+        y: -6.0
+      rot: 0
+    attachments:
+    - mode: Node
+      node: top
+      attach_part: interstage
+      attach_node: bottom
+    - mode: Node
+      node: bottom
+      attach_part: booster-engine
+      attach_node: top
+    plugins:
+    - id: booster-sprite-booster-tank
+      definition: sprite
+      enabled: true
+    - id: booster-resources-booster-tank
+      definition: resources
+      enabled: true
+      amount:
+        NTO: 600
+        Hydrazine: 400
+      priority:
+        NTO: 0
+        Hydrazine: 0
+  - type: TestingEngine
+    id: booster-engine
+    name: Booster Engine
+    transform:
+      pos:
+        x: 0.0
+        y: -7.75
+      rot: 0
+    attachments:
+    - mode: Node
+      node: top
+      attach_part: booster-tank
+      attach_node: bottom
+    plugins:
+    - id: booster-sprite-booster-engine
+      definition: sprite
+      enabled: true
+    - id: booster-engine-booster-engine
+      definition: engine
+      enabled: true
+    - id: booster-light-booster-engine
+      definition: light
+    - id: booster-core-booster-engine
+      definition: core
+    - id: booster-trail-booster-engine
+      definition: trail
+  stages:
+  - - release-interstage
+    - engine-64cfe62f-9f87-4310-934f-d9b78aceccb6

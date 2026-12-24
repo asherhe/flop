@@ -50,6 +50,9 @@ inline void instantiate_craft_ids(CraftConfig &config) {
           if (!id.empty()) id = plugins.at(id);
     }
   }
+  for (auto &stage : config.stages)
+    for (auto &action : stage)
+      action = plugins.at(action);
   config.instantiate_ids = false;
   config.persistent_instance = true;
 }

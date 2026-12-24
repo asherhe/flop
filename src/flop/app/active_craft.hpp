@@ -72,18 +72,34 @@ struct CraftSwitch {
   using enum CraftSwitch::Status;
   auto &universe = *scene.universe;
   const auto previous = pilot.craft();
-  if (!universe.find_craft(destination) ||
-      std::ranges::find(scene.craft, destination) == scene.craft.end())
-    return {unavailable};
+  if (!universe.find_craft(destination)) return {unavailable};
   if (previous == destination) return {unchanged};
 
   if (!pilot.assign(universe, destination)) return {unavailable};
+  // reset the reference mode ui state to match the scenario for the newly
+  // active craft. this runs on manual selection, startup, and reload, all of
+  // which reach switch_active_craft with the first scene craft.
+  universe.reset_reference_mode(destination);
   auto &flight = views.flight;
   auto &map = views.map;
   if (previous == world::CraftId::invalid || flight.camera.anchor() == view::Focus{previous})
     flight.camera.focus_on(destination);
   if (map.camera.anchor() == view::Focus{previous}) map.camera.focus_on(destination);
   flight.subject = map.subject = destination;
+  // reset the flight camera reference to the scenario state for the newly
+  // active craft, in both directions: a craft below the boundary (surface
+  // velocity reference) starts in the surface camera view and a craft above it
+  // (orbital) starts in the free camera view. this is the selection reset, so
+  // unlike the one-directional automatic conversion during a natural boundary
+  // crossing it also returns a surface camera to free. a deliberate craft view
+  // is left untouched.
+  const auto scenario_camera =
+      universe.craft(destination).velocity_reference() == craft::VelocityReference::surface
+          ? view::camera::Reference::surface
+          : view::camera::Reference::free;
+  if (flight.camera.reference() != view::camera::Reference::craft &&
+      flight.camera.reference() != scenario_camera)
+    flight.camera.convert_reference(scenario_camera, universe);
   map.maneuvers.set_subject(destination);
   map.presented.reset();
   map.selection.hovered.reset();

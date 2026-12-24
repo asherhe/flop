@@ -1733,6 +1733,15 @@ void PhysicsManager::settle_supported_craft(Universe &universe) {
       landed.part_poses.reserve(parts.size());
       for (const auto &part : parts)
         landed.part_poses.push_back(transform.transform_pose(part.pose));
+      auto &history = landed_support_[id];
+      for (const auto &contact : timing.terrain_contacts)
+        if (contact.craft == id) history.terrain_contacts.insert(contact);
+      history.terrain_episodes.emplace(
+          support->first,
+          physics::TerrainContactEpisode{
+              support->second.last_contact_ut_sec, 0, support->second.impact_observed
+          }
+      );
       resting.emplace_back(id, std::move(landed));
     }
   }
@@ -1756,15 +1765,16 @@ void PhysicsManager::settle_supported_craft(Universe &universe) {
 }
 
 std::unique_ptr<PhysicsManager::Active> PhysicsManager::make_landed_neighbor(
-    Universe &universe, CraftId id
+    Universe &universe, CraftId id, bool register_geometry
 ) {
   const auto &landed = *universe.landed_state(id);
   const auto frame = universe.landed_frame(landed, universe.ut_sec());
   const auto representation = !rails_only_ && needs_detail(universe, id)
                                   ? CollisionRepresentation::detailed
                                   : CollisionRepresentation::compound;
-  auto local =
-      make_managed_shadow(universe, id, frame.origin, frame.origin.origin_id, representation);
+  auto local = make_managed_shadow(
+      universe, id, frame.origin, frame.origin.origin_id, representation, register_geometry
+  );
   if (!landed.part_poses.empty()) {
     physics::AssemblySnapshot assembly{id, frame, {}, settings_.weld};
     assembly.parts.reserve(landed.part_poses.size());
@@ -1802,6 +1812,8 @@ void PhysicsManager::complete_landed_wake(
   universe.landed_facts_.emplace_back(LandedWake{id, *entry.landed, universe.ut_sec(), reason});
   entry.landed.reset();
   entry.landed_control.reset();
+  if (auto history = landed_support_.extract(id); history && reason == LandedWakeReason::staging)
+    local.world.inherit_contact_timing(std::move(history.mapped()));
   assign_solver_authority(entry, local);
   std::erase_if(universe.encounters_, [&](const auto &pair) {
     return pair.first.first == id || pair.first.second == id;
@@ -3989,7 +4001,8 @@ std::unique_ptr<PhysicsManager::Active> PhysicsManager::make_managed_shadow(
     CraftId id,
     const orbit::OrbitState &center,
     std::optional<orbit::OriginId> surface_origin,
-    CollisionRepresentation representation
+    CollisionRepresentation representation,
+    bool register_geometry
 ) {
   std::optional<Active::Frame> frame;
   if (surface_origin) {
@@ -4011,9 +4024,13 @@ std::unique_ptr<PhysicsManager::Active> PhysicsManager::make_managed_shadow(
       std::move(frame)
   );
   auto &entry = universe.craft_.at(id);
-  const auto colliders = entry.colliders.empty() ? entry.craft->part_colliders() : entry.colliders;
-  local->add(entry, center, colliders, settings_.weld, LocalPhysicsPolicy::event_driven);
-  local->members.at(id).managed = true;
+  auto colliders = entry.colliders.empty() ? entry.craft->part_colliders() : entry.colliders;
+  local->world.add_craft(*entry.craft, center, colliders, settings_.weld);
+  local->members.emplace(
+      id,
+      Member{.weld = settings_.weld, .policy = LocalPhysicsPolicy::event_driven, .managed = true}
+  );
+  if (register_geometry) entry.colliders = std::move(colliders);
   return local;
 }
 
@@ -4147,7 +4164,9 @@ PhysicsManager::MandatoryReasons PhysicsManager::mandatory_reasons(
   control.reset_steering();
   if (preview_held) {
     const auto *session = universe.control(universe.session_for_craft(id));
-    if (session && session->attached()) {
+    // A craft with no command plugin refuses held pilot input, so previewing it here would
+    // mandate a neighborhood the actual step never actuates. Only commandable craft preview.
+    if (session && session->attached() && craft.has_command_plugin()) {
       const auto &input = session->held();
       if (std::isfinite(input.throttle_delta) && std::isfinite(input.steering) &&
           (!input.throttle_set || std::isfinite(*input.throttle_set))) {

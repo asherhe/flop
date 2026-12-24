@@ -146,6 +146,9 @@ void InputRouter::game_key(
   case Action::full_throttle:
     if (pilot_ != world::CraftId::invalid) result.pilot.emplace_back(input::SetThrottle{1.0});
     break;
+  case Action::stage:
+    result.commands.emplace_back(world::CraftCommand{world::ActivateStage{}});
+    break;
   case Action::warp_down:
     result.commands.emplace_back(world::WorldCommand{world::StepWarp{-1}});
     break;

@@ -2719,3 +2719,60 @@ TEST_CASE("A descending craft switches to surface reference at ten kilometers") 
   CHECK(sample->state.position.length() < 11000);
   CHECK(world.craft(id).velocity_reference() == VelocityReference::surface);
 }
+
+TEST_CASE("A craft starting below the boundary resets to surface reference on selection") {
+  using flop::craft::AltitudeReference;
+  using flop::craft::VelocityReference;
+  Universe world({.bodies = {crossing_root()}, .resources = resource_types()});
+  auto config = burn_craft();
+  // crossing_root has radius 1000, so the boundary sits at 11000 meters
+  config.orbit->state = {{5000, 0}, {0, 120}};
+  const auto id = world.add_craft(std::move(config), craft_types());
+  // a newly added craft keeps its authored default until it is selected or crosses
+  CHECK(world.craft(id).velocity_reference() == VelocityReference::orbital);
+  // selection, reload and startup all reset the reference mode to the scenario
+  world.reset_reference_mode(id);
+  CHECK(world.craft(id).velocity_reference() == VelocityReference::surface);
+  CHECK(world.craft(id).altitude_reference() == AltitudeReference::terrain);
+}
+
+TEST_CASE("Resetting the reference mode re-aligns a manual override to the scenario") {
+  using flop::craft::AltitudeReference;
+  using flop::craft::VelocityReference;
+  Universe world({.bodies = {crossing_root()}, .resources = resource_types()});
+  auto below_config = burn_craft();
+  below_config.orbit->state = {{5000, 0}, {0, 120}};
+  auto above_config = burn_craft();
+  above_config.name = "Above";
+  above_config.orbit->state = {{11200, 0}, {0, 100}};
+  const auto below = world.add_craft(std::move(below_config), craft_types());
+  const auto above = world.add_craft(std::move(above_config), craft_types());
+  auto &below_craft = *world.crafts().begin();
+  auto &above_craft = *(world.crafts().begin() + 1);
+
+  // selecting the below-boundary craft resets it to the scenario surface mode
+  world.reset_reference_mode(below);
+  CHECK(below_craft.velocity_reference() == VelocityReference::surface);
+
+  // a manual override during flight persists without a boundary crossing
+  below_craft.set_velocity_reference(VelocityReference::orbital);
+  below_craft.set_altitude_reference(AltitudeReference::datum);
+  UniverseTickAccess::publish_at_current_ut(world);
+  CHECK(below_craft.velocity_reference() == VelocityReference::orbital);
+  CHECK(below_craft.altitude_reference() == AltitudeReference::datum);
+
+  // selecting or reloading the craft resets the ui state back to the scenario
+  const auto revision_before = world.automatic_surface_reference_revision(below);
+  world.reset_reference_mode(below);
+  CHECK(below_craft.velocity_reference() == VelocityReference::surface);
+  CHECK(below_craft.altitude_reference() == AltitudeReference::terrain);
+  // a reset does not drive the camera reference conversion
+  CHECK(world.automatic_surface_reference_revision(below) == revision_before);
+
+  // a manual override on a craft above the boundary is also reset to orbital
+  above_craft.set_velocity_reference(VelocityReference::surface);
+  above_craft.set_altitude_reference(AltitudeReference::terrain);
+  world.reset_reference_mode(above);
+  CHECK(above_craft.velocity_reference() == VelocityReference::orbital);
+  CHECK(above_craft.altitude_reference() == AltitudeReference::datum);
+}

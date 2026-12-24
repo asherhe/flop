@@ -25,6 +25,8 @@ inline constexpr double RAILS_QUIET_SEC = 0.25;
 
 // coordinates the shared solver and each craft's handoff between physics and rails
 class PhysicsManager {
+  friend class Universe;
+
 public:
   explicit PhysicsManager(PhysicsSettings settings);
 
@@ -280,14 +282,17 @@ private:
     std::vector<physics::PartColliders> geometry{};
     std::map<CraftId, Member>::node_type incoming;
   };
-  [[nodiscard]] std::unique_ptr<Active> make_landed_neighbor(Universe &universe, CraftId id);
+  [[nodiscard]] std::unique_ptr<Active> make_landed_neighbor(
+      Universe &universe, CraftId id, bool register_geometry = true
+  );
   void complete_landed_wake(Universe &universe, CraftId id, Active &local, LandedWakeReason reason);
   [[nodiscard]] std::unique_ptr<Active> make_managed_shadow(
       Universe &universe,
       CraftId id,
       const orbit::OrbitState &center,
       std::optional<orbit::OriginId> surface_origin,
-      CollisionRepresentation representation = CollisionRepresentation::detailed
+      CollisionRepresentation representation = CollisionRepresentation::detailed,
+      bool register_geometry = true
   );
   void ensure_members(
       Universe &universe,
@@ -396,6 +401,7 @@ private:
   [[nodiscard]] Active *primary() const noexcept;
   [[nodiscard]] Active *find(CraftId id) const noexcept;
   std::vector<std::unique_ptr<Active>> active_;
+  std::map<CraftId, physics::ContactTiming> landed_support_;
   std::vector<PhysicsSetup> suspended_;
   struct EncounterEnvelope {
     Vec2d center;

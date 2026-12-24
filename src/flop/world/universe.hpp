@@ -189,7 +189,13 @@ struct LandedState {
   std::vector<CoordPose> part_poses{};
 };
 
-enum class LandedWakeReason { actuation, encounter, control_acquisition, authority_change };
+enum class LandedWakeReason {
+  actuation,
+  encounter,
+  control_acquisition,
+  authority_change,
+  staging
+};
 
 struct LandedSettlement {
   CraftId craft_id;
@@ -418,6 +424,13 @@ public:
   [[nodiscard]] const craft::Craft *find_craft(CraftId id) const noexcept override;
   [[nodiscard]] std::uint64_t automatic_surface_reference_revision(CraftId id) const noexcept;
 
+  // Re-align a craft's velocity and altitude reference mode to the scenario by
+  // evaluating its current altitude against the boundary. Call this on craft
+  // selection and on reload so the reference ui state matches the newly active
+  // craft. Unlike the automatic in-flight evaluation, this overrides a manual
+  // reference choice and does not drive the camera reference conversion.
+  void reset_reference_mode(CraftId id) noexcept;
+
   // available once colliders have been installed, including after release to rails
   [[nodiscard]] std::optional<double> craft_interaction_radius_meters(CraftId id) const;
 
@@ -431,8 +444,10 @@ public:
   );
 
   // Control sessions: the only path for craft commands and held pilot input. One session per
-  // craft. open_control returns nullopt if the craft is unknown, already has a session, or has
-  // no CommandPlugin. The session starts attached. The universe owns session lifetimes.
+  // craft. A session is a request to simulate the craft at full detail; it does not imply the
+  // craft can accept pilot commands. open_control returns nullopt only if the craft is unknown
+  // or already has a session; command capability is enforced at the craft's end when a command
+  // is delivered. The session starts attached. The universe owns session lifetimes.
   [[nodiscard]] std::optional<ControlSessionId> open_control(CraftId craft);
   void close_control(ControlSessionId id);
   // the open session controlling this craft, attached or detached, or invalid if none
@@ -552,10 +567,25 @@ private:
   [[nodiscard]] LiveOrbitSample sample_craft_orbit(
       const CraftEntry &entry, orbit::OriginId output_origin_id
   ) const;
+  struct StageRelease {
+    std::size_t part_index;
+    std::size_t other_index;
+    craft::PartAttachmentConfig link;
+    Vec2d point_meters;
+    Vec2d direction;
+    double impulse_kg_m_per_s;
+  };
+  StageResult activate_stage(CraftId id) override;
+  void separate_craft(CraftId id, std::span<const StageRelease> releases);
+  void invalidate_prepared_plugins(CraftId id) noexcept;
   void publish_tick(double ut_sec) noexcept;
   void update_velocity_references() noexcept;
   void update_velocity_reference(
-      CraftEntry &entry, const orbit::OrbitState &sample, std::uint64_t seed_revision, bool coast
+      CraftEntry &entry,
+      const orbit::OrbitState &sample,
+      std::uint64_t seed_revision,
+      bool coast,
+      bool reset = false
   ) noexcept;
   [[nodiscard]] CoordFrameHandle effect_frame(CraftId craft, bool create);
   void update_nozzle_frames();

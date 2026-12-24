@@ -36,6 +36,7 @@ std::optional<InputKey> input_key(SDL_Keycode key) {
   case SDLK_RETURN:
   case SDLK_KP_ENTER: return InputKey::enter;
   case SDLK_TAB: return InputKey::tab;
+  case SDLK_SPACE: return InputKey::space;
   case SDLK_BACKSPACE: return InputKey::backspace;
   case SDLK_DELETE: return InputKey::delete_key;
   case SDLK_LEFT: return InputKey::left;

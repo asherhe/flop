@@ -1004,3 +1004,20 @@ TEST_CASE("HUD reference and autosteer controls capture clicks and hover") {
   CHECK(spectator.commands.empty());
   CHECK(spectator.picks.empty());
 }
+
+TEST_CASE("Space delivers one global stage command for a key press") {
+  InputRouter router;
+  const auto staged = route(
+      router,
+      map,
+      {
+          KeyInput{InputKey::space, true, false},
+          KeyInput{InputKey::space, true, true},
+          KeyInput{InputKey::space, false, false},
+      }
+  );
+  REQUIRE(staged.commands.size() == 1);
+  const auto *command = std::get_if<world::CraftCommand>(&staged.commands.front());
+  REQUIRE(command);
+  CHECK(std::holds_alternative<world::ActivateStage>(*command));
+}

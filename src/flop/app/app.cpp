@@ -447,6 +447,10 @@ bool App::loop_once(AppState &state) {
     if (!notice.empty()) notice += ". ";
     notice += message;
   };
+  if (std::ranges::any_of(result.commands, [](const auto &command) {
+        return command.status == world::CommandRouter::Status::pilot_locked;
+      }))
+    append_notice("Nothing can be done in rails warp.");
   const auto reversed_commands = result.commands | std::views::reverse;
   const auto selected = std::ranges::find_if(reversed_commands, [](const auto &command) {
     return command.warp.has_value();

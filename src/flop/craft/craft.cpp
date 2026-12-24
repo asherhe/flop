@@ -108,12 +108,32 @@ Craft::Craft(
     parts_[index].install_plugins(context.resources(), index);
   }
 
+  for (const auto &stage : config.stages) {
+    std::vector<PluginId> actions;
+    for (const auto &id : stage) {
+      const PluginId plugin_id(id);
+      const auto owner = std::ranges::find_if(parts_, [&](const Part &part) {
+        return part.find_plugin(plugin_id) != nullptr;
+      });
+      if (owner == parts_.end()) throw std::invalid_argument("Unknown stage plugin: " + id);
+      actions.push_back(plugin_id);
+    }
+    if (!actions.empty()) stages_.push_back(std::move(actions));
+  }
+
   // resource state reads the installed container plugins and the shared
   // resource registry
   resources_ = CraftResources(parts_, context);
   newtonian_ = CraftNewtonian(config.initial_attitude);
   newtonian_.coast(mass_properties().moment_of_inertia_kg_m2, 0);
 }
+
+Craft::Craft(const Craft &source, std::uint64_t runtime_id) :
+    context_(source.context_), runtime_id_(runtime_id), name_(source.name_),
+    seed_revision_(source.seed_revision_),
+    forecast_{{}, source.forecast_.forecast_revision + 1, {}},
+    velocity_reference_(source.velocity_reference_),
+    altitude_reference_(source.altitude_reference_), control_(source.control_) {}
 
 std::vector<physics::PartColliders> Craft::part_colliders() const {
   std::vector<physics::PartColliders> result;

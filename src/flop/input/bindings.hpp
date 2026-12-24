@@ -13,6 +13,7 @@ enum class Action {
   steer_cw,
   full_throttle,
   cut_throttle,
+  stage,
   toggle_auto_steer,
   toggle_map,
   refocus_craft,
@@ -48,6 +49,7 @@ enum class Routing { global, view_targeted, map_only, flight_only };
   case Action::steer_ccw:
   case Action::steer_cw:
   case Action::full_throttle:
+  case Action::stage:
   case Action::cut_throttle:
   case Action::toggle_auto_steer:
   case Action::toggle_map:
@@ -69,6 +71,7 @@ enum class Routing { global, view_targeted, map_only, flight_only };
   case InputKey::a: return Action::steer_ccw;
   case InputKey::d: return Action::steer_cw;
   case InputKey::z: return Action::full_throttle;
+  case InputKey::space: return Action::stage;
   case InputKey::x: return Action::cut_throttle;
   case InputKey::e: return Action::toggle_auto_steer;
   case InputKey::m: return Action::toggle_map;
