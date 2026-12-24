@@ -433,12 +433,18 @@ struct Universe::AtmosphericCache {
     std::vector<Part> parts;
     bool operator==(const Inputs &) const = default;
   };
+  struct Request {
+    orbit::OrbitPatchSegments ballistic;
+    double end_ut_sec;
+    std::size_t search_steps;
+    std::shared_ptr<const AtmosphericPrediction> result;
+  };
   Inputs inputs{};
-  orbit::OrbitPatchSegments ballistic{};
-  double end_ut_sec{};
-  std::size_t search_steps{};
-  std::shared_ptr<const AtmosphericPrediction> result;
-  std::vector<AtmosphericState> steps{};
+  // provisional capacity for overlapping map and interaction requests, pending
+  // measurement of memory use and reuse across simultaneous passages
+  static constexpr std::size_t request_limit = 4;
+  std::vector<Request> requests;
+  std::vector<AtmosphericState> steps;
 };
 
 std::shared_ptr<const AtmosphericPrediction> Universe::predict_atmosphere(
@@ -474,19 +480,22 @@ std::shared_ptr<const AtmosphericPrediction> Universe::predict_atmosphere(
   for (const auto &part : vehicle->parts())
     inputs.parts.push_back({part.position_meters, part.angle_rad, part.aero});
   auto &cache = craft_.at(id).atmosphere;
-  const bool unchanged = cache && cache->inputs == inputs;
-  if (unchanged && cache->ballistic == ballistic && cache->end_ut_sec == end_ut_sec &&
-      cache->search_steps == search_steps)
-    return cache->result;
+  if (!cache || cache->inputs != inputs) {
+    cache = std::make_shared<AtmosphericCache>();
+    cache->inputs = std::move(inputs);
+  }
+  auto &requests = cache->requests;
+  for (const auto &request : requests) {
+    if (request.end_ut_sec == end_ut_sec && request.search_steps == search_steps &&
+        request.ballistic == ballistic)
+      return request.result;
+  }
   auto result = std::make_shared<AtmosphericPrediction>(
       AtmosphericPrediction{{{}, ut_sec_}, {}, {{}, ut_sec_}}
   );
   auto &prediction = *result;
-  auto previous = std::move(cache);
-  cache = std::make_shared<AtmosphericCache>(
-      AtmosphericCache{std::move(inputs), ballistic, end_ut_sec, search_steps, result}
-  );
-  if (unchanged) cache->steps = std::move(previous->steps);
+  if (requests.size() == AtmosphericCache::request_limit) requests.erase(requests.begin());
+  requests.push_back({ballistic, end_ut_sec, search_steps, result});
   try {
     const auto inertia_kg_m2 = mass.moment_of_inertia_kg_m2;
     const auto spin_rad_per_s =

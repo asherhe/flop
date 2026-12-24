@@ -437,6 +437,11 @@ TEST_CASE(
   REQUIRE_FALSE(shorter->passage.empty());
   CHECK(shorter->passage.back().epoch == 12);
   CHECK(first->passage.back().epoch == 45);
+  CHECK(first == universe.predict_atmosphere(id, arc, 45));
+  auto reference = make_universe();
+  const auto peer = add_capsule(reference, universe.craft(id).orbit_state().state);
+  CHECK(shorter->passage == reference.predict_atmosphere(peer, arc, 12)->passage);
+  CHECK(first->passage == reference.predict_atmosphere(peer, arc, 45)->passage);
   auto changed = arc;
   changed.patches.front().orbit.state.velocity.x += 1;
   const auto revised = universe.predict_atmosphere(id, changed, 12);
@@ -444,6 +449,11 @@ TEST_CASE(
   CHECK(revised->passage.front() != shorter->passage.front());
   CHECK(revised != universe.predict_atmosphere(id, changed, 12, 0));
   CHECK(first->passage == universe.predict_atmosphere(id, arc, 45)->passage);
+  REQUIRE_FALSE(UniverseTickAccess::tick(universe, 1).blocked);
+  const auto later = universe.predict_atmosphere(id, nominal(universe, id, 45), 45);
+  REQUIRE_FALSE(later->passage.empty());
+  CHECK(later->passage.front().epoch == universe.ut_sec());
+  CHECK(later != first);
 }
 
 TEST_CASE(
