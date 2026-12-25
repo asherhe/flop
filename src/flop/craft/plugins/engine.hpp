@@ -53,6 +53,8 @@ public:
     prepared_mixture_scale_per_sec_ = 0.0;
     prepared_duration_sec_ = 0.0;
     prepared_gimbal_duration_sec_ = 0.0;
+    prepared_thrust_newtons_ = 0.0;
+    prepared_load_index_.reset();
   }
 
   [[nodiscard]] const EngineConfig &config() const noexcept { return config_; }
@@ -162,6 +164,11 @@ private:
   double gimbal_target_rad_{};
   // committed duration still owed to the gimbal integrator, like propellant
   double prepared_gimbal_duration_sec_{};
+  // the prepared thrust load, resampled to the settled gimbal angle when an
+  // interval commits shorter than prepared, so force, application point,
+  // sprite, and particles describe one gimbal trajectory
+  double prepared_thrust_newtons_{};
+  std::optional<std::size_t> prepared_load_index_;
 };
 
 } // namespace flop::craft::plugin

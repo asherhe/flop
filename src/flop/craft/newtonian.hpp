@@ -48,6 +48,11 @@ public:
   [[nodiscard]] std::span<const PartLoad> pending_part_loads() const noexcept {
     return accumulated_loads_;
   }
+  // the same loads, mutable, so a prepared load can be resampled to the
+  // interval that actually commits before a solver consumes it
+  [[nodiscard]] std::span<PartLoad> mutable_pending_part_loads() noexcept {
+    return accumulated_loads_;
+  }
   void clear_part_loads() noexcept;
   void discard_prepared_part_loads() noexcept;
 

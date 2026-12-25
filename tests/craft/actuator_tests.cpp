@@ -506,10 +506,16 @@ struct AutosteerRun {
 
 // autosteer a 0.5 rad target with a burning gimbaling engine plus a 100 N m
 // reaction wheel, counting substantial steering sign flips
-AutosteerRun run_autosteer(double inertia_kg_m2, double dt_sec) {
+AutosteerRun run_autosteer(
+    double inertia_kg_m2, double dt_sec,
+    std::optional<GimbalConfig> gimbal_override = std::nullopt,
+    double initial_steering = 0.0, bool cut_throttle_midway = false
+) {
   const auto universe = context();
+  auto engine_config = gimbaled_engine();
+  if (gimbal_override) engine_config.gimbal = *gimbal_override;
   auto parts = engine_part(
-      universe, gimbaled_engine(), ResourceConfig{{{"NTO", 1e6}}, {{"NTO", 1e6}}, {}}
+      universe, engine_config, ResourceConfig{{{"NTO", 1e6}}, {{"NTO", 1e6}}, {}}
   );
   parts[0].plugins.push_back({"ReactionWheelPlugin", true, ReactionWheelConfig{100.0}});
   parts[0].install_plugins(universe.resources(), 0);
@@ -530,11 +536,24 @@ AutosteerRun run_autosteer(double inertia_kg_m2, double dt_sec) {
   command.set_auto_steer_enabled(true, 0.0);
   command.set_auto_steer_target(0.5);
   auto &engine = engine_of(parts);
+  if (initial_steering != 0.0) {
+    // pre-deflect the gimbal against the coming target, so the predictor
+    // starts from opposing committed slew
+    control.set_steering(initial_steering);
+    for (int i = 0; i < 20; ++i) {
+      engine.reset_step();
+      engine.tick(ctx, {i * dt_sec, dt_sec});
+      engine.settle_prepared(ctx, dt_sec);
+    }
+    control.set_steering(0.0);
+    newtonian.clear_part_loads();
+  }
   flop::Vec2d velocity{};
   const double dt = dt_sec;
   int sign_switches = 0;
   int previous_sign = 0;
   for (int i = 0; i < 3000; ++i) {
+    if (cut_throttle_midway) control.set_throttle(i >= 40 && i < 80 ? 0.0 : 1.0);
     newtonian.coast(mass.moment_of_inertia_kg_m2, dt);
     control.reset_steering();
     command.tick(ctx, {i * dt, dt});
@@ -703,3 +722,78 @@ TEST_CASE("opposing engines cancel thrust but add mass flow in the burn estimate
   CHECK(estimate.mass_flow_kg_per_s == Approx(2.0 * 1000.0 / (1000.0 * standard_gravity)));
 }
 
+TEST_CASE("a shortened commit resamples the prepared load to the settled angle") {
+  EngineRig rig(gimbaled_engine());
+  rig.control.set_throttle(1.0);
+  rig.control.set_steering(1.0);
+  rig.engine().tick(rig.ctx, {0.0, 0.02});
+  rig.engine().settle_prepared(rig.ctx, 0.01);
+  const double angle = rig.engine().gimbal_angle_rad();
+  const auto loads = rig.newtonian.pending_part_loads();
+  REQUIRE(loads.size() == 1);
+  CHECK(loads[0].force_in_part_newtons.approx(Vec2d{0, 1}.rotate(angle) * 1000.0, 1e-9, 1e-9));
+  CHECK(loads[0].point_in_part_meters.approx(
+      Vec2d{0.0, -0.75}.rotate_around({0.0, 0.5625}, angle), 1e-9, 1e-9
+  ));
+  // the nozzle sprite shows the same angle the force was resampled to
+  const auto *sprite = rig.parts[0].get_plugin<flop::craft::plugin::SpritePlugin>();
+  REQUIRE(sprite);
+  CHECK(sprite->quad().angle_rad == Approx(angle));
+  // the remainder settles once; a retry beyond the prepared duration is inert
+  const double before = propellant_units(rig.parts, "NTO");
+  rig.engine().settle_prepared(rig.ctx, 0.01);
+  const double settled_angle = rig.engine().gimbal_angle_rad();
+  CHECK(std::abs(settled_angle) > std::abs(angle));
+  rig.engine().settle_prepared(rig.ctx, 1.0);
+  CHECK(rig.engine().gimbal_angle_rad() == Approx(settled_angle));
+  const double drained = before - propellant_units(rig.parts, "NTO");
+  CHECK(drained == Approx(0.01 * 1000.0 / (1000.0 * standard_gravity)));
+}
+
+TEST_CASE("gimbal slew integration is bounded and safe for authored limits") {
+  using flop::craft::plugin::advance_gimbal_motion;
+  GimbalConfig config{
+      .max_angle_rad = 0.25, .max_rate_rad_per_s = 1.0, .max_rate_time_sec = 0.2
+  };
+  // zero rate or zero acceleration time is instantaneous
+  config.max_rate_rad_per_s = 0.0;
+  CHECK(advance_gimbal_motion(config, {0.0, 0.0}, 0.2, 0.02).angle_rad == Approx(0.2));
+  config.max_rate_rad_per_s = 1.0;
+  config.max_rate_time_sec = 0.0;
+  CHECK(advance_gimbal_motion(config, {0.0, 0.0}, 0.2, 0.02).angle_rad == Approx(0.2));
+  // an extremely small positive acceleration time terminates and settles
+  config.max_rate_time_sec = 1e-20;
+  const auto tiny = advance_gimbal_motion(config, {0.0, 0.0}, 0.2, 0.02);
+  CHECK(std::isfinite(tiny.angle_rad));
+  CHECK(tiny.angle_rad > 0.0);
+  CHECK(tiny.angle_rad <= 0.25);
+  // ordinary limits ease toward the target without overshoot
+  config.max_rate_time_sec = 0.2;
+  const auto ordinary = advance_gimbal_motion(config, {0.0, 0.0}, 0.2, 0.02);
+  CHECK(ordinary.angle_rad > 0.0);
+  CHECK(ordinary.angle_rad < 0.2);
+}
+
+TEST_CASE("Autosteer converges with an instantaneous gimbal") {
+  GimbalConfig instant{
+      .max_angle_rad = 15 * std::numbers::pi / 180.0,
+      .max_rate_rad_per_s = 0.0,
+      .max_rate_time_sec = 0.0,
+      .nozzle_sprite_id = "nozzle",
+      .pivot_meters = {0.0, 0.5625},
+  };
+  const auto run = run_autosteer(2000.0, 0.05, instant);
+  CHECK(run.final_error_rad < 0.05);
+}
+
+TEST_CASE("Autosteer converges from opposing initial gimbal slew") {
+  const auto run = run_autosteer(2000.0, 0.05, std::nullopt, -1.0);
+  INFO("steering sign switches: " << run.sign_switches);
+  CHECK(run.sign_switches <= 5);
+  CHECK(run.final_error_rad < 0.05);
+}
+
+TEST_CASE("Autosteer recovers after authority loss during the maneuver") {
+  const auto run = run_autosteer(2000.0, 0.05, std::nullopt, 0.0, true);
+  CHECK(run.final_error_rad < 0.05);
+}

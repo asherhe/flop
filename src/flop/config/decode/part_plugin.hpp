@@ -111,7 +111,7 @@ inline void apply_fields(craft::plugin::EngineConfig &engine, MapReader &reader)
   const auto nonnegative = [](const ConfigView &field) {
     const auto value = field.as<double>();
     if (value < 0.0) field.fail(field.mark(), "Expected a nonnegative value");
-    return value;
+    return field.checked_finite(value);
   };
   // presence of the gimbal key means the engine has a gimbal
   if (const auto field = reader.read("gimbal")) {
@@ -133,14 +133,17 @@ inline void apply_fields(craft::plugin::EngineConfig &engine, MapReader &reader)
         "max_rate",
         engine.gimbal->max_rate_rad_per_s,
         [](const ConfigView &value) {
-          return value.checked_finite(value.positive_double() * std::numbers::pi / 180.0);
+          // zero is authored instantaneous slew, not an error
+          const double degrees = value.as<double>();
+          if (degrees < 0.0) value.fail(value.mark(), "Gimbal max rate must be nonnegative");
+          return value.checked_finite(degrees * std::numbers::pi / 180.0);
         },
         Required::on_create
     );
     gimbal.assign(
         "max_rate_time",
         engine.gimbal->max_rate_time_sec,
-        &ConfigView::positive_double,
+        nonnegative,
         Required::on_create
     );
     if (const auto sprite = gimbal.read("nozzle_sprite", Required::on_create)) {
@@ -211,7 +214,7 @@ inline void apply_fields(craft::plugin::LightConfig &light, MapReader &reader) {
   const auto nonnegative = [](const ConfigView &field) {
     const auto value = field.as<double>();
     if (value < 0.0) field.fail(field.mark(), "Expected a nonnegative value");
-    return value;
+    return field.checked_finite(value);
   };
   reader.assign("light_position", light.light_position_meters, decode_vec, Required::on_create);
   reader.assign("color", light.color, &ConfigDecoder<Color>::decode, Required::on_create);

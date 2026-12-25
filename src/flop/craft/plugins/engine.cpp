@@ -90,12 +90,15 @@ GimbalMotion advance_gimbal_motion(
   // acceleration-limited move toward the target with a zero-velocity endpoint.
   // choose the velocity that still allows stopping within the remaining error,
   // so the gimbal eases out and reverses correctly when the target changes.
-  double remaining = dt_sec;
-  // substep so a large dt cannot overshoot the trapezoidal profile
-  const double max_substep = 0.25 * config.max_rate_time_sec;
-  while (remaining > 0.0) {
-    const double h = std::min(remaining, max_substep > 0.0 ? max_substep : remaining);
-    remaining -= h;
+  if (!std::isfinite(accel)) return {target_rad, 0.0};
+  // substep so a large dt cannot overshoot the trapezoidal profile, with the
+  // substep count bounded so arbitrarily small authored acceleration times
+  // still guarantee numerical progress in bounded work
+  constexpr double max_substeps = 1024.0;
+  const double substeps =
+      std::clamp(std::ceil(dt_sec / (0.25 * config.max_rate_time_sec)), 1.0, max_substeps);
+  const double h = dt_sec / substeps;
+  for (double step = 0.0; step < substeps; step += 1.0) {
     const double error = target_rad - motion.angle_rad;
     // speed from which we can just brake to rest over the remaining error
     const double brake_speed = std::sqrt(2.0 * accel * std::abs(error));
@@ -270,6 +273,8 @@ void EnginePlugin::shutdown_if_starved(const CraftContext &ctx) {
 }
 
 void EnginePlugin::tick(CraftContext &ctx, const StepState &step) {
+  prepared_load_index_.reset();
+  prepared_thrust_newtons_ = 0.0;
   // the gimbal tracks the steering demand whenever the engine is live, even at
   // zero throttle, so the nozzle can be aimed before the burn commits
   if (config_.gimbal) {
@@ -348,6 +353,8 @@ void EnginePlugin::tick(CraftContext &ctx, const StepState &step) {
     gimbal_rate_rad_per_s_ = saved_rate_rad_per_s;
   }
   const auto pose = nozzle_pose(committed_angle_rad);
+  prepared_thrust_newtons_ = thrust_newtons;
+  prepared_load_index_ = ctx.newtonian().pending_part_loads().size();
   ctx.newtonian().apply_force_at_part(
       part_index(),
       pose.position_meters,
@@ -365,6 +372,19 @@ void EnginePlugin::settle_prepared(CraftContext &ctx, double committed_dt_sec) {
       prepared_gimbal_duration_sec_ -= gimbal_duration;
       advance_gimbal(gimbal_duration);
       drive_nozzle_sprite();
+      // resample the prepared load to the angle this committed duration
+      // settles at, so a shortened interval applies force at the same angle
+      // the sprite and particles show. state advances and resources drain
+      // only for committed duration, exactly once
+      if (prepared_load_index_) {
+        auto loads = ctx.newtonian().mutable_pending_part_loads();
+        if (*prepared_load_index_ < loads.size()) {
+          auto &load = loads[*prepared_load_index_];
+          load.point_in_part_meters = nozzle_pose().position_meters;
+          load.force_in_part_newtons =
+              prepared_thrust_newtons_ * thrust_direction_part();
+        }
+      }
     }
   }
   const double duration = std::clamp(committed_dt_sec, 0.0, prepared_duration_sec_);

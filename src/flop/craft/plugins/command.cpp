@@ -60,6 +60,14 @@ std::pair<double, double> predict_committed_state(
       if (!engine || !engine->has_gimbal()) continue;
       const double torque_per_rad = engine->gimbal_torque_per_rad_newton_meters(ctx);
       if (torque_per_rad == 0.0) continue;
+      // a settled gimbal has no committed motion to predict, and an
+      // instantaneous gimbal has no lag; neither may inject phantom
+      // prediction time into the state
+      if (engine->gimbal_angle_rad() == 0.0 && engine->gimbal_rate_rad_per_s() == 0.0)
+        continue;
+      if (!(engine->gimbal_max_rate_rad_per_s() > 0.0) ||
+          !(engine->gimbal_max_rate_time_sec() > 0.0))
+        continue;
       gimbals.push_back({
           GimbalConfig{
               .max_angle_rad = engine->gimbal_max_angle_rad(),
@@ -91,6 +99,9 @@ std::pair<double, double> predict_committed_state(
 
   double predicted_rate = rate_rad_per_s;
   double travelled_rad = 0.0;
+  // the step budget covers eight times the settle bound at the coarsened
+  // step; exhaustion is deterministic, returning the prediction accumulated
+  // over the budget rather than depending on wall time or iteration luck
   for (int step = 0; step < 4096; ++step) {
     bool settled = true;
     double torque_newton_meters = 0.0;
@@ -227,7 +238,9 @@ void CommandPlugin::steer(const CraftContext &ctx, CraftControl &control, const 
     return;
   }
 
-  double error = shortest_angle_delta(ctx.newtonian().angle_rad(), auto_steer_target_rad_);
+  const double measured_error =
+      shortest_angle_delta(ctx.newtonian().angle_rad(), auto_steer_target_rad_);
+  double error = measured_error;
   // Target samples are taken at simulation timestamps. Explicit retargets and
   // control handoffs clear history, so they cannot appear as a target spin.
   double target_rate = 0.0;
@@ -255,6 +268,11 @@ void CommandPlugin::steer(const CraftContext &ctx, CraftControl &control, const 
   // motion over the prediction horizon is already accounted for
   std::tie(error, rate) =
       predict_committed_state(ctx, error, rate, inertia, step.dt_sec);
+  // the braking plan tracks remaining angle in the measured frame, where
+  // tick-to-tick updates subtract measured displacement; the prediction
+  // correction is applied consistently on top when evaluating the plan, so
+  // a changing prediction horizon never mixes reference states
+  const double prediction_correction = error - measured_error;
   const double acceleration = torque / inertia;
   if (!std::isfinite(error) || !std::isfinite(rate) || !positive_finite(acceleration)) {
     control.set_automatic_steering(0.0);
@@ -292,7 +310,7 @@ void CommandPlugin::steer(const CraftContext &ctx, CraftControl &control, const 
       plan.previous_target = auto_steer_target_rad_;
       plan.previous_time = step.ut_sec;
       const double along_rate = plan.direction * rate;
-      const double remaining = plan.direction * plan.remaining;
+      const double remaining = plan.direction * (plan.remaining + prediction_correction);
       const double stopping_distance = along_rate * along_rate / (2.0 * acceleration);
       if (along_rate <= acceleration * step.dt_sec && remaining > 0.0 &&
           remaining < 2.0 * capture_angle) {
@@ -347,7 +365,8 @@ void CommandPlugin::steer(const CraftContext &ctx, CraftControl &control, const 
                                             along_rate * step.dt_sec + 0.5 * capture_angle
                                       : 0.0;
   if (along_rate > 0.0 && braking_distance >= std::abs(error)) {
-    braking_ = BrakingPlan{direction, error, auto_steer_target_rad_, step.ut_sec, acceleration};
+    braking_ =
+        BrakingPlan{direction, measured_error, auto_steer_target_rad_, step.ut_sec, acceleration};
     control.set_automatic_steering(-direction);
   } else {
     control.set_automatic_steering(direction);

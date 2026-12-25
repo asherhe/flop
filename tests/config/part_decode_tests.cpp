@@ -144,6 +144,36 @@ TEST_CASE("Engine gimbal config decodes when present and binds a nozzle sprite")
   CHECK(decoded.gimbal->pivot_meters == flop::Vec2d{0, 0.5625});
 }
 
+TEST_CASE("Engine gimbal zero slew limits decode as instantaneous") {
+  auto engine = flop::config::decode_part_plugin(
+      "EnginePlugin",
+      ConfigView(
+          YAML::Load(
+              "isp: 100\nthrust: 1\npropellant_ratio: {NTO: 1}\n"
+              "gimbal:\n  angle: 15\n  max_rate: 0\n  max_rate_time: 0\n"
+              "  nozzle_sprite: {id: nozzle, pivot: {x: 0, y: 0.5625}}\n"
+          ),
+          "part.yaml"
+      )
+  );
+  const auto &decoded = std::get<flop::craft::plugin::EngineConfig>(engine.values);
+  REQUIRE(decoded.gimbal.has_value());
+  CHECK(decoded.gimbal->max_rate_rad_per_s == 0.0);
+  CHECK(decoded.gimbal->max_rate_time_sec == 0.0);
+  // negative slew limits are still rejected
+  CHECK_THROWS(flop::config::decode_part_plugin(
+      "EnginePlugin",
+      ConfigView(
+          YAML::Load(
+              "isp: 100\nthrust: 1\npropellant_ratio: {NTO: 1}\n"
+              "gimbal:\n  angle: 15\n  max_rate: -1\n  max_rate_time: 0.2\n"
+              "  nozzle_sprite: {id: nozzle, pivot: {x: 0, y: 0.5625}}\n"
+          ),
+          "part.yaml"
+      )
+  ));
+}
+
 
 TEST_CASE("light and engine flicker validation reports source fields") {
   auto light = flop::config::decode_part_plugin(
