@@ -399,3 +399,124 @@ TEST_CASE("prepared consumption settles exactly once over committed durations") 
   CHECK(propellant_units(parts, "NTO") == Approx(1000.0 - prop_flow));
 }
 
+
+namespace {
+using flop::craft::plugin::GimbalConfig;
+
+// a gimbaled engine config: thrust along +y at zero gimbal (nozzle angle pi),
+// max deflection 15 deg, 60 deg/s rate reached in 0.2 s
+EngineConfig gimbaled_engine() {
+  constexpr double deg = std::numbers::pi / 180.0;
+  EngineConfig config{
+      .isp_sec = 1000.0,
+      .thrust_newtons = 1000.0,
+      .propellant_ratio = {{"NTO", 1.0}},
+      .nozzle_position_meters = {0.0, -0.75},
+      .nozzle_angle_rad = std::numbers::pi
+  };
+  config.gimbal = GimbalConfig{
+      .max_angle_rad = 15 * deg,
+      .max_rate_rad_per_s = 60 * deg,
+      .max_rate_time_sec = 0.2,
+      .nozzle_sprite_id = "nozzle",
+      .pivot_meters = {0.0, 0.5625}
+  };
+  return config;
+}
+} // namespace
+
+TEST_CASE("Gimbal angle eases toward a steering target and clamps to the authored maximum") {
+  const auto universe = context();
+  auto parts = engine_part(
+      universe, gimbaled_engine(), ResourceConfig{{{"NTO", 1e6}}, {{"NTO", 1e6}}, {}}
+  );
+  flop::craft::CraftControl control;
+  control.set_throttle(0.0);
+  control.set_steering(1.0); // full positive deflection demand
+  CraftNewtonian newtonian;
+  CraftResources resources(parts, universe);
+  StubCraftContext ctx;
+  ctx.with_parts(parts).with_mutable_parts(parts).with_control(control).with_resources(resources).with_newtonian(newtonian);
+
+  auto &engine = engine_of(parts);
+  CHECK(engine.gimbal_angle_rad() == Approx(0.0));
+  // step the gimbal forward in small increments; it accelerates from rest
+  double previous = 0.0;
+  for (int i = 0; i < 200; ++i) {
+    engine.reset_step();
+    engine.tick(ctx, {i * 0.01, 0.01});
+    engine.settle_prepared(ctx, 0.01);
+    CHECK(engine.gimbal_angle_rad() >= previous - 1e-12); // monotone toward the target
+    previous = engine.gimbal_angle_rad();
+  }
+  const double max_angle = 15 * std::numbers::pi / 180.0;
+  CHECK(engine.gimbal_angle_rad() == Approx(max_angle));
+}
+
+TEST_CASE("Gimbal reverses correctly when the target changes mid-motion") {
+  const auto universe = context();
+  auto parts = engine_part(
+      universe, gimbaled_engine(), ResourceConfig{{{"NTO", 1e6}}, {{"NTO", 1e6}}, {}}
+  );
+  flop::craft::CraftControl control;
+  control.set_steering(1.0);
+  CraftNewtonian newtonian;
+  CraftResources resources(parts, universe);
+  StubCraftContext ctx;
+  ctx.with_parts(parts).with_mutable_parts(parts).with_control(control).with_resources(resources).with_newtonian(newtonian);
+  auto &engine = engine_of(parts);
+  // drive partway toward the positive maximum
+  for (int i = 0; i < 10; ++i) {
+    engine.reset_step();
+    engine.tick(ctx, {i * 0.01, 0.01});
+    engine.settle_prepared(ctx, 0.01);
+  }
+  const double midway = engine.gimbal_angle_rad();
+  CHECK(midway > 0.0);
+  // flip the demand to the negative maximum and drive to steady state
+  control.set_steering(-1.0);
+  for (int i = 0; i < 300; ++i) {
+    engine.reset_step();
+    engine.tick(ctx, {(10 + i) * 0.01, 0.01});
+    engine.settle_prepared(ctx, 0.01);
+  }
+  const double min_angle = -15 * std::numbers::pi / 180.0;
+  CHECK(engine.gimbal_angle_rad() == Approx(min_angle));
+}
+
+TEST_CASE("Thrust direction and application point follow the animated gimbal angle") {
+  const auto universe = context();
+  auto parts = engine_part(
+      universe, gimbaled_engine(), ResourceConfig{{{"NTO", 1e6}}, {{"NTO", 1e6}}, {}}
+  );
+  flop::craft::CraftControl control;
+  control.set_throttle(1.0);
+  control.set_steering(1.0);
+  CraftNewtonian newtonian;
+  CraftResources resources(parts, universe);
+  StubCraftContext ctx;
+  ctx.with_parts(parts).with_mutable_parts(parts).with_control(control).with_resources(resources).with_newtonian(newtonian);
+  auto &engine = engine_of(parts);
+
+  // at rest the gimbal is zero: thrust points +y, applied at the un-rotated nozzle mount
+  engine.tick(ctx, {0.0, 0.01});
+  auto loads = newtonian.pending_part_loads();
+  REQUIRE(loads.size() == 1);
+  CHECK(loads[0].force_in_part_newtons.approx({0, 1000}));
+  CHECK(loads[0].point_in_part_meters.approx({0.0, -0.75}));
+  engine.settle_prepared(ctx, 0.01);
+  const double angle = engine.gimbal_angle_rad();
+  CHECK(angle > 0.0);
+
+  // next step: thrust and application point both reflect the advanced angle
+  newtonian.clear_part_loads();
+  engine.reset_step();
+  engine.tick(ctx, {0.01, 0.01});
+  loads = newtonian.pending_part_loads();
+  REQUIRE(loads.size() == 1);
+  const flop::Vec2d expected_force = flop::Vec2d{0, 1}.rotate(angle) * 1000.0;
+  const flop::Vec2d expected_point =
+      flop::Vec2d{0.0, -0.75}.rotate_around({0.0, 0.5625}, angle);
+  CHECK(loads[0].force_in_part_newtons.approx(expected_force, 1e-9, 1e-9));
+  CHECK(loads[0].point_in_part_meters.approx(expected_point, 1e-9, 1e-9));
+}

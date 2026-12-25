@@ -109,6 +109,21 @@ TEST_CASE("Vector rotation follows the sign of the angle in radians", "[math]") 
   CHECK_THAT(clockwise.y, WithinAbs(-2.0, TOLERANCE));
 }
 
+TEST_CASE("Rotation about a pivot holds the pivot fixed and rotates around it", "[math]") {
+  constexpr double RIGHT_ANGLE = std::numbers::pi / 2.0;
+  constexpr double TOLERANCE = 1e-12;
+  const Vec2d pivot{1.0, 1.0};
+  // the pivot maps to itself for any angle
+  check_components(pivot.rotate_around(pivot, 1.234), pivot);
+  // a point one unit to the right of the pivot rotates to one unit above it
+  const auto turned = Vec2d{2.0, 1.0}.rotate_around(pivot, RIGHT_ANGLE);
+  CHECK_THAT(turned.x, WithinAbs(1.0, TOLERANCE));
+  CHECK_THAT(turned.y, WithinAbs(2.0, TOLERANCE));
+  // a zero pivot reduces to rotation about the origin
+  const Vec2d value{2.0, 3.0};
+  check_components(value.rotate_around({}, 0.7), value.rotate(0.7));
+}
+
 TEST_CASE("Approx accepts equal vectors and rejects a NaN component", "[math]") {
   const Vec2d value{3.0, -4.0};
   CHECK(value.approx(value));

@@ -1,10 +1,14 @@
+#include <cstddef>
 #include <limits>
+#include <numbers>
 #include <string_view>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include "flop/craft/ids.hpp"
+#include "flop/craft/parts/part.hpp"
 #include "flop/craft/plugins/config.hpp"
 #include "flop/craft/plugins/part_plugin.hpp"
 #include "flop/craft/plugins/plugin_factory.hpp"
@@ -151,4 +155,69 @@ using flop::craft::plugin::TickPhase;
 TEST_CASE("PartPlugin reports the actuation phase by default") {
   const ReactionWheelPlugin wheel(ReactionWheelConfig{}, true);
   CHECK(wheel.tick_phase() == TickPhase::actuation);
+}
+
+namespace {
+using flop::Vec2d;
+using flop::craft::plugin::SpriteQuad;
+} // namespace
+
+TEST_CASE("SpritePlugin computes quad corners about the centroid") {
+  SpriteConfig config;
+  config.quad = SpriteQuad{{0.5, -0.25}, {2.0, 1.0}, 0.0, 0};
+  const SpritePlugin sprite(config, true);
+  const auto corners = sprite.corners();
+  // lower-left, lower-right, upper-right, upper-left, offset by the centroid
+  CHECK(corners[0].approx({-0.5, -0.75}));
+  CHECK(corners[1].approx({1.5, -0.75}));
+  CHECK(corners[2].approx({1.5, 0.25}));
+  CHECK(corners[3].approx({-0.5, 0.25}));
+}
+
+TEST_CASE("SpritePlugin rotates the quad about its own centroid by the quad angle") {
+  SpriteConfig config;
+  config.quad = SpriteQuad{{}, {2.0, 1.0}, std::numbers::pi / 2, 0};
+  const SpritePlugin sprite(config, true);
+  const auto corners = sprite.corners();
+  // a quarter turn swaps the half extents about the centroid at the origin
+  CHECK(corners[0].approx({0.5, -1.0}));
+  CHECK(corners[2].approx({-0.5, 1.0}));
+}
+
+TEST_CASE("SpritePlugin rotates the whole quad about an external pivot") {
+  SpriteConfig config;
+  config.quad = SpriteQuad{{0.0, 1.0}, {2.0, 1.0}, 0.0, 0};
+  const SpritePlugin sprite(config, true);
+  // rotate the quad a quarter turn about the part origin: the centroid at
+  // (0, 1) swings to (-1, 0), carrying the corners with it
+  const auto corners = sprite.corners({}, std::numbers::pi / 2);
+  const auto base = sprite.corners();
+  for (std::size_t i = 0; i < 4; ++i)
+    CHECK(corners[i].approx(base[i].rotate(std::numbers::pi / 2)));
+}
+
+TEST_CASE("A part installs and resolves multiple sprite plugins") {
+  const auto reg = registry();
+  flop::craft::Part part;
+  part.type_id = "Engine";
+  part.id = "engine_0";
+  SpriteConfig shroud;
+  shroud.quad = SpriteQuad{{}, {2.0, 1.5}, 0.0, 0};
+  SpriteConfig nozzle;
+  nozzle.quad = SpriteQuad{{}, {2.0, 1.5}, 0.0, 1};
+  part.plugins.push_back({"SpritePlugin", true, shroud, "shroud"});
+  part.plugins.push_back({"SpritePlugin", true, nozzle, "nozzle"});
+  part.install_plugins(reg, 0);
+  int sprite_count = 0;
+  for (const auto &plugin : part.installed_plugins())
+    if (dynamic_cast<const SpritePlugin *>(plugin.get())) ++sprite_count;
+  CHECK(sprite_count == 2);
+  const auto *shroud_plugin =
+      dynamic_cast<const SpritePlugin *>(part.find_plugin(flop::craft::PluginId("shroud")));
+  const auto *nozzle_plugin =
+      dynamic_cast<const SpritePlugin *>(part.find_plugin(flop::craft::PluginId("nozzle")));
+  REQUIRE(shroud_plugin);
+  REQUIRE(nozzle_plugin);
+  CHECK(shroud_plugin->config().quad.z_layer == 0);
+  CHECK(nozzle_plugin->config().quad.z_layer == 1);
 }
