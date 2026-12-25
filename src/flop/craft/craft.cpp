@@ -213,7 +213,19 @@ ActuationCapacity actuation_capacity(const CraftContext &ctx) {
       const auto capacity = plugin->actuation_capacity(ctx);
       total.steering_torque_newton_meters += capacity.steering_torque_newton_meters;
       total.thrust_newtons += capacity.thrust_newtons;
-      total.mass_flow_kg_per_s += capacity.mass_flow_kg_per_s;
+    }
+  }
+  return total;
+}
+
+BurnEstimate burn_estimate(const CraftContext &ctx) {
+  BurnEstimate total;
+  for (const auto &part : ctx.parts()) {
+    for (const auto &plugin : part.installed_plugins()) {
+      if (!plugin->enabled()) continue;
+      const auto estimate = plugin->burn_estimate(ctx);
+      total.thrust_newtons += estimate.thrust_newtons;
+      total.mass_flow_kg_per_s += estimate.mass_flow_kg_per_s;
     }
   }
   return total;

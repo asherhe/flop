@@ -71,6 +71,10 @@ public:
     return {};
   }
 
+  // prospective full-throttle burn performance for maneuver estimation,
+  // independent of current throttle. plugins that do not burn report zero
+  [[nodiscard]] virtual BurnEstimate burn_estimate(const CraftContext &) const { return {}; }
+
   // clear per-step outputs even when this plugin is disabled
   virtual void reset_step() {}
 

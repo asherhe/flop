@@ -22,12 +22,19 @@ class CraftResources;
 class CraftNewtonian;
 
 // actuation available from one plugin, or summed over a craft, at the present
-// moment. steering torque reflects current throttle and aerodynamic state.
-// thrust is the full available thrust vector in craft axes with its mass
-// flow, as burn prediction needs. disturbance torque from offset thrust is
-// not steering authority and is not reported
+// moment. steering torque and thrust both reflect current throttle and
+// aerodynamic state, so a throttled-down engine reports neither. disturbance
+// torque from offset thrust is not steering authority and is not reported
 struct ActuationCapacity {
   double steering_torque_newton_meters{};
+  Vec2d thrust_newtons{};
+};
+
+// prospective full-throttle burn performance of one plugin, or summed over a
+// craft, for maneuver estimation before ignition. separate from present-
+// moment capacity: the planner needs rated thrust and its mass flow even at
+// zero throttle
+struct BurnEstimate {
   Vec2d thrust_newtons{};
   double mass_flow_kg_per_s{};
 };
@@ -67,5 +74,8 @@ public:
 // the present moment. the one place plugin capacity is aggregated, so
 // consumers never walk parts or discriminate plugin types themselves
 [[nodiscard]] ActuationCapacity actuation_capacity(const CraftContext &ctx);
+
+// summed prospective burn estimate of every enabled plugin on the craft
+[[nodiscard]] BurnEstimate burn_estimate(const CraftContext &ctx);
 
 } // namespace flop::craft

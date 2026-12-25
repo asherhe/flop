@@ -201,11 +201,13 @@ ActuationCapacity EnginePlugin::actuation_capacity(const CraftContext &ctx) cons
   ActuationCapacity capacity;
   if (!(config_.thrust_newtons > 0.0) || !(config_.isp_sec > 0.0)) return capacity;
   if (!has_usable_propellant(ctx)) return capacity;
+  // present-moment semantics: thrust scales with current throttle, like
+  // steering torque
+  const double throttle = std::clamp(ctx.control().throttle(), 0.0, 1.0);
+  if (!(throttle > 0.0)) return capacity;
   const double part_angle_rad = has_part() ? part().angle_rad : 0.0;
   capacity.thrust_newtons =
-      config_.thrust_newtons * thrust_direction_part().rotate(part_angle_rad);
-  capacity.mass_flow_kg_per_s =
-      config_.thrust_newtons / (config_.isp_sec * standard_gravity_m_per_s2);
+      config_.thrust_newtons * throttle * thrust_direction_part().rotate(part_angle_rad);
   // gimbal steering authority exists only while burning, at full deflection.
   // offset thrust disturbance is not reported
   if (config_.gimbal) {
@@ -215,23 +217,52 @@ ActuationCapacity EnginePlugin::actuation_capacity(const CraftContext &ctx) cons
   return capacity;
 }
 
-double EnginePlugin::gimbal_torque_per_rad_newton_meters(const CraftContext &ctx) const {
+
+BurnEstimate EnginePlugin::burn_estimate(const CraftContext &ctx) const {
+  BurnEstimate estimate;
+  if (!(config_.thrust_newtons > 0.0) || !(config_.isp_sec > 0.0)) return estimate;
+  if (!has_usable_propellant(ctx)) return estimate;
+  // rated full-throttle performance, independent of current throttle, so a
+  // maneuver can be estimated before ignition
+  const double part_angle_rad = has_part() ? part().angle_rad : 0.0;
+  estimate.thrust_newtons =
+      config_.thrust_newtons * thrust_direction_part().rotate(part_angle_rad);
+  estimate.mass_flow_kg_per_s =
+      config_.thrust_newtons / (config_.isp_sec * standard_gravity_m_per_s2);
+  return estimate;
+}
+
+double EnginePlugin::gimbal_torque_sensitivity_newton_meters_per_rad(
+    const CraftContext &ctx
+) const {
   if (!config_.gimbal || !has_part()) return 0.0;
-  if (!(config_.thrust_newtons > 0.0) || !(config_.isp_sec > 0.0)) return 0.0;
-  if (!has_usable_propellant(ctx)) return 0.0;
-  const double throttle = std::clamp(ctx.control().throttle(), 0.0, 1.0);
-  if (!(throttle > 0.0)) return 0.0;
-  // torque per unit angle is the thrust application offset from the center
-  // of mass crossed with the thrust direction derivative, scaled by the
-  // current thrust. the sign carries placement
+  if (!(config_.thrust_newtons > 0.0)) return 0.0;
+  // torque is r(theta) crossed with F(theta), and both factors rotate with
+  // the gimbal: the application point swings about the pivot while the thrust
+  // direction turns. sensitivity is r' x F + r x F' at full rated thrust.
+  // the sign carries placement
   const double part_angle_rad = part().angle_rad;
   const Vec2d application_craft =
       part().position_meters + nozzle_pose().position_meters.rotate(part_angle_rad);
   const Vec2d offset_craft =
       application_craft - ctx.mass_properties().center_of_mass_meters;
-  const Vec2d thrust_craft = thrust_direction_part().rotate(part_angle_rad);
-  const Vec2d derivative_craft = Vec2d{-thrust_craft.y, thrust_craft.x};
-  return offset_craft.cross(derivative_craft) * config_.thrust_newtons * throttle;
+  const Vec2d swing_part =
+      nozzle_pose().position_meters - config_.gimbal->pivot_meters;
+  const Vec2d offset_derivative_craft =
+      Vec2d{-swing_part.y, swing_part.x}.rotate(part_angle_rad);
+  const Vec2d thrust_craft =
+      config_.thrust_newtons * thrust_direction_part().rotate(part_angle_rad);
+  const Vec2d thrust_derivative_craft = Vec2d{-thrust_craft.y, thrust_craft.x};
+  return offset_derivative_craft.cross(thrust_craft) +
+         offset_craft.cross(thrust_derivative_craft);
+}
+
+double EnginePlugin::gimbal_torque_per_rad_newton_meters(const CraftContext &ctx) const {
+  if (!(config_.isp_sec > 0.0)) return 0.0;
+  if (!has_usable_propellant(ctx)) return 0.0;
+  const double throttle = std::clamp(ctx.control().throttle(), 0.0, 1.0);
+  if (!(throttle > 0.0)) return 0.0;
+  return gimbal_torque_sensitivity_newton_meters_per_rad(ctx) * throttle;
 }
 
 void EnginePlugin::shutdown_if_starved(const CraftContext &ctx) {
@@ -249,17 +280,7 @@ void EnginePlugin::tick(CraftContext &ctx, const StepState &step) {
     // torque per unit angle is the cross product of the thrust application
     // offset from the center of mass with the thrust direction derivative.
     double sign = 1.0;
-    if (has_part()) {
-      const Vec2d application_craft =
-          part().position_meters +
-          nozzle_pose().position_meters.rotate(part().angle_rad);
-      const Vec2d offset_craft =
-          application_craft - ctx.mass_properties().center_of_mass_meters;
-      const Vec2d thrust_craft =
-          thrust_direction_part().rotate(part().angle_rad);
-      const Vec2d derivative_craft = Vec2d{-thrust_craft.y, thrust_craft.x};
-      if (offset_craft.cross(derivative_craft) < 0.0) sign = -1.0;
-    }
+    if (gimbal_torque_sensitivity_newton_meters_per_rad(ctx) < 0.0) sign = -1.0;
     gimbal_target_rad_ = sign * demand * config_.gimbal->max_angle_rad;
     prepared_gimbal_duration_sec_ = step.pilot_locked ? 0.0 : step.dt_sec;
     drive_nozzle_sprite();

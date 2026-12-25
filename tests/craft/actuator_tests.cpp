@@ -573,3 +573,133 @@ TEST_CASE("Autosteer stays damped when gimbal lag dominates capture dynamics") {
   CHECK(run.sign_switches <= 5);
   CHECK(run.final_error_rad < 0.05);
 }
+
+namespace {
+
+// a stub context over one gimbaled engine part, for capacity and torque polls
+struct EngineRig {
+  StubUniverseContext universe = context();
+  std::vector<Part> parts;
+  flop::craft::CraftControl control;
+  CraftNewtonian newtonian;
+  std::optional<CraftResources> resources;
+  StubCraftContext ctx;
+
+  explicit EngineRig(EngineConfig config, double com_y = 2.0, double propellant = 1e6) :
+      parts(engine_part(
+          universe, std::move(config), ResourceConfig{{{"NTO", 1e6}}, {{"NTO", propellant}}, {}}
+      )) {
+    resources.emplace(parts, universe);
+    ctx.with_parts(parts)
+        .with_mutable_parts(parts)
+        .with_control(control)
+        .with_resources(*resources)
+        .with_newtonian(newtonian)
+        .with_mass_properties(MassProperties{1000.0, {0.0, com_y}, 1000.0});
+  }
+  EnginePlugin &engine() { return engine_of(parts); }
+};
+
+} // namespace
+
+TEST_CASE("gimbal torque sensitivity matches applied torque across placements") {
+  // center of mass above the pivot, between pivot and nozzle, below the
+  // nozzle, and at the pivot height where leverage vanishes
+  for (const double com_y : {2.0, 0.0, -2.0, 0.5625}) {
+    EngineRig rig(gimbaled_engine(), com_y);
+    rig.control.set_throttle(1.0);
+    const double sensitivity = rig.engine().gimbal_torque_per_rad_newton_meters(rig.ctx);
+    // finite difference of the torque the rigid body actually receives:
+    // application point about the center of mass crossed with thrust
+    const auto applied_torque = [&](double angle) {
+      const Vec2d point = rig.engine().nozzle_pose(angle).position_meters;
+      const Vec2d force = Vec2d{0.0, 1.0}.rotate(angle) * 1000.0;
+      return (point - Vec2d{0.0, com_y}).cross(force);
+    };
+    const double step = 1e-6;
+    const double numeric = (applied_torque(step) - applied_torque(-step)) / (2.0 * step);
+    INFO("com_y " << com_y);
+    CHECK(sensitivity == Approx(numeric).margin(1e-3));
+  }
+}
+
+TEST_CASE("steering demand torques the craft in the demanded direction at any placement") {
+  for (const double com_y : {2.0, 0.0, -2.0}) {
+    EngineRig rig(gimbaled_engine(), com_y);
+    rig.control.set_throttle(1.0);
+    rig.control.set_steering(1.0);
+    rig.engine().tick(rig.ctx, {0.0, 0.02});
+    const auto loads = rig.newtonian.pending_part_loads();
+    REQUIRE(loads.size() == 1);
+    const double torque =
+        (loads[0].point_in_part_meters - Vec2d{0.0, com_y}).cross(loads[0].force_in_part_newtons);
+    INFO("com_y " << com_y);
+    CHECK(torque > 0.0);
+  }
+}
+
+TEST_CASE("capacity is present-moment while burn estimate is prospective") {
+  EngineRig rig(gimbaled_engine());
+  rig.control.set_throttle(0.0);
+  const auto idle_capacity = flop::craft::actuation_capacity(rig.ctx);
+  CHECK(idle_capacity.thrust_newtons == Vec2d{});
+  CHECK(idle_capacity.steering_torque_newton_meters == 0.0);
+  CHECK_FALSE(rig.engine().available_actuation(rig.ctx).can_actuate_steering);
+  // the maneuver planner still sees rated thrust and mass flow before ignition
+  const auto estimate = flop::craft::burn_estimate(rig.ctx);
+  CHECK(estimate.thrust_newtons.approx({0.0, 1000.0}, 1e-9, 1e-9));
+  CHECK(estimate.mass_flow_kg_per_s == Approx(1000.0 / (1000.0 * standard_gravity)));
+
+  rig.control.set_throttle(0.5);
+  const auto half = flop::craft::actuation_capacity(rig.ctx);
+  CHECK(half.thrust_newtons.approx({0.0, 500.0}, 1e-9, 1e-9));
+  CHECK(half.steering_torque_newton_meters > 0.0);
+  CHECK(rig.engine().available_actuation(rig.ctx).can_actuate_steering);
+
+  rig.control.set_throttle(1.0);
+  const auto full = flop::craft::actuation_capacity(rig.ctx);
+  CHECK(full.thrust_newtons.approx({0.0, 1000.0}, 1e-9, 1e-9));
+  CHECK(full.steering_torque_newton_meters == Approx(2.0 * half.steering_torque_newton_meters));
+}
+
+TEST_CASE("a dry or disabled gimbaling engine offers no steering capability") {
+  EngineRig dry(gimbaled_engine(), 2.0, 0.0);
+  dry.control.set_throttle(1.0);
+  CHECK_FALSE(dry.engine().available_actuation(dry.ctx).can_actuate_steering);
+  CHECK(flop::craft::burn_estimate(dry.ctx).thrust_newtons == Vec2d{});
+
+  EngineRig rig(gimbaled_engine());
+  rig.control.set_throttle(1.0);
+  rig.engine().set_enabled(false);
+  // aggregation skips disabled plugins, so capacity and estimate both vanish
+  CHECK(flop::craft::actuation_capacity(rig.ctx).thrust_newtons == Vec2d{});
+  CHECK(flop::craft::burn_estimate(rig.ctx).mass_flow_kg_per_s == 0.0);
+}
+
+TEST_CASE("opposing engines cancel thrust but add mass flow in the burn estimate") {
+  const auto universe = context();
+  auto up = gimbaled_engine();
+  up.gimbal.reset();
+  auto down = up;
+  down.nozzle_angle_rad = 0.0; // thrust along -y
+  auto parts = engine_part(
+      universe, up, ResourceConfig{{{"NTO", 1e6}}, {{"NTO", 1e6}}, {}}
+  );
+  flop::craft::plugin::PartPluginConfig second{"EnginePlugin", true, down};
+  second.id = "second-engine";
+  parts[0].plugins.push_back(second);
+  parts[0].install_plugins(universe.resources(), 0);
+  flop::craft::CraftControl control;
+  CraftNewtonian newtonian;
+  CraftResources resources(parts, universe);
+  StubCraftContext ctx;
+  ctx.with_parts(parts)
+      .with_mutable_parts(parts)
+      .with_control(control)
+      .with_resources(resources)
+      .with_newtonian(newtonian);
+  const auto estimate = flop::craft::burn_estimate(ctx);
+  CHECK(estimate.thrust_newtons.approx({0.0, 0.0}, 1e-9, 1e-9));
+  CHECK(estimate.mass_flow_kg_per_s == Approx(2.0 * 1000.0 / (1000.0 * standard_gravity)));
+}
+

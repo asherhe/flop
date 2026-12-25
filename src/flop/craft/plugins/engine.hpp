@@ -45,6 +45,7 @@ public:
   void settle_prepared(CraftContext &ctx, double committed_dt_sec) override;
   [[nodiscard]] ActuationCapability available_actuation(const CraftContext &ctx) const override;
   [[nodiscard]] ActuationCapacity actuation_capacity(const CraftContext &ctx) const override;
+  [[nodiscard]] BurnEstimate burn_estimate(const CraftContext &ctx) const override;
   // When thrust is demanded, latch a dry engine off at the simulation boundary.
   void shutdown_if_starved(const CraftContext &ctx);
   void reset_step() override {
@@ -124,6 +125,13 @@ private:
   // offsets by the gimbal angle. the engine owns this state, rendering reads
   // the sprite quad as-is
   void drive_nozzle_sprite() noexcept;
+  // signed torque sensitivity per radian of gimbal deflection at full rated
+  // thrust, from the moving thrust application point and the rotating thrust
+  // direction together. the one calculation demand signing, steering
+  // capacity, and lag prediction all derive from; zero without a gimbal
+  [[nodiscard]] double gimbal_torque_sensitivity_newton_meters_per_rad(
+      const CraftContext &ctx
+  ) const;
   [[nodiscard]] bool has_usable_mixture() const noexcept;
   [[nodiscard]] bool has_usable_propellant(const CraftContext &ctx) const;
   [[nodiscard]] double available_propellant_fraction(

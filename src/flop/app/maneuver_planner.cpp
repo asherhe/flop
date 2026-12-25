@@ -102,10 +102,11 @@ bool ManeuverNode::burn_satisfied() const {
 std::optional<double> estimate_burn_duration(const craft::Craft &craft, Vec2d delta_v) {
   const double magnitude = delta_v.length();
   if (magnitude == 0) return 0;
-  // polled thrust capacity in craft axes with its mass flow
-  const auto capacity = craft::actuation_capacity(craft);
-  const Vec2d thrust = capacity.thrust_newtons;
-  const double mass_flow = capacity.mass_flow_kg_per_s;
+  // prospective full-throttle burn estimate in craft axes with its mass
+  // flow, available before ignition
+  const auto estimate = craft::burn_estimate(craft);
+  const Vec2d thrust = estimate.thrust_newtons;
+  const double mass_flow = estimate.mass_flow_kg_per_s;
   const double force = thrust.length();
   if (!(force > 0 && mass_flow > 0)) return {};
   const double exhaust_velocity = force / mass_flow;
