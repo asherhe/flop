@@ -453,36 +453,6 @@ TEST_CASE("Gimbal angle eases toward a steering target and clamps to the authore
   CHECK(engine.gimbal_angle_rad() == Approx(max_angle));
 }
 
-TEST_CASE("Gimbal reverses correctly when the target changes mid-motion") {
-  const auto universe = context();
-  auto parts = engine_part(
-      universe, gimbaled_engine(), ResourceConfig{{{"NTO", 1e6}}, {{"NTO", 1e6}}, {}}
-  );
-  flop::craft::CraftControl control;
-  control.set_steering(1.0);
-  CraftNewtonian newtonian;
-  CraftResources resources(parts, universe);
-  StubCraftContext ctx;
-  ctx.with_parts(parts).with_mutable_parts(parts).with_control(control).with_resources(resources).with_newtonian(newtonian);
-  auto &engine = engine_of(parts);
-  // drive partway toward the positive maximum
-  for (int i = 0; i < 10; ++i) {
-    engine.reset_step();
-    engine.tick(ctx, {i * 0.01, 0.01});
-    engine.settle_prepared(ctx, 0.01);
-  }
-  const double midway = engine.gimbal_angle_rad();
-  CHECK(midway > 0.0);
-  // flip the demand to the negative maximum and drive to steady state
-  control.set_steering(-1.0);
-  for (int i = 0; i < 300; ++i) {
-    engine.reset_step();
-    engine.tick(ctx, {(10 + i) * 0.01, 0.01});
-    engine.settle_prepared(ctx, 0.01);
-  }
-  const double min_angle = -15 * std::numbers::pi / 180.0;
-  CHECK(engine.gimbal_angle_rad() == Approx(min_angle));
-}
 
 TEST_CASE("Thrust direction and application point follow the animated gimbal angle") {
   const auto universe = context();

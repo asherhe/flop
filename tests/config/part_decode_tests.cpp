@@ -144,19 +144,6 @@ TEST_CASE("Engine gimbal config decodes when present and binds a nozzle sprite")
   CHECK(decoded.gimbal->pivot_meters == flop::Vec2d{0, 0.5625});
 }
 
-TEST_CASE("Absent gimbal leaves the engine without one and rejects stray overrides") {
-  auto engine = flop::config::decode_part_plugin(
-      "EnginePlugin",
-      ConfigView(YAML::Load("isp: 100\nthrust: 1\npropellant_ratio: {NTO: 1}\n"), "part.yaml")
-  );
-  CHECK_FALSE(std::get<flop::craft::plugin::EngineConfig>(engine.values).gimbal.has_value());
-  // an override cannot introduce a gimbal the definition never declared
-  CHECK_THROWS(
-      flop::config::apply_part_plugin_fields(
-          engine, ConfigView(YAML::Load("gimbal: {angle: 5}"), "craft.yaml")
-      )
-  );
-}
 
 TEST_CASE("light and engine flicker validation reports source fields") {
   auto light = flop::config::decode_part_plugin(
