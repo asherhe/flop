@@ -379,7 +379,7 @@ TEST_CASE("Flight projection and picking stay aligned when the anchor frame chan
   constexpr double local_offset_meters = 1e-6;
   config.orbit = craft::CraftOrbitState{"Child", {{local_offset_meters, 5}, {0, 1}}, 0};
   craft::plugin::SpriteConfig sprite;
-  sprite.size_meters = {1, 1};
+  sprite.quad.size_meters = {1, 1};
   config.parts.front().plugins.push_back({"Sprite", true, sprite});
   before.add_craft(config, parts);
   after.add_craft(config, parts);
@@ -542,7 +542,7 @@ TEST_CASE("Focus relative projection preserves metre offsets at 1e11 metres") {
   using namespace flop;
   world::Universe world({.bodies = {{"Root", 3e6, 9.8, 86400, {}}}});
   craft::plugin::SpriteConfig sprite;
-  sprite.size_meters = {2, 4};
+  sprite.quad.size_meters = {2, 4};
   const craft::CraftConfig config{
       "Test", craft::CraftOrbitState{"Root", {{1e11, 0}, {0, 1}}, 0}, {0, 0},
       {{"Pod", "a", "A", {0, 0}, 0, {}, {{"Sprite", true, sprite}}},
@@ -956,7 +956,7 @@ TEST_CASE("A craft encounter uses the target's committed seed without borrowing 
   const auto target = world.add_craft(
       {"Target", craft::CraftOrbitState{"Root", {{5, 0}, {0, std::sqrt(1. / 5)}}, 0}, {},
        {{"Pod", "pod", "Pod", {}, 0, {},
-         {{"EnginePlugin", true, craft::plugin::EngineConfig{100, 0.01, {0, 1}, {{"NTO", 1}}}},
+         {{"EnginePlugin", true, craft::plugin::EngineConfig{.isp_sec = 100, .thrust_newtons = 0.01, .propellant_ratio = {{"NTO", 1}}, .nozzle_angle_rad = std::numbers::pi}},
           {"ResourceContainerPlugin", true, craft::plugin::ResourceConfig{{{"NTO", 10}}, {{"NTO", 10}}, {}}}}}},
        true}, {{"Pod", "Pod", 1, true, {}}}
   );

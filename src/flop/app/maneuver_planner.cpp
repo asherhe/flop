@@ -117,7 +117,7 @@ std::optional<double> estimate_burn_duration(const craft::Craft &craft, Vec2d de
         return propellant.second > 0 && craft.resources().read(craft, i, propellant.first) <= 0;
       });
       if (dry) continue;
-      thrust += config.thrust_newtons * config.thrust_direction.rotate(parts[i].angle_rad);
+      thrust += config.thrust_newtons * engine->thrust_direction_meters().rotate(parts[i].angle_rad);
       mass_flow += config.thrust_newtons / (config.isp_sec * standard_gravity_m_per_s2);
     }
   }

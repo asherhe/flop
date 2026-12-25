@@ -1,4 +1,5 @@
 #include <limits>
+#include <numbers>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -116,7 +117,7 @@ TEST_CASE("engine transitions clear controlled outputs without a simulation step
 TEST_CASE("engine light follows propellant-limited thrust and simulation time") {
   const auto universe = context();
   const double prop_flow = 1000.0 / (200.0 * standard_gravity);
-  EngineConfig config{200.0, 1000.0, {0, 1}, {{"NTO", 1.0}}};
+  EngineConfig config{.isp_sec = 200.0, .thrust_newtons = 1000.0, .propellant_ratio = {{"NTO", 1.0}}};
   config.flicker_speed = 2.0;
   config.flicker_min = 1.3;
   config.flicker_max = 1.3;
@@ -158,7 +159,7 @@ TEST_CASE("engine light follows propellant-limited thrust and simulation time") 
 
 TEST_CASE("engine flicker is deterministic and independent across craft") {
   const auto universe = context();
-  EngineConfig config{200.0, 1000.0, {0, 1}, {{"NTO", 1.0}}};
+  EngineConfig config{.isp_sec = 200.0, .thrust_newtons = 1000.0, .propellant_ratio = {{"NTO", 1.0}}};
   config.flicker_speed = 1.0;
   config.flicker_min = 0.0;
   config.flicker_max = 2.0;
@@ -259,7 +260,7 @@ TEST_CASE("EnginePlugin at full throttle thrusts and drains its propellant") {
   // tank so the burn is not propellant-limited
   auto parts = engine_part(
       universe,
-      EngineConfig{200.0, 1000.0, {0, 1}, {{"NTO", 1.0}}},
+      EngineConfig{.isp_sec = 200.0, .thrust_newtons = 1000.0, .propellant_ratio = {{"NTO", 1.0}}, .nozzle_angle_rad = std::numbers::pi},
       ResourceConfig{{{"NTO", 1000}}, {{"NTO", 1000}}, {}}
   );
 
@@ -299,7 +300,7 @@ TEST_CASE("an engine drives only its explicitly named particle instances") {
   const auto universe = context();
   auto parts = engine_part(
       universe,
-      EngineConfig{200.0, 1000.0, {0, 1}, {{"NTO", 1.0}}},
+      EngineConfig{.isp_sec = 200.0, .thrust_newtons = 1000.0, .propellant_ratio = {{"NTO", 1.0}}},
       ResourceConfig{{{"NTO", 1000}}, {{"NTO", 1000}}, {}},
       false
   );
@@ -364,7 +365,7 @@ TEST_CASE("prepared consumption settles exactly once over committed durations") 
   const double prop_flow = 1000.0 / (200.0 * standard_gravity);
   auto parts = engine_part(
       universe,
-      EngineConfig{200.0, 1000.0, {0, 1}, {{"NTO", 1.0}}},
+      EngineConfig{.isp_sec = 200.0, .thrust_newtons = 1000.0, .propellant_ratio = {{"NTO", 1.0}}},
       ResourceConfig{{{"NTO", 1000}}, {{"NTO", 1000}}, {}}
   );
   flop::craft::CraftControl control;
@@ -397,3 +398,4 @@ TEST_CASE("prepared consumption settles exactly once over committed durations") 
   engine_of(parts).settle_prepared(ctx, 1.0);
   CHECK(propellant_units(parts, "NTO") == Approx(1000.0 - prop_flow));
 }
+

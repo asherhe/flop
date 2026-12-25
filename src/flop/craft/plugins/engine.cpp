@@ -10,6 +10,7 @@
 #include "flop/craft/plugins/plugins.hpp"
 #include "flop/craft/resource_registry.hpp"
 #include "flop/craft/resources.hpp"
+#include "flop/math/utils.hpp"
 #include "flop/utils/noise.hpp"
 
 namespace flop::craft::plugin {
@@ -42,6 +43,58 @@ std::optional<ParticleEmitterRole> EnginePlugin::particle_role(const PluginId &i
   if (!bindings.empty() && bindings[0] == id.value()) return ParticleEmitterRole::core;
   if (bindings.size() > 1 && bindings[1] == id.value()) return ParticleEmitterRole::trail;
   return std::nullopt;
+}
+
+std::optional<NozzleSpriteDrive> EnginePlugin::nozzle_sprite_drive(const PluginId &id) const {
+  if (!config_.gimbal || config_.gimbal->nozzle_sprite_id.empty()) return std::nullopt;
+  if (config_.gimbal->nozzle_sprite_id != id.value()) return std::nullopt;
+  return NozzleSpriteDrive{config_.gimbal->pivot_meters, gimbal_angle_rad_};
+}
+
+Vec2d EnginePlugin::thrust_direction_part() const noexcept {
+  // the nozzle's local +y is the exhaust direction; thrust pushes the opposite
+  // way. fold in the animated gimbal so thrust, particles, and sprite agree.
+  const double exhaust_angle = config_.nozzle_angle_rad + gimbal_angle_rad_;
+  return Vec2d{0.0, -1.0}.rotate(exhaust_angle);
+}
+
+void EnginePlugin::advance_gimbal(double dt_sec) noexcept {
+  if (!config_.gimbal || !(dt_sec > 0.0)) return;
+  const double max_rate = config_.gimbal->max_rate_rad_per_s;
+  const double accel =
+      config_.gimbal->max_rate_time_sec > 0.0 ? max_rate / config_.gimbal->max_rate_time_sec : 0.0;
+  if (!(accel > 0.0) || !(max_rate > 0.0)) {
+    // degenerate authoring: snap to the target
+    gimbal_angle_rad_ = gimbal_target_rad_;
+    gimbal_rate_rad_per_s_ = 0.0;
+    return;
+  }
+  // acceleration-limited move toward the target with a zero-velocity endpoint.
+  // choose the velocity that still allows stopping within the remaining error,
+  // so the gimbal eases out and reverses correctly when the target changes.
+  double remaining = dt_sec;
+  // substep so a large dt cannot overshoot the trapezoidal profile
+  const double max_substep = 0.25 * config_.gimbal->max_rate_time_sec;
+  while (remaining > 0.0) {
+    const double h = std::min(remaining, max_substep > 0.0 ? max_substep : remaining);
+    remaining -= h;
+    const double error = gimbal_target_rad_ - gimbal_angle_rad_;
+    // speed from which we can just brake to rest over the remaining error
+    const double brake_speed = std::sqrt(2.0 * accel * std::abs(error));
+    const double desired = std::clamp(std::copysign(brake_speed, error), -max_rate, max_rate);
+    // move the rate toward the desired value within the acceleration budget
+    const double dv = std::clamp(desired - gimbal_rate_rad_per_s_, -accel * h, accel * h);
+    gimbal_rate_rad_per_s_ += dv;
+    gimbal_angle_rad_ += gimbal_rate_rad_per_s_ * h;
+    // settle onto the target once within a step of it to kill residual drift
+    if ((gimbal_target_rad_ - gimbal_angle_rad_) * error <= 0.0) {
+      gimbal_angle_rad_ = gimbal_target_rad_;
+      gimbal_rate_rad_per_s_ = 0.0;
+      break;
+    }
+  }
+  gimbal_angle_rad_ =
+      std::clamp(gimbal_angle_rad_, -config_.gimbal->max_angle_rad, config_.gimbal->max_angle_rad);
 }
 
 bool EnginePlugin::needs_nozzle_frame() const {
@@ -106,8 +159,7 @@ bool EnginePlugin::has_usable_propellant(const CraftContext &ctx) const {
 
 ActuationCapability EnginePlugin::available_actuation(const CraftContext &ctx) const {
   return {
-      .can_actuate_throttle = config_.thrust_newtons > 0.0 && config_.thrust_direction != Vec2d{} &&
-                             has_usable_propellant(ctx)
+      .can_actuate_throttle = config_.thrust_newtons > 0.0 && has_usable_propellant(ctx)
   };
 }
 
@@ -116,6 +168,14 @@ void EnginePlugin::shutdown_if_starved(const CraftContext &ctx) {
 }
 
 void EnginePlugin::tick(CraftContext &ctx, const StepState &step) {
+  // the gimbal tracks the steering demand whenever the engine is live, even at
+  // zero throttle, so the nozzle can be aimed before the burn commits
+  if (config_.gimbal) {
+    const double demand = std::clamp(ctx.control().steering(), -1.0, 1.0);
+    gimbal_target_rad_ = demand * config_.gimbal->max_angle_rad;
+    prepared_gimbal_duration_sec_ = step.pilot_locked ? 0.0 : step.dt_sec;
+  }
+
   const double throttle = ctx.control().throttle();
   if (step.pilot_locked || !(throttle > 0.0)) return;
 
@@ -164,10 +224,25 @@ void EnginePlugin::tick(CraftContext &ctx, const StepState &step) {
   // actually commits
   prepared_mixture_scale_per_sec_ = step.dt_sec > 0.0 ? mixture_scale / step.dt_sec : 0.0;
   prepared_duration_sec_ = step.dt_sec;
-  ctx.newtonian().apply_force_at_part(part_index(), {}, thrust_newtons * config_.thrust_direction);
+  // thrust direction and application point both follow the animated gimbal:
+  // the thrust acts at the gimballed nozzle mount, opposite the exhaust
+  const auto pose = nozzle_pose();
+  ctx.newtonian().apply_force_at_part(
+      part_index(), pose.position_meters, thrust_newtons * thrust_direction_part()
+  );
 }
 
 void EnginePlugin::settle_prepared(CraftContext &ctx, double committed_dt_sec) {
+  // advance the gimbal over exactly the committed duration, so a blocked or
+  // retried interval neither skips nor double-counts its motion
+  if (prepared_gimbal_duration_sec_ > 0.0) {
+    const double gimbal_duration =
+        std::clamp(committed_dt_sec, 0.0, prepared_gimbal_duration_sec_);
+    if (gimbal_duration > 0.0) {
+      prepared_gimbal_duration_sec_ -= gimbal_duration;
+      advance_gimbal(gimbal_duration);
+    }
+  }
   const double duration = std::clamp(committed_dt_sec, 0.0, prepared_duration_sec_);
   if (!(duration > 0.0)) return;
   prepared_duration_sec_ -= duration;

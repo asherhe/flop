@@ -92,7 +92,7 @@ CraftConfig burn_craft() {
            {0, -2},
            0,
            {},
-           {{"EnginePlugin", true, EngineConfig{100.0, 980.0, {1, 0}, {{"NTO", 1.0}}}},
+           {{"EnginePlugin", true, EngineConfig{.isp_sec = 100.0, .thrust_newtons = 980.0, .propellant_ratio = {{"NTO", 1.0}}, .nozzle_angle_rad = std::numbers::pi / 2}},
             {"ResourceContainerPlugin",
              true,
              ResourceConfig{{{"NTO", 100.0}}, {{"NTO", 100.0}}, {}}}}},
@@ -2346,7 +2346,7 @@ TEST_CASE("Collision announcements use the flight viewport and include unpiloted
 
   // A sprite can remain visible after its craft center and collider leave the viewport.
   craft::plugin::SpriteConfig sprite;
-  sprite.size_meters = {4, 4};
+  sprite.quad.size_meters = {4, 4};
   craft::CraftConfig config{
       "Edge sprite",
       craft::CraftOrbitState{"Root", {{3e6 + 9, 0}, {0, 5000}}, 0},

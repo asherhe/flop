@@ -89,7 +89,7 @@ CraftConfig pod_craft(const char *name) {
           flop::craft::plugin::ResourceConfig{{{"NTO", 10.0}}, {{"NTO", 10.0}}, {}}},
          {"EnginePlugin",
           true,
-          flop::craft::plugin::EngineConfig{100.0, 10.0, {0, 1}, {{"NTO", 1.0}}},
+          flop::craft::plugin::EngineConfig{.isp_sec = 100.0, .thrust_newtons = 10.0, .propellant_ratio = {{"NTO", 1.0}}, .nozzle_angle_rad = std::numbers::pi},
           "main-engine"}}}},
   };
   config.plugins_resolved = true;

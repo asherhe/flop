@@ -19,6 +19,13 @@ namespace flop::craft::plugin {
 
 enum class ParticleEmitterRole { core, trail };
 
+// how an engine drives a bound nozzle sprite: the pivot it rotates about and
+// the animated gimbal angle to apply, both in part axes
+struct NozzleSpriteDrive {
+  Vec2d pivot_meters;
+  double angle_rad{};
+};
+
 // a rocket engine. while the throttle is open it burns its configured
 // propellant mixture at the rate the rocket equation demands, scales thrust
 // down to whatever propellant it can actually draw, drains that propellant from
@@ -49,15 +56,39 @@ public:
   [[nodiscard]] world::CoordFrameHandle nozzle_frame() const noexcept {
     return world::CoordFrameHandle(nozzle_frame_);
   }
-  // nozzle mount in part axes; the nozzle's positive y axis is the exhaust direction
+
+  // whether this engine has an authored gimbal
+  [[nodiscard]] bool has_gimbal() const noexcept { return config_.gimbal.has_value(); }
+  // the current animated gimbal angle, in radians; zero without a gimbal
+  [[nodiscard]] double gimbal_angle_rad() const noexcept { return gimbal_angle_rad_; }
+  // nominal thrust direction in part axes at the current animated gimbal:
+  // opposite the nozzle exhaust (nozzle local +y)
+  [[nodiscard]] Vec2d thrust_direction_meters() const noexcept { return thrust_direction_part(); }
+  // if the given plugin is this engine's bound nozzle sprite, the pivot and
+  // animated angle to drive it with
+  [[nodiscard]] std::optional<NozzleSpriteDrive> nozzle_sprite_drive(const PluginId &id) const;
+
+  // nozzle mount in part axes, with the animated gimbal applied: the mount
+  // position rotates about the gimbal pivot and the gimbal angle adds to the
+  // nozzle angle. the nozzle's positive y axis is the exhaust direction.
   [[nodiscard]] world::CoordPose nozzle_pose() const noexcept {
-    return {config_.nozzle_position_meters, config_.nozzle_angle_rad};
+    const double gimbal = gimbal_angle_rad_;
+    const Vec2d pivot = config_.gimbal ? config_.gimbal->pivot_meters : Vec2d{};
+    return {
+        config_.nozzle_position_meters.rotate_around(pivot, gimbal),
+        config_.nozzle_angle_rad + gimbal
+    };
   }
 
 private:
   void on_enabled() noexcept override;
   void on_disabled() noexcept override;
   void clear_effect_strengths() noexcept;
+  // thrust direction in part axes for the current animated gimbal: opposite the
+  // nozzle exhaust, so a positive nozzle +y exhaust pushes the craft the other way
+  [[nodiscard]] Vec2d thrust_direction_part() const noexcept;
+  // advance the animated gimbal toward its target over dt, acceleration-limited
+  void advance_gimbal(double dt_sec) noexcept;
   [[nodiscard]] bool has_usable_mixture() const noexcept;
   [[nodiscard]] bool has_usable_propellant(const CraftContext &ctx) const;
   [[nodiscard]] double available_propellant_fraction(
@@ -80,6 +111,14 @@ private:
   // the not-yet-settled duration it may be charged for
   double prepared_mixture_scale_per_sec_{};
   double prepared_duration_sec_{};
+  // gimbal actuation state: the animated angle is the working angle shared by
+  // thrust, particles, and the nozzle sprite; the rate carries inertia across
+  // steps; the target is the clamped steering demand captured for this step
+  double gimbal_angle_rad_{};
+  double gimbal_rate_rad_per_s_{};
+  double gimbal_target_rad_{};
+  // committed duration still owed to the gimbal integrator, like propellant
+  double prepared_gimbal_duration_sec_{};
 };
 
 } // namespace flop::craft::plugin

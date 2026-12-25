@@ -2,6 +2,7 @@
 
 #include <array>
 #include <map>
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -31,14 +32,30 @@ struct DecouplerConfig {
   bool consumed{};
 };
 
+struct GimbalConfig {
+  // maximum deflection from the default nozzle direction, in radians
+  double max_angle_rad{};
+  // maximum slew rate, in radians per second
+  double max_rate_rad_per_s{};
+  // time from zero to the maximum rate, in seconds (acceleration limit)
+  double max_rate_time_sec{};
+  // bound nozzle sprite instance id, resolved like a particle emitter binding
+  std::string nozzle_sprite_id;
+  // gimbal pivot in part axes, shared by the nozzle sprite and the thrust point
+  Vec2d pivot_meters{};
+};
+
 struct EngineConfig {
   double isp_sec{};
   double thrust_newtons{};
-  Vec2d thrust_direction{};
   std::map<std::string, double> propellant_ratio;
+  // present only when the engine has a gimbal
+  std::optional<GimbalConfig> gimbal;
   double flicker_speed{};
   double flicker_min{1.0};
   double flicker_max{1.0};
+  // bound light instance id for flicker, resolved like a particle emitter
+  std::string flicker_light_id;
   // Fixed roles: index 0 is core, index 1 is trail; empty means unbound.
   std::array<std::string, 2> particle_emitters{};
   Vec2d nozzle_position_meters{};
@@ -64,11 +81,22 @@ struct MaterialConfig {
   std::map<std::string, MaterialPropertyConfig> properties;
 };
 
+// sprite-local quad geometry. the texture is scaled to fit the rect regardless
+// of aspect. the centroid is both the position and the rotation pivot. z_layer
+// orders sprites scene-wide: larger layers sit further behind (camera faces +z).
+struct SpriteQuad {
+  // centroid offset from the part origin, in part axes
+  Vec2d center_meters{};
+  // full width and height of the rect
+  Vec2d size_meters{};
+  // rotation about the centroid
+  double angle_rad{};
+  int z_layer{};
+};
+
 struct SpriteConfig {
   config::MaterialOverrideConfig material;
-  Vec2d size_meters{};
-  // normalized sprite pivot, from lower-left corner
-  Vec2d pivot{0.5, 0.5};
+  SpriteQuad quad;
 };
 
 struct LightConfig {

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+#include <cstddef>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -123,6 +125,30 @@ public:
   [[nodiscard]] const SpriteConfig &config() const noexcept { return *config_; }
   [[nodiscard]] const std::shared_ptr<const SpriteConfig> &visual() const noexcept {
     return config_;
+  }
+
+  // the quad's four corners in part axes, lower-left, lower-right, upper-right,
+  // upper-left. the centroid rotation (quad.angle_rad) is applied about the
+  // centroid; pivot_rotation_rad then rotates the whole quad, centroid
+  // included, about pivot_meters (in part axes). a zero pivot rotation leaves
+  // the quad at its authored placement.
+  [[nodiscard]] std::array<Vec2d, 4> corners(
+      Vec2d pivot_meters = {}, double pivot_rotation_rad = 0.0
+  ) const {
+    const auto &quad = config_->quad;
+    const Vec2d half = quad.size_meters * 0.5;
+    const std::array<Vec2d, 4> local{{
+        {-half.x, -half.y},
+        {half.x, -half.y},
+        {half.x, half.y},
+        {-half.x, half.y},
+    }};
+    std::array<Vec2d, 4> result;
+    for (std::size_t i = 0; i < local.size(); ++i) {
+      const Vec2d placed = quad.center_meters + local[i].rotate(quad.angle_rad);
+      result[i] = placed.rotate_around(pivot_meters, pivot_rotation_rad);
+    }
+    return result;
   }
 
 private:

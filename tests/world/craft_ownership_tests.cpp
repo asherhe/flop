@@ -174,8 +174,9 @@ StagingStack staging_stack(bool command_on_booster, bool redundant_link, bool ra
   const EngineConfig engine{
       .isp_sec = 250,
       .thrust_newtons = 500,
-      .thrust_direction = -axis,
-      .propellant_ratio = {{"NTO", 1.0}}
+      .propellant_ratio = {{"NTO", 1.0}},
+      // nozzle oriented so the thrust direction is -axis
+      .nozzle_angle_rad = radial ? -std::numbers::pi / 2 : std::numbers::pi
   };
   PartConfig booster{
       "Booster",

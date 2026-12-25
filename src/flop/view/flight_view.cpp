@@ -436,14 +436,7 @@ bool collision_visible(
       for (const auto &plugin : parts[i].installed_plugins()) {
         const auto *sprite = dynamic_cast<const craft::plugin::SpritePlugin *>(plugin.get());
         if (!sprite || !sprite->enabled()) continue;
-        const auto size = sprite->config().size_meters;
-        const auto pivot = sprite->config().pivot;
-        const std::array<Vec2d, 4> corners{{
-            {-pivot.x * size.x, -pivot.y * size.y},
-            {(1.0 - pivot.x) * size.x, -pivot.y * size.y},
-            {(1.0 - pivot.x) * size.x, (1.0 - pivot.y) * size.y},
-            {-pivot.x * size.x, (1.0 - pivot.y) * size.y},
-        }};
+        const auto corners = sprite->corners();
         std::array<Vec2d, 4> pixels;
         for (std::size_t j = 0; j < corners.size(); ++j)
           pixels[j] = projection.project(
@@ -604,33 +597,46 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
         if (!plugin->enabled()) continue;
         if (const auto *sprite = dynamic_cast<const craft::plugin::SpritePlugin *>(plugin.get())) {
           if (!draw_sprites) continue;
-          const double sprite_angle = pose.angle_rad;
+          // a gimbaled nozzle sprite rotates its whole quad about the engine's
+          // pivot, matching the physics and particle direction
+          Vec2d pivot_meters{};
+          double pivot_rotation_rad = 0.0;
+          for (const auto &other : part.installed_plugins()) {
+            const auto *engine =
+                dynamic_cast<const craft::plugin::EnginePlugin *>(other.get());
+            if (!engine) continue;
+            if (const auto drive = engine->nozzle_sprite_drive(plugin->id())) {
+              pivot_meters = drive->pivot_meters;
+              pivot_rotation_rad = drive->angle_rad;
+              break;
+            }
+          }
           // A sprite may extend beyond its collider. Test its projected quad independently
           // of the craft center and the reach of any mounted lights.
-          const auto size = sprite->config().size_meters;
-          const auto pivot = sprite->config().pivot;
-          const std::array<Vec2d, 4> corners{{
-              {-pivot.x * size.x, -pivot.y * size.y},
-              {(1.0 - pivot.x) * size.x, -pivot.y * size.y},
-              {(1.0 - pivot.x) * size.x, (1.0 - pivot.y) * size.y},
-              {-pivot.x * size.x, (1.0 - pivot.y) * size.y},
-          }};
+          const auto corners = sprite->corners(pivot_meters, pivot_rotation_rad);
           std::array<PointF, 4> pixels;
           for (std::size_t i = 0; i < corners.size(); ++i)
-            pixels[i] = project(part_position + corners[i].rotate(sprite_angle));
+            pixels[i] = project(part_position + corners[i].rotate(pose.angle_rad));
           const auto [left, right] = std::ranges::minmax(pixels, {}, &PointF::x);
           const auto [top, bottom] = std::ranges::minmax(pixels, {}, &PointF::y);
           if (right.x < 0 || left.x > result.viewport.width || bottom.y < 0 ||
               top.y > result.viewport.height)
             continue;
 
+          // the quad centroid in part axes, rotated about the pivot when gimbaled
+          const Vec2d centroid =
+              sprite->config().quad.center_meters.rotate_around(pivot_meters, pivot_rotation_rad);
+          const Vec2d centroid_world = part_position + centroid.rotate(pose.angle_rad);
+          const double sprite_angle =
+              pose.angle_rad + sprite->config().quad.angle_rad + pivot_rotation_rad;
           result.sprites.push_back({
               id,
               part.part_id(),
               plugin->id(),
-              part_position,
-              project(part_position),
+              centroid_world,
+              project(centroid_world),
               sprite_angle - result.orientation_rad,
+              sprite->config().quad.z_layer,
               sprite->visual(),
               pixels,
           });
@@ -680,6 +686,10 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
         camera_offset
     );
   }
+
+  // order sprites scene-wide by layer: larger z sits further behind, so it is
+  // drawn first. keep the installation order within a layer.
+  std::ranges::stable_sort(result.sprites, std::ranges::greater{}, &SpriteDraw::z_layer);
 
   append_flight_hud(result, universe, context.subject);
   return result;

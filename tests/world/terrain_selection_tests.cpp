@@ -446,7 +446,7 @@ TEST_CASE("Thrust wakes landed motion and settles fuel once after a failed wake"
          0,
          {},
          {{"CommandPlugin", true, CommandConfig{}},
-          {"EnginePlugin", true, EngineConfig{100.0, thrust_newtons, {1, 0}, {{"Fuel", 1.0}}}},
+          {"EnginePlugin", true, EngineConfig{.isp_sec = 100.0, .thrust_newtons = thrust_newtons, .propellant_ratio = {{"Fuel", 1.0}}, .nozzle_angle_rad = std::numbers::pi / 2}},
           {"ResourceContainerPlugin",
            true,
            ResourceConfig{{{"Fuel", 5.0}}, {{"Fuel", 5.0}}, {}}}}}},
@@ -641,7 +641,7 @@ TEST_CASE("Independent ground impacts commit once while a powered craft settles 
        {},
        {{"Pod", "pod", "Pod", {}, 0, {},
          {{"CommandPlugin", true, CommandConfig{}},
-          {"EnginePlugin", true, EngineConfig{100.0, 9.8, {1, 0}, {{"Fuel", 1.0}}}},
+          {"EnginePlugin", true, EngineConfig{.isp_sec = 100.0, .thrust_newtons = 9.8, .propellant_ratio = {{"Fuel", 1.0}}, .nozzle_angle_rad = std::numbers::pi / 2}},
           {"ResourceContainerPlugin", true, ResourceConfig{{{"Fuel", 5.0}}, {{"Fuel", 5.0}}, {}}}}}},
        true},
       {{"Pod", "Pod", 10, true, {}, {}, geometry}}

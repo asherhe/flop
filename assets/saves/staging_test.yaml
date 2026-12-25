@@ -86,8 +86,11 @@ craft:
       attach_part: interstage
       attach_node: top
     plugins:
-    - id: sprite-a90b2a8e-0900-435e-b12d-3e1cb8a125de
-      definition: sprite
+    - id: shroud-a90b2a8e-0900-435e-b12d-3e1cb8a125de
+      definition: shroud
+      enabled: true
+    - id: nozzle-a90b2a8e-0900-435e-b12d-3e1cb8a125df
+      definition: nozzle
       enabled: true
     - id: engine-64cfe62f-9f87-4310-934f-d9b78aceccb6
       definition: engine
@@ -164,8 +167,11 @@ craft:
       attach_part: booster-tank
       attach_node: bottom
     plugins:
-    - id: booster-sprite-booster-engine
-      definition: sprite
+    - id: booster-shroud-booster-engine
+      definition: shroud
+      enabled: true
+    - id: booster-nozzle-booster-engine
+      definition: nozzle
       enabled: true
     - id: booster-engine-booster-engine
       definition: engine

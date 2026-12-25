@@ -29,42 +29,75 @@ attachment_nodes:
     pos: { x: 0.0, y: -0.75 }
 
 plugins:
-  - id: sprite
+  # the shroud stays fixed on layer 0
+  - id: shroud
     type: SpritePlugin
-    size_meters: { x: 2.0, y: 1.5 }
-    pivot: { x: 0.5, y: 0.5 }
+    quad:
+      center: { x: 0.0, y: 0.0 }
+      size: { x: 2.0, y: 1.5 } # 32x24 px at 0.0625 m/px
+      angle: 0.0
+      z_layer: 0
     material:
       id: material:craft/lit_sprite
       resources:
         textures:
           albedo:
-            path: assets/parts/TestingEngine/albedo.png
+            path: assets/parts/TestingEngine/shroud.png
             color_space: srgb
           normal_map:
-            path: assets/parts/TestingEngine/normal.png
+            path: assets/parts/TestingEngine/shroud_normal.png
             color_space: linear
+  # the nozzle gimbals and draws behind the shroud on layer 1
+  - id: nozzle
+    type: SpritePlugin
+    quad:
+      center: { x: 0.0, y: 0.0 }
+      size: { x: 2.0, y: 1.5 } # 32x24 px at 0.0625 m/px
+      angle: 0.0
+      z_layer: 1
+    material:
+      id: material:craft/lit_sprite
+      resources:
+        textures:
+          albedo:
+            path: assets/parts/TestingEngine/nozzle.png
+            color_space: srgb
+          normal_map:
+            path: assets/parts/TestingEngine/nozzle_normal.png
+            color_space: linear
+
   - id: engine
     type: EnginePlugin
-    particle_emitters: { core: core, trail: trail }
-    nozzle:
-      position: { x: 0.0, y: -0.75 } # in part space
-      angle: 180.0 # nozzle local +y points out of the bell
-    # isp: 316 # s
+
     isp: 1000 # ridiculously good isp for testing
-    # thrust: 26.7 # kN
     thrust: 100 # better thrust for faster testing
-    thrust_dir: { x: 0.0, y: 1.0 }
     propellant_ratio:
       NTO: 1.5
       Hydrazine: 1.0
+
+    nozzle:
+      position: { x: 0.0, y: -0.75 } # in part space
+      angle: 180.0 # nozzle local +y points out of the bell
+
+    gimbal:
+      angle: 15 # deg, max gimbal from default
+      max_rate: 60 # deg per second
+      max_rate_time: 0.2 # seconds, zero to max rate
+      nozzle_sprite:
+        id: nozzle
+        pivot: { x: 0.0, y: 0.5625 } # (16, 3) px from the top-left, 0.0625 m/px
 
     screen_shake:
       factor: 8.0
       frequency_hz: 12.0
 
-    flicker_speed: 12.8
-    flicker_min: 0.7
-    flicker_max: 1.9
+    particle_emitters: { core: core, trail: trail }
+
+    flicker:
+      light: light
+      speed: 12.8
+      min_strength: 0.7
+      max_strength: 1.9
 
   - id: light
     type: LightPlugin

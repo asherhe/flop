@@ -101,7 +101,7 @@ TEST_CASE("Engine nozzle mount decodes and supports partial overrides") {
       "EnginePlugin",
       ConfigView(
           YAML::Load(
-              "isp: 100\nthrust: 1\nthrust_dir: {x: 0, y: 1}\n"
+              "isp: 100\nthrust: 1\n"
               "propellant_ratio: {NTO: 1}\nnozzle: {position: {x: 2, y: -3}, angle: 90}\n"
           ),
           "part.yaml"
@@ -152,16 +152,22 @@ TEST_CASE("light and engine flicker validation reports source fields") {
   auto engine = flop::config::decode_part_plugin(
       "EnginePlugin",
       ConfigView(
-          YAML::Load("isp: 100\nthrust: 1\nthrust_dir: {x: 0, y: 1}\npropellant_ratio: {NTO: 1}\n"),
+          YAML::Load(
+              "isp: 100\nthrust: 1\npropellant_ratio: {NTO: 1}\n"
+              "flicker: {speed: 1, min_strength: 1, max_strength: 2}\n"
+          ),
           "part.yaml",
           "plugins.EnginePlugin"
       )
   );
   CHECK_THROWS_WITH(
       flop::config::apply_part_plugin_fields(
-          engine, ConfigView(YAML::Load("flicker_min: 2"), "save.yaml", "plugins.EnginePlugin")
+          engine,
+          ConfigView(
+              YAML::Load("flicker: {min_strength: 3}"), "save.yaml", "plugins.EnginePlugin"
+          )
       ),
-      ContainsSubstring("[plugins.EnginePlugin.flicker_min]")
+      ContainsSubstring("[plugins.EnginePlugin.flicker.min_strength]")
   );
 }
 
@@ -409,7 +415,7 @@ TEST_CASE("Sprite patches merge authored fields and reset them when switching ma
       "SpritePlugin",
       ConfigView(
           YAML::Load(
-              "size_meters: {x: 1, y: 1}\npivot: {x: 0.5, y: 0.5}\n"
+              "quad: {size: {x: 1, y: 1}}\n"
               "material:\n  id: material:craft/lit_sprite\n  blend: alpha\n"
               "  resources:\n    cbuffers:\n"
               "      FixtureLighting: {sun_direction: [0, 0, 1, 0], sun_color: [1, 1, 1, 1]}\n"
@@ -457,28 +463,38 @@ TEST_CASE("Sprite patches merge authored fields and reset them when switching ma
   CHECK(albedo.key_path == "material.resources.textures.albedo.path");
 }
 
-TEST_CASE("Sprite geometry rejects invalid dimensions and pivots") {
+TEST_CASE("Sprite quad geometry decodes and rejects nonpositive dimensions") {
   auto sprite = flop::config::decode_part_plugin(
       "SpritePlugin",
       ConfigView(
           YAML::Load(
-              "size_meters: {x: 1, y: 2}\npivot: {x: 0.5, y: 0.5}\n"
+              "quad: {center: {x: 0.25, y: -0.5}, size: {x: 2, y: 1.75}, angle: 30, z_layer: 1}\n"
               "material: {id: material:test/sprite}\n"
           ),
           "part.yaml"
       )
   );
-  CHECK_THROWS_WITH(
-      flop::config::apply_part_plugin_fields(
-          sprite, ConfigView(YAML::Load("size_meters: {x: 0, y: 2}"), "part.yaml")
-      ),
-      ContainsSubstring("[size_meters.x]")
+  const auto &quad = std::get<flop::craft::plugin::SpriteConfig>(sprite.values).quad;
+  CHECK(quad.center_meters == flop::Vec2d{0.25, -0.5});
+  CHECK(quad.size_meters == flop::Vec2d{2, 1.75});
+  CHECK(quad.angle_rad == Catch::Approx(std::acos(-1.0) / 6));
+  CHECK(quad.z_layer == 1);
+  // z_layer defaults to zero and the centroid defaults to the part origin
+  auto defaults = flop::config::decode_part_plugin(
+      "SpritePlugin",
+      ConfigView(
+          YAML::Load("quad: {size: {x: 2, y: 1.75}}\nmaterial: {id: material:test/sprite}\n"),
+          "part.yaml"
+      )
   );
+  const auto &defaulted = std::get<flop::craft::plugin::SpriteConfig>(defaults.values).quad;
+  CHECK(defaulted.center_meters == flop::Vec2d{0, 0});
+  CHECK(defaulted.z_layer == 0);
   CHECK_THROWS_WITH(
       flop::config::apply_part_plugin_fields(
-          sprite, ConfigView(YAML::Load("pivot: {x: 0.5, y: 1.1}"), "part.yaml")
+          sprite, ConfigView(YAML::Load("quad: {size: {x: 0, y: 2}}"), "part.yaml")
       ),
-      ContainsSubstring("[pivot.y]")
+      ContainsSubstring("[quad.size.x]")
   );
 }
 
@@ -505,7 +521,7 @@ TEST_CASE("Flight plugin decoder rejects unknown override fields") {
 
 TEST_CASE("Engine definitions require every field and overrides retain omitted values") {
   const ConfigView incomplete(
-      YAML::Load("isp: 200\nthrust: 5\nthrust_dir: {x: 0, y: 1}\n"),
+      YAML::Load("isp: 200\nthrust: 5\n"),
       "assets/parts/Engine/Engine.yaml",
       "plugins.EnginePlugin"
   );
@@ -518,8 +534,8 @@ TEST_CASE("Engine definitions require every field and overrides retain omitted v
       "EnginePlugin",
       ConfigView(
           YAML::Load(
-              "isp: 200\nthrust: 5\nthrust_dir: {x: 0, y: 1}\n"
-              "propellant_ratio: {Fuel: 1}\n"
+              "isp: 200\nthrust: 5\n"
+              "propellant_ratio: {Fuel: 1}\nnozzle: {angle: 180}\n"
           ),
           "assets/parts/Engine/Engine.yaml"
       )
@@ -530,7 +546,7 @@ TEST_CASE("Engine definitions require every field and overrides retain omitted v
   const auto &engine = std::get<flop::craft::plugin::EngineConfig>(plugin.values);
   CHECK(engine.isp_sec == 200);
   CHECK(engine.thrust_newtons == 7000);
-  CHECK(engine.thrust_direction.y == 1);
+  CHECK(engine.nozzle_angle_rad == Catch::Approx(std::acos(-1.0)));
   CHECK(engine.propellant_ratio.at("Fuel") == 1);
   {
     const ConfigView source(
