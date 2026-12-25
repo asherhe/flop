@@ -45,9 +45,8 @@ inline void instantiate_craft_ids(CraftConfig &config) {
       attachment.attach_part_id = parts.at(attachment.attach_part_id);
     for (auto &plugin : part.plugins) {
       plugin.id = plugins.at(plugin.id);
-      if (auto *engine = std::get_if<plugin::EngineConfig>(&plugin.values))
-        for (auto &id : engine->particle_emitters)
-          if (!id.empty()) id = plugins.at(id);
+      for (const auto reference : plugin::plugin_references(plugin.values))
+        if (!reference.id->empty()) *reference.id = plugins.at(*reference.id);
     }
   }
   for (auto &stage : config.stages)

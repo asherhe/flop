@@ -138,11 +138,17 @@ TEST_CASE("Craft instantiation remaps persistent part and plugin identities", "[
   using namespace flop::craft;
   plugin::PartPluginConfig engine{"EnginePlugin", true, plugin::EngineConfig{}};
   engine.id = "engine-11111111-1111-4111-8111-111111111111";
-  std::get<plugin::EngineConfig>(engine.values).particle_emitters = {
-      "core-22222222-2222-4222-8222-222222222222"
-  };
+  auto &engine_config = std::get<plugin::EngineConfig>(engine.values);
+  engine_config.particle_emitters = {"core-22222222-2222-4222-8222-222222222222"};
+  engine_config.gimbal = plugin::GimbalConfig{};
+  engine_config.gimbal->nozzle_sprite_id = "nozzle-55555555-5555-4555-8555-555555555555";
+  engine_config.flicker_light_id = "light-66666666-6666-4666-8666-666666666666";
   plugin::PartPluginConfig core{"ParticlePlugin", true, plugin::ParticleConfig{}};
   core.id = "core-22222222-2222-4222-8222-222222222222";
+  plugin::PartPluginConfig nozzle{"SpritePlugin", true, plugin::SpriteConfig{}};
+  nozzle.id = "nozzle-55555555-5555-4555-8555-555555555555";
+  plugin::PartPluginConfig light{"LightPlugin", true, plugin::LightConfig{}};
+  light.id = "light-66666666-6666-4666-8666-666666666666";
   CraftConfig original{
       "Test",
       std::nullopt,
@@ -153,7 +159,7 @@ TEST_CASE("Craft instantiation remaps persistent part and plugin identities", "[
         {},
         0,
         {{"top", "other-44444444-4444-4444-8444-444444444444", "bottom"}},
-        {engine, core}},
+        {engine, core, nozzle, light}},
        {"Other", "other-44444444-4444-4444-8444-444444444444", "Other", {}, 0, {}, {}}}
   };
   auto first = original;
@@ -169,4 +175,27 @@ TEST_CASE("Craft instantiation remaps persistent part and plugin identities", "[
       first.parts[0].plugins[1].id
   );
   CHECK(PluginId(first.parts[0].plugins[1].id).numeric() != 0);
+  // nozzle sprite and flicker light bindings follow their own instance
+  const auto &first_engine = std::get<plugin::EngineConfig>(first.parts[0].plugins[0].values);
+  const auto &second_engine = std::get<plugin::EngineConfig>(second.parts[0].plugins[0].values);
+  REQUIRE(first_engine.gimbal);
+  CHECK(first_engine.gimbal->nozzle_sprite_id == first.parts[0].plugins[2].id);
+  CHECK(first_engine.flicker_light_id == first.parts[0].plugins[3].id);
+  CHECK(first_engine.gimbal->nozzle_sprite_id != second_engine.gimbal->nozzle_sprite_id);
+  CHECK(first_engine.flicker_light_id != second_engine.flicker_light_id);
+  // each instantiation installs and resolves its own bindings
+  for (auto *instance : {&first, &second}) {
+    Part part;
+    part.id = instance->parts[0].id;
+    part.plugins = instance->parts[0].plugins;
+    CHECK_NOTHROW(part.install_plugins(registry(), 0));
+  }
+  // a stale binding fails installation instead of silently doing nothing
+  Part stale;
+  stale.id = "stale";
+  stale.plugins = first.parts[0].plugins;
+  std::get<plugin::EngineConfig>(stale.plugins[0].values).gimbal->nozzle_sprite_id = "gone";
+  CHECK_THROWS_WITH(
+      stale.install_plugins(registry(), 0), ContainsSubstring("mistyped plugin reference")
+  );
 }

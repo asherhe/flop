@@ -153,4 +153,30 @@ struct PartPluginConfig {
   std::string id;
 };
 
+// every reference one plugin config holds to another plugin on the same part,
+// declared in one place beside the config types. instantiation remapping,
+// installation validation, and unique-claim checks all consume this
+// declaration, so a new reference field is handled by all three once it is
+// declared here. an empty id means unbound
+enum class PluginReferenceKind { particle_emitter, nozzle_sprite, flicker_light };
+
+struct PluginReference {
+  std::string *id;
+  PluginReferenceKind kind;
+};
+
+inline std::vector<PluginReference> plugin_references(PluginValues &values) {
+  std::vector<PluginReference> references;
+  if (auto *engine = std::get_if<EngineConfig>(&values)) {
+    for (auto &id : engine->particle_emitters)
+      references.push_back({&id, PluginReferenceKind::particle_emitter});
+    if (engine->gimbal)
+      references.push_back(
+          {&engine->gimbal->nozzle_sprite_id, PluginReferenceKind::nozzle_sprite}
+      );
+    references.push_back({&engine->flicker_light_id, PluginReferenceKind::flicker_light});
+  }
+  return references;
+}
+
 } // namespace flop::craft::plugin

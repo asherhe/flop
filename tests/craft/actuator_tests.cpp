@@ -72,7 +72,16 @@ std::vector<Part> engine_part(
   part.id = "engine_0";
   part.position_meters = {0, 0};
   if (emitter) engine.particle_emitters = {"ParticlePlugin"};
+  const bool nozzle_sprite = engine.gimbal && !engine.gimbal->nozzle_sprite_id.empty();
+  const std::string nozzle_sprite_id = nozzle_sprite ? engine.gimbal->nozzle_sprite_id : "";
   part.plugins.push_back({"EnginePlugin", true, std::move(engine)});
+  if (nozzle_sprite) {
+    flop::craft::plugin::PartPluginConfig sprite{
+        "SpritePlugin", true, flop::craft::plugin::SpriteConfig{}
+    };
+    sprite.id = nozzle_sprite_id;
+    part.plugins.push_back(sprite);
+  }
   part.plugins.push_back({"ResourceContainerPlugin", true, std::move(tank)});
   if (emitter)
     part.plugins.push_back({"ParticlePlugin", true, flop::craft::plugin::ParticleConfig{}});

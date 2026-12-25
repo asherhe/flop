@@ -185,8 +185,15 @@ bool EnginePlugin::has_usable_propellant(const CraftContext &ctx) const {
 }
 
 ActuationCapability EnginePlugin::available_actuation(const CraftContext &ctx) const {
+  const bool can_burn = config_.thrust_newtons > 0.0 && has_usable_propellant(ctx);
+  // a burning gimbaling engine is a steering actuator. at zero throttle, dry,
+  // or disabled it cannot provide torque, so steering capability expires the
+  // way a detached actuator's would; reconcile polls this every tick
+  const bool burning = can_burn && std::clamp(ctx.control().throttle(), 0.0, 1.0) > 0.0;
   return {
-      .can_actuate_throttle = config_.thrust_newtons > 0.0 && has_usable_propellant(ctx)
+      .can_actuate_throttle = can_burn,
+      .can_actuate_steering =
+          burning && config_.gimbal && config_.gimbal->max_angle_rad > 0.0,
   };
 }
 

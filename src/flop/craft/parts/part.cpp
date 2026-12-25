@@ -72,17 +72,31 @@ void Part::install_plugins(const ResourceRegistry &registry, std::size_t part_in
         config.direction.length() == 0)
       throw std::invalid_argument("Invalid decoupler impulse");
   }
+  // every declared reference must resolve to a plugin of the bound type on
+  // this part, claimed by at most one reference, so a stale or mistyped
+  // binding fails at installation instead of silently doing nothing
   std::vector<PluginId> claimed;
-  for (const auto &config : plugins) {
-    const auto *engine = std::get_if<plugin::EngineConfig>(&config.values);
-    if (!engine) continue;
-    for (const auto &target : engine->particle_emitters) {
+  for (auto &config : plugins) {
+    for (const auto reference : plugin::plugin_references(config.values)) {
+      const std::string &target = *reference.id;
       if (target.empty()) continue;
       const PluginId id(target);
-      if (!dynamic_cast<plugin::ParticlePlugin *>(find_plugin(id)))
-        throw std::invalid_argument("Unknown or non-particle emitter ID: " + target);
+      plugin::PartPlugin *bound = find_plugin(id);
+      const bool type_matches = [&] {
+        switch (reference.kind) {
+        case plugin::PluginReferenceKind::particle_emitter:
+          return dynamic_cast<plugin::ParticlePlugin *>(bound) != nullptr;
+        case plugin::PluginReferenceKind::nozzle_sprite:
+          return dynamic_cast<plugin::SpritePlugin *>(bound) != nullptr;
+        case plugin::PluginReferenceKind::flicker_light:
+          return dynamic_cast<plugin::LightPlugin *>(bound) != nullptr;
+        }
+        return false;
+      }();
+      if (!type_matches)
+        throw std::invalid_argument("Unknown or mistyped plugin reference ID: " + target);
       if (std::ranges::find(claimed, id) != claimed.end())
-        throw std::invalid_argument("Particle emitter referenced more than once: " + target);
+        throw std::invalid_argument("Plugin referenced more than once: " + target);
       claimed.push_back(id);
     }
   }
