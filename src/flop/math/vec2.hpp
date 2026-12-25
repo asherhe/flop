@@ -66,6 +66,12 @@ struct Vec2d {
     const double cosine = std::cos(angle_rad);
     return {cosine * x - sine * y, sine * x + cosine * y};
   }
+
+  // rotate this point about an arbitrary pivot by the given angle. the pivot is
+  // procedural: translate to the pivot, rotate about the origin, translate back
+  Vec2d rotate_around(Vec2d pivot, double angle_rad) const {
+    return pivot + (*this - pivot).rotate(angle_rad);
+  }
 };
 
 inline bool is_finite(Vec2d value) {

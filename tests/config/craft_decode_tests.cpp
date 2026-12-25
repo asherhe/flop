@@ -119,7 +119,7 @@ TEST_CASE("Missing craft texture identifies the override file and key") {
       "{x: 0, y: 0}, angular_damping: 0}\n"
       "attachment_nodes: []\nplugins:\n"
       "  - id: sprite\n    type: SpritePlugin\n"
-      "    size_meters: {x: 1, y: 1}\n    pivot: {x: 0.5, y: 0.5}\n"
+      "    quad: {center: {x: 0, y: 0}, size: {x: 1, y: 1}}\n"
       "    material:\n      id: material:craft/sprite\n"
       "      resources:\n        textures:\n"
       "          albedo: {path: assets/present.png, color_space: srgb}\n"

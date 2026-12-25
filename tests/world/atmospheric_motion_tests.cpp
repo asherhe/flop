@@ -149,7 +149,7 @@ CraftId add_rocket(
            {{"top", "tank", "bottom"}},
            {{"EnginePlugin",
              true,
-             craft::plugin::EngineConfig{1000, 100000, {0, 1}, {{"Fuel", 1}}}}}},
+             craft::plugin::EngineConfig{.isp_sec = 1000, .thrust_newtons = 100000, .propellant_ratio = {{"Fuel", 1}}, .nozzle_angle_rad = std::numbers::pi}}}},
       },
   };
   config.plugins_resolved = true;

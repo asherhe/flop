@@ -357,7 +357,7 @@ flop::craft::CraftConfig burn_config() {
        {0, -2},
        0,
        {{"top", "pod", "bottom"}},
-       {{"EnginePlugin", true, EngineConfig{200.0, 1000.0, {0, 1}, {{"NTO", 1.0}}}},
+       {{"EnginePlugin", true, EngineConfig{.isp_sec = 200.0, .thrust_newtons = 1000.0, .propellant_ratio = {{"NTO", 1.0}}, .nozzle_angle_rad = std::numbers::pi}},
         {"ResourceContainerPlugin", true, ResourceConfig{{{"NTO", 1000}}, {{"NTO", 1000}}, {}}}}},
   };
   return config;

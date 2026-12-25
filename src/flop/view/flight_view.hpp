@@ -69,6 +69,8 @@ struct SpriteDraw {
   Vec2d camera_relative_meters;
   PointF center_pixels;
   double angle_rad{};
+  // scene-wide ordering layer; larger layers sit further behind
+  int z_layer{};
   std::shared_ptr<const craft::plugin::SpriteConfig> visual;
   // lower-left, lower-right, upper-right, upper-left in sprite-local coordinates
   std::array<PointF, 4> corners_pixels{};

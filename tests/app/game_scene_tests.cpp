@@ -708,7 +708,7 @@ attachment_nodes: []
 plugins:
   - {id: command, type: CommandPlugin, auto_steerable: true}
   - {id: tank, type: ResourceContainerPlugin, max_amount: {Fuel: 20}}
-  - {id: engine, type: EnginePlugin, isp: 1000, thrust: 20, thrust_dir: {x: 0, y: 1}, propellant_ratio: {Fuel: 1}}
+  - {id: engine, type: EnginePlugin, isp: 1000, thrust: 20, propellant_ratio: {Fuel: 1}}
 )");
   const auto save = flop::app::scene_save_path().address().substr(std::string("assets/").size());
   write(save, R"(

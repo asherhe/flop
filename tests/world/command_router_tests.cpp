@@ -89,7 +89,7 @@ CraftConfig pod_craft(const char *name) {
           flop::craft::plugin::ResourceConfig{{{"NTO", 10.0}}, {{"NTO", 10.0}}, {}}},
          {"EnginePlugin",
           true,
-          flop::craft::plugin::EngineConfig{100.0, 10.0, {0, 1}, {{"NTO", 1.0}}},
+          flop::craft::plugin::EngineConfig{.isp_sec = 100.0, .thrust_newtons = 10.0, .propellant_ratio = {{"NTO", 1.0}}, .nozzle_angle_rad = std::numbers::pi},
           "main-engine"}}}},
   };
   config.plugins_resolved = true;
@@ -272,6 +272,7 @@ TEST_CASE("engine enable commands clear effects without a world tick") {
   auto config = pod_craft("Engine test");
   flop::craft::plugin::EngineConfig engine_config;
   engine_config.particle_emitters = {"ParticlePlugin"};
+  engine_config.flicker_light_id = "LightPlugin";
   config.parts[0].plugins.push_back({"EnginePlugin", true, engine_config});
   config.parts[0].plugins.push_back(
       {"ParticlePlugin", true, flop::craft::plugin::ParticleConfig{}}
@@ -1073,4 +1074,46 @@ TEST_CASE("A quick autosteer gesture enables steering toward the pointer") {
   CHECK(command->auto_steer_enabled());
   CHECK(command->auto_steer_mode() == craft::AutoSteerMode::manual);
   CHECK(command->auto_steer_target_rad() == Catch::Approx(std::numbers::pi / 2));
+}
+
+TEST_CASE("a gimbal-only craft steers while burning and expires at zero throttle") {
+  Universe universe({.bodies = {root_body()}, .resources = resource_types()});
+  auto config = pod_craft("GimbalOnly");
+  auto &plugins = config.parts.front().plugins;
+  plugins.front().values = CommandConfig{true};
+  plugins.erase(plugins.begin() + 1); // no reaction wheel: gimbal is the only steering
+  auto &engine = std::get<flop::craft::plugin::EngineConfig>(plugins.back().values);
+  engine.thrust_newtons = 1000.0;
+  engine.nozzle_position_meters = {0.0, -0.75};
+  engine.gimbal = flop::craft::plugin::GimbalConfig{
+      .max_angle_rad = 0.25,
+      .max_rate_rad_per_s = 1.0,
+      .max_rate_time_sec = 0.2,
+      .nozzle_sprite_id = "nozzle",
+      .pivot_meters = {0.0, 0.5625},
+  };
+  flop::craft::plugin::PartPluginConfig sprite{
+      "SpritePlugin", true, flop::craft::plugin::SpriteConfig{}
+  };
+  sprite.id = "nozzle";
+  plugins.push_back(sprite);
+  const CraftId only = universe.add_craft(std::move(config), pod_types());
+  auto &session = open(universe, only);
+
+  // burning: autosteer survives reconcile on gimbal authority alone
+  session.submit(flop::world::SetThrottle{0.5});
+  session.submit(flop::world::ToggleAutoSteer{});
+  (void)universe.step(flop::world::StepRequest::service).commands;
+  REQUIRE(universe.step().advanced);
+  auto *command = universe.craft(only).find_auto_steer_command();
+  REQUIRE(command);
+  CHECK(command->auto_steer_enabled());
+  CHECK(universe.craft(only).actuation_capability().can_actuate_steering);
+
+  // zero throttle: steering capability expires and autosteer is cleared
+  session.submit(flop::world::SetThrottle{0.0});
+  (void)universe.step(flop::world::StepRequest::service).commands;
+  REQUIRE(universe.step().advanced);
+  CHECK_FALSE(command->auto_steer_enabled());
+  CHECK_FALSE(universe.craft(only).actuation_capability().can_actuate_steering);
 }

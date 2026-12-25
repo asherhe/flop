@@ -109,6 +109,7 @@ TEST_CASE("Vector rotation follows the sign of the angle in radians", "[math]") 
   CHECK_THAT(clockwise.y, WithinAbs(-2.0, TOLERANCE));
 }
 
+
 TEST_CASE("Approx accepts equal vectors and rejects a NaN component", "[math]") {
   const Vec2d value{3.0, -4.0};
   CHECK(value.approx(value));

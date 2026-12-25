@@ -23,8 +23,11 @@ attachment_nodes:
 plugins:
   - id: sprite
     type: SpritePlugin
-    size_meters: { x: 2.0, y: 0.375 }
-    pivot: { x: 0.5, y: 0.5 }
+    quad:
+      center: { x: 0.0, y: 0.0 }
+      size: { x: 2.0, y: 0.375 }
+      angle: 0.0
+      z_layer: 0
     material:
       id: material:craft/lit_sprite
       resources:

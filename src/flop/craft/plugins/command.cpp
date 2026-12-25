@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <utility>
+#include <vector>
 
 #include "flop/craft/parts/part.hpp"
 #include "flop/craft/plugins/plugins.hpp"
@@ -8,19 +10,6 @@
 
 namespace flop::craft::plugin {
 namespace {
-
-double available_steering_torque(const CraftContext &ctx) {
-  double torque = 0.0;
-  for (const auto &part : ctx.parts()) {
-    for (const auto &plugin : part.installed_plugins()) {
-      if (const auto *wheel = dynamic_cast<const ReactionWheelPlugin *>(plugin.get());
-          wheel && wheel->enabled()) {
-        torque += wheel->config().torque_newton_meters;
-      }
-    }
-  }
-  return torque;
-}
 
 std::optional<Vec2d> hold_direction(AutoSteerMode mode, const StepState &step) {
   if (mode == AutoSteerMode::manual || mode == AutoSteerMode::maneuver) return std::nullopt;
@@ -40,6 +29,95 @@ std::optional<Vec2d> hold_direction(AutoSteerMode mode, const StepState &step) {
   case AutoSteerMode::radial_in: return -directions.radial_out;
   }
   return std::nullopt;
+}
+
+// one burning gimbaling engine as the controller sees it: slew state and
+// limits from the engine, signed torque per radian at current throttle
+struct LaggedGimbal {
+  GimbalConfig config;
+  GimbalMotion motion;
+  double torque_per_rad_newton_meters;
+};
+
+// smith predictor over committed gimbal motion. steering demand is shared
+// by every actuator and gimbal torque arrives only after the slew, so the
+// controller acts on the attitude the craft will reach once the gimbals
+// settle back to zero demand instead of the delayed present state. each
+// engine is simulated with its own lag response through the same
+// acceleration-limited integrator the engine advances with, and craft
+// rotation integrates the torque that deflection produces. instant
+// actuators such as reaction wheels contribute nothing here, so wheel-only
+// craft see the unmodified state
+std::pair<double, double> predict_committed_state(
+    const CraftContext &ctx, double error_rad, double rate_rad_per_s, double inertia_kg_m2,
+    double dt_sec
+) {
+  std::vector<LaggedGimbal> gimbals;
+  for (const auto &part : ctx.parts()) {
+    for (const auto &plugin : part.installed_plugins()) {
+      if (!plugin->enabled()) continue;
+      const auto *engine = dynamic_cast<const EnginePlugin *>(plugin.get());
+      if (!engine || !engine->has_gimbal()) continue;
+      const double torque_per_rad = engine->gimbal_torque_per_rad_newton_meters(ctx);
+      if (torque_per_rad == 0.0) continue;
+      // a settled gimbal has no committed motion to predict, and an
+      // instantaneous gimbal has no lag; neither may inject phantom
+      // prediction time into the state
+      if (engine->gimbal_angle_rad() == 0.0 && engine->gimbal_rate_rad_per_s() == 0.0)
+        continue;
+      if (!(engine->gimbal_max_rate_rad_per_s() > 0.0) ||
+          !(engine->gimbal_max_rate_time_sec() > 0.0))
+        continue;
+      gimbals.push_back({
+          GimbalConfig{
+              .max_angle_rad = engine->gimbal_max_angle_rad(),
+              .max_rate_rad_per_s = engine->gimbal_max_rate_rad_per_s(),
+              .max_rate_time_sec = engine->gimbal_max_rate_time_sec(),
+          },
+          {engine->gimbal_angle_rad(), engine->gimbal_rate_rad_per_s()},
+          torque_per_rad,
+      });
+    }
+  }
+  if (gimbals.empty()) return {error_rad, rate_rad_per_s};
+
+  // bound the simulation: step at the physics dt, coarsened only enough to
+  // keep a slow slew within a fixed step budget
+  double settle_bound_sec = 0.0;
+  for (const auto &gimbal : gimbals) {
+    const double max_rate = gimbal.config.max_rate_rad_per_s;
+    if (!(max_rate > 0.0)) continue;
+    const double accel = gimbal.config.max_rate_time_sec > 0.0
+                             ? max_rate / gimbal.config.max_rate_time_sec
+                             : 0.0;
+    double bound = std::abs(gimbal.motion.angle_rad) / max_rate +
+                   gimbal.config.max_rate_time_sec;
+    if (accel > 0.0) bound += std::abs(gimbal.motion.rate_rad_per_s) / accel;
+    settle_bound_sec = std::max(settle_bound_sec, bound);
+  }
+  const double step_sec = std::max(dt_sec, settle_bound_sec / 512.0);
+
+  double predicted_rate = rate_rad_per_s;
+  double travelled_rad = 0.0;
+  // the step budget covers eight times the settle bound at the coarsened
+  // step; exhaustion is deterministic, returning the prediction accumulated
+  // over the budget rather than depending on wall time or iteration luck
+  for (int step = 0; step < 4096; ++step) {
+    bool settled = true;
+    double torque_newton_meters = 0.0;
+    for (auto &gimbal : gimbals) {
+      // thrust in a step uses the angle that step commits to, so torque is
+      // sampled after advancing the slew over the step
+      gimbal.motion = advance_gimbal_motion(gimbal.config, gimbal.motion, 0.0, step_sec);
+      torque_newton_meters += gimbal.torque_per_rad_newton_meters * gimbal.motion.angle_rad;
+      if (gimbal.motion.angle_rad != 0.0 || gimbal.motion.rate_rad_per_s != 0.0)
+        settled = false;
+    }
+    predicted_rate += torque_newton_meters / inertia_kg_m2 * step_sec;
+    travelled_rad += predicted_rate * step_sec;
+    if (settled) break;
+  }
+  return {error_rad - travelled_rad, predicted_rate};
 }
 
 } // namespace
@@ -147,7 +225,9 @@ void CommandPlugin::steer(const CraftContext &ctx, CraftControl &control, const 
     return;
   }
 
-  const double torque = available_steering_torque(ctx);
+  // polled steering authority at the present moment, including gimbal torque
+  // while burning, so controller gains match the torque demand will produce
+  const double torque = craft::actuation_capacity(ctx).steering_torque_newton_meters;
   const double inertia = ctx.mass_properties().moment_of_inertia_kg_m2;
   if (!positive_finite(torque) || !positive_finite(inertia) || !positive_finite(step.dt_sec)) {
     control.set_automatic_steering(0.0);
@@ -158,7 +238,9 @@ void CommandPlugin::steer(const CraftContext &ctx, CraftControl &control, const 
     return;
   }
 
-  const double error = shortest_angle_delta(ctx.newtonian().angle_rad(), auto_steer_target_rad_);
+  const double measured_error =
+      shortest_angle_delta(ctx.newtonian().angle_rad(), auto_steer_target_rad_);
+  double error = measured_error;
   // Target samples are taken at simulation timestamps. Explicit retargets and
   // control handoffs clear history, so they cannot appear as a target spin.
   double target_rate = 0.0;
@@ -180,7 +262,17 @@ void CommandPlugin::steer(const CraftContext &ctx, CraftControl &control, const 
     previous_target_time_.reset();
   }
 
-  const double rate = ctx.newtonian().angular_velocity_rad_per_s() - target_rate;
+  double rate = ctx.newtonian().angular_velocity_rad_per_s() - target_rate;
+  // act on the predicted state once committed gimbal motion settles, not
+  // the delayed present state. rate is relative to the target, so target
+  // motion over the prediction horizon is already accounted for
+  std::tie(error, rate) =
+      predict_committed_state(ctx, error, rate, inertia, step.dt_sec);
+  // the braking plan tracks remaining angle in the measured frame, where
+  // tick-to-tick updates subtract measured displacement; the prediction
+  // correction is applied consistently on top when evaluating the plan, so
+  // a changing prediction horizon never mixes reference states
+  const double prediction_correction = error - measured_error;
   const double acceleration = torque / inertia;
   if (!std::isfinite(error) || !std::isfinite(rate) || !positive_finite(acceleration)) {
     control.set_automatic_steering(0.0);
@@ -218,7 +310,7 @@ void CommandPlugin::steer(const CraftContext &ctx, CraftControl &control, const 
       plan.previous_target = auto_steer_target_rad_;
       plan.previous_time = step.ut_sec;
       const double along_rate = plan.direction * rate;
-      const double remaining = plan.direction * plan.remaining;
+      const double remaining = plan.direction * (plan.remaining + prediction_correction);
       const double stopping_distance = along_rate * along_rate / (2.0 * acceleration);
       if (along_rate <= acceleration * step.dt_sec && remaining > 0.0 &&
           remaining < 2.0 * capture_angle) {
@@ -273,7 +365,8 @@ void CommandPlugin::steer(const CraftContext &ctx, CraftControl &control, const 
                                             along_rate * step.dt_sec + 0.5 * capture_angle
                                       : 0.0;
   if (along_rate > 0.0 && braking_distance >= std::abs(error)) {
-    braking_ = BrakingPlan{direction, error, auto_steer_target_rad_, step.ut_sec, acceleration};
+    braking_ =
+        BrakingPlan{direction, measured_error, auto_steer_target_rad_, step.ut_sec, acceleration};
     control.set_automatic_steering(-direction);
   } else {
     control.set_automatic_steering(direction);

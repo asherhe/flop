@@ -19,7 +19,10 @@ craft::CraftConfig powered_stack(std::string prefix) {
   using namespace craft::plugin;
   const auto sprite = [&](std::string id, double height) {
     return PartPluginConfig{
-        "SpritePlugin", true, SpriteConfig{{"material:craft/lit_sprite"}, {2, height}}, prefix + id
+        "SpritePlugin",
+        true,
+        SpriteConfig{{"material:craft/lit_sprite"}, SpriteQuad{{}, {2, height}, 0, 0}},
+        prefix + id
     };
   };
   const LightConfig lamp{{0, -0.25}, {1, 0.5, 0.2, 1}, 2, 0, 4, 0.7, 1, 1.5};
@@ -36,18 +39,14 @@ craft::CraftConfig powered_stack(std::string prefix) {
   plume.intensity = KeyCurve<double>({{0, 2}, {1, 1}});
   plume.size = KeyCurve<double, SmoothInterpolation>({{0, 1}, {1, 0}});
   EngineConfig motor{
-      1000,
-      100000,
-      {0, 1},
-      {{"NTO", 1.5}, {"Hydrazine", 1}},
-      12,
-      0.7,
-      1.9,
-      {prefix + "core", prefix + "trail"},
-      {0, -0.75},
-      std::numbers::pi,
-      8,
-      12
+      .isp_sec = 1000,
+      .thrust_newtons = 100000,
+      .propellant_ratio = {{"NTO", 1.5}, {"Hydrazine", 1}},
+      .particle_emitters = {prefix + "core", prefix + "trail"},
+      .nozzle_position_meters = {0, -0.75},
+      .nozzle_angle_rad = std::numbers::pi,
+      .screen_shake_factor = 8,
+      .screen_shake_frequency_hz = 12
   };
   ResourceConfig fuel{
       {{"NTO", 3600}, {"Hydrazine", 2400}},

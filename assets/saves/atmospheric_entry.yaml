@@ -86,8 +86,11 @@ craft:
             attach_node: bottom
 
         plugins:
-          - id: sprite-a90b2a8e-0900-435e-b12d-3e1cb8a125de
-            definition: sprite
+          - id: shroud-a90b2a8e-0900-435e-b12d-3e1cb8a125de
+            definition: shroud
+            enabled: true
+          - id: nozzle-9ad43d5f-3802-4c26-8f47-de44477c5988
+            definition: nozzle
             enabled: true
           - id: engine-64cfe62f-9f87-4310-934f-d9b78aceccb6
             definition: engine

@@ -91,7 +91,6 @@ inline void apply_fields(craft::plugin::EngineConfig &engine, MapReader &reader)
       [](const ConfigView &field) { return field.checked_finite(field.positive_double() * 1000); },
       Required::on_create
   );
-  reader.assign("thrust_dir", engine.thrust_direction, decode_vec, Required::on_create);
   reader.assign(
       "propellant_ratio", engine.propellant_ratio, decode_map<double>, Required::on_create
   );
@@ -109,21 +108,68 @@ inline void apply_fields(craft::plugin::EngineConfig &engine, MapReader &reader)
     });
     nozzle.finish("Unknown nozzle field");
   }
-  reader.ignore_mapping("plume");
   const auto nonnegative = [](const ConfigView &field) {
     const auto value = field.as<double>();
     if (value < 0.0) field.fail(field.mark(), "Expected a nonnegative value");
-    return value;
+    return field.checked_finite(value);
   };
+  // presence of the gimbal key means the engine has a gimbal
+  if (const auto field = reader.read("gimbal")) {
+    if (reader.mode() == ReadMode::create) engine.gimbal.emplace();
+    if (!engine.gimbal)
+      field->fail(field->mark(), "Cannot override a gimbal the engine does not define");
+    MapReader gimbal(*field, reader.mode());
+    gimbal.assign(
+        "angle",
+        engine.gimbal->max_angle_rad,
+        [](const ConfigView &value) {
+          const double degrees = value.as<double>();
+          if (degrees < 0.0) value.fail(value.mark(), "Gimbal angle must be nonnegative");
+          return value.checked_finite(degrees * std::numbers::pi / 180.0);
+        },
+        Required::on_create
+    );
+    gimbal.assign(
+        "max_rate",
+        engine.gimbal->max_rate_rad_per_s,
+        [](const ConfigView &value) {
+          // zero is authored instantaneous slew, not an error
+          const double degrees = value.as<double>();
+          if (degrees < 0.0) value.fail(value.mark(), "Gimbal max rate must be nonnegative");
+          return value.checked_finite(degrees * std::numbers::pi / 180.0);
+        },
+        Required::on_create
+    );
+    gimbal.assign(
+        "max_rate_time",
+        engine.gimbal->max_rate_time_sec,
+        nonnegative,
+        Required::on_create
+    );
+    if (const auto sprite = gimbal.read("nozzle_sprite", Required::on_create)) {
+      MapReader nozzle_sprite(*sprite, reader.mode());
+      nozzle_sprite.assign(
+          "id", engine.gimbal->nozzle_sprite_id, &ConfigView::nonempty_string, Required::on_create
+      );
+      nozzle_sprite.assign("pivot", engine.gimbal->pivot_meters, decode_vec, Required::on_create);
+      nozzle_sprite.finish("Unknown gimbal nozzle sprite field");
+    }
+    gimbal.finish("Unknown gimbal field");
+  }
   if (const auto field = reader.read("screen_shake")) {
     MapReader shake(*field, reader.mode());
     shake.assign("factor", engine.screen_shake_factor, nonnegative);
     shake.assign("frequency_hz", engine.screen_shake_frequency_hz, nonnegative);
     shake.finish("Unknown engine screen shake field");
   }
-  reader.assign("flicker_speed", engine.flicker_speed, nonnegative);
-  reader.assign("flicker_min", engine.flicker_min, nonnegative);
-  reader.assign("flicker_max", engine.flicker_max, nonnegative);
+  if (const auto field = reader.read("flicker")) {
+    MapReader flicker(*field, reader.mode());
+    flicker.assign("light", engine.flicker_light_id, &ConfigView::nonempty_string);
+    flicker.assign("speed", engine.flicker_speed, nonnegative);
+    flicker.assign("min_strength", engine.flicker_min, nonnegative);
+    flicker.assign("max_strength", engine.flicker_max, nonnegative);
+    flicker.finish("Unknown engine flicker field");
+  }
 }
 
 inline void apply_fields(craft::plugin::ResourceConfig &container, MapReader &reader) {
@@ -145,35 +191,30 @@ inline void apply_fields(craft::plugin::SpriteConfig &sprite, MapReader &reader)
       sprite.material = ConfigDecoder<MaterialOverrideConfig>::decode(*material);
     else apply_material_override(sprite.material, *material);
   }
-  reader.assign(
-      "size_meters",
-      sprite.size_meters,
-      [](const ConfigView &field) {
-        return Vec2d{field.required("x").positive_double(), field.required("y").positive_double()};
-      },
-      Required::on_create
-  );
-  reader.assign(
-      "pivot",
-      sprite.pivot,
-      [](const ConfigView &field) {
-        const auto component = [](const ConfigView &value) {
-          const double result = value.as<double>();
-          if (result < 0.0 || result > 1.0)
-            value.fail(value.mark(), "Pivot must be between 0 and 1");
-          return result;
-        };
-        return Vec2d{component(field.required("x")), component(field.required("y"))};
-      },
-      Required::on_create
-  );
+  if (const auto field = reader.read("quad", Required::on_create)) {
+    MapReader quad(*field, reader.mode());
+    quad.assign("center", sprite.quad.center_meters, decode_vec, Required::on_create);
+    quad.assign(
+        "size",
+        sprite.quad.size_meters,
+        [](const ConfigView &value) {
+          return Vec2d{value.required("x").positive_double(), value.required("y").positive_double()};
+        },
+        Required::on_create
+    );
+    quad.assign("angle", sprite.quad.angle_rad, [](const ConfigView &value) {
+      return value.checked_finite(value.as<double>() * std::numbers::pi / 180.0);
+    });
+    quad.assign("z_layer", sprite.quad.z_layer, &ConfigView::as<int>);
+    quad.finish("Unknown sprite quad field");
+  }
 }
 
 inline void apply_fields(craft::plugin::LightConfig &light, MapReader &reader) {
   const auto nonnegative = [](const ConfigView &field) {
     const auto value = field.as<double>();
     if (value < 0.0) field.fail(field.mark(), "Expected a nonnegative value");
-    return value;
+    return field.checked_finite(value);
   };
   reader.assign("light_position", light.light_position_meters, decode_vec, Required::on_create);
   reader.assign("color", light.color, &ConfigDecoder<Color>::decode, Required::on_create);
@@ -337,8 +378,10 @@ inline void apply_fields(
   }
   if (const auto *engine = std::get_if<craft::plugin::EngineConfig>(&config.values);
       engine && engine->flicker_min > engine->flicker_max) {
-    const auto field =
-        value.optional("flicker_min").value_or(value.optional("flicker_max").value_or(value));
+    const auto flicker = value.optional("flicker");
+    const auto field = flicker ? flicker->optional("min_strength")
+                                     .value_or(flicker->optional("max_strength").value_or(*flicker))
+                               : value;
     field.fail(field.mark(), "Flicker minimum must not exceed maximum");
   }
 }

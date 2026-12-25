@@ -103,7 +103,7 @@ CraftConfig primary_config(double fuel_units = initial_fuel_units) {
        {{"fwd", "tank", "aft"}},
        {{"EnginePlugin",
          true,
-         EngineConfig{engine_isp_sec, engine_thrust_newtons, {1, 0}, {{"NTO", 1.0}}}}}},
+         EngineConfig{.isp_sec = engine_isp_sec, .thrust_newtons = engine_thrust_newtons, .propellant_ratio = {{"NTO", 1.0}}, .nozzle_angle_rad = std::numbers::pi / 2}}}},
       {"Tank",
        "tank",
        "Tank",
@@ -164,7 +164,7 @@ CraftConfig pod_first_config(double fuel_units = initial_fuel_units) {
        {{"fwd", "tank", "aft"}},
        {{"EnginePlugin",
          true,
-         EngineConfig{engine_isp_sec, engine_thrust_newtons, {1, 0}, {{"NTO", 1.0}}}}}},
+         EngineConfig{.isp_sec = engine_isp_sec, .thrust_newtons = engine_thrust_newtons, .propellant_ratio = {{"NTO", 1.0}}, .nozzle_angle_rad = std::numbers::pi / 2}}}},
   };
   return config;
 }
@@ -512,7 +512,10 @@ TEST_CASE("Headless mixed-density burn preserves the configured unit ratio") {
        {{"EnginePlugin",
          true,
          EngineConfig{
-             engine_isp_sec, engine_thrust_newtons, {1, 0}, {{"NTO", 1.0}, {"UDMH", 1.0}}
+             .isp_sec = engine_isp_sec,
+             .thrust_newtons = engine_thrust_newtons,
+             .propellant_ratio = {{"NTO", 1.0}, {"UDMH", 1.0}},
+             .nozzle_angle_rad = std::numbers::pi / 2
          }}}},
       {"Tank",
        "tank",

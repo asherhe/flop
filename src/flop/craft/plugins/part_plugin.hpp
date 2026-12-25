@@ -11,11 +11,11 @@
 #include <optional>
 #include <utility>
 
+#include "flop/craft/craft_context.hpp"
 #include "flop/craft/ids.hpp"
 #include "flop/orbit/state.hpp"
 
 namespace flop::craft {
-class CraftContext;
 class Part;
 
 // Control channels available from a plugin or from the craft as a whole.
@@ -63,6 +63,17 @@ public:
   [[nodiscard]] virtual ActuationCapability available_actuation(const CraftContext &) const {
     return {};
   }
+
+  // steering torque and thrust this plugin can deliver at the present moment,
+  // at current throttle and aerodynamic state. plugins without actuation
+  // authority report zero
+  [[nodiscard]] virtual ActuationCapacity actuation_capacity(const CraftContext &) const {
+    return {};
+  }
+
+  // prospective full-throttle burn performance for maneuver estimation,
+  // independent of current throttle. plugins that do not burn report zero
+  [[nodiscard]] virtual BurnEstimate burn_estimate(const CraftContext &) const { return {}; }
 
   // clear per-step outputs even when this plugin is disabled
   virtual void reset_step() {}

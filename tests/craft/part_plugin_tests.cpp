@@ -1,10 +1,14 @@
+#include <cstddef>
 #include <limits>
+#include <numbers>
 #include <string_view>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include "flop/craft/ids.hpp"
+#include "flop/craft/parts/part.hpp"
 #include "flop/craft/plugins/config.hpp"
 #include "flop/craft/plugins/part_plugin.hpp"
 #include "flop/craft/plugins/plugin_factory.hpp"
@@ -151,4 +155,41 @@ using flop::craft::plugin::TickPhase;
 TEST_CASE("PartPlugin reports the actuation phase by default") {
   const ReactionWheelPlugin wheel(ReactionWheelConfig{}, true);
   CHECK(wheel.tick_phase() == TickPhase::actuation);
+}
+
+namespace {
+using flop::Vec2d;
+using flop::craft::plugin::SpriteQuad;
+} // namespace
+
+
+
+
+TEST_CASE("A part installs and resolves multiple sprite plugins") {
+  const auto reg = registry();
+  flop::craft::Part part;
+  part.type_id = "Engine";
+  part.id = "engine_0";
+  SpriteConfig shroud;
+  shroud.quad = SpriteQuad{{}, {2.0, 1.5}, 0.0, 0};
+  SpriteConfig nozzle;
+  nozzle.quad = SpriteQuad{{}, {2.0, 1.5}, 0.0, 1};
+  part.plugins.push_back({"SpritePlugin", true, shroud, "shroud"});
+  part.plugins.push_back({"SpritePlugin", true, nozzle, "nozzle"});
+  part.install_plugins(reg, 0);
+  int sprite_count = 0;
+  for (const auto &plugin : part.installed_plugins())
+    if (dynamic_cast<const SpritePlugin *>(plugin.get())) ++sprite_count;
+  CHECK(sprite_count == 2);
+  const auto *shroud_plugin =
+      dynamic_cast<const SpritePlugin *>(part.find_plugin(flop::craft::PluginId("shroud")));
+  const auto *nozzle_plugin =
+      dynamic_cast<const SpritePlugin *>(part.find_plugin(flop::craft::PluginId("nozzle")));
+  REQUIRE(shroud_plugin);
+  REQUIRE(nozzle_plugin);
+  // each id resolves to its own installed sprite, so a bound nozzle drive
+  // cannot land on the shroud
+  CHECK(shroud_plugin != nozzle_plugin);
+  CHECK(shroud_plugin->id() == flop::craft::PluginId("shroud"));
+  CHECK(nozzle_plugin->id() == flop::craft::PluginId("nozzle"));
 }

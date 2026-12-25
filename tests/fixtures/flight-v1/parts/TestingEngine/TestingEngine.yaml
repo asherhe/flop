@@ -24,34 +24,56 @@ attachment_nodes:
     pos: { x: 0.0, y: -0.75 }
 
 plugins:
-  - id: sprite
+  - id: shroud
     type: SpritePlugin
-    size_meters: { x: 2.0, y: 1.5 }
-    pivot: { x: 0.5, y: 0.5 }
+    quad:
+      center: { x: 0.0, y: 0.0 }
+      size: { x: 2.0, y: 1.5 }
+      angle: 0.0
+      z_layer: 0
+    material:
+      id: material:craft/lit_sprite
+  - id: nozzle
+    type: SpritePlugin
+    quad:
+      center: { x: 0.0, y: 0.0 }
+      size: { x: 2.0, y: 1.5 }
+      angle: 0.0
+      z_layer: 1
     material:
       id: material:craft/lit_sprite
   - id: engine
     type: EnginePlugin
-    particle_emitters: { core: core, trail: trail }
-    nozzle:
-      position: { x: 0.0, y: -0.75 } # in part space
-      angle: 180.0 # nozzle local +y points out of the bell
-    # isp: 316 # s
+
     isp: 1000 # ridiculously good isp for testing
-    # thrust: 26.7 # kN
     thrust: 100 # better thrust for faster testing
-    thrust_dir: { x: 0.0, y: 1.0 }
     propellant_ratio:
       NTO: 1.5
       Hydrazine: 1.0
+
+    nozzle:
+      position: { x: 0.0, y: -0.75 } # in part space
+      angle: 180.0 # nozzle local +y points out of the bell
+
+    gimbal:
+      angle: 15 # deg, max gimbal from default
+      max_rate: 60 # deg per second
+      max_rate_time: 0.2 # seconds, zero to max rate
+      nozzle_sprite:
+        id: nozzle
+        pivot: { x: 0.0, y: 0.5625 }
 
     screen_shake:
       factor: 8.0
       frequency_hz: 12.0
 
-    flicker_speed: 12.8
-    flicker_min: 0.7
-    flicker_max: 1.9
+    particle_emitters: { core: core, trail: trail }
+
+    flicker:
+      light: light
+      speed: 12.8
+      min_strength: 0.7
+      max_strength: 1.9
 
   - id: light
     type: LightPlugin

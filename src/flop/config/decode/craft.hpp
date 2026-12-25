@@ -104,6 +104,18 @@ inline void resolve_craft_plugins(
             entries.fail(entries.mark(), "Unknown particle emitter definition");
           target = found->second;
         }
+        if (engine->gimbal && !engine->gimbal->nozzle_sprite_id.empty()) {
+          const auto found = instance_ids.find(engine->gimbal->nozzle_sprite_id);
+          if (found == instance_ids.end())
+            entries.fail(entries.mark(), "Unknown gimbal nozzle sprite definition");
+          engine->gimbal->nozzle_sprite_id = found->second;
+        }
+        if (!engine->flicker_light_id.empty()) {
+          const auto found = instance_ids.find(engine->flicker_light_id);
+          if (found == instance_ids.end())
+            entries.fail(entries.mark(), "Unknown flicker light definition");
+          engine->flicker_light_id = found->second;
+        }
       }
     }
     std::size_t plugin_index = 0;
@@ -123,6 +135,36 @@ inline void resolve_craft_plugins(
         if (std::ranges::find(claimed, target) != claimed.end())
           entries.at(p).fail(
               entries.at(p).mark(), "Particle emitter referenced more than once: " + target
+          );
+        claimed.push_back(target);
+      }
+      if (engine->gimbal && !engine->gimbal->nozzle_sprite_id.empty()) {
+        const auto &target = engine->gimbal->nozzle_sprite_id;
+        const auto found =
+            std::ranges::find(part.plugins, target, &craft::plugin::PartPluginConfig::id);
+        if (found == part.plugins.end() ||
+            !std::holds_alternative<craft::plugin::SpriteConfig>(found->values))
+          entries.at(p).fail(
+              entries.at(p).mark(), "Unknown or non-sprite nozzle sprite ID: " + target
+          );
+        if (std::ranges::find(claimed, target) != claimed.end())
+          entries.at(p).fail(
+              entries.at(p).mark(), "Nozzle sprite referenced more than once: " + target
+          );
+        claimed.push_back(target);
+      }
+      if (!engine->flicker_light_id.empty()) {
+        const auto &target = engine->flicker_light_id;
+        const auto found =
+            std::ranges::find(part.plugins, target, &craft::plugin::PartPluginConfig::id);
+        if (found == part.plugins.end() ||
+            !std::holds_alternative<craft::plugin::LightConfig>(found->values))
+          entries.at(p).fail(
+              entries.at(p).mark(), "Unknown or non-light flicker light ID: " + target
+          );
+        if (std::ranges::find(claimed, target) != claimed.end())
+          entries.at(p).fail(
+              entries.at(p).mark(), "Flicker light referenced more than once: " + target
           );
         claimed.push_back(target);
       }

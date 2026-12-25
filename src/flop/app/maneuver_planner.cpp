@@ -100,27 +100,13 @@ bool ManeuverNode::burn_satisfied() const {
 }
 
 std::optional<double> estimate_burn_duration(const craft::Craft &craft, Vec2d delta_v) {
-  constexpr double standard_gravity_m_per_s2 = 9.8; // Same conversion as EnginePlugin.
   const double magnitude = delta_v.length();
   if (magnitude == 0) return 0;
-  Vec2d thrust;
-  double mass_flow = 0;
-  const auto parts = craft.parts();
-  for (std::size_t i = 0; i < parts.size(); ++i) {
-    for (const auto &plugin : parts[i].installed_plugins()) {
-      const auto *engine = dynamic_cast<const craft::plugin::EnginePlugin *>(plugin.get());
-      if (!engine || !engine->enabled()) continue;
-      const auto &config = engine->config();
-      if (!(config.thrust_newtons > 0 && config.isp_sec > 0) || config.propellant_ratio.empty())
-        continue;
-      const auto dry = std::ranges::any_of(config.propellant_ratio, [&](const auto &propellant) {
-        return propellant.second > 0 && craft.resources().read(craft, i, propellant.first) <= 0;
-      });
-      if (dry) continue;
-      thrust += config.thrust_newtons * config.thrust_direction.rotate(parts[i].angle_rad);
-      mass_flow += config.thrust_newtons / (config.isp_sec * standard_gravity_m_per_s2);
-    }
-  }
+  // prospective full-throttle burn estimate in craft axes with its mass
+  // flow, available before ignition
+  const auto estimate = craft::burn_estimate(craft);
+  const Vec2d thrust = estimate.thrust_newtons;
+  const double mass_flow = estimate.mass_flow_kg_per_s;
   const double force = thrust.length();
   if (!(force > 0 && mass_flow > 0)) return {};
   const double exhaust_velocity = force / mass_flow;

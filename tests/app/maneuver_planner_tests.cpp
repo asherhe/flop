@@ -71,7 +71,7 @@ craft::CraftConfig aligned_burn_craft(double attitude_rad = 0.0) {
            {0, -2},
            0,
            {},
-           {{"EnginePlugin", true, EngineConfig{100.0, 980.0, {0, 1}, {{"NTO", 1.0}}}},
+           {{"EnginePlugin", true, EngineConfig{.isp_sec = 100.0, .thrust_newtons = 980.0, .propellant_ratio = {{"NTO", 1.0}}, .nozzle_angle_rad = std::numbers::pi}},
             {"ResourceContainerPlugin",
              true,
              ResourceConfig{{{"NTO", 100.0}}, {{"NTO", 100.0}}, {}}}}},

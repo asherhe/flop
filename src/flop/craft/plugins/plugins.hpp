@@ -1,5 +1,8 @@
 #pragma once
 
+#include <array>
+#include <cmath>
+#include <cstddef>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -102,6 +105,10 @@ public:
     return {.can_actuate_steering = config_.torque_newton_meters != 0.0};
   }
 
+  [[nodiscard]] ActuationCapacity actuation_capacity(const CraftContext &) const override {
+    return {.steering_torque_newton_meters = std::abs(config_.torque_newton_meters)};
+  }
+
   [[nodiscard]] const ReactionWheelConfig &config() const noexcept { return config_; }
 
 private:
@@ -116,7 +123,8 @@ private:
 class SpritePlugin : public PartPlugin {
 public:
   SpritePlugin(SpriteConfig config, bool enabled) :
-      PartPlugin(enabled), config_(std::make_shared<const SpriteConfig>(std::move(config))) {}
+      PartPlugin(enabled), quad_(config.quad),
+      config_(std::make_shared<const SpriteConfig>(std::move(config))) {}
 
   void tick(CraftContext & /*ctx*/, const StepState & /*step*/) override {}
 
@@ -125,7 +133,32 @@ public:
     return config_;
   }
 
+  // live quad geometry, starting at the authored placement. another plugin
+  // may drive it, as an engine drives its nozzle sprite about the gimbal
+  // pivot. rendering reads this state as-is
+  [[nodiscard]] const SpriteQuad &quad() const noexcept { return quad_; }
+  void set_quad(SpriteQuad quad) noexcept { quad_ = quad; }
+
+  // the quad's four corners in part axes, lower-left, lower-right, upper-right,
+  // upper-left, from the live quad state
+  [[nodiscard]] std::array<Vec2d, 4> corners() const {
+    const auto &quad = quad_;
+    const Vec2d half = quad.size_meters * 0.5;
+    const std::array<Vec2d, 4> local{{
+        {-half.x, -half.y},
+        {half.x, -half.y},
+        {half.x, half.y},
+        {-half.x, half.y},
+    }};
+    std::array<Vec2d, 4> result;
+    for (std::size_t i = 0; i < local.size(); ++i) {
+      result[i] = quad.center_meters + local[i].rotate(quad.angle_rad);
+    }
+    return result;
+  }
+
 private:
+  SpriteQuad quad_;
   std::shared_ptr<const SpriteConfig> config_;
 };
 
