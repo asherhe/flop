@@ -17,6 +17,7 @@
 #include "flop/craft/plugins/resource.hpp"
 #include "flop/craft/resource_type_config.hpp"
 #include "flop/craft/resources.hpp"
+#include "flop/math/utils.hpp"
 #include "flop/math/vec2.hpp"
 #include "flop/orbit/state.hpp"
 
@@ -489,4 +490,55 @@ TEST_CASE("Thrust direction and application point follow the animated gimbal ang
       flop::Vec2d{0.0, -0.75}.rotate_around({0.0, 0.5625}, angle);
   CHECK(loads[0].force_in_part_newtons.approx(expected_force, 1e-9, 1e-9));
   CHECK(loads[0].point_in_part_meters.approx(expected_point, 1e-9, 1e-9));
+}
+
+TEST_CASE("Autosteer with a burning gimbaling engine does not flicker steering") {
+  const auto universe = context();
+  auto parts = engine_part(
+      universe, gimbaled_engine(), ResourceConfig{{{"NTO", 1e6}}, {{"NTO", 1e6}}, {}}
+  );
+  parts[0].plugins.push_back({"ReactionWheelPlugin", true, ReactionWheelConfig{100.0}});
+  parts[0].install_plugins(universe.resources(), 0);
+  // center of mass above the nozzle mount, so gimbal torque authority is large
+  const MassProperties mass{1000.0, {0.0, 2.0}, 2000.0};
+  flop::craft::CraftControl control;
+  control.set_throttle(1.0);
+  CraftNewtonian newtonian;
+  CraftResources resources(parts, universe);
+  StubCraftContext ctx;
+  ctx.with_parts(parts)
+      .with_mutable_parts(parts)
+      .with_control(control)
+      .with_resources(resources)
+      .with_newtonian(newtonian)
+      .with_mass_properties(mass);
+  flop::craft::plugin::CommandPlugin command(flop::craft::plugin::CommandConfig{true}, true);
+  command.set_auto_steer_enabled(true, 0.0);
+  command.set_auto_steer_target(0.5);
+  auto &engine = engine_of(parts);
+  CHECK(flop::craft::actuation_capacity(ctx).steering_torque_newton_meters > 100.0);
+  flop::Vec2d velocity{};
+  constexpr double dt = 0.05;
+  int sign_switches = 0;
+  int previous_sign = 0;
+  for (int i = 0; i < 3000; ++i) {
+    newtonian.coast(mass.moment_of_inertia_kg_m2, dt);
+    control.reset_steering();
+    command.tick(ctx, {i * dt, dt});
+    const double steering = control.steering();
+    // count substantial steering flips, the flicker symptom, not capture noise
+    const int sign = steering > 0.1 ? 1 : steering < -0.1 ? -1 : 0;
+    if (sign != 0) {
+      if (previous_sign != 0 && sign != previous_sign) ++sign_switches;
+      previous_sign = sign;
+    }
+    engine.reset_step();
+    engine.tick(ctx, {i * dt, dt});
+    engine.settle_prepared(ctx, dt);
+    newtonian.apply_torque_at_part(0, 100.0 * steering);
+    newtonian.apply_impulse(parts, mass, velocity, dt);
+  }
+  INFO("steering sign switches: " << sign_switches);
+  CHECK(sign_switches <= 3);
+  CHECK(std::abs(flop::shortest_angle_delta(newtonian.angle_rad(), 0.5)) < 0.05);
 }

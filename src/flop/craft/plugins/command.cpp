@@ -9,19 +9,6 @@
 namespace flop::craft::plugin {
 namespace {
 
-double available_steering_torque(const CraftContext &ctx) {
-  double torque = 0.0;
-  for (const auto &part : ctx.parts()) {
-    for (const auto &plugin : part.installed_plugins()) {
-      if (const auto *wheel = dynamic_cast<const ReactionWheelPlugin *>(plugin.get());
-          wheel && wheel->enabled()) {
-        torque += wheel->config().torque_newton_meters;
-      }
-    }
-  }
-  return torque;
-}
-
 std::optional<Vec2d> hold_direction(AutoSteerMode mode, const StepState &step) {
   if (mode == AutoSteerMode::manual || mode == AutoSteerMode::maneuver) return std::nullopt;
 
@@ -147,7 +134,9 @@ void CommandPlugin::steer(const CraftContext &ctx, CraftControl &control, const 
     return;
   }
 
-  const double torque = available_steering_torque(ctx);
+  // polled steering authority at the present moment, including gimbal torque
+  // while burning, so controller gains match the torque demand will produce
+  const double torque = craft::actuation_capacity(ctx).steering_torque_newton_meters;
   const double inertia = ctx.mass_properties().moment_of_inertia_kg_m2;
   if (!positive_finite(torque) || !positive_finite(inertia) || !positive_finite(step.dt_sec)) {
     control.set_automatic_steering(0.0);
