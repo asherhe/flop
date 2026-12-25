@@ -80,9 +80,9 @@ plugins:
       angle: 180.0 # nozzle local +y points out of the bell
 
     gimbal:
-      angle: 15 # deg, max gimbal from default
-      max_rate: 60 # deg per second
-      max_rate_time: 0.2 # seconds, zero to max rate
+      angle: 8 # deg, max gimbal from default
+      max_rate: 120 # deg per second
+      max_rate_time: 0.1 # seconds, zero to max rate
       nozzle_sprite:
         id: nozzle
         pivot: { x: 0.0, y: 0.5625 } # (16, 3) px from the top-left, 0.0625 m/px

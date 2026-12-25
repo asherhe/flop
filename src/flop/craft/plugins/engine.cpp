@@ -172,7 +172,24 @@ void EnginePlugin::tick(CraftContext &ctx, const StepState &step) {
   // zero throttle, so the nozzle can be aimed before the burn commits
   if (config_.gimbal) {
     const double demand = std::clamp(ctx.control().steering(), -1.0, 1.0);
-    gimbal_target_rad_ = demand * config_.gimbal->max_angle_rad;
+    // placement-aware allocation: sign the demand by the torque a positive
+    // gimbal angle produces about the center of mass, so steering always
+    // torques the craft in the demanded direction wherever the engine sits.
+    // torque per unit angle is the cross product of the thrust application
+    // offset from the center of mass with the thrust direction derivative.
+    double sign = 1.0;
+    if (has_part()) {
+      const Vec2d application_craft =
+          part().position_meters +
+          nozzle_pose().position_meters.rotate(part().angle_rad);
+      const Vec2d offset_craft =
+          application_craft - ctx.mass_properties().center_of_mass_meters;
+      const Vec2d thrust_craft =
+          thrust_direction_part().rotate(part().angle_rad);
+      const Vec2d derivative_craft = Vec2d{-thrust_craft.y, thrust_craft.x};
+      if (offset_craft.cross(derivative_craft) < 0.0) sign = -1.0;
+    }
+    gimbal_target_rad_ = sign * demand * config_.gimbal->max_angle_rad;
     prepared_gimbal_duration_sec_ = step.pilot_locked ? 0.0 : step.dt_sec;
   }
 
