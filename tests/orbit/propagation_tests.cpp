@@ -226,6 +226,7 @@ TEST_CASE("Periapsis at zero mean anomaly is valid for all conics") {
     CHECK(seed.state.velocity.y == Approx(2.5 * (1 + e)));
   }
   CHECK_THROWS_AS(state_at_epoch_from_elements(0, 0, {1, 0, 0, 0}), std::invalid_argument);
+  CHECK_THROWS_AS(state_at_epoch_from_elements(1, 0, {0, 1, 0, 0}), std::invalid_argument);
 }
 
 TEST_CASE("Element initialization handles every conic with Unity's orientation convention") {

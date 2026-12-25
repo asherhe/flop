@@ -104,6 +104,8 @@ struct OrbitGeometry {
 
 // construct an orbit from orbital elements using kepler's equation for e < 1 or e > 1,
 // and barker's equation for exactly e == 1
+// zero angular momentum is rejected: these elements do not specify the energy
+// or length scale of a radial orbit; use a cartesian orbit state for radial flight
 [[nodiscard]] OrbitState state_at_epoch_from_elements(
     double mu, double epoch, OrbitalElements elements, OriginId origin_id = {}
 );

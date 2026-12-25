@@ -135,7 +135,7 @@ void append_flight_hud(FlightDrawData &frame, const world::Universe &world, worl
     add("Ap " + format_distance(conic.apoapsis - radius), HudAnchor::top_left, {inset, apsis_y});
     apsis_y += 11;
   }
-  if (std::isfinite(conic.periapsis) && conic.periapsis > 0)
+  if (std::isfinite(conic.periapsis) && conic.periapsis >= 0)
     add("Pe " + format_distance(conic.periapsis - radius), HudAnchor::top_left, {inset, apsis_y});
 
   const auto &control = craft->control();
