@@ -81,8 +81,7 @@ target_compile_definitions(flop_physics_benchmark PRIVATE
     FLOP_ENABLE_EXACT_TICK_ACCESS FLOP_ENABLE_PHYSICS_ACCESS
     FLOP_BENCHMARK_SCENARIO="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/warp-v1.yaml")
 
-target_compile_definitions(flop_core_tests PRIVATE FLOP_ENABLE_EXACT_TICK_ACCESS FLOP_ENABLE_PHYSICS_ACCESS
-    FLOP_SCREENSHOT_DIR="${CMAKE_BINARY_DIR}/screenshots")
+target_compile_definitions(flop_core_tests PRIVATE FLOP_ENABLE_EXACT_TICK_ACCESS FLOP_ENABLE_PHYSICS_ACCESS)
 target_compile_definitions(flop_app_tests PRIVATE FLOP_ENABLE_EXACT_TICK_ACCESS FLOP_ENABLE_PHYSICS_ACCESS)
 
 add_executable(flop_terrain_ccd_benchmark EXCLUDE_FROM_ALL physics/terrain_ccd_benchmark.cpp)
