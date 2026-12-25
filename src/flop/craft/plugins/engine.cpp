@@ -59,10 +59,21 @@ void EnginePlugin::drive_nozzle_sprite() noexcept {
 }
 
 Vec2d EnginePlugin::thrust_direction_part() const noexcept {
+  return thrust_direction_part(gimbal_angle_rad_);
+}
+
+Vec2d EnginePlugin::thrust_direction_part(double gimbal_angle_rad) const noexcept {
   // the nozzle's local +y is the exhaust direction; thrust pushes the opposite
   // way. fold in the animated gimbal so thrust, particles, and sprite agree.
-  const double exhaust_angle = config_.nozzle_angle_rad + gimbal_angle_rad_;
+  const double exhaust_angle = config_.nozzle_angle_rad + gimbal_angle_rad;
   return Vec2d{0.0, -1.0}.rotate(exhaust_angle);
+}
+
+// the light bound by flicker.light, or none when unbound. the authored
+// binding is authoritative, never the first light on the part
+LightPlugin *flicker_light(Part &part, const EngineConfig &config) {
+  if (config.flicker_light_id.empty()) return nullptr;
+  return dynamic_cast<LightPlugin *>(part.find_plugin(PluginId{config.flicker_light_id}));
 }
 
 void EnginePlugin::advance_gimbal(double dt_sec) noexcept {
@@ -128,7 +139,7 @@ void EnginePlugin::update_nozzle_frame(const world::CoordFrameSnapshot &part_fra
 void EnginePlugin::clear_effect_strengths() noexcept {
   output_fraction_ = 0.0;
   if (!has_part()) return;
-  if (auto *light = part().get_plugin<LightPlugin>()) light->set_strength(0.0);
+  if (auto *light = flicker_light(part(), config_)) light->set_strength(0.0);
   for (const auto id : particle_emitters_)
     if (auto *emitter = dynamic_cast<ParticlePlugin *>(part().find_plugin(id)))
       emitter->set_emission_strength(0.0);
@@ -256,7 +267,7 @@ void EnginePlugin::tick(CraftContext &ctx, const StepState &step) {
         emitter && emitter->enabled())
       emitter->set_emission_strength(output);
 
-  if (auto *light = part.get_plugin<LightPlugin>(); light && light->enabled()) {
+  if (auto *light = flicker_light(part, config_); light && light->enabled()) {
     auto seed = noise_seed(14695981039346656037ULL ^ ctx.runtime_id(), part.id);
     seed = detail::noise_mix(seed ^ static_cast<std::uint64_t>(part.id.size()));
     seed = noise_seed(seed, light->id().value());
@@ -277,11 +288,24 @@ void EnginePlugin::tick(CraftContext &ctx, const StepState &step) {
   // actually commits
   prepared_mixture_scale_per_sec_ = step.dt_sec > 0.0 ? mixture_scale / step.dt_sec : 0.0;
   prepared_duration_sec_ = step.dt_sec;
-  // thrust direction and application point both follow the animated gimbal:
-  // the thrust acts at the gimballed nozzle mount, opposite the exhaust
-  const auto pose = nozzle_pose();
+  // thrust direction and application point follow the animated gimbal angle
+  // this step commits to, previewed by advancing a copy of the integrator.
+  // settlement advances the real angle to the same value, so thrust, sprite,
+  // and particles all read one angle in one step
+  double committed_angle_rad = gimbal_angle_rad_;
+  if (config_.gimbal && prepared_gimbal_duration_sec_ > 0.0) {
+    const double saved_angle_rad = gimbal_angle_rad_;
+    const double saved_rate_rad_per_s = gimbal_rate_rad_per_s_;
+    advance_gimbal(prepared_gimbal_duration_sec_);
+    committed_angle_rad = gimbal_angle_rad_;
+    gimbal_angle_rad_ = saved_angle_rad;
+    gimbal_rate_rad_per_s_ = saved_rate_rad_per_s;
+  }
+  const auto pose = nozzle_pose(committed_angle_rad);
   ctx.newtonian().apply_force_at_part(
-      part_index(), pose.position_meters, thrust_newtons * thrust_direction_part()
+      part_index(),
+      pose.position_meters,
+      thrust_newtons * thrust_direction_part(committed_angle_rad)
   );
 }
 

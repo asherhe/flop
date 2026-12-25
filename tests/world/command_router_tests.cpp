@@ -272,6 +272,7 @@ TEST_CASE("engine enable commands clear effects without a world tick") {
   auto config = pod_craft("Engine test");
   flop::craft::plugin::EngineConfig engine_config;
   engine_config.particle_emitters = {"ParticlePlugin"};
+  engine_config.flicker_light_id = "LightPlugin";
   config.parts[0].plugins.push_back({"EnginePlugin", true, engine_config});
   config.parts[0].plugins.push_back(
       {"ParticlePlugin", true, flop::craft::plugin::ParticleConfig{}}

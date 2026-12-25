@@ -85,7 +85,9 @@ EnginePlugin &engine_of(std::vector<Part> &parts);
 
 TEST_CASE("engine transitions clear controlled outputs without a simulation step") {
   const auto universe = context();
-  auto parts = engine_part(universe, EngineConfig{}, ResourceConfig{}, true);
+  EngineConfig engine_config;
+  engine_config.flicker_light_id = "LightPlugin";
+  auto parts = engine_part(universe, engine_config, ResourceConfig{}, true);
   flop::craft::plugin::LightConfig light_config;
   light_config.strength = 0.0;
   parts[0].plugins.push_back({"LightPlugin", true, light_config});
@@ -119,6 +121,7 @@ TEST_CASE("engine light follows propellant-limited thrust and simulation time") 
   const auto universe = context();
   const double prop_flow = 1000.0 / (200.0 * standard_gravity);
   EngineConfig config{.isp_sec = 200.0, .thrust_newtons = 1000.0, .propellant_ratio = {{"NTO", 1.0}}};
+  config.flicker_light_id = "LightPlugin";
   config.flicker_speed = 2.0;
   config.flicker_min = 1.3;
   config.flicker_max = 1.3;
@@ -161,6 +164,7 @@ TEST_CASE("engine light follows propellant-limited thrust and simulation time") 
 TEST_CASE("engine flicker is deterministic and independent across craft") {
   const auto universe = context();
   EngineConfig config{.isp_sec = 200.0, .thrust_newtons = 1000.0, .propellant_ratio = {{"NTO", 1.0}}};
+  config.flicker_light_id = "LightPlugin";
   config.flicker_speed = 1.0;
   config.flicker_min = 0.0;
   config.flicker_max = 2.0;
@@ -437,7 +441,7 @@ TEST_CASE("Gimbal angle eases toward a steering target and clamps to the authore
   CraftNewtonian newtonian;
   CraftResources resources(parts, universe);
   StubCraftContext ctx;
-  ctx.with_parts(parts).with_mutable_parts(parts).with_control(control).with_resources(resources).with_newtonian(newtonian);
+  ctx.with_parts(parts).with_mutable_parts(parts).with_control(control).with_resources(resources).with_newtonian(newtonian).with_mass_properties(MassProperties{1000.0, {0.0, -2.0}, 1000.0});
 
   auto &engine = engine_of(parts);
   CHECK(engine.gimbal_angle_rad() == Approx(0.0));
@@ -466,25 +470,17 @@ TEST_CASE("Thrust direction and application point follow the animated gimbal ang
   CraftNewtonian newtonian;
   CraftResources resources(parts, universe);
   StubCraftContext ctx;
-  ctx.with_parts(parts).with_mutable_parts(parts).with_control(control).with_resources(resources).with_newtonian(newtonian);
+  ctx.with_parts(parts).with_mutable_parts(parts).with_control(control).with_resources(resources).with_newtonian(newtonian).with_mass_properties(MassProperties{1000.0, {0.0, -2.0}, 1000.0});
   auto &engine = engine_of(parts);
 
-  // at rest the gimbal is zero: thrust points +y, applied at the un-rotated nozzle mount
+  // thrust in a step uses the angle that step commits to: the same angle
+  // settlement leaves the animated gimbal at, so consumers agree
   engine.tick(ctx, {0.0, 0.01});
   auto loads = newtonian.pending_part_loads();
   REQUIRE(loads.size() == 1);
-  CHECK(loads[0].force_in_part_newtons.approx({0, 1000}));
-  CHECK(loads[0].point_in_part_meters.approx({0.0, -0.75}));
   engine.settle_prepared(ctx, 0.01);
   const double angle = engine.gimbal_angle_rad();
   CHECK(angle > 0.0);
-
-  // next step: thrust and application point both reflect the advanced angle
-  newtonian.clear_part_loads();
-  engine.reset_step();
-  engine.tick(ctx, {0.01, 0.01});
-  loads = newtonian.pending_part_loads();
-  REQUIRE(loads.size() == 1);
   const flop::Vec2d expected_force = flop::Vec2d{0, 1}.rotate(angle) * 1000.0;
   const flop::Vec2d expected_point =
       flop::Vec2d{0.0, -0.75}.rotate_around({0.0, 0.5625}, angle);

@@ -147,6 +147,11 @@ inline void resolve_craft_plugins(
           entries.at(p).fail(
               entries.at(p).mark(), "Unknown or non-sprite nozzle sprite ID: " + target
           );
+        if (std::ranges::find(claimed, target) != claimed.end())
+          entries.at(p).fail(
+              entries.at(p).mark(), "Nozzle sprite referenced more than once: " + target
+          );
+        claimed.push_back(target);
       }
       if (!engine->flicker_light_id.empty()) {
         const auto &target = engine->flicker_light_id;
@@ -157,6 +162,11 @@ inline void resolve_craft_plugins(
           entries.at(p).fail(
               entries.at(p).mark(), "Unknown or non-light flicker light ID: " + target
           );
+        if (std::ranges::find(claimed, target) != claimed.end())
+          entries.at(p).fail(
+              entries.at(p).mark(), "Flicker light referenced more than once: " + target
+          );
+        claimed.push_back(target);
       }
     }
   }

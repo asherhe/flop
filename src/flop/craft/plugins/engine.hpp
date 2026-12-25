@@ -38,6 +38,7 @@ public:
     clear_effect_strengths();
     prepared_mixture_scale_per_sec_ = 0.0;
     prepared_duration_sec_ = 0.0;
+    prepared_gimbal_duration_sec_ = 0.0;
   }
 
   [[nodiscard]] const EngineConfig &config() const noexcept { return config_; }
@@ -62,7 +63,9 @@ public:
   // position rotates about the gimbal pivot and the gimbal angle adds to the
   // nozzle angle. the nozzle's positive y axis is the exhaust direction.
   [[nodiscard]] world::CoordPose nozzle_pose() const noexcept {
-    const double gimbal = gimbal_angle_rad_;
+    return nozzle_pose(gimbal_angle_rad_);
+  }
+  [[nodiscard]] world::CoordPose nozzle_pose(double gimbal) const noexcept {
     const Vec2d pivot = config_.gimbal ? config_.gimbal->pivot_meters : Vec2d{};
     return {
         config_.nozzle_position_meters.rotate_around(pivot, gimbal),
@@ -77,6 +80,7 @@ private:
   // thrust direction in part axes for the current animated gimbal: opposite the
   // nozzle exhaust, so a positive nozzle +y exhaust pushes the craft the other way
   [[nodiscard]] Vec2d thrust_direction_part() const noexcept;
+  [[nodiscard]] Vec2d thrust_direction_part(double gimbal_angle_rad) const noexcept;
   // advance the animated gimbal toward its target over dt, acceleration-limited
   void advance_gimbal(double dt_sec) noexcept;
   // write the bound nozzle sprite quad from the animated gimbal angle: the
