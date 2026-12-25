@@ -187,6 +187,9 @@ TEST_CASE("A part installs and resolves multiple sprite plugins") {
       dynamic_cast<const SpritePlugin *>(part.find_plugin(flop::craft::PluginId("nozzle")));
   REQUIRE(shroud_plugin);
   REQUIRE(nozzle_plugin);
-  CHECK(shroud_plugin->config().quad.z_layer == 0);
-  CHECK(nozzle_plugin->config().quad.z_layer == 1);
+  // each id resolves to its own installed sprite, so a bound nozzle drive
+  // cannot land on the shroud
+  CHECK(shroud_plugin != nozzle_plugin);
+  CHECK(shroud_plugin->id() == flop::craft::PluginId("shroud"));
+  CHECK(nozzle_plugin->id() == flop::craft::PluginId("nozzle"));
 }

@@ -74,6 +74,7 @@ std::vector<Part> engine_part(
   if (emitter) engine.particle_emitters = {"ParticlePlugin"};
   const bool nozzle_sprite = engine.gimbal && !engine.gimbal->nozzle_sprite_id.empty();
   const std::string nozzle_sprite_id = nozzle_sprite ? engine.gimbal->nozzle_sprite_id : "";
+  const std::string flicker_light_id = engine.flicker_light_id;
   part.plugins.push_back({"EnginePlugin", true, std::move(engine)});
   if (nozzle_sprite) {
     flop::craft::plugin::PartPluginConfig sprite{
@@ -81,6 +82,13 @@ std::vector<Part> engine_part(
     };
     sprite.id = nozzle_sprite_id;
     part.plugins.push_back(sprite);
+  }
+  if (!flicker_light_id.empty()) {
+    flop::craft::plugin::LightConfig light_config;
+    light_config.strength = 0.0;
+    flop::craft::plugin::PartPluginConfig light{"LightPlugin", true, light_config};
+    light.id = flicker_light_id;
+    part.plugins.push_back(light);
   }
   part.plugins.push_back({"ResourceContainerPlugin", true, std::move(tank)});
   if (emitter)
@@ -97,10 +105,6 @@ TEST_CASE("engine transitions clear controlled outputs without a simulation step
   EngineConfig engine_config;
   engine_config.flicker_light_id = "LightPlugin";
   auto parts = engine_part(universe, engine_config, ResourceConfig{}, true);
-  flop::craft::plugin::LightConfig light_config;
-  light_config.strength = 0.0;
-  parts[0].plugins.push_back({"LightPlugin", true, light_config});
-  parts[0].install_plugins(universe.resources(), 0);
   auto &engine = engine_of(parts);
   auto *emitter = parts[0].get_plugin<flop::craft::plugin::ParticlePlugin>();
   auto *light = parts[0].get_plugin<flop::craft::plugin::LightPlugin>();
@@ -137,10 +141,6 @@ TEST_CASE("engine light follows propellant-limited thrust and simulation time") 
   auto parts = engine_part(
       universe, config, ResourceConfig{{{"NTO", 1000}}, {{"NTO", 0.25 * prop_flow}}, {}}, true
   );
-  flop::craft::plugin::LightConfig light_config;
-  light_config.strength = 0.0;
-  parts[0].plugins.push_back({"LightPlugin", true, light_config});
-  parts[0].install_plugins(universe.resources(), 0);
   auto *light = parts[0].get_plugin<flop::craft::plugin::LightPlugin>();
   auto *emitter = parts[0].get_plugin<flop::craft::plugin::ParticlePlugin>();
   REQUIRE(light);
@@ -178,10 +178,6 @@ TEST_CASE("engine flicker is deterministic and independent across craft") {
   config.flicker_min = 0.0;
   config.flicker_max = 2.0;
   auto parts = engine_part(universe, config, ResourceConfig{{{"NTO", 1000}}, {{"NTO", 1000}}, {}});
-  flop::craft::plugin::LightConfig light_config;
-  light_config.strength = 0.0;
-  parts[0].plugins.push_back({"LightPlugin", true, light_config});
-  parts[0].install_plugins(universe.resources(), 0);
   auto *light = parts[0].get_plugin<flop::craft::plugin::LightPlugin>();
   REQUIRE(light);
   flop::craft::CraftControl control;
