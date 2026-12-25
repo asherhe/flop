@@ -19,13 +19,6 @@ namespace flop::craft::plugin {
 
 enum class ParticleEmitterRole { core, trail };
 
-// how an engine drives a bound nozzle sprite: the pivot it rotates about and
-// the animated gimbal angle to apply, both in part axes
-struct NozzleSpriteDrive {
-  Vec2d pivot_meters;
-  double angle_rad{};
-};
-
 // a rocket engine. while the throttle is open it burns its configured
 // propellant mixture at the rate the rocket equation demands, scales thrust
 // down to whatever propellant it can actually draw, drains that propellant from
@@ -64,10 +57,6 @@ public:
   // nominal thrust direction in part axes at the current animated gimbal:
   // opposite the nozzle exhaust (nozzle local +y)
   [[nodiscard]] Vec2d thrust_direction_meters() const noexcept { return thrust_direction_part(); }
-  // if the given plugin is this engine's bound nozzle sprite, the pivot and
-  // animated angle to drive it with
-  [[nodiscard]] std::optional<NozzleSpriteDrive> nozzle_sprite_drive(const PluginId &id) const;
-
   // nozzle mount in part axes, with the animated gimbal applied: the mount
   // position rotates about the gimbal pivot and the gimbal angle adds to the
   // nozzle angle. the nozzle's positive y axis is the exhaust direction.
@@ -89,6 +78,11 @@ private:
   [[nodiscard]] Vec2d thrust_direction_part() const noexcept;
   // advance the animated gimbal toward its target over dt, acceleration-limited
   void advance_gimbal(double dt_sec) noexcept;
+  // write the bound nozzle sprite quad from the animated gimbal angle: the
+  // authored centroid rotates about the gimbal pivot and the authored angle
+  // offsets by the gimbal angle. the engine owns this state, rendering reads
+  // the sprite quad as-is
+  void drive_nozzle_sprite() noexcept;
   [[nodiscard]] bool has_usable_mixture() const noexcept;
   [[nodiscard]] bool has_usable_propellant(const CraftContext &ctx) const;
   [[nodiscard]] double available_propellant_fraction(

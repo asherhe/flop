@@ -45,10 +45,17 @@ std::optional<ParticleEmitterRole> EnginePlugin::particle_role(const PluginId &i
   return std::nullopt;
 }
 
-std::optional<NozzleSpriteDrive> EnginePlugin::nozzle_sprite_drive(const PluginId &id) const {
-  if (!config_.gimbal || config_.gimbal->nozzle_sprite_id.empty()) return std::nullopt;
-  if (config_.gimbal->nozzle_sprite_id != id.value()) return std::nullopt;
-  return NozzleSpriteDrive{config_.gimbal->pivot_meters, gimbal_angle_rad_};
+void EnginePlugin::drive_nozzle_sprite() noexcept {
+  if (!config_.gimbal || config_.gimbal->nozzle_sprite_id.empty() || !has_part()) return;
+  auto *sprite = dynamic_cast<SpritePlugin *>(
+      part().find_plugin(PluginId{config_.gimbal->nozzle_sprite_id})
+  );
+  if (!sprite) return;
+  SpriteQuad quad = sprite->config().quad;
+  quad.center_meters =
+      quad.center_meters.rotate_around(config_.gimbal->pivot_meters, gimbal_angle_rad_);
+  quad.angle_rad += gimbal_angle_rad_;
+  sprite->set_quad(quad);
 }
 
 Vec2d EnginePlugin::thrust_direction_part() const noexcept {
@@ -191,6 +198,7 @@ void EnginePlugin::tick(CraftContext &ctx, const StepState &step) {
     }
     gimbal_target_rad_ = sign * demand * config_.gimbal->max_angle_rad;
     prepared_gimbal_duration_sec_ = step.pilot_locked ? 0.0 : step.dt_sec;
+    drive_nozzle_sprite();
   }
 
   const double throttle = ctx.control().throttle();
@@ -258,6 +266,7 @@ void EnginePlugin::settle_prepared(CraftContext &ctx, double committed_dt_sec) {
     if (gimbal_duration > 0.0) {
       prepared_gimbal_duration_sec_ -= gimbal_duration;
       advance_gimbal(gimbal_duration);
+      drive_nozzle_sprite();
     }
   }
   const double duration = std::clamp(committed_dt_sec, 0.0, prepared_duration_sec_);

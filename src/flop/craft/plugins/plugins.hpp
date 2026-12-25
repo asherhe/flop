@@ -118,7 +118,8 @@ private:
 class SpritePlugin : public PartPlugin {
 public:
   SpritePlugin(SpriteConfig config, bool enabled) :
-      PartPlugin(enabled), config_(std::make_shared<const SpriteConfig>(std::move(config))) {}
+      PartPlugin(enabled), quad_(config.quad),
+      config_(std::make_shared<const SpriteConfig>(std::move(config))) {}
 
   void tick(CraftContext & /*ctx*/, const StepState & /*step*/) override {}
 
@@ -127,15 +128,16 @@ public:
     return config_;
   }
 
+  // live quad geometry, starting at the authored placement. another plugin
+  // may drive it, as an engine drives its nozzle sprite about the gimbal
+  // pivot. rendering reads this state as-is
+  [[nodiscard]] const SpriteQuad &quad() const noexcept { return quad_; }
+  void set_quad(SpriteQuad quad) noexcept { quad_ = quad; }
+
   // the quad's four corners in part axes, lower-left, lower-right, upper-right,
-  // upper-left. the centroid rotation (quad.angle_rad) is applied about the
-  // centroid; pivot_rotation_rad then rotates the whole quad, centroid
-  // included, about pivot_meters (in part axes). a zero pivot rotation leaves
-  // the quad at its authored placement.
-  [[nodiscard]] std::array<Vec2d, 4> corners(
-      Vec2d pivot_meters = {}, double pivot_rotation_rad = 0.0
-  ) const {
-    const auto &quad = config_->quad;
+  // upper-left, from the live quad state
+  [[nodiscard]] std::array<Vec2d, 4> corners() const {
+    const auto &quad = quad_;
     const Vec2d half = quad.size_meters * 0.5;
     const std::array<Vec2d, 4> local{{
         {-half.x, -half.y},
@@ -145,13 +147,13 @@ public:
     }};
     std::array<Vec2d, 4> result;
     for (std::size_t i = 0; i < local.size(); ++i) {
-      const Vec2d placed = quad.center_meters + local[i].rotate(quad.angle_rad);
-      result[i] = placed.rotate_around(pivot_meters, pivot_rotation_rad);
+      result[i] = quad.center_meters + local[i].rotate(quad.angle_rad);
     }
     return result;
   }
 
 private:
+  SpriteQuad quad_;
   std::shared_ptr<const SpriteConfig> config_;
 };
 

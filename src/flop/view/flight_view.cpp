@@ -597,23 +597,11 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
         if (!plugin->enabled()) continue;
         if (const auto *sprite = dynamic_cast<const craft::plugin::SpritePlugin *>(plugin.get())) {
           if (!draw_sprites) continue;
-          // a gimbaled nozzle sprite rotates its whole quad about the engine's
-          // pivot, matching the physics and particle direction
-          Vec2d pivot_meters{};
-          double pivot_rotation_rad = 0.0;
-          for (const auto &other : part.installed_plugins()) {
-            const auto *engine =
-                dynamic_cast<const craft::plugin::EnginePlugin *>(other.get());
-            if (!engine) continue;
-            if (const auto drive = engine->nozzle_sprite_drive(plugin->id())) {
-              pivot_meters = drive->pivot_meters;
-              pivot_rotation_rad = drive->angle_rad;
-              break;
-            }
-          }
+          // sprite quad state is driven by its owning plugin, as an engine
+          // drives its nozzle sprite. culling and drawing read the same corners
           // A sprite may extend beyond its collider. Test its projected quad independently
           // of the craft center and the reach of any mounted lights.
-          const auto corners = sprite->corners(pivot_meters, pivot_rotation_rad);
+          const auto corners = sprite->corners();
           std::array<PointF, 4> pixels;
           for (std::size_t i = 0; i < corners.size(); ++i)
             pixels[i] = project(part_position + corners[i].rotate(pose.angle_rad));
@@ -623,12 +611,9 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
               top.y > result.viewport.height)
             continue;
 
-          // the quad centroid in part axes, rotated about the pivot when gimbaled
-          const Vec2d centroid =
-              sprite->config().quad.center_meters.rotate_around(pivot_meters, pivot_rotation_rad);
-          const Vec2d centroid_world = part_position + centroid.rotate(pose.angle_rad);
-          const double sprite_angle =
-              pose.angle_rad + sprite->config().quad.angle_rad + pivot_rotation_rad;
+          const Vec2d centroid_world =
+              part_position + sprite->quad().center_meters.rotate(pose.angle_rad);
+          const double sprite_angle = pose.angle_rad + sprite->quad().angle_rad;
           result.sprites.push_back({
               id,
               part.part_id(),
@@ -636,7 +621,7 @@ FlightDrawData build_flight(const camera::State &camera, const FlightBuildInputs
               centroid_world,
               project(centroid_world),
               sprite_angle - result.orientation_rad,
-              sprite->config().quad.z_layer,
+              sprite->quad().z_layer,
               sprite->visual(),
               pixels,
           });
