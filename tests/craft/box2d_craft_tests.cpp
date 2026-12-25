@@ -350,7 +350,7 @@ TEST_CASE(
   const double initial_tank_mass_kg = physics.part_mass_kg(id, TANK);
   const double engine_angle_rad = physics.part_states(id)[ENGINE].pose.angle_rad;
   const Vec2d impulse =
-      engine->thrust_direction_meters().rotate(engine_angle_rad) *
+      engine->thrust_direction().rotate(engine_angle_rad) *
       (config.thrust_newtons * DT_SEC);
 
   craft.control().set_throttle(1);

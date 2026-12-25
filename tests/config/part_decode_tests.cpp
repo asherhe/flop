@@ -437,7 +437,7 @@ TEST_CASE("Sprite patches merge authored fields and reset them when switching ma
       "SpritePlugin",
       ConfigView(
           YAML::Load(
-              "quad: {size: {x: 1, y: 1}}\n"
+              "quad: {center: {x: 0, y: 0}, size: {x: 1, y: 1}}\n"
               "material:\n  id: material:craft/lit_sprite\n  blend: alpha\n"
               "  resources:\n    cbuffers:\n"
               "      FixtureLighting: {sun_direction: [0, 0, 1, 0], sun_color: [1, 1, 1, 1]}\n"
@@ -505,7 +505,7 @@ TEST_CASE("Sprite quad geometry decodes and rejects nonpositive dimensions") {
   auto defaults = flop::config::decode_part_plugin(
       "SpritePlugin",
       ConfigView(
-          YAML::Load("quad: {size: {x: 2, y: 1.75}}\nmaterial: {id: material:test/sprite}\n"),
+          YAML::Load("quad: {center: {x: 0, y: 0}, size: {x: 2, y: 1.75}}\nmaterial: {id: material:test/sprite}\n"),
           "part.yaml"
       )
   );
@@ -514,7 +514,7 @@ TEST_CASE("Sprite quad geometry decodes and rejects nonpositive dimensions") {
   CHECK(defaulted.z_layer == 0);
   CHECK_THROWS_WITH(
       flop::config::apply_part_plugin_fields(
-          sprite, ConfigView(YAML::Load("quad: {size: {x: 0, y: 2}}"), "part.yaml")
+          sprite, ConfigView(YAML::Load("quad: {center: {x: 0, y: 0}, size: {x: 0, y: 2}}"), "part.yaml")
       ),
       ContainsSubstring("[quad.size.x]")
   );

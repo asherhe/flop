@@ -190,7 +190,7 @@ inline void apply_fields(craft::plugin::SpriteConfig &sprite, MapReader &reader)
   }
   if (const auto field = reader.read("quad", Required::on_create)) {
     MapReader quad(*field, reader.mode());
-    quad.assign("center", sprite.quad.center_meters, decode_vec);
+    quad.assign("center", sprite.quad.center_meters, decode_vec, Required::on_create);
     quad.assign(
         "size",
         sprite.quad.size_meters,

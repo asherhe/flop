@@ -88,7 +88,7 @@ parts:
       - id: shroud-9a3c38b6-5c60-42a7-a4dc-206969b1ff4a
         definition: shroud
         enabled: true
-      - id: nozzle-5d7f2a10-6c71-4b8e-9f2a-1c0b3e4a5f6d
+      - id: nozzle-b46a5077-f996-4202-ae20-776a18241289
         definition: nozzle
         enabled: true
       - id: engine-9065dc13-ed86-4141-bec0-7504676a2d6f

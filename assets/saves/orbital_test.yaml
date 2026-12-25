@@ -99,7 +99,7 @@ craft:
           - id: shroud-a90b2a8e-0900-435e-b12d-3e1cb8a125de
             definition: shroud
             enabled: true
-          - id: nozzle-a90b2a8e-0900-435e-b12d-3e1cb8a125df
+          - id: nozzle-9ad43d5f-3802-4c26-8f47-de44477c5988
             definition: nozzle
             enabled: true
           - id: engine-64cfe62f-9f87-4310-934f-d9b78aceccb6
@@ -204,7 +204,7 @@ craft:
           - id: shroud-6ccb0822-0b9f-49f5-8bec-adfc74564309
             definition: shroud
             enabled: true
-          - id: nozzle-6ccb0822-0b9f-49f5-8bec-adfc7456430a
+          - id: nozzle-6dad04a4-81c8-4b32-a88a-8d76c637e987
             definition: nozzle
             enabled: true
           - id: engine-6ecc25ee-9fef-4e1d-99e0-ac0365568931

@@ -58,7 +58,7 @@ public:
   [[nodiscard]] double gimbal_angle_rad() const noexcept { return gimbal_angle_rad_; }
   // nominal thrust direction in part axes at the current animated gimbal:
   // opposite the nozzle exhaust (nozzle local +y)
-  [[nodiscard]] Vec2d thrust_direction_meters() const noexcept { return thrust_direction_part(); }
+  [[nodiscard]] Vec2d thrust_direction() const noexcept { return thrust_direction_part(); }
   // nozzle mount in part axes, with the animated gimbal applied: the mount
   // position rotates about the gimbal pivot and the gimbal angle adds to the
   // nozzle angle. the nozzle's positive y axis is the exhaust direction.
