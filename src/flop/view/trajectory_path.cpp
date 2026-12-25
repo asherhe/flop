@@ -219,7 +219,11 @@ TrajectoryPath sample_path(
 
   TrajectoryPath path{seed.origin_id, {start}, closed};
   path.seed = seed;
-  const double tolerance = geometry.semilatus_rectum * chord_error_fraction;
+  const double tolerance_scale =
+      std::abs(geometry.eccentricity - 1) < 1e-6
+          ? std::max(geometry.semilatus_rectum, start.position_meters.length() * 0.01)
+          : geometry.semilatus_rectum;
+  const double tolerance = tolerance_scale * chord_error_fraction;
   const auto sample_at = [&](double ut) {
     return TrajectorySample{
         ut, closed && ut == end ? path.samples.front().position_meters : propagator.position_at(ut)
@@ -227,7 +231,10 @@ TrajectoryPath sample_path(
   };
   const auto add_apsis = [&](OrbitMarkerKind kind, std::optional<double> time) {
     if (!time || *time < begin || *time > end) return;
-    path.markers.push_back({kind, sample_at(*time)});
+    const auto sample = kind == OrbitMarkerKind::periapsis && geometry.semilatus_rectum == 0
+                            ? TrajectorySample{*time, {}}
+                            : sample_at(*time);
+    path.markers.push_back({kind, sample});
   };
   add_apsis(OrbitMarkerKind::periapsis, apsides.periapsis_ut);
   add_apsis(OrbitMarkerKind::apoapsis, apsides.apoapsis_ut);

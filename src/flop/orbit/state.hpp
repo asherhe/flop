@@ -50,7 +50,8 @@ struct SteeringBasis {
   std::optional<Vec2d> radial_out;
 };
 
-// Use sampled native velocity and the established orbit orientation from its seed.
+// use sampled native velocity and the established orbit orientation from its seed.
+// for zero orientation, choose the counterclockwise perpendicular to prograde.
 [[nodiscard]] SteeringBasis steering_basis(Vec2d native_velocity, int orientation);
 
 struct ConicSample {
@@ -80,12 +81,14 @@ struct OrbitalElements {
   double mean_anomaly;
 };
 
+enum class ConicKind { bound, parabolic, unbound };
+
 // derived orbital parameters computed by geometry() from a cartesian seed and
 // the gravitational parameter. these describe the conic and its period.
 struct OrbitGeometry {
   // specific angular momentum around the reference center. positive is counterclockwise.
   double specific_angular_momentum;
-  // eccentricity, which describes the shape of the orbit
+  // eccentricity; radial conics have eccentricity 1 at every energy
   double eccentricity;
   // semilatus rectum p = h^2 / mu, the distance at true anomaly +/-pi/2
   double semilatus_rectum;
@@ -95,6 +98,8 @@ struct OrbitGeometry {
   double apoapsis;
   // time for one revolution, or infinity for an unbound orbit
   double period;
+  // energy-based classification, including when angular momentum is zero
+  ConicKind kind{};
 };
 
 // construct an orbit from orbital elements using kepler's equation for e < 1 or e > 1,

@@ -36,7 +36,6 @@ std::optional<ManeuverBurnWindow> make_burn_window(
   const auto site =
       verified_maneuver_site(universe, node.craft, node.site.ut_sec).value_or(node.site);
   const auto orientation = orbit::orbital_orientation(site.state);
-  if (orientation == 0) return {};
   const orbit::OrbitState reference{site.ut_sec, site.state, site.origin_id};
   const double mu = universe.orbital_origins().origin(site.origin_id).gravitational_parameter;
   try {
@@ -69,6 +68,7 @@ orbit::SteeringBasis site_basis(const ManeuverSite &site) {
 } // namespace
 
 bool ManeuverBurnWindow::covers_time(double ut) const {
+  if (orientation == 0) return ut >= start_ut && ut <= end_ut;
   // Angular proximity repeats on a closed orbit. Compare only with the scheduled pass.
   if (std::abs(ut - reference.epoch) >= period * 0.5) return false;
   if (ut >= start_ut && ut <= end_ut) return true;
@@ -83,6 +83,16 @@ bool ManeuverBurnWindow::covers_time(double ut) const {
 }
 
 bool ManeuverBurnWindow::covers_position(Vec2d native_position) const {
+  if (orientation == 0) {
+    const auto reference_position = reference.state.position;
+    return native_position.dot(reference_position) > 0 &&
+           std::abs(
+               std::atan2(
+                   native_position.cross(reference_position),
+                   native_position.dot(reference_position)
+               )
+           ) <= burn_angle_margin;
+  }
   const double sweep = forward_angle(start_direction, end_direction, orientation);
   const double angle = forward_angle(start_direction, native_position, orientation);
   return angle <= sweep + burn_angle_margin || angle >= full_turn - burn_angle_margin;

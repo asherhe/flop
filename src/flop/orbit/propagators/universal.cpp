@@ -179,6 +179,8 @@ std::optional<UniversalPropagator::PositionSample> UniversalPropagator::sample_p
   // substituting kepler's equation for elapsed avoids cancellation in g
   const double g = radial_speed_ * square * c + chi * (1 - z_s);
   const Vec2d position = (1 - square_c) * initial_position_ + g * initial_velocity_;
+  // exact radial motion is regularized onto the same ray after its central
+  // passage; the singular zero-position state itself has no finite velocity
   if ((position.x == 0 && position.y == 0) || !is_finite(position)) {
     throw std::domain_error("Propagation reached a singular or unrepresentable state");
   }
