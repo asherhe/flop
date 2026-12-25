@@ -31,6 +31,7 @@ public:
   void tick(CraftContext &ctx, const StepState &step) override;
   void settle_prepared(CraftContext &ctx, double committed_dt_sec) override;
   [[nodiscard]] ActuationCapability available_actuation(const CraftContext &ctx) const override;
+  [[nodiscard]] ActuationCapacity actuation_capacity(const CraftContext &ctx) const override;
   // When thrust is demanded, latch a dry engine off at the simulation boundary.
   void shutdown_if_starved(const CraftContext &ctx);
   void reset_step() override {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <memory>
 #include <optional>
@@ -102,6 +103,10 @@ public:
 
   [[nodiscard]] ActuationCapability available_actuation(const CraftContext &) const override {
     return {.can_actuate_steering = config_.torque_newton_meters != 0.0};
+  }
+
+  [[nodiscard]] ActuationCapacity actuation_capacity(const CraftContext &) const override {
+    return {.steering_torque_newton_meters = std::abs(config_.torque_newton_meters)};
   }
 
   [[nodiscard]] const ReactionWheelConfig &config() const noexcept { return config_; }

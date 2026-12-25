@@ -205,6 +205,20 @@ ActuationCapability Craft::actuation_capability() const {
   return capability;
 }
 
+ActuationCapacity actuation_capacity(const CraftContext &ctx) {
+  ActuationCapacity total;
+  for (const auto &part : ctx.parts()) {
+    for (const auto &plugin : part.installed_plugins()) {
+      if (!plugin->enabled()) continue;
+      const auto capacity = plugin->actuation_capacity(ctx);
+      total.steering_torque_newton_meters += capacity.steering_torque_newton_meters;
+      total.thrust_newtons += capacity.thrust_newtons;
+      total.mass_flow_kg_per_s += capacity.mass_flow_kg_per_s;
+    }
+  }
+  return total;
+}
+
 const orbit::UniversalPropagator &Craft::propagator() const {
   if (!propagator_.has_value()) {
     const double mu =

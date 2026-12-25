@@ -170,6 +170,34 @@ ActuationCapability EnginePlugin::available_actuation(const CraftContext &ctx) c
   };
 }
 
+ActuationCapacity EnginePlugin::actuation_capacity(const CraftContext &ctx) const {
+  ActuationCapacity capacity;
+  if (!(config_.thrust_newtons > 0.0) || !(config_.isp_sec > 0.0)) return capacity;
+  if (!has_usable_propellant(ctx)) return capacity;
+  const double part_angle_rad = has_part() ? part().angle_rad : 0.0;
+  capacity.thrust_newtons =
+      config_.thrust_newtons * thrust_direction_part().rotate(part_angle_rad);
+  capacity.mass_flow_kg_per_s =
+      config_.thrust_newtons / (config_.isp_sec * standard_gravity_m_per_s2);
+  // gimbal steering authority exists only while burning. torque at full
+  // deflection is the thrust application offset from the center of mass
+  // crossed with the thrust direction derivative, scaled by current thrust
+  // and maximum deflection. offset thrust disturbance is not reported
+  const double throttle = std::clamp(ctx.control().throttle(), 0.0, 1.0);
+  if (config_.gimbal && throttle > 0.0 && has_part()) {
+    const Vec2d application_craft =
+        part().position_meters + nozzle_pose().position_meters.rotate(part_angle_rad);
+    const Vec2d offset_craft =
+        application_craft - ctx.mass_properties().center_of_mass_meters;
+    const Vec2d thrust_craft = thrust_direction_part().rotate(part_angle_rad);
+    const Vec2d derivative_craft = Vec2d{-thrust_craft.y, thrust_craft.x};
+    capacity.steering_torque_newton_meters = std::abs(offset_craft.cross(derivative_craft)) *
+                                              config_.thrust_newtons * throttle *
+                                              config_.gimbal->max_angle_rad;
+  }
+  return capacity;
+}
+
 void EnginePlugin::shutdown_if_starved(const CraftContext &ctx) {
   if (enabled() && !has_usable_propellant(ctx)) set_enabled(false);
 }

@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <span>
 
+#include "flop/math/vec2.hpp"
+
 // self-contained accessor interface for the members of one craft that its
 // resource, rigid-body, and (later) plugin behavior read while stepping. kept
 // free of includes beyond <span> (only forward declarations otherwise) so that
@@ -18,6 +20,17 @@ struct MassProperties;
 class CraftControl;
 class CraftResources;
 class CraftNewtonian;
+
+// actuation available from one plugin, or summed over a craft, at the present
+// moment. steering torque reflects current throttle and aerodynamic state.
+// thrust is the full available thrust vector in craft axes with its mass
+// flow, as burn prediction needs. disturbance torque from offset thrust is
+// not steering authority and is not reported
+struct ActuationCapacity {
+  double steering_torque_newton_meters{};
+  Vec2d thrust_newtons{};
+  double mass_flow_kg_per_s{};
+};
 
 class CraftContext {
 public:
@@ -49,5 +62,10 @@ public:
   // quantities. Recomputed each call.
   [[nodiscard]] virtual MassProperties mass_properties() const = 0;
 };
+
+// summed actuation capacity of every enabled plugin on the craft, polled at
+// the present moment. the one place plugin capacity is aggregated, so
+// consumers never walk parts or discriminate plugin types themselves
+[[nodiscard]] ActuationCapacity actuation_capacity(const CraftContext &ctx);
 
 } // namespace flop::craft
