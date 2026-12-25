@@ -76,43 +76,52 @@ LightPlugin *flicker_light(Part &part, const EngineConfig &config) {
   return dynamic_cast<LightPlugin *>(part.find_plugin(PluginId{config.flicker_light_id}));
 }
 
-void EnginePlugin::advance_gimbal(double dt_sec) noexcept {
-  if (!config_.gimbal || !(dt_sec > 0.0)) return;
-  const double max_rate = config_.gimbal->max_rate_rad_per_s;
+GimbalMotion advance_gimbal_motion(
+    const GimbalConfig &config, GimbalMotion motion, double target_rad, double dt_sec
+) noexcept {
+  if (!(dt_sec > 0.0)) return motion;
+  const double max_rate = config.max_rate_rad_per_s;
   const double accel =
-      config_.gimbal->max_rate_time_sec > 0.0 ? max_rate / config_.gimbal->max_rate_time_sec : 0.0;
+      config.max_rate_time_sec > 0.0 ? max_rate / config.max_rate_time_sec : 0.0;
   if (!(accel > 0.0) || !(max_rate > 0.0)) {
     // degenerate authoring: snap to the target
-    gimbal_angle_rad_ = gimbal_target_rad_;
-    gimbal_rate_rad_per_s_ = 0.0;
-    return;
+    return {target_rad, 0.0};
   }
   // acceleration-limited move toward the target with a zero-velocity endpoint.
   // choose the velocity that still allows stopping within the remaining error,
   // so the gimbal eases out and reverses correctly when the target changes.
   double remaining = dt_sec;
   // substep so a large dt cannot overshoot the trapezoidal profile
-  const double max_substep = 0.25 * config_.gimbal->max_rate_time_sec;
+  const double max_substep = 0.25 * config.max_rate_time_sec;
   while (remaining > 0.0) {
     const double h = std::min(remaining, max_substep > 0.0 ? max_substep : remaining);
     remaining -= h;
-    const double error = gimbal_target_rad_ - gimbal_angle_rad_;
+    const double error = target_rad - motion.angle_rad;
     // speed from which we can just brake to rest over the remaining error
     const double brake_speed = std::sqrt(2.0 * accel * std::abs(error));
     const double desired = std::clamp(std::copysign(brake_speed, error), -max_rate, max_rate);
     // move the rate toward the desired value within the acceleration budget
-    const double dv = std::clamp(desired - gimbal_rate_rad_per_s_, -accel * h, accel * h);
-    gimbal_rate_rad_per_s_ += dv;
-    gimbal_angle_rad_ += gimbal_rate_rad_per_s_ * h;
+    const double dv = std::clamp(desired - motion.rate_rad_per_s, -accel * h, accel * h);
+    motion.rate_rad_per_s += dv;
+    motion.angle_rad += motion.rate_rad_per_s * h;
     // settle onto the target once within a step of it to kill residual drift
-    if ((gimbal_target_rad_ - gimbal_angle_rad_) * error <= 0.0) {
-      gimbal_angle_rad_ = gimbal_target_rad_;
-      gimbal_rate_rad_per_s_ = 0.0;
+    if ((target_rad - motion.angle_rad) * error <= 0.0) {
+      motion = {target_rad, 0.0};
       break;
     }
   }
-  gimbal_angle_rad_ =
-      std::clamp(gimbal_angle_rad_, -config_.gimbal->max_angle_rad, config_.gimbal->max_angle_rad);
+  motion.angle_rad =
+      std::clamp(motion.angle_rad, -config.max_angle_rad, config.max_angle_rad);
+  return motion;
+}
+
+void EnginePlugin::advance_gimbal(double dt_sec) noexcept {
+  if (!config_.gimbal || !(dt_sec > 0.0)) return;
+  const auto motion = advance_gimbal_motion(
+      *config_.gimbal, {gimbal_angle_rad_, gimbal_rate_rad_per_s_}, gimbal_target_rad_, dt_sec
+  );
+  gimbal_angle_rad_ = motion.angle_rad;
+  gimbal_rate_rad_per_s_ = motion.rate_rad_per_s;
 }
 
 bool EnginePlugin::needs_nozzle_frame() const {
@@ -190,23 +199,32 @@ ActuationCapacity EnginePlugin::actuation_capacity(const CraftContext &ctx) cons
       config_.thrust_newtons * thrust_direction_part().rotate(part_angle_rad);
   capacity.mass_flow_kg_per_s =
       config_.thrust_newtons / (config_.isp_sec * standard_gravity_m_per_s2);
-  // gimbal steering authority exists only while burning. torque at full
-  // deflection is the thrust application offset from the center of mass
-  // crossed with the thrust direction derivative, scaled by current thrust
-  // and maximum deflection. offset thrust disturbance is not reported
-  const double throttle = std::clamp(ctx.control().throttle(), 0.0, 1.0);
-  if (config_.gimbal && throttle > 0.0 && has_part()) {
-    const Vec2d application_craft =
-        part().position_meters + nozzle_pose().position_meters.rotate(part_angle_rad);
-    const Vec2d offset_craft =
-        application_craft - ctx.mass_properties().center_of_mass_meters;
-    const Vec2d thrust_craft = thrust_direction_part().rotate(part_angle_rad);
-    const Vec2d derivative_craft = Vec2d{-thrust_craft.y, thrust_craft.x};
-    capacity.steering_torque_newton_meters = std::abs(offset_craft.cross(derivative_craft)) *
-                                              config_.thrust_newtons * throttle *
-                                              config_.gimbal->max_angle_rad;
+  // gimbal steering authority exists only while burning, at full deflection.
+  // offset thrust disturbance is not reported
+  if (config_.gimbal) {
+    capacity.steering_torque_newton_meters =
+        std::abs(gimbal_torque_per_rad_newton_meters(ctx)) * config_.gimbal->max_angle_rad;
   }
   return capacity;
+}
+
+double EnginePlugin::gimbal_torque_per_rad_newton_meters(const CraftContext &ctx) const {
+  if (!config_.gimbal || !has_part()) return 0.0;
+  if (!(config_.thrust_newtons > 0.0) || !(config_.isp_sec > 0.0)) return 0.0;
+  if (!has_usable_propellant(ctx)) return 0.0;
+  const double throttle = std::clamp(ctx.control().throttle(), 0.0, 1.0);
+  if (!(throttle > 0.0)) return 0.0;
+  // torque per unit angle is the thrust application offset from the center
+  // of mass crossed with the thrust direction derivative, scaled by the
+  // current thrust. the sign carries placement
+  const double part_angle_rad = part().angle_rad;
+  const Vec2d application_craft =
+      part().position_meters + nozzle_pose().position_meters.rotate(part_angle_rad);
+  const Vec2d offset_craft =
+      application_craft - ctx.mass_properties().center_of_mass_meters;
+  const Vec2d thrust_craft = thrust_direction_part().rotate(part_angle_rad);
+  const Vec2d derivative_craft = Vec2d{-thrust_craft.y, thrust_craft.x};
+  return offset_craft.cross(derivative_craft) * config_.thrust_newtons * throttle;
 }
 
 void EnginePlugin::shutdown_if_starved(const CraftContext &ctx) {

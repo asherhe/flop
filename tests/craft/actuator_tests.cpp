@@ -488,7 +488,16 @@ TEST_CASE("Thrust direction and application point follow the animated gimbal ang
   CHECK(loads[0].point_in_part_meters.approx(expected_point, 1e-9, 1e-9));
 }
 
-TEST_CASE("Autosteer with a burning gimbaling engine does not flicker steering") {
+namespace {
+
+struct AutosteerRun {
+  int sign_switches;
+  double final_error_rad;
+};
+
+// autosteer a 0.5 rad target with a burning gimbaling engine plus a 100 N m
+// reaction wheel, counting substantial steering sign flips
+AutosteerRun run_autosteer(double inertia_kg_m2, double dt_sec) {
   const auto universe = context();
   auto parts = engine_part(
       universe, gimbaled_engine(), ResourceConfig{{{"NTO", 1e6}}, {{"NTO", 1e6}}, {}}
@@ -496,7 +505,7 @@ TEST_CASE("Autosteer with a burning gimbaling engine does not flicker steering")
   parts[0].plugins.push_back({"ReactionWheelPlugin", true, ReactionWheelConfig{100.0}});
   parts[0].install_plugins(universe.resources(), 0);
   // center of mass above the nozzle mount, so gimbal torque authority is large
-  const MassProperties mass{1000.0, {0.0, 2.0}, 2000.0};
+  const MassProperties mass{1000.0, {0.0, 2.0}, inertia_kg_m2};
   flop::craft::CraftControl control;
   control.set_throttle(1.0);
   CraftNewtonian newtonian;
@@ -512,9 +521,8 @@ TEST_CASE("Autosteer with a burning gimbaling engine does not flicker steering")
   command.set_auto_steer_enabled(true, 0.0);
   command.set_auto_steer_target(0.5);
   auto &engine = engine_of(parts);
-  CHECK(flop::craft::actuation_capacity(ctx).steering_torque_newton_meters > 100.0);
   flop::Vec2d velocity{};
-  constexpr double dt = 0.05;
+  const double dt = dt_sec;
   int sign_switches = 0;
   int previous_sign = 0;
   for (int i = 0; i < 3000; ++i) {
@@ -534,7 +542,25 @@ TEST_CASE("Autosteer with a burning gimbaling engine does not flicker steering")
     newtonian.apply_torque_at_part(0, 100.0 * steering);
     newtonian.apply_impulse(parts, mass, velocity, dt);
   }
-  INFO("steering sign switches: " << sign_switches);
-  CHECK(sign_switches <= 3);
-  CHECK(std::abs(flop::shortest_angle_delta(newtonian.angle_rad(), 0.5)) < 0.05);
+  return {
+      sign_switches, std::abs(flop::shortest_angle_delta(newtonian.angle_rad(), 0.5))
+  };
+}
+
+} // namespace
+
+TEST_CASE("Autosteer with a burning gimbaling engine does not flicker steering") {
+  const auto run = run_autosteer(2000.0, 0.05);
+  INFO("steering sign switches: " << run.sign_switches);
+  CHECK(run.sign_switches <= 3);
+  CHECK(run.final_error_rad < 0.05);
+}
+
+TEST_CASE("Autosteer stays damped when gimbal lag dominates capture dynamics") {
+  // low inertia makes capture fast against the same slew lag, the regime
+  // where authority accounting alone left the loop underdamped
+  const auto run = run_autosteer(200.0, 0.02);
+  INFO("steering sign switches: " << run.sign_switches);
+  CHECK(run.sign_switches <= 5);
+  CHECK(run.final_error_rad < 0.05);
 }

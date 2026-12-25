@@ -19,6 +19,19 @@ namespace flop::craft::plugin {
 
 enum class ParticleEmitterRole { core, trail };
 
+// animated gimbal state: the working angle and its slew rate
+struct GimbalMotion {
+  double angle_rad{};
+  double rate_rad_per_s{};
+};
+
+// advance a gimbal motion toward its target over dt with the engine's
+// acceleration-limited integrator, without touching engine state, so a
+// controller can simulate the same slew response the engine will produce
+[[nodiscard]] GimbalMotion advance_gimbal_motion(
+    const GimbalConfig &config, GimbalMotion motion, double target_rad, double dt_sec
+) noexcept;
+
 // a rocket engine. while the throttle is open it burns its configured
 // propellant mixture at the rate the rocket equation demands, scales thrust
 // down to whatever propellant it can actually draw, drains that propellant from
@@ -56,6 +69,29 @@ public:
   [[nodiscard]] bool has_gimbal() const noexcept { return config_.gimbal.has_value(); }
   // the current animated gimbal angle, in radians; zero without a gimbal
   [[nodiscard]] double gimbal_angle_rad() const noexcept { return gimbal_angle_rad_; }
+  // the current animated gimbal slew rate, in radians per second
+  [[nodiscard]] double gimbal_rate_rad_per_s() const noexcept {
+    return gimbal_rate_rad_per_s_;
+  }
+  // the gimbal target captured from the last steering demand, in radians
+  [[nodiscard]] double gimbal_target_rad() const noexcept { return gimbal_target_rad_; }
+  // authored gimbal limits, zero without a gimbal
+  [[nodiscard]] double gimbal_max_angle_rad() const noexcept {
+    return config_.gimbal ? config_.gimbal->max_angle_rad : 0.0;
+  }
+  [[nodiscard]] double gimbal_max_rate_rad_per_s() const noexcept {
+    return config_.gimbal ? config_.gimbal->max_rate_rad_per_s : 0.0;
+  }
+  [[nodiscard]] double gimbal_max_rate_time_sec() const noexcept {
+    return config_.gimbal ? config_.gimbal->max_rate_time_sec : 0.0;
+  }
+  // signed steering torque per radian of gimbal deflection at the thrust
+  // application point, at the current throttle; zero when not burning, so
+  // torque from deflection is this times the animated angle. the sign
+  // carries placement: a positive angle may torque either way
+  [[nodiscard]] double gimbal_torque_per_rad_newton_meters(
+      const CraftContext &ctx
+  ) const;
   // nominal thrust direction in part axes at the current animated gimbal:
   // opposite the nozzle exhaust (nozzle local +y)
   [[nodiscard]] Vec2d thrust_direction() const noexcept { return thrust_direction_part(); }
