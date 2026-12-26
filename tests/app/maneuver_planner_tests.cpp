@@ -124,6 +124,20 @@ TEST_CASE("Maneuver time edits carry local components and reset delivered delta-
   CHECK(node.delivered_delta_v == Vec2d{});
 }
 
+TEST_CASE("Radial maneuver components and burn windows remain available") {
+  ManeuverNode node{1, {}, {100, {}, {{10, 0}, {2, 0}}}, {}, {}};
+  REQUIRE(node.set_components({3, 2}));
+  CHECK(node.planned_delta_v == Vec2d{3, 2});
+  const ManeuverBurnWindow window{
+      {100, {{10, 0}, {2, 0}}, {}}, 1, 100, 99, 101, {8, 0}, {12, 0}, 0
+  };
+  CHECK(window.covers_time(100));
+  CHECK_FALSE(window.covers_time(102));
+  CHECK(window.covers_position({12, 0}));
+  CHECK_FALSE(window.covers_position({-12, 0}));
+  CHECK_FALSE(window.covers_position({0, 12}));
+}
+
 TEST_CASE("Burn windows use local orbital angle at both ends of the scheduled pass") {
   const auto check = [](double radius) {
     constexpr double mu = 1.0e14;

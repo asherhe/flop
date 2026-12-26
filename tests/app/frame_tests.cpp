@@ -62,6 +62,7 @@ TEST_CASE("The map hides subterranean periapsis and apoapsis outside the primary
   const auto child = world.origin_id("Child");
   const double soi = world.orbital_origins().origin(child).sphere_of_influence_radius;
   const view::TrajectorySample buried{0, {5e4, 0}};
+  const view::TrajectorySample radial_apsis{25, {0, 0}};
   const view::TrajectorySample valid{50, {2e5, 0}};
   const view::TrajectorySample outside{100, {-2 * soi, 0}};
   const std::array paths{view::TrajectoryPath{
@@ -69,6 +70,7 @@ TEST_CASE("The map hides subterranean periapsis and apoapsis outside the primary
       {buried, valid, outside},
       false,
       {{view::OrbitMarkerKind::periapsis, buried},
+       {view::OrbitMarkerKind::periapsis, radial_apsis},
        {view::OrbitMarkerKind::periapsis, valid},
        {view::OrbitMarkerKind::apoapsis, outside}}
   }};
@@ -85,9 +87,10 @@ TEST_CASE("The map hides subterranean periapsis and apoapsis outside the primary
     CHECK(point.y >= 0);
     CHECK(point.y <= 600);
   }
-  REQUIRE(frame.draw.orbit_markers.size() == 1);
+  REQUIRE(frame.draw.orbit_markers.size() == 2);
   CHECK(frame.draw.orbit_markers.front().kind == view::OrbitMarkerKind::periapsis);
-  CHECK(frame.draw.orbit_markers.front().ut_sec == valid.ut_sec);
+  CHECK(frame.draw.orbit_markers.front().ut_sec == radial_apsis.ut_sec);
+  CHECK(frame.draw.orbit_markers.back().ut_sec == valid.ut_sec);
 }
 
 TEST_CASE("The map and inset show both orbits but only the subject owns the sweep and edits") {

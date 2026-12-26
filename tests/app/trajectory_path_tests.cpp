@@ -83,6 +83,51 @@ TEST_CASE("Trajectory samples stop at the verified end of an open patch") {
   CHECK(sample_trajectory_paths(coverage, origins, 120).paths.empty());
 }
 
+TEST_CASE("A radial trajectory retains its degenerate apsis marker") {
+  const OriginHierarchy origins({{"planet", 1, {}, {}, 0}});
+  const auto planet = origins.origin_id("planet");
+  const OrbitState seed{0, {{1, 0}, {0, 0}}, planet};
+  const double end = geometry(1, seed).period;
+  const OrbitPatchSegments coverage{{{seed, 0, end}}, end};
+  const auto paths = sample_trajectory_paths(coverage, origins, 0).paths;
+  REQUIRE(paths.size() == 1);
+  const auto marker =
+      std::ranges::find(paths.front().markers, OrbitMarkerKind::periapsis, &TrajectoryMarker::kind);
+  REQUIRE(marker != paths.front().markers.end());
+  CHECK(marker->sample.position_meters == Vec2d{});
+  CHECK(marker->sample.ut_sec == Catch::Approx(end / 2));
+  CHECK(paths.front().samples.back().ut_sec == end);
+}
+
+TEST_CASE("Near-radial path samples follow the propagated curve") {
+  constexpr double mu = 8.82e13;
+  const OriginHierarchy origins({{"planet", mu, {}, {}, 0}});
+  const auto planet = origins.origin_id("planet");
+  const OrbitState seed{0, {{3e6, 0}, {-1000, 1}}, planet};
+  const double end = geometry(mu, seed).period;
+  const OrbitPatchSegments coverage{{{seed, 0, end}}, end};
+  const auto paths = sample_trajectory_paths(coverage, origins, 0).paths;
+  REQUIRE(paths.size() == 1);
+  const auto &samples = paths.front().samples;
+  REQUIRE(samples.size() >= 2);
+  CHECK(samples.front().ut_sec == 0);
+  CHECK(samples.back().ut_sec == end);
+  const UniversalPropagator propagator(mu, seed);
+  for (int i = 1; i < 500; ++i) {
+    const double ut = end * i / 500;
+    const auto next =
+        std::ranges::upper_bound(samples, ut, {}, &flop::view::TrajectorySample::ut_sec);
+    REQUIRE(next != samples.end());
+    const auto previous = std::prev(next);
+    const auto chord = next->position_meters - previous->position_meters;
+    const auto offset = propagator.position_at(ut) - previous->position_meters;
+    const double length_squared = chord.dot(chord);
+    const double fraction =
+        length_squared > 0 ? std::clamp(offset.dot(chord) / length_squared, 0.0, 1.0) : 0;
+    CHECK((offset - fraction * chord).length() < 20);
+  }
+}
+
 TEST_CASE("A verified crossing on a later revolution retains its time and position") {
   const OriginHierarchy origins(
       {{"planet", planet_mu, {}, {}, 0}, {"moon", 5e4, "planet", circular_orbit, 150}}

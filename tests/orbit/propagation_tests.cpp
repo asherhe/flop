@@ -126,7 +126,13 @@ TEST_CASE("Conic samples report undefined steering directions independently") {
   const auto radial = sample_conic(origins, {0, {{4, 0}, {2, 0}}, root}, 0);
   REQUIRE(radial.prograde);
   CHECK(*radial.prograde == Vec2d{1, 0});
-  CHECK_FALSE(radial.radial_out);
+  REQUIRE(radial.radial_out);
+  CHECK(*radial.radial_out == Vec2d{0, 1});
+  const auto inbound = sample_conic(origins, {0, {{4, 0}, {-2, 0}}, root}, 0);
+  REQUIRE(inbound.prograde);
+  REQUIRE(inbound.radial_out);
+  CHECK(*inbound.prograde == Vec2d{-1, 0});
+  CHECK(*inbound.radial_out == Vec2d{0, -1});
 
   const auto stationary = sample_conic(origins, {0, {{4, 0}, {0, 0}}, root}, 0);
   CHECK_FALSE(stationary.prograde);
@@ -191,6 +197,26 @@ TEST_CASE("Apsis queries return the next event in orbital time for both directio
   }
 }
 
+TEST_CASE("Radial apsis times retain bound and open flight") {
+  constexpr double mu = 1;
+  const OrbitState resting{0, {{1, 0}, {0, 0}}};
+  CHECK(geometry(mu, resting).kind == ConicKind::bound);
+  CHECK(geometry(mu, {0, {{1, 0}, {2, 0}}}).kind == ConicKind::unbound);
+  CHECK(geometry(0.5, {0, {{1, 0}, {1, 0}}}).kind == ConicKind::parabolic);
+  const auto bound = next_apsis_times(mu, resting);
+  REQUIRE(bound.periapsis_ut);
+  REQUIRE(bound.apoapsis_ut);
+  CHECK(*bound.periapsis_ut == Approx(std::numbers::pi / (2 * std::sqrt(2.0))));
+  CHECK(*bound.apoapsis_ut == 0);
+  const auto inbound = next_apsis_times(mu, {0, {{1, 0}, {-2, 0}}});
+  REQUIRE(inbound.periapsis_ut);
+  CHECK(*inbound.periapsis_ut > 0);
+  CHECK_FALSE(inbound.apoapsis_ut);
+  const auto outbound = next_apsis_times(mu, {0, {{1, 0}, {2, 0}}});
+  CHECK_FALSE(outbound.periapsis_ut);
+  CHECK_FALSE(outbound.apoapsis_ut);
+}
+
 TEST_CASE("Periapsis at zero mean anomaly is valid for all conics") {
   for (double e : {0.2, 1.0, 1.4}) {
     CAPTURE(e);
@@ -200,6 +226,7 @@ TEST_CASE("Periapsis at zero mean anomaly is valid for all conics") {
     CHECK(seed.state.velocity.y == Approx(2.5 * (1 + e)));
   }
   CHECK_THROWS_AS(state_at_epoch_from_elements(0, 0, {1, 0, 0, 0}), std::invalid_argument);
+  CHECK_THROWS_AS(state_at_epoch_from_elements(1, 0, {0, 1, 0, 0}), std::invalid_argument);
 }
 
 TEST_CASE("Element initialization handles every conic with Unity's orientation convention") {

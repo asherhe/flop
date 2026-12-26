@@ -188,9 +188,7 @@ SteeringBasis steering_basis(Vec2d native_velocity, int orientation) {
 
   const auto prograde = scaled_velocity / scaled_velocity.length();
   SteeringBasis basis{prograde, {}};
-  if (orientation != 0) {
-    basis.radial_out = orientation > 0 ? -prograde.perpendicular() : prograde.perpendicular();
-  }
+  basis.radial_out = orientation > 0 ? -prograde.perpendicular() : prograde.perpendicular();
   return basis;
 }
 
@@ -229,7 +227,15 @@ OrbitGeometry geometry(double mu, const OrbitState &orbit) {
   }
   const double periapsis = p / (1 + eccentricity);
   if (alpha <= 0) {
-    return {momentum, eccentricity, p, periapsis, infinity, infinity};
+    return {
+        momentum,
+        eccentricity,
+        p,
+        periapsis,
+        infinity,
+        infinity,
+        alpha == 0 ? ConicKind::parabolic : ConicKind::unbound
+    };
   }
   const double apoapsis = detail::multiply_divide(radius, 1 + eccentricity, alpha);
   const double period = detail::multiply_divide(
@@ -238,14 +244,14 @@ OrbitGeometry geometry(double mu, const OrbitState &orbit) {
   if (!std::isfinite(apoapsis) || !std::isfinite(period) || period <= 0) {
     throw std::domain_error("Orbital geometry exceeds the representable domain");
   }
-  return {momentum, eccentricity, p, periapsis, apoapsis, period};
+  return {momentum, eccentricity, p, periapsis, apoapsis, period, ConicKind::bound};
 }
 
 OrbitApsisTimes next_apsis_times(double mu, const OrbitState &at_epoch) {
   const auto shape = geometry(mu, at_epoch);
   constexpr double circular_tolerance = 64 * std::numeric_limits<double>::epsilon();
   const double e = shape.eccentricity;
-  if (e <= circular_tolerance || shape.periapsis <= 0) return {};
+  if (e <= circular_tolerance) return {};
 
   const auto [position, velocity] = at_epoch.state;
   const double radius = position.length();

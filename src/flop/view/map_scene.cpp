@@ -1188,7 +1188,7 @@ MapViewSnapshot build_map_view(const MapBuildInputs &inputs) {
         const auto &sample = marker.sample;
         if (sample.ut_sec < start_ut) continue;
         const double radius = sample.position_meters.length();
-        if (marker.kind == OrbitMarkerKind::periapsis &&
+        if (marker.kind == OrbitMarkerKind::periapsis && radius > 0 &&
             radius < universe.body(primary.name).config().radius_meters) {
           continue;
         }

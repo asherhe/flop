@@ -26,6 +26,7 @@
 #include "flop/orbit/prediction/encounter.hpp"
 #include "flop/orbit/prediction/patched_conics.hpp"
 #include "flop/view/map_scene.hpp"
+#include "flop/view/trajectory_path.hpp"
 #include "flop/world/universe.hpp"
 
 // Count requested bytes for ordinary C++ heap allocations during a single call.
@@ -170,6 +171,29 @@ OriginHierarchy siblings(bool early_first) {
 }
 
 void core_cases(bool full) {
+  {
+    constexpr double mu = 8.82e13;
+    constexpr double radius = 3e6;
+    const OriginHierarchy system({{"root", mu, {}, {}, 0}});
+    const auto root = system.origin_id("root");
+    const OrbitState near_radial{0, {{radius, 0}, {-1000, 1}}, root};
+    const OrbitState target{0, {{0, radius * 2}, {-std::sqrt(mu / (radius * 2)), 0}}, root};
+    const double end = geometry(mu, near_radial).period;
+    const OrbitPatchSegments coverage{{{near_radial, 0, end}}, end};
+    run("near-radial-sampling", 30, [&] {
+      const auto result = view::sample_trajectory_paths(coverage, system, 0, end);
+      return Outcome{end, result.paths.empty() ? 0 : result.paths.front().samples.size()};
+    });
+    run("near-radial-encounter", 30, [&] {
+      const auto result = closest_approaches(system, near_radial, target, 0, end);
+      return Outcome{result.searched_through, result.encounters.size()};
+    });
+    const OrbitState radial{0, {{radius, 0}, {-1000, 0}}, root};
+    run("radial-encounter", 30, [&] {
+      const auto result = closest_approaches(system, radial, target, 0, end);
+      return Outcome{result.searched_through, result.encounters.size()};
+    });
+  }
   const auto flyby = one_body(MU, MOON, 150);
   const auto moon = flyby.origin_id("moon");
   const auto wide_orbit = circular(9000, -0.2);
